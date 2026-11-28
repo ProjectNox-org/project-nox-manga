@@ -652,6 +652,61 @@
     }
   }
 
+
+  // --- Despublicar / Excluir capitulo publicado (somente gestores) ---
+  let pubActionItem: any = $state(null);
+  let pubActionKind: 'unpublish' | 'delete' | null = $state(null);
+  let pubReason = $state('');
+  let pubBusy = $state(false);
+  let pubError = $state('');
+  const canManagePublished = $derived(
+    Boolean(isOwnerOrAdmin) || ['ADMIN', 'STAFF_SITE'].includes(String(userRole || ''))
+  );
+
+  function openPubAction(item: any, kind: 'unpublish' | 'delete') {
+    pubActionItem = item;
+    pubActionKind = kind;
+    pubReason = '';
+    pubError = '';
+  }
+
+  function closePubAction() {
+    if (pubBusy) return;
+    pubActionItem = null;
+    pubActionKind = null;
+    pubError = '';
+  }
+
+  async function submitPubAction() {
+    if (!pubActionItem || !pubActionKind || pubBusy) return;
+    const chapterId =
+      pubActionItem.chapterId || pubActionItem.catalogChapterId || pubActionItem.targetChapterId || pubActionItem.id;
+    pubBusy = true;
+    pubError = '';
+    try {
+      const res = await fetch('/api/scan/published-chapter', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: pubActionKind, chapterId, reason: pubReason })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload?.ok) {
+        pubError =
+          payload?.message ||
+          (res.status === 403
+            ? 'Sem permissão para esta ação.'
+            : res.status === 409
+              ? 'Este capítulo não está publicado.'
+              : 'Não foi possível concluir a operação.');
+        return;
+      }
+      window.location.reload();
+    } catch {
+      pubError = 'Falha de rede. Tente novamente.';
+    } finally {
+      pubBusy = false;
+    }
+  }
 </script>
 
 <div class="publicado-view-root">
@@ -969,6 +1024,27 @@
 
               <!-- Action Cluster -->
               <div class="card-actions-cluster">
+              {#if canManagePublished}
+                <button
+                  type="button"
+                  class="btn-read-chapter pub-manage-btn"
+                  style="background:rgba(223,194,141,.12);color:#dfc28d;border:1px solid rgba(223,194,141,.35)"
+                  onclick={() => openPubAction(item, 'unpublish')}
+                  title="Retirar do catálogo e devolver para Pré-aprovado"
+                >
+                  Despublicar
+                </button>
+                <button
+                  type="button"
+                  class="btn-read-chapter pub-manage-btn"
+                  style="background:rgba(248,113,113,.12);color:#fca5a5;border:1px solid rgba(248,113,113,.4)"
+                  onclick={() => openPubAction(item, 'delete')}
+                  title="Remover do catálogo e da produção ativa"
+                >
+                  Excluir
+                </button>
+              {/if}
+
                 <!-- Primary Action: Ler no site oficial (projectnox.org) -->
                 {#if getOfficialReaderUrl(item)}
                   <a
@@ -1295,6 +1371,54 @@
   </section>
 </div>
 
+
+{#if pubActionKind && pubActionItem}
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label={pubActionKind === 'delete' ? 'Excluir capítulo' : 'Despublicar capítulo'}
+    style="position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(5,3,12,.78);padding:16px"
+    onclick={(e) => { if (e.target === e.currentTarget) closePubAction(); }}
+  >
+    <div style="width:min(520px,100%);background:#17111f;border:1px solid rgba(223,194,141,.28);border-radius:14px;padding:20px;color:#e5e7eb;box-shadow:0 24px 60px rgba(0,0,0,.55)">
+      <h3 style="margin:0 0 6px;font-size:1.05rem;color:#f8fafc">
+        {pubActionKind === 'delete' ? 'Excluir capítulo' : 'Despublicar capítulo'}
+      </h3>
+      <p style="margin:0 0 12px;font-size:.86rem;color:#a1a1aa">
+        <strong style="color:#e5e7eb">{pubActionItem.workTitle || 'Obra'}</strong>
+        {' · '}Capítulo {pubActionItem.chapterNumber ?? pubActionItem.chapterLabel ?? '—'}
+        {#if scanName}{' · '}{scanName}{/if}
+      </p>
+      <p style="margin:0 0 14px;font-size:.82rem;line-height:1.5;color:{pubActionKind === 'delete' ? '#fca5a5' : '#fcd34d'}">
+        {#if pubActionKind === 'delete'}
+          O capítulo sai do catálogo, do leitor e da produção ativa. Esta ação é registrada na auditoria e não retorna automaticamente para Pré-aprovado.
+        {:else}
+          O capítulo sai do catálogo e do leitor e volta para <strong>Pré-aprovado</strong>, preservando páginas, arquivos e histórico para correção e republicação.
+        {/if}
+      </p>
+      <label style="display:block;font-size:.78rem;color:#a1a1aa;margin-bottom:6px">Motivo (opcional)</label>
+      <textarea
+        bind:value={pubReason}
+        rows="3"
+        placeholder="Descreva o motivo desta ação"
+        style="width:100%;box-sizing:border-box;background:#0f0b17;border:1px solid rgba(255,255,255,.14);border-radius:8px;color:#e5e7eb;padding:8px 10px;font-size:.84rem"
+      ></textarea>
+      {#if pubError}
+        <p role="alert" style="margin:10px 0 0;font-size:.8rem;color:#fca5a5">{pubError}</p>
+      {/if}
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+        <button type="button" onclick={closePubAction} disabled={pubBusy}
+          style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#d4d4d8;font-weight:600;cursor:pointer">
+          Cancelar
+        </button>
+        <button type="button" onclick={submitPubAction} disabled={pubBusy}
+          style="padding:.5rem .9rem;border-radius:8px;border:1px solid {pubActionKind === 'delete' ? 'rgba(248,113,113,.5)' : 'rgba(223,194,141,.5)'};background:{pubActionKind === 'delete' ? 'rgba(248,113,113,.18)' : 'rgba(223,194,141,.18)'};color:{pubActionKind === 'delete' ? '#fecaca' : '#fde68a'};font-weight:700;cursor:pointer">
+          {pubBusy ? 'Processando…' : pubActionKind === 'delete' ? 'Confirmar exclusão' : 'Confirmar despublicação'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 <style>
   /* -------------------------------------------------------------
      ROOT CONTAINER & RESET
