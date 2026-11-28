@@ -1,0 +1,12 @@
+BEGIN;
+CREATE OR REPLACE FUNCTION public.ach_eval_row() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$ BEGIN PERFORM public.evaluate_achievements(NEW.user_id); RETURN NEW; END $$;
+CREATE OR REPLACE FUNCTION public.ach_eval_member() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$ BEGIN PERFORM public.evaluate_achievements(NEW.id); RETURN NEW; END $$;
+DROP TRIGGER IF EXISTS ach_eval_reading ON reading;
+CREATE TRIGGER ach_eval_reading AFTER INSERT OR UPDATE ON reading FOR EACH ROW EXECUTE FUNCTION public.ach_eval_row();
+DROP TRIGGER IF EXISTS ach_eval_library ON library;
+CREATE TRIGGER ach_eval_library AFTER INSERT OR UPDATE ON library FOR EACH ROW EXECUTE FUNCTION public.ach_eval_row();
+DROP TRIGGER IF EXISTS ach_eval_comments ON comments;
+CREATE TRIGGER ach_eval_comments AFTER INSERT ON comments FOR EACH ROW EXECUTE FUNCTION public.ach_eval_row();
+DROP TRIGGER IF EXISTS ach_eval_members ON members;
+CREATE TRIGGER ach_eval_members AFTER UPDATE OF bio,avatar_id,banner_id,equipped_banner_id,equipped_title_id,avatar_frame_id,name_color ON members FOR EACH ROW EXECUTE FUNCTION public.ach_eval_member();
+COMMIT;

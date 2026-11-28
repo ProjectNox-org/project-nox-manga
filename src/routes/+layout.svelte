@@ -18,6 +18,7 @@
   import ParticleBackground from '$lib/components/ParticleBackground.svelte';
   import AgeGateModal from '$lib/components/AgeGateModal.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import AchievementNotifier from '$lib/components/AchievementNotifier.svelte';
   import XpProgressionToast from '$lib/components/XpProgressionToast.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
@@ -464,6 +465,7 @@
 </main>
 
 <XpProgressionToast />
+  <AchievementNotifier />
 
 {#if !reader}
   <footer class="site-footer">
