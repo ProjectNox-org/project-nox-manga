@@ -668,6 +668,9 @@
       editBody = '';
       editMentionRef?.clearTrackedMentions?.();
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       notice = e?.message || 'Não foi possível salvar a edição.';
     } finally {
@@ -737,6 +740,9 @@
       }
 
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       const raw = e?.message || '';
       if (raw.includes('violates') || raw.includes('constraint') || raw.includes('SQL')) {
@@ -772,6 +778,9 @@
         );
       }
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       notice = e?.message || 'Erro ao curtir.';
     } finally {
@@ -818,6 +827,9 @@
       });
       commentToDelete = null;
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       for (const id of allIds) {
         deletedCommentIds.delete(id);
@@ -857,6 +869,9 @@
 
       commentToDelete = null;
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       notice = e?.message || 'Erro ao moderar mídia.';
     } finally {

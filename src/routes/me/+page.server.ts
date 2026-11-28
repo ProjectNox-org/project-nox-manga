@@ -17,6 +17,8 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
   let notificationsData: any[] = [];
   let allAchievementsData: any[] = [];
   let memberAchievementsData: any[] = [];
+  let achievementMetrics: Record<string, number> = {};
+  let resetBaseline: Record<string, number> | null = null;
   let inventoryData: any[] = [];
 
   try {
@@ -27,7 +29,8 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
       notifRes,
       achRes,
       mAchRes,
-      invRes
+      invRes,
+      metricsRes
     ] = await Promise.all([
       executeYugabyteSql(`SELECT * FROM public.members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
       executeYugabyteSql(
@@ -62,7 +65,14 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         platform?.env
       ),
       executeYugabyteSql(`SELECT * FROM public.achievements WHERE retired_at IS NULL ORDER BY order_index ASC;`, [], platform?.env),
-      executeYugabyteSql(`SELECT achievement_id, unlocked_at FROM public.member_achievements WHERE user_id = $1;`, [locals.user.id], platform?.env),
+      executeYugabyteSql(
+        `SELECT ma.achievement_id, ma.unlocked_at
+         FROM public.member_achievements ma
+         JOIN public.achievements a ON a.id = ma.achievement_id
+         WHERE ma.user_id = $1 AND a.retired_at IS NULL;`,
+        [locals.user.id],
+        platform?.env
+      ),
       executeYugabyteSql(
         `SELECT mi.item_id, mi.acquired_at, row_to_json(si.*) AS shop_items
          FROM public.member_inventory mi
@@ -71,7 +81,15 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
          ORDER BY mi.acquired_at DESC;`,
         [locals.user.id],
         platform?.env
-      )
+      ),
+      executeYugabyteSql<{ metrics: Record<string, number>; baseline: Record<string, number> | null }>(
+        `SELECT public.achievement_metrics($1, r.reset_at) AS metrics,
+                r.baseline
+         FROM (SELECT 1) AS dummy
+         LEFT JOIN public.achievement_user_resets r ON r.user_id = $1;`,
+        [locals.user.id],
+        platform?.env
+      ).catch(() => ({ rows: [{ metrics: {}, baseline: null }] }))
     ]);
 
     if (mRes.rows && mRes.rows[0]) {
@@ -82,6 +100,8 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
       allAchievementsData = achRes.rows || [];
       memberAchievementsData = mAchRes.rows || [];
       inventoryData = invRes.rows || [];
+      achievementMetrics = metricsRes.rows?.[0]?.metrics || {};
+      resetBaseline = metricsRes.rows?.[0]?.baseline || null;
     }
   } catch (ybErr) {
     console.warn('ME_LOAD_YUGABYTE_ERROR', ybErr);
@@ -106,7 +126,6 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
       xp: 0,
       age_status: 'UNKNOWN',
       blur_nsfw: true,
-      featured_achievement_id: null,
       privacy_show_achievements: true,
       privacy_show_cosmetics: true,
       privacy_show_favorites: true,
@@ -127,11 +146,30 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
     (memberAchievementsData || []).map((ma: any) => [ma.achievement_id, ma.unlocked_at])
   );
 
-  const achievements = (allAchievementsData || []).map((ach: any) => ({
-    ...ach,
-    unlocked: unlockedMap.has(ach.id),
-    unlocked_at: unlockedMap.get(ach.id) || null
-  }));
+  const achievements = (allAchievementsData || []).map((ach: any) => {
+    const unlocked = unlockedMap.has(ach.id);
+    const ctKey = String(ach.condition_type || '').toUpperCase();
+    let rawVal = achievementMetrics?.[ctKey] ?? achievementMetrics?.[ach.condition_type];
+    if (resetBaseline && typeof rawVal === 'number') {
+      if (ctKey === 'LIKES_RECEIVED') {
+        rawVal = Math.max(0, rawVal - Number(resetBaseline.LIKES_RECEIVED || 0));
+      } else if (ctKey === 'LEVEL_REACHED' && rawVal <= Number(resetBaseline.LEVEL_REACHED || 0)) {
+        rawVal = 0;
+      }
+    }
+    const target = Number(ach.condition_value || 1);
+    const current = unlocked
+      ? target
+      : (typeof rawVal === 'number' ? Math.min(target, Math.max(0, rawVal)) : null);
+    return {
+      ...ach,
+      rarity: String(ach.rarity || 'COMUM').toUpperCase() === 'COMMON' ? 'COMUM' : String(ach.rarity || 'COMUM').toUpperCase(),
+      unlocked,
+      unlocked_at: unlockedMap.get(ach.id) || null,
+      progress_current: ach.is_secret && !unlocked ? null : current,
+      progress_target: target
+    };
+  });
 
   const inventory = (inventoryData || []).map((inv: any) => {
     let shopItem = inv.shop_items;
@@ -307,24 +345,6 @@ export const actions: Actions = {
 
     invalidateUserSession(locals.user.id);
     return { success: true, action: 'settings' };
-  },
-
-  setFeaturedAchievement: async ({ request, locals, platform }: any) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
-    const formData = await request.formData();
-    const achievementId = (formData.get('achievement_id') as string)?.trim() || null;
-
-    try {
-      await executeYugabyteSql(
-        `UPDATE public.members SET featured_achievement_id = $1 WHERE id = $2;`,
-        [achievementId, locals.user.id],
-        platform?.env
-      );
-      invalidateUserSession(locals.user.id);
-    } catch (err: any) {
-      return fail(400, { message: err?.message || 'Falha ao atualizar conquista em destaque' });
-    }
-    return { success: true, action: 'featured_achievement' };
   },
 
   markAllNotificationsRead: async ({ locals, platform }: any) => {

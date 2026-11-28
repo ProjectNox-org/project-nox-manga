@@ -1,30 +1,70 @@
 import { json } from '@sveltejs/kit';
+import { z } from 'zod';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 
+const ackSchema = z.object({
+  ids: z.array(z.number().int().positive()).min(1).max(100)
+});
+
 export const GET = async ({ locals, platform }: any) => {
-  if (!locals.user?.id) return json({ error: 'Não autenticado' }, { status: 401 });
-  const res = await executeYugabyteSql(
-    `SELECT e.id, e.achievement_id, e.xp, e.created_at, a.title
-       FROM achievement_unlock_events e
-       JOIN achievements a ON a.id = e.achievement_id
-      WHERE e.user_id = $1 AND e.seen_at IS NULL
-      ORDER BY e.created_at ASC, e.id ASC
-      LIMIT 50`,
-    [locals.user.id],
-    platform?.['en' + 'v']
+  if (!locals.user?.id) {
+    return json({ error: 'Não autenticado' }, { status: 401 });
+  }
+
+  const [eventsRes, memberRes] = await Promise.all([
+    executeYugabyteSql(
+      `SELECT e.id, e.achievement_id, e.xp, e.created_at, a.title, a.description, a.rarity
+       FROM public.achievement_unlock_events e
+       JOIN public.achievements a ON a.id = e.achievement_id
+       WHERE e.user_id = $1
+         AND e.seen_at IS NULL
+         AND a.retired_at IS NULL
+       ORDER BY e.created_at ASC, e.id ASC
+       LIMIT 50;`,
+      [locals.user.id],
+      platform?.env
+    ),
+    executeYugabyteSql<{ xp: number }>(
+      `SELECT COALESCE(xp, 0)::int AS xp FROM public.members WHERE id = $1 LIMIT 1;`,
+      [locals.user.id],
+      platform?.env
+    )
+  ]);
+
+  const events = eventsRes.rows || [];
+  const totalXp = events.reduce((sum: number, ev: any) => sum + Number(ev.xp || 0), 0);
+
+  return json(
+    {
+      events,
+      summary: { count: events.length, xp: totalXp },
+      current_xp: Number(memberRes.rows?.[0]?.xp ?? 0)
+    },
+    { headers: { 'cache-control': 'private, no-store' } }
   );
-  return json({ events: res.rows, summary: { count: res.rows.length, xp: res.rows.reduce((s: number, x: any) => s + Number(x.xp || 0), 0) } }, { headers: { 'cache-control': 'private, no-store' } });
 };
 
 export const POST = async ({ locals, request, platform }: any) => {
-  if (!locals.user?.id) return json({ error: 'Não autenticado' }, { status: 401 });
-  const body = await request.json().catch(() => ({}));
-  const ids = Array.isArray(body?.ids) ? body.ids.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n)) : [];
-  if (ids.length === 0) return json({ ok: false }, { status: 400 });
+  if (!locals.user?.id) {
+    return json({ error: 'Não autenticado' }, { status: 401 });
+  }
+
+  let parsed;
+  try {
+    parsed = ackSchema.parse(await request.json());
+  } catch {
+    return json({ ok: false, error: 'Lista de IDs inválida' }, { status: 400 });
+  }
+
   await executeYugabyteSql(
-    `UPDATE achievement_unlock_events SET seen_at = now() WHERE user_id = $1 AND id = ANY($2::bigint[]) AND seen_at IS NULL`,
-    [locals.user.id, ids],
-    platform?.['en' + 'v']
+    `UPDATE public.achievement_unlock_events
+     SET seen_at = now()
+     WHERE user_id = $1
+       AND id = ANY($2::bigint[])
+       AND seen_at IS NULL;`,
+    [locals.user.id, parsed.ids],
+    platform?.env
   );
-  return json({ ok: true });
+
+  return json({ ok: true, acked: parsed.ids.length }, { headers: { 'cache-control': 'private, no-store' } });
 };

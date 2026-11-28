@@ -100,6 +100,9 @@
         followersCount += willFollow ? -1 : 1;
       } else {
         await invalidateAll();
+        if (willFollow && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+        }
       }
     } catch {
       isFollowing = !willFollow;
@@ -498,49 +501,6 @@
             </div>
           </div>
         </div>
-
-        <!-- Featured Achievement Card (Conquista em Destaque) -->
-        {#if data.featuredAchievement && data.canViewAchievements}
-          {@const rInfo = getRarityBadgeInfo(data.featuredAchievement.rarity)}
-          <section class="featured-achievement-card" style="border-color: {rInfo.border}; box-shadow: {rInfo.glow};">
-            <div class="featured-top-banner" style="background: {rInfo.bg};">
-              <div class="featured-badge-pill">
-                <Star size={13} fill="currentColor" />
-                <span>CONQUISTA EM DESTAQUE</span>
-              </div>
-              <span class="featured-rarity-pill" style="color: {rInfo.text}; border-color: {rInfo.border}; background: rgba(0, 0, 0, 0.3);">
-                {rInfo.label}
-              </span>
-            </div>
-
-            <div class="featured-content-body">
-              <div class="featured-icon-circle" style="background: {rInfo.bg}; border: 2px solid {rInfo.border}; color: {rInfo.text};">
-                <AchievementIcon icon={data.featuredAchievement.icon} size={32} />
-              </div>
-              <div class="featured-text-block">
-                <div class="featured-title-row">
-                  <h3 class="featured-title">{data.featuredAchievement.title}</h3>
-                  {#if data.featuredAchievement.xp_reward}
-                    <span class="featured-xp-tag">+{data.featuredAchievement.xp_reward} XP</span>
-                  {/if}
-                </div>
-                <p class="featured-description">{data.featuredAchievement.description}</p>
-                <div class="featured-meta-row">
-                  <span class="featured-unlock-date">
-                    <CheckCircle2 size={13} />
-                    <span>Desbloqueada em {date(data.featuredAchievement.unlocked_at)}</span>
-                  </span>
-                  {#if data.isSelf}
-                    <a href="/me?tab=achievements" class="featured-edit-link">
-                      <span>Alterar destaque</span>
-                      <ExternalLink size={12} />
-                    </a>
-                  {/if}
-                </div>
-              </div>
-            </div>
-          </section>
-        {/if}
 
         <div id="profile-content-anchor"></div>
 
@@ -1599,132 +1559,6 @@
     font-size: 0.85rem;
   }
 
-  /* Featured Achievement Card */
-  .featured-achievement-card {
-    background: linear-gradient(135deg, rgba(20, 24, 40, 0.9), rgba(14, 17, 29, 0.95));
-    border: 1.5px solid rgba(223, 194, 141, 0.3);
-    border-radius: 16px;
-    overflow: hidden;
-    margin-bottom: 2rem;
-    transition: all 0.3s ease;
-  }
-
-  .featured-top-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0.6rem 1.25rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  }
-
-  .featured-badge-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.72rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    color: #dfc28d;
-  }
-
-  .featured-rarity-pill {
-    font-size: 0.72rem;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    padding: 0.15rem 0.55rem;
-    border-radius: 6px;
-    border: 1px solid;
-  }
-
-  .featured-content-body {
-    display: flex;
-    align-items: center;
-    gap: 1.25rem;
-    padding: 1.25rem;
-  }
-
-  .featured-icon-circle {
-    width: 64px;
-    height: 64px;
-    border-radius: 16px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .featured-text-block {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    flex-grow: 1;
-  }
-
-  .featured-title-row {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-  }
-
-  .featured-title {
-    font-size: 1.15rem;
-    font-weight: 800;
-    color: #ffffff;
-    margin: 0;
-  }
-
-  .featured-xp-tag {
-    font-size: 0.75rem;
-    font-weight: 700;
-    color: #dfc28d;
-    background: rgba(223, 194, 141, 0.15);
-    border: 1px solid rgba(223, 194, 141, 0.3);
-    padding: 0.15rem 0.45rem;
-    border-radius: 6px;
-  }
-
-  .featured-description {
-    font-size: 0.85rem;
-    color: #cbd5e1;
-    line-height: 1.4;
-    margin: 0;
-  }
-
-  .featured-meta-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-top: 0.25rem;
-    font-size: 0.75rem;
-    color: #64748b;
-    flex-wrap: wrap;
-  }
-
-  .featured-unlock-date {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    color: #34d399;
-    font-weight: 600;
-  }
-
-  .featured-edit-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    color: #94a3b8;
-    text-decoration: none;
-    font-weight: 600;
-    transition: color 0.2s ease;
-  }
-
-  .featured-edit-link:hover {
-    color: #dfc28d;
-  }
-
   /* Tabs Header */
   .profile-tabs-header {
     display: flex;
@@ -2390,20 +2224,6 @@
     .stat-sep,
     .stat-total {
       font-size: 0.85rem;
-    }
-
-    .featured-content-body {
-      flex-direction: column;
-      text-align: center;
-      gap: 0.85rem;
-    }
-
-    .featured-title-row {
-      justify-content: center;
-    }
-
-    .featured-meta-row {
-      justify-content: center;
     }
 
     .cosmetics-catalog-grid {

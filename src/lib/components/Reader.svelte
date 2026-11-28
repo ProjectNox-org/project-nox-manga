@@ -390,6 +390,9 @@
         const d = await res.json();
         reactionCounts = d.counts || {};
         userReactions = new SvelteSet(d.userReactions || []);
+        if (!had && isAuthenticated) {
+          window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+        }
       }
     } catch {
       // Keep optimistic state
@@ -448,6 +451,18 @@
       }
 
       notice = '✓ Capítulo salvo com sucesso na sua Biblioteca de Downloads!';
+      if (isAuthenticated && typeof window !== 'undefined') {
+        void fetch('/api/achievements/event', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'OFFLINE_DOWNLOAD', chapterId: data.chapter.id })
+        })
+          .then((r) => {
+            if (r.ok) window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+          })
+          .catch(() => {});
+      }
       setTimeout(() => { notice = ''; }, 4000);
     } catch (err: any) {
       if (err?.name === 'AbortError' || downloadController?.signal.aborted) {
@@ -588,11 +603,11 @@
             }
           })
         );
-        if (typeof (window as any).__noxTriggerXpReward === 'function') {
-          (window as any).__noxTriggerXpReward(amount, rewardTitle);
-        }
       } else if (res?.xp_award?.reason === 'already_awarded') {
         xpAwardConfirmed = true;
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
       }
     } catch (err) {
       console.warn('[READER] completeChapter error:', err);
@@ -619,6 +634,9 @@
         total_pages: data.pages.length
       });
       lastSavedPage = Math.max(lastSavedPage, pageNumber);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch {
       // Non-blocking
     } finally {
@@ -835,8 +853,67 @@
       endObserver.observe(endEl);
     }
 
+    // Active reading-time heartbeat (pauses when tab is hidden, unfocused or idle > 60s)
+    let hbInterval: ReturnType<typeof setInterval> | null = null;
+    let lastReaderActivityAt = Date.now();
+    const markReaderActive = () => {
+      lastReaderActivityAt = Date.now();
+    };
+    const readSessionToken =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `rs_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+    const sendHeartbeat = async () => {
+      if (!isAuthenticated || data.preview || !data.chapter?.id) return;
+      try {
+        const res = await fetch('/api/achievements/reading-heartbeat', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            chapterId: data.chapter.id,
+            sessionToken: readSessionToken,
+            page: Math.max(1, current || 1)
+          })
+        });
+        if (res.ok) {
+          const payload = await res.json().catch(() => null);
+          if (Array.isArray(payload?.unlocked) && payload.unlocked.length > 0) {
+            window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+          }
+        }
+      } catch {
+        // Non-blocking heartbeat
+      }
+    };
+
+    if (isAuthenticated && !data.preview && data.chapter?.id) {
+      window.addEventListener('scroll', markReaderActive, { passive: true });
+      window.addEventListener('wheel', markReaderActive, { passive: true });
+      window.addEventListener('pointermove', markReaderActive, { passive: true });
+      window.addEventListener('keydown', markReaderActive, { passive: true });
+      window.addEventListener('touchstart', markReaderActive, { passive: true });
+      void sendHeartbeat();
+      hbInterval = setInterval(() => {
+        if (
+          document.visibilityState === 'visible' &&
+          document.hasFocus() &&
+          Date.now() - lastReaderActivityAt <= 60_000
+        ) {
+          void sendHeartbeat();
+        }
+      }, 30_000);
+    }
+
     return () => {
       window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('scroll', markReaderActive);
+      window.removeEventListener('wheel', markReaderActive);
+      window.removeEventListener('pointermove', markReaderActive);
+      window.removeEventListener('keydown', markReaderActive);
+      window.removeEventListener('touchstart', markReaderActive);
+      if (hbInterval) clearInterval(hbInterval);
       endObserver?.disconnect();
       if (unsubscribeOfflineSync) {
         unsubscribeOfflineSync();

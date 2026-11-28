@@ -191,6 +191,18 @@
 
       downloadedChapterIds.add(chapter.id);
       notice = `Capítulo ${chapterPresentationLabel(chapter)} salvo com sucesso para leitura offline!`;
+      if (data.profile && typeof window !== 'undefined') {
+        void fetch('/api/achievements/event', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'OFFLINE_DOWNLOAD', chapterId: chapter.id })
+        })
+          .then((r) => {
+            if (r.ok) window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+          })
+          .catch(() => {});
+      }
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {
         notice = `Download do capítulo ${chapterPresentationLabel(chapter)} cancelado.`;
@@ -238,6 +250,7 @@
     batchDownloading = true;
     batchAbortController = new AbortController();
     batchProgress = { current: 0, total: toDownload.length };
+    const batchCompletedIds: string[] = [];
 
     try {
       for (let i = 0; i < toDownload.length; i++) {
@@ -269,6 +282,7 @@
               chapterController.signal
             );
             downloadedChapterIds.add(chapter.id);
+            batchCompletedIds.push(chapter.id);
           }
         } catch (e: any) {
           if (e?.name === 'AbortError' || chapterController.signal.aborted || batchAbortController.signal.aborted) {
@@ -289,6 +303,22 @@
 
       if (!batchAbortController.signal.aborted) {
         notice = 'Download dos capítulos concluído!';
+        if (data.profile && batchCompletedIds.length > 0 && typeof window !== 'undefined') {
+          void fetch('/api/achievements/event', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              type: 'OFFLINE_BATCH',
+              workId: data.work.id,
+              chapterIds: batchCompletedIds.slice(0, 200)
+            })
+          })
+            .then((r) => {
+              if (r.ok) window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+            })
+            .catch(() => {});
+        }
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || batchAbortController?.signal.aborted) {
@@ -411,14 +441,11 @@
             detail: {
               amount: res.xp_award.amount,
               total_xp: res.xp_award.total_xp,
-              title: 'Obra favoritada',
+              title: 'Obra adicionada aos favoritos',
               kind: 'FAVORITE_WORK'
             }
           })
         );
-        if (typeof (window as any).__noxTriggerXpReward === 'function') {
-          (window as any).__noxTriggerXpReward(res.xp_award.amount, 'Obra adicionada aos favoritos');
-        }
       }
       if (data.library) {
         data.library = { ...data.library, ...update };
@@ -433,6 +460,9 @@
       }
       optimisticFavorite = null;
       notice = 'Biblioteca atualizada com sucesso.';
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e) {
       optimisticFavorite = previousFavorite;
       notice = (e as Error).message;
@@ -472,9 +502,6 @@
             }
           })
         );
-        if (typeof (window as any).__noxTriggerXpReward === 'function') {
-          (window as any).__noxTriggerXpReward(res.xp_award.amount, 'Obra curtida');
-        }
       }
       const confirmedLiked = typeof res?.liked === 'boolean' ? res.liked : nextLiked;
       optimisticLiked = confirmedLiked;

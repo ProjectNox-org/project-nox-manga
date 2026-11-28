@@ -204,6 +204,9 @@
 
       showToast(`Você adquiriu "${item.name}" com sucesso!`, 'success');
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       showToast(e.message || 'Erro ao processar compra.', 'error');
     } finally {
@@ -234,6 +237,9 @@
 
       showToast(equip ? `"${item.name}" equipado!` : `"${item.name}" desequipado.`, 'success');
       await invalidateAll();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
     } catch (e: any) {
       showToast(e.message || 'Erro ao equipar item.', 'error');
     } finally {

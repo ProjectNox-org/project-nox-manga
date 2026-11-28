@@ -1,87 +1,142 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
+  import { afterNavigate } from '$app/navigation';
   import { Trophy } from '@lucide/svelte';
-  type Ev = { id: number; achievement_id: string; title: string; xp: number; created_at?: string };
-  let current: Ev | null = $state(null);
-  let summary: { count: number; xp: number } | null = $state(null);
-  let queue: Ev[] = [];
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  import { rewardToastQueue, type ActiveAchievementToast } from '$lib/reward-toast-queue';
+
+  let { authenticated = false }: { authenticated?: boolean } = $props();
+
+  let current = $state<ActiveAchievementToast | null>(null);
   let busy = false;
+  let needsRecheck = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-  async function ack(ids: number[]) {
-    if (!ids.length) return;
-    await fetch('/api/achievements/pending', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids }) }).catch(() => {});
-  }
-
-  async function load() {
-    if (busy || current || summary) return;
-    busy = true;
+  async function ackEvent(eventId: number): Promise<boolean> {
+    const attempt = async () => {
+      const res = await fetch('/api/achievements/pending', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ids: [eventId] })
+      });
+      return res.ok;
+    };
     try {
-      const res = await fetch('/api/achievements/pending', { credentials: 'same-origin' });
-      if (!res.ok) return;
-      const payload = await res.json();
-      const events: Ev[] = Array.isArray(payload.events) ? payload.events : [];
-      if (!events.length) return;
-      const oldest = Math.min(...events.map(e => new Date(e.created_at || 0).getTime()));
-      const historicalBatch = events.length > 3 && Date.now() - oldest > 5 * 60 * 1000;
-      if (historicalBatch) {
-        summary = { count: events.length, xp: Number(payload.summary?.xp || 0) };
-        await ack(events.map(e => e.id));
-        setTimeout(() => { summary = null; }, 5200);
-        return;
-      }
-      queue = events.slice();
-      showNext();
-    } finally {
-      busy = false;
+      if (await attempt()) return true;
+    } catch {
+      // Retry once after transient network error
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+    try {
+      return await attempt();
+    } catch {
+      return false;
     }
   }
 
-  function showNext() {
-    if (current || !queue.length) return;
-    const next = queue.shift()!;
-    current = next;
-    timer = setTimeout(async () => {
-      try { (window as any).__noxTriggerXpReward?.(next.xp, `Conquista: ${next.title}`); } catch {}
-      await ack([next.id]);
-      current = null;
-      setTimeout(showNext, 4700);
-    }, 2800);
+  async function loadPending() {
+    if (!authenticated) return;
+    if (busy) {
+      needsRecheck = true;
+      return;
+    }
+    busy = true;
+    try {
+      const res = await fetch('/api/achievements/pending', {
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (typeof payload.current_xp === 'number' && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('nox:xp-sync', { detail: { total_xp: payload.current_xp } })
+        );
+      }
+      const events = Array.isArray(payload.events) ? payload.events : [];
+      for (const ev of events) {
+        rewardToastQueue.enqueueAchievement({
+          eventId: Number(ev.id),
+          achievementId: String(ev.achievement_id),
+          title: String(ev.title || 'Conquista desbloqueada'),
+          xp: Number(ev.xp || 0),
+          createdAt: ev.created_at,
+          onAck: ackEvent
+        });
+      }
+    } catch {
+      // Non-blocking: pending events stay un-acked in DB for next check
+    } finally {
+      busy = false;
+      if (needsRecheck) {
+        needsRecheck = false;
+        void loadPending();
+      }
+    }
   }
 
-  function onVisible() { if (document.visibilityState === 'visible') load(); }
+  function scheduleCheck(delayMs = 80) {
+    if (!authenticated) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      void loadPending();
+    }, delayMs);
+  }
+
+  afterNavigate(() => {
+    scheduleCheck(150);
+  });
+
   onMount(() => {
-    load();
-    const t = setTimeout(load, 4000);
-    window.addEventListener('focus', load);
+    const unsub = rewardToastQueue.subscribe((snap) => {
+      current = snap.phase === 'achievement_gold' ? snap.activeAchievement : null;
+    });
+
+    const onFocus = () => scheduleCheck(120);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') scheduleCheck(120);
+    };
+    const onImmediateCheck = () => scheduleCheck(50);
+
+    window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('nox-xp-awarded', load);
+    window.addEventListener('nox:profile-updated', onImmediateCheck);
+    window.addEventListener('nox:achievement-check', onImmediateCheck);
+    window.addEventListener('nox-xp-awarded', onImmediateCheck);
+    window.addEventListener('nox:xp_award', onImmediateCheck);
+
+    if (authenticated) {
+      scheduleCheck(100);
+    }
+
     return () => {
-      clearTimeout(t);
-      if (timer) clearTimeout(timer);
-      window.removeEventListener('focus', load);
+      unsub();
+      if (debounceTimer) clearTimeout(debounceTimer);
+      window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('nox-xp-awarded', load);
+      window.removeEventListener('nox:profile-updated', onImmediateCheck);
+      window.removeEventListener('nox:achievement-check', onImmediateCheck);
+      window.removeEventListener('nox-xp-awarded', onImmediateCheck);
+      window.removeEventListener('nox:xp_award', onImmediateCheck);
     };
   });
 </script>
 
 {#if current}
-  <div class="ach-toast" role="status" aria-live="polite">
-    <span class="ach-icon"><Trophy size={18} /></span>
+  <div
+    class="ach-toast"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-testid="achievement-unlock-toast"
+    data-achievement-id={current.achievementId}
+  >
+    <span class="ach-icon" aria-hidden="true"><Trophy size={20} /></span>
     <div class="ach-copy">
-      <strong>Conquista desbloqueada!</strong>
+      <strong class="ach-heading">CONQUISTA DESBLOQUEADA!</strong>
       <span class="ach-name">{current.title}</span>
       <span class="ach-xp">+{current.xp} XP</span>
-    </div>
-  </div>
-{:else if summary}
-  <div class="ach-toast" role="status" aria-live="polite">
-    <span class="ach-icon"><Trophy size={18} /></span>
-    <div class="ach-copy">
-      <strong>Conquistas recuperadas</strong>
-      <span class="ach-name">{summary.count} conquistas desbloqueadas</span>
-      <span class="ach-xp">+{summary.xp} XP no total</span>
     </div>
   </div>
 {/if}
@@ -92,27 +147,78 @@
     top: clamp(160px, 38vh, 46vh);
     right: 28px;
     bottom: auto;
-    z-index: 95;
+    z-index: 99999999;
     display: flex;
-    gap: .65rem;
+    gap: 0.7rem;
     align-items: flex-start;
-    width: min(330px, calc(100vw - 32px));
-    padding: .75rem .9rem;
-    border-radius: 12px;
-    border: 1px solid rgba(223, 194, 141, .55);
-    background: linear-gradient(135deg, rgba(45, 33, 12, .97), rgba(28, 20, 8, .97));
+    width: min(340px, calc(100vw - 32px));
+    padding: 0.85rem 1rem;
+    border-radius: 14px;
+    border: 1px solid rgba(251, 191, 36, 0.75);
+    background: linear-gradient(135deg, rgba(52, 36, 10, 0.97), rgba(28, 19, 6, 0.98));
     color: #fde68a;
-    box-shadow: 0 14px 38px rgba(0, 0, 0, .5), 0 0 0 1px rgba(223, 194, 141, .12);
-    animation: ach-in .32s ease-out;
+    box-shadow:
+      0 14px 38px rgba(0, 0, 0, 0.65),
+      0 0 22px rgba(245, 158, 11, 0.35),
+      inset 0 0 14px rgba(251, 191, 36, 0.14);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    pointer-events: none;
+    user-select: none;
+    animation: ach-in 0.3s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .ach-icon { color: #f5c76a; display: flex; padding-top: 1px; }
-  .ach-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .ach-copy strong { font-size: .82rem; letter-spacing: .03em; text-transform: uppercase; color: #f5c76a; }
-  .ach-name { font-size: .9rem; font-weight: 700; color: #fff7e6; overflow-wrap: anywhere; }
-  .ach-xp { font-size: .78rem; font-weight: 700; color: #dfc28d; }
-  @keyframes ach-in { from { transform: translateY(12px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .ach-icon {
+    color: #fbbf24;
+    display: flex;
+    padding-top: 2px;
+    flex-shrink: 0;
+    filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.6));
+  }
+  .ach-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .ach-heading {
+    font-size: 0.78rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #fbbf24;
+  }
+  .ach-name {
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #fffbeb;
+    overflow-wrap: anywhere;
+  }
+  .ach-xp {
+    font-size: 0.82rem;
+    font-weight: 800;
+    color: #fde68a;
+  }
+  @keyframes ach-in {
+    from {
+      transform: translate3d(24px, 10px, 0) scale(0.94);
+      opacity: 0;
+    }
+    to {
+      transform: translate3d(0, 0, 0) scale(1);
+      opacity: 1;
+    }
+  }
   @media (max-width: 640px) {
-    .ach-toast { top: clamp(110px, 26vh, 32vh); right: max(16px, env(safe-area-inset-right, 16px)); }
+    .ach-toast {
+      top: clamp(110px, 26vh, 32vh);
+      right: max(16px, env(safe-area-inset-right, 16px));
+      left: auto;
+      max-width: calc(100vw - 32px);
+    }
   }
-  @media (prefers-reduced-motion: reduce) { .ach-toast { animation: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    .ach-toast {
+      animation: none;
+    }
+  }
 </style>

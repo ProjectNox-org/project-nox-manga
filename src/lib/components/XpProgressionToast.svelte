@@ -1,61 +1,11 @@
 <script lang="ts">
-  let lastRewardKey = '';
-  let lastRewardAt = 0;
   import { onMount, onDestroy } from 'svelte';
+  import { rewardToastQueue, type ActiveXpToast } from '$lib/reward-toast-queue';
 
-  interface XpToast {
-    id: string;
-    amount: number;
-    title: string;
-    badge: string;
-    created: number;
-  }
-
-  let toast = $state<XpToast | null>(null);
-  let dismissTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastTriggerTime = 0;
-  let lastTriggerKey = '';
+  let toast = $state<ActiveXpToast | null>(null);
 
   export function triggerXpReward(amount: number, title: string) {
-    const dedupeKey = `${Number(amount) || 0}|${title}`;
-    const dedupeNow = Date.now();
-    if (dedupeKey === lastRewardKey && dedupeNow - lastRewardAt < 1500) return;
-    lastRewardKey = dedupeKey;
-    lastRewardAt = dedupeNow;
-
-    if (!amount || amount <= 0) return;
-    const now = Date.now();
-    const cleanTitle = title.replace(/^✦\s*\+\d+\s*XP\s*—\s*/, '').trim();
-    const key = `${amount}:${cleanTitle}`;
-
-    // Deduplicate rapid calls from dual dispatch/listeners within 1200ms
-    if (now - lastTriggerTime < 1200 && lastTriggerKey === key) {
-      return;
-    }
-    lastTriggerTime = now;
-    lastTriggerKey = key;
-
-    if (dismissTimer) {
-      clearTimeout(dismissTimer);
-      dismissTimer = null;
-    }
-
-    const id = `xp_${now}_${Math.random().toString(36).substring(2, 7)}`;
-    toast = {
-      id,
-      amount,
-      title: cleanTitle,
-      badge: `✦ +${amount} XP`,
-      created: now
-    };
-
-    // Exactly 4.5 seconds duration for clear, comfortable visibility
-    dismissTimer = setTimeout(() => {
-      if (toast?.id === id) {
-        toast = null;
-      }
-      dismissTimer = null;
-    }, 4500);
+    rewardToastQueue.enqueueXp(amount, title);
   }
 
   function handleCustomEvent(e: Event) {
@@ -72,7 +22,16 @@
     (window as any).__noxTriggerXpReward = triggerXpReward;
   }
 
+  let unsub: (() => void) | null = null;
+
   onMount(() => {
+    unsub = rewardToastQueue.subscribe((snap) => {
+      toast =
+        snap.phase === 'xp_purple' || snap.phase === 'achievement_purple'
+          ? snap.activeXp
+          : null;
+    });
+
     if (typeof window !== 'undefined') {
       window.addEventListener('nox-xp-awarded', handleCustomEvent);
       window.addEventListener('nox:xp_award', handleCustomEvent);
@@ -81,7 +40,7 @@
   });
 
   onDestroy(() => {
-    if (dismissTimer) clearTimeout(dismissTimer);
+    unsub?.();
     if (typeof window !== 'undefined') {
       window.removeEventListener('nox-xp-awarded', handleCustomEvent);
       window.removeEventListener('nox:xp_award', handleCustomEvent);
@@ -93,19 +52,26 @@
 </script>
 
 {#if toast}
-  <div class="xp-toast-container xp-progression-toast" aria-live="polite" aria-atomic="true">
-    <div class="xp-toast-card" key={toast.id}>
-      <div class="xp-glow-backdrop"></div>
-      <div class="xp-toast-content">
-        <div class="xp-badge-wrap">
-          <span class="xp-sparkle" aria-hidden="true">✦</span>
-          <span class="xp-amount">+{toast.amount} XP</span>
+  {#key toast.id}
+    <div
+      class="xp-toast-container xp-progression-toast"
+      aria-live="polite"
+      aria-atomic="true"
+      data-testid="xp-progression-toast"
+    >
+      <div class="xp-toast-card">
+        <div class="xp-glow-backdrop"></div>
+        <div class="xp-toast-content">
+          <div class="xp-badge-wrap">
+            <span class="xp-sparkle" aria-hidden="true">✦</span>
+            <span class="xp-amount">+{toast.amount} XP</span>
+          </div>
+          <div class="xp-divider" aria-hidden="true"></div>
+          <span class="xp-toast-desc">{toast.title}</span>
         </div>
-        <div class="xp-divider" aria-hidden="true"></div>
-        <span class="xp-toast-desc">{toast.title}</span>
       </div>
     </div>
-  </div>
+  {/key}
 {/if}
 
 <style>
@@ -190,6 +156,9 @@
     color: #f8fafc;
     letter-spacing: 0.25px;
     text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
+    max-width: min(360px, 60vw);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   @keyframes xpNaturalFloatFade {

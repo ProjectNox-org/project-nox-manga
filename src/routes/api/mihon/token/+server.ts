@@ -68,7 +68,9 @@ export const DELETE = async ({ request, locals, platform }) => {
       return json({ error: 'Token não encontrado ou não autorizado' }, { status: 404 });
     }
     invalidateMihonTokenCache();
-    await recordMihonTokenRevocation(tokenHash, platform?.env?.COVER_THUMBNAILS);
+    if (platform?.env?.COVER_THUMBNAILS) {
+      await recordMihonTokenRevocation(tokenHash, platform.env.COVER_THUMBNAILS);
+    }
     return json({ ok: true });
   } catch {
     return json({ error: 'Erro ao revogar token' }, { status: 500 });
