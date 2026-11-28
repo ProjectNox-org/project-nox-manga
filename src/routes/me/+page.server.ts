@@ -61,7 +61,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         [locals.user.id],
         platform?.env
       ),
-      executeYugabyteSql(`SELECT * FROM public.achievements ORDER BY order_index ASC;`, [], platform?.env),
+      executeYugabyteSql(`SELECT * FROM public.achievements WHERE retired_at IS NULL ORDER BY order_index ASC;`, [], platform?.env),
       executeYugabyteSql(`SELECT achievement_id, unlocked_at FROM public.member_achievements WHERE user_id = $1;`, [locals.user.id], platform?.env),
       executeYugabyteSql(
         `SELECT mi.item_id, mi.acquired_at, row_to_json(si.*) AS shop_items

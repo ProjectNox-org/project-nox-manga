@@ -87,8 +87,9 @@
 <style>
   .ach-toast {
     position: fixed;
-    right: 18px;
-    bottom: 96px;
+    top: clamp(160px, 38vh, 46vh);
+    right: 28px;
+    bottom: auto;
     z-index: 95;
     display: flex;
     gap: .65rem;
@@ -108,6 +109,8 @@
   .ach-name { font-size: .9rem; font-weight: 700; color: #fff7e6; overflow-wrap: anywhere; }
   .ach-xp { font-size: .78rem; font-weight: 700; color: #dfc28d; }
   @keyframes ach-in { from { transform: translateY(12px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-  @media (max-width: 640px) { .ach-toast { right: 12px; bottom: 86px; } }
+  @media (max-width: 640px) {
+    .ach-toast { top: clamp(110px, 26vh, 32vh); right: max(16px, env(safe-area-inset-right, 16px)); }
+  }
   @media (prefers-reduced-motion: reduce) { .ach-toast { animation: none; } }
 </style>

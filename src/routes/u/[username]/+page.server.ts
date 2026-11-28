@@ -75,7 +75,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     executeYugabyteSql(
       `SELECT reading_stats.chapters_read, reading_stats.total_works, reading_stats.completed_works,
         (SELECT COUNT(*) FROM public.library WHERE user_id = $1 AND favorite = true) AS favorites,
-        (SELECT COUNT(*) FROM public.achievements) AS achievements_total,
+        (SELECT COUNT(*) FROM public.achievements WHERE retired_at IS NULL) AS achievements_total,
         (SELECT COUNT(*) FROM public.member_inventory WHERE user_id = $1) AS cosmetics_count
        FROM (
          SELECT COUNT(DISTINCT r.chapter_id) AS chapters_read,
