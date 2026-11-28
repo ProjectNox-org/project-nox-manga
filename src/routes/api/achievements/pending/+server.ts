@@ -4,7 +4,7 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 export const GET = async ({ locals, platform }: any) => {
   if (!locals.user?.id) return json({ error: 'Não autenticado' }, { status: 401 });
   const res = await executeYugabyteSql(
-    `SELECT e.id, e.achievement_id, e.xp, a.title
+    `SELECT e.id, e.achievement_id, e.xp, e.created_at, a.title
        FROM achievement_unlock_events e
        JOIN achievements a ON a.id = e.achievement_id
       WHERE e.user_id = $1 AND e.seen_at IS NULL

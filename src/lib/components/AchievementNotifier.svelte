@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { Trophy } from '@lucide/svelte';
-  type Ev = { id: number; achievement_id: string; title: string; xp: number };
+  type Ev = { id: number; achievement_id: string; title: string; xp: number; created_at?: string };
   let current: Ev | null = $state(null);
   let summary: { count: number; xp: number } | null = $state(null);
   let queue: Ev[] = [];
@@ -22,7 +22,9 @@
       const payload = await res.json();
       const events: Ev[] = Array.isArray(payload.events) ? payload.events : [];
       if (!events.length) return;
-      if (events.length > 3) {
+      const oldest = Math.min(...events.map(e => new Date(e.created_at || 0).getTime()));
+      const historicalBatch = events.length > 3 && Date.now() - oldest > 5 * 60 * 1000;
+      if (historicalBatch) {
         summary = { count: events.length, xp: Number(payload.summary?.xp || 0) };
         await ack(events.map(e => e.id));
         setTimeout(() => { summary = null; }, 5200);
@@ -43,7 +45,7 @@
       try { (window as any).__noxTriggerXpReward?.(next.xp, `Conquista: ${next.title}`); } catch {}
       await ack([next.id]);
       current = null;
-      setTimeout(showNext, 1300);
+      setTimeout(showNext, 4700);
     }, 2800);
   }
 
