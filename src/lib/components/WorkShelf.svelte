@@ -291,7 +291,8 @@
             {:else if isExpanded}
               <span>Recolher {expandTarget}</span>
             {:else}
-              <span>Expandir {expandTarget}</span>
+              <span class="expand-label-full">Expandir {expandTarget}</span>
+              <span class="expand-label-short">Expandir</span>
               <ArrowRight size={13} />
             {/if}
           </button>
@@ -537,6 +538,10 @@
 
   .view-all-link:hover {
     color: #dfc28d;
+  }
+
+  .expand-label-short {
+    display: none;
   }
 
   .expand-inline-btn {
@@ -900,10 +905,40 @@
     }
 
     .shelf-header {
-      align-items: flex-start;
-      gap: 0.45rem;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: start;
+      column-gap: 0.5rem;
+      row-gap: 0.4rem;
       margin-bottom: 0.6rem;
       padding-bottom: 0.55rem;
+    }
+
+    .title-cluster {
+      grid-column: 1;
+      grid-row: 1;
+      min-width: 0;
+    }
+
+    .shelf-actions {
+      grid-column: 2;
+      grid-row: 1;
+      margin-left: 0;
+      align-self: start;
+      flex-wrap: nowrap;
+    }
+
+    .shelf-controls {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+
+    .expand-label-full {
+      display: none;
+    }
+
+    .expand-label-short {
+      display: inline;
     }
 
     .shelf-title {
