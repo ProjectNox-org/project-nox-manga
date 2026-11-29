@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from "svelte";
   import {
     ArrowRight,
     BookOpen,
@@ -7,6 +6,7 @@
     AlertTriangle,
     RefreshCw
   } from '@lucide/svelte';
+  import { isAdultWork, type HomeMode } from '$lib/adult-classification';
   import { relativeTime } from '$lib/types';
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
@@ -20,7 +20,9 @@
     workTitle: string;
     coverId: string | null;
     kind: string;
-    contentRating?: string;
+    contentRating?: string | null;
+    ageRating?: number | string | null;
+    isAdult?: boolean;
     latestPublishedAt: string;
     chapters: Array<{
       id: string;
@@ -40,18 +42,12 @@
     releases: ReleaseItem[];
     loadError?: boolean;
     isStale?: boolean;
+    mode?: HomeMode;
   };
 
-  let { releases = [], loadError = false, isStale = false }: Props = $props();
+  let { releases = [], loadError = false, isStale = false, mode = 'NORMAL' }: Props = $props();
 
-  let currentReleases = $state<ReleaseItem[]>(releases);
-
-  $effect(() => {
-    const current = untrack(() => currentReleases);
-    if (releases && releases.length > 0 && releases[0] !== current[0]) {
-      currentReleases = [...releases];
-    }
-  });
+  let currentReleases = $derived(releases ?? []);
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
@@ -79,12 +75,16 @@
         <span class="title-accent-bar"></span>
         <span>Lançamentos</span>
       </h2>
-      <span class="releases-subtitle">Capítulos recém-publicados pelos scans e tradutores</span>
+      <span class="releases-subtitle">
+        {mode === 'ADULT'
+          ? 'Capítulos +18 recém-publicados pelos scans e tradutores'
+          : 'Capítulos recém-publicados pelos scans e tradutores'}
+      </span>
     </div>
 
     <div class="header-right-tools">
-      <a href="/lancamentos" class="view-all-link">
-        <span>Ver todos os lançamentos</span>
+      <a href={mode === 'ADULT' ? '/catalogo?tag=adulto-18' : '/lancamentos'} class="view-all-link">
+        <span>{mode === 'ADULT' ? 'Ver catálogo +18' : 'Ver todos os lançamentos'}</span>
         <ArrowRight size={14} />
       </a>
     </div>
@@ -100,7 +100,13 @@
   {#if currentReleases.length > 0}
     <div class="releases-grid">
       {#each currentReleases as rel, i (rel.workId)}
-        {@const isAdult = rel.contentRating === 'ADULT_18'}
+        {@const isAdult =
+          mode === 'ADULT' ||
+          isAdultWork({
+            content_rating: rel.contentRating,
+            age_rating: rel.ageRating,
+            is_adult: rel.isAdult
+          })}
         {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
         {@const displayedChapters = rel.chapters.slice().sort((a, b) => compareChapterIdentity(b, a)).slice(0, 3)}
         {@const thumbCover = resolveCoverUrl(rel.coverId, rel.workSlug, rel.workId, { size: 'thumb' })}
@@ -185,7 +191,7 @@
   {:else}
     <div class="empty-releases">
       <BookOpen size={36} />
-      <h3>Nenhum capítulo lançado recentemente</h3>
+      <h3>{mode === 'ADULT' ? 'Nenhum capítulo +18 lançado recentemente' : 'Nenhum capítulo lançado recentemente'}</h3>
       <p>Novos lançamentos aparecerão aqui assim que forem publicados.</p>
     </div>
   {/if}
