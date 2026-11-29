@@ -31,6 +31,7 @@
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
   import { evaluateStageClaim, normalizePositionName, CANONICAL_PIPELINE_STAGES } from '$lib/scan-roles';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
   import RawProviderStageView from './RawProviderStageView.svelte';
   import EditorialStageWorkspace from './EditorialStageWorkspace.svelte';
@@ -1483,9 +1484,10 @@
                 </div>
 
                 <div class="accordion-header-right">
-                  {#if isPublicado}
+                  {#if isPublicado && chapterReaderHref(item.ch.target_chapter_id || item.ch.id)}
+                    {@const publicReaderHref = chapterReaderHref(item.ch.target_chapter_id || item.ch.id)}
                     <a
-                      href="https://projectnox.org/ler/{item.ch.target_chapter_id || item.ch.id}"
+                      href="https://projectnox.org{publicReaderHref}"
                       target="_blank"
                       rel="noopener noreferrer"
                       class="btn-view-chapter-outline"

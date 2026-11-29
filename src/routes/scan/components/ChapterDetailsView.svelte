@@ -19,35 +19,50 @@
     Layers,
     Users,
     MessageSquare,
-    Lock,
     Sparkles,
-    ShieldAlert,
-    RotateCcw,
     Globe
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { relativeTime } from '$lib/types';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+
+  interface Props {
+    chapterId: any;
+    chapter?: any;
+    scan?: any;
+    chapters?: any[];
+    stages?: any[];
+    chapterStages?: any[];
+    productionFiles?: any[];
+    chapterTimeline?: any[];
+    chapterNotes?: any[];
+    team?: any[];
+    currentUserId?: string;
+    userRole?: string;
+    userPositions?: any[];
+    scanId?: string;
+    qcIssues?: any[];
+    fromStage?: string;
+    onBackToPipeline?: () => void;
+    [key: string]: any;
+  }
 
   let {
     chapterId,
     chapter = null,
     scan = null,
     chapters = [],
-    stages = [],
     chapterStages = [],
     productionFiles = [],
     chapterTimeline = [],
     chapterNotes = [],
-    team = [],
-    currentUserId = '',
     userRole = 'MEMBER',
-    userPositions = [],
     scanId = '',
     qcIssues = [],
     fromStage = 'traducao',
     onBackToPipeline = () => {}
-  } = $props();
+  }: Props = $props();
 
   // Find canonical chapter item
   let chapterItem = $derived(
@@ -346,7 +361,7 @@
     </div>
 
     <div class="header-right-actions">
-      {#if fromStage === 'revisor_qc' || !isPublished}
+      {#if fromStage === 'revisor_qc' || !isPublished || !chapterReaderHref(chapterData.target_chapter_id || previewId)}
         <a
           href="/scan?tab=qc_leitor&id={actualChapterId}"
           class="btn-action-preview btn-action-qc-reader"
@@ -358,7 +373,7 @@
         </a>
       {:else}
         <a
-          href="/ler/{chapterData.target_chapter_id || previewId}"
+          href={chapterReaderHref(chapterData.target_chapter_id || previewId)}
           target="_blank"
           rel="noopener noreferrer"
           class="btn-action-preview"

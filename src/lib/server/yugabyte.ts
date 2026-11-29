@@ -831,6 +831,10 @@ const cachedReleasesCounts = new Map<string, { timestamp: number; count: number 
 const RELEASES_COUNT_TTL_MS = 120_000;
 const MAX_RELEASES_COUNT_KEYS = 16;
 
+export function invalidateReleasesCountCache(): void {
+  cachedReleasesCounts.clear();
+}
+
 export async function fetchReleasesWorksCountFromYugabyte(platformEnv?: any, kind?: string | null): Promise<number> {
   const isAll = !kind || kind.toUpperCase() === 'ALL';
   const cacheKey = isAll ? '' : kind!.toUpperCase();
@@ -869,7 +873,8 @@ export async function fetchPaginatedReleasesFromYugabyte(
   pageSize = 24,
   chaptersPerWork = 4,
   platformEnv?: any,
-  kind?: string | null
+  kind?: string | null,
+  cacheTtlMs = 5_000
 ): Promise<PaginatedReleasesResponse> {
   const safePage = Math.max(1, page);
   const safePageSize = Math.min(48, Math.max(1, pageSize));
@@ -973,7 +978,7 @@ export async function fetchPaginatedReleasesFromYugabyte(
       currentPage: safePage,
       pageSize: safePageSize
     },
-    15_000
+    cacheTtlMs
   );
 }
 

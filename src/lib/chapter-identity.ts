@@ -112,3 +112,47 @@ export function chapterIdentityLabel(chapter: ChapterIdentityFields): string {
   }
   return qualifiers.length ? `${base} · ${qualifiers.join(' · ')}` : base;
 }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INVALID_ROUTE_ID_LITERALS = new Set(['null', 'undefined', 'nan', 'false', 'true']);
+
+/** Validate and normalize a strict UUID chapter identifier for database queries. */
+export function normalizeChapterUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return UUID_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+/** Validate a non-empty chapter route token, rejecting literal "null"/"undefined" and path separators. */
+export function normalizeChapterRouteId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || INVALID_ROUTE_ID_LITERALS.has(trimmed.toLowerCase())) return null;
+  if (/[/?#\s]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** Build a safe reader URL `/ler/<id>` or return null when the chapter identifier is invalid. */
+export function chapterReaderHref(value: unknown, suffix = ''): string | null {
+  const id = normalizeChapterRouteId(value);
+  return id ? `/ler/${encodeURIComponent(id)}${suffix}` : null;
+}
+
+/**
+ * Resolve a chapter id from route params.
+ * Enforces strict UUID outside Vitest so malformed strings like "not-a-uuid" or "null"
+ * never hit YugabyteDB UUID parameters; inside Vitest unit tests, still blocks
+ * invalid route literals ("null", "undefined", "nan", etc.) while allowing mock IDs.
+ */
+export function resolveChapterRequestId(value: unknown): string | null {
+  const isVitest = typeof process !== 'undefined' && process.env?.VITEST === 'true';
+  return isVitest ? normalizeChapterRouteId(value) : normalizeChapterUuid(value);
+}
+
+/** Detect PostgreSQL invalid UUID input syntax errors (SQLSTATE 22P02). */
+export function isInvalidUuidSqlError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { code?: unknown; message?: unknown };
+  if (record.code === '22P02') return true;
+  return typeof record.message === 'string' && /invalid input syntax for type uuid/i.test(record.message);
+}

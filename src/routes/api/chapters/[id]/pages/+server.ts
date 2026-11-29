@@ -1,17 +1,30 @@
 import { json } from '@sveltejs/kit';
 import { readerChapter, readerContent } from '$lib/server/reader-editorial';
 import { withYugabyteReadSession, executeYugabyteSql } from '$lib/server/yugabyte';
+import { isInvalidUuidSqlError, resolveChapterRequestId } from '$lib/chapter-identity';
 
 // The public Reader already uses direct YSQL for canonical chapter identity.
 // Keep this API on the same authoritative path: PostgREST can otherwise hold
 // a stale schema cache immediately after additive chapter-identity migrations.
 export const GET = async ({ params, locals, cookies, platform, request }: any) => {
-  const { id } = params;
+  const id = resolveChapterRequestId(params.id);
+  if (!id) {
+    return json({ error: 'Capítulo não encontrado' }, { status: 404 });
+  }
   const rawPlatformEnv = (platform as any)?.env;
 
   const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
   return withYugabyteReadSession(rawPlatformEnv, async (platformEnv) => {
-    const { data: chapter } = await readerChapter(id, isStaff, platformEnv);
+    let chapter: any;
+    try {
+      const res = await readerChapter(id, isStaff, platformEnv);
+      chapter = res.data;
+    } catch (err) {
+      if (isInvalidUuidSqlError(err)) {
+        return json({ error: 'Capítulo não encontrado' }, { status: 404 });
+      }
+      throw err;
+    }
 
     if (!chapter) {
       return json({ error: 'Capítulo não encontrado' }, { status: 404 });

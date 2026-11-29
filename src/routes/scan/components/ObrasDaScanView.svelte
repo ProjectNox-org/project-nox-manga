@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { enhance } from '$app/forms';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import {
     BookOpen,
     ExternalLink,
     Search,
-    Filter,
     Plus,
     Sliders,
     Eye,
@@ -15,19 +15,14 @@
     CheckCircle2,
     ArrowLeft,
     Save,
-    RotateCcw,
     X,
     ChevronDown,
     Sparkles,
     Shield,
-    Users,
     FileText,
     History,
     Check,
     AlertTriangle,
-    Tag,
-    Share2,
-    Calendar,
     ArrowUpDown
   } from '@lucide/svelte';
 
@@ -109,10 +104,8 @@
     chapters = [],
     productionChapters = [],
     projectRequests = [],
-    catalogWorks = [],
     userRole = 'MEMBER',
     scanId = '',
-    scanName = 'Project Nox',
     isProductionSite: isProductionSiteProp = false,
     onSelectStage = () => {},
     onRequestWork = () => {}
@@ -128,9 +121,6 @@
     }
     return false;
   });
-
-  // Effective permissions
-  const isOwnerOrAdmin = $derived(['OWNER', 'ADMIN'].includes(userRole));
 
   // Homologation Fixtures for Testing & Scenarios
   type FixtureMode = 'REAL' | 'MULTI' | 'LONG_TITLE' | 'NO_COVER' | 'PAUSED' | 'EMPTY' | 'MEMBER_VIEW';
@@ -154,7 +144,6 @@
   let editFormTitle = $state('');
   let editFormAliases = $state('');
   let editFormSynopsis = $state('');
-  let editFormDescription = $state('');
   let editFormProjectStatus = $state<'ACTIVE' | 'PAUSED' | 'COMPLETED' | 'ABANDONED'>('ACTIVE');
   let isFormSubmitting = $state(false);
   let formNotice = $state<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
@@ -457,7 +446,6 @@
     editFormTitle = work.title || '';
     editFormAliases = (work.aliases || []).join('\n');
     editFormSynopsis = work.synopsis || '';
-    editFormDescription = work.description || '';
     editFormProjectStatus = work.project_status || 'ACTIVE';
     formNotice = null;
     chapterSearchQuery = '';
@@ -1155,29 +1143,31 @@
           <div class="recent-chapters-stack">
             {#each chapters.slice(0, 10) as ch (ch.id)}
               {@const cleanTitle = formatChapterTitle(ch.number, ch.title)}
-              <a
-                href="/ler/{ch.id}"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="recent-ch-card"
-                title="Ler Capítulo {ch.number} no leitor oficial"
-              >
-                <div class="ch-card-main-col">
-                  <div class="ch-card-top-row">
-                    <span class="ch-work-name">{ch.works?.title || 'Obra'}</span>
-                    <span class="ch-tag-status">Publicado</span>
-                  </div>
-                  <div class="ch-card-number-row">
-                    <strong class="ch-number-badge">Cap. {ch.number}</strong>
-                    {#if cleanTitle}
-                      <span class="ch-title-truncate" title={cleanTitle}>{cleanTitle}</span>
-                    {/if}
-                  </div>
-                  <div class="ch-card-meta-row">
-                    <span class="ch-views-info">
-                      <Eye size={12} />
-                      <span>{formatViewCount(ch.views_total || 0)}</span>
-                    </span>
+              {@const chHref = chapterReaderHref(ch?.id)}
+              {#if chHref}
+                <a
+                  href={chHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="recent-ch-card"
+                  title="Ler Capítulo {ch.number} no leitor oficial"
+                >
+                  <div class="ch-card-main-col">
+                    <div class="ch-card-top-row">
+                      <span class="ch-work-name">{ch.works?.title || 'Obra'}</span>
+                      <span class="ch-tag-status">Publicado</span>
+                    </div>
+                    <div class="ch-card-number-row">
+                      <strong class="ch-number-badge">Cap. {ch.number}</strong>
+                      {#if cleanTitle}
+                        <span class="ch-title-truncate" title={cleanTitle}>{cleanTitle}</span>
+                      {/if}
+                    </div>
+                    <div class="ch-card-meta-row">
+                      <span class="ch-views-info">
+                        <Eye size={12} />
+                        <span>{formatViewCount(ch.views_total || 0)}</span>
+                      </span>
                     <time datetime={ch.published_at} class="ch-time-info">
                       <Clock size={11} />
                       <span>{relativeTime(ch.published_at)}</span>
@@ -1191,6 +1181,7 @@
                   </span>
                 </div>
               </a>
+              {/if}
             {/each}
           </div>
         {:else}
@@ -1406,7 +1397,7 @@
                 <input type="hidden" name="scan_id" value={scanId} />
                 <input type="hidden" name="work_id" value={selectedWorkForManage.id} />
                 <div class="status-options-grid">
-                  {#each ['ACTIVE', 'PAUSED', 'COMPLETED', 'ABANDONED'] as st}
+                  {#each ['ACTIVE', 'PAUSED', 'COMPLETED', 'ABANDONED'] as st (st)}
                     <label class="status-radio-card" class:is-selected={selectedWorkForManage.project_status === st}>
                       <input
                         type="radio"
@@ -1682,17 +1673,19 @@
                         <span>{formatViewCount(ch.views_total || 0)}</span>
                       </span>
 
-                      <a
-                        href="/ler/{ch.id}"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="btn-ch-reader-link"
-                        title="Abrir no leitor oficial em projectnox.org"
-                      >
-                        <BookOpen size={13} />
-                        <span>Ler capítulo</span>
-                        <ExternalLink size={11} />
-                      </a>
+                      {#if chapterReaderHref(ch?.id)}
+                        <a
+                          href={chapterReaderHref(ch?.id)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="btn-ch-reader-link"
+                          title="Abrir no leitor oficial em projectnox.org"
+                        >
+                          <BookOpen size={13} />
+                          <span>Ler capítulo</span>
+                          <ExternalLink size={11} />
+                        </a>
+                      {/if}
                     </div>
                   </div>
                 {/each}

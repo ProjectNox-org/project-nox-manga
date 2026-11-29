@@ -93,14 +93,33 @@ async function downloadCoverWithTransientRetry(
     return await client.download(fileId);
   } catch (failure) {
     const status = failure instanceof TelegramStorageError ? failure.status : undefined;
-    // A single bounded retry covers transient Telegram/network failures without
+    // A single bounded retry covers transient Telegram/network/429 failures without
     // turning a broken cover into an unbounded request loop or rate-limit storm.
-    if (status === undefined || status >= 500) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+    if (status === undefined || status >= 500 || status === 429) {
+      const waitMs = status === 429
+        ? Math.min(Math.max(((failure as TelegramStorageError).retryAfter ?? 1) * 1000, 150), 1500)
+        : 100;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
       return client.download(fileId);
     }
     throw failure;
   }
+}
+
+function buildCandidateBotRefs(primaryBotRef: string, storedBotRef?: string | null, deducedBotRef?: string | null): string[] {
+  const normalizedPrimary = normalizeBotReference(primaryBotRef);
+  if (normalizedPrimary === 'PRODUCTION_STORAGE') {
+    return ['PRODUCTION_STORAGE'];
+  }
+  const candidates = [
+    normalizedPrimary,
+    storedBotRef ? normalizeBotReference(storedBotRef) : null,
+    deducedBotRef ? normalizeBotReference(deducedBotRef) : null,
+    'MANGA_STORAGE_01',
+    'MANGA_STORAGE_2',
+    'OVERFLOW_STORAGE'
+  ].filter((ref): ref is string => Boolean(ref) && ref !== 'PRODUCTION_STORAGE');
+  return Array.from(new Set(candidates));
 }
 
 async function toUint8Array(body: BodyInit, idleTimeoutMs = COVER_BODY_IDLE_TIMEOUT_MS): Promise<Uint8Array> {
@@ -332,10 +351,25 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   }
 
   let media: any;
+  let metadataLookupFailed = false;
   try {
     media = await fetchMediaMetadataFromYugabyte(params.id, platform?.env, { forceFresh: true, authoritative: true });
   } catch {
+    metadataLookupFailed = true;
     media = null;
+  }
+  if (metadataLookupFailed) {
+    return new Response(request.method === 'HEAD' ? null : JSON.stringify({ error: 'Serviço de mídia temporariamente indisponível' }), {
+      status: 503,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'CDN-Cache-Control': 'no-store',
+        'Cloudflare-CDN-Cache-Control': 'no-store',
+        'Pragma': 'no-cache',
+        'Expires': '0'
+      }
+    });
   }
   if (!media || media.storage_ready !== true || media.status !== 'ACTIVE') {
     if (media && media.status !== 'ACTIVE') {
@@ -610,8 +644,8 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
     }
 
     // 2. If botRef is still primary or null, deduce from file_id channel signature
+    const deduced = deduceMangaShardFromFileId(media.provider_key);
     if (!botRef || botRef === 'primary') {
-      const deduced = deduceMangaShardFromFileId(media.provider_key);
       if (deduced) {
         botRef = deduced.botRef;
         shardId = shardId || deduced.shardId;
@@ -619,64 +653,65 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
     }
 
     botRef = normalizeBotReference(botRef);
-    downloadBotRef = botRef;
+    const candidateBots = buildCandidateBotRefs(botRef, media.bot_reference, deduced?.botRef);
+    let lastDownloadErr: unknown = null;
+    let downloaded: ReadableStream<Uint8Array> | Uint8Array | null = null;
+    let resolvedBotRef = botRef;
 
-    const client = resolveBotDownloadClient(botRef);
-    try {
-      const stream = await downloadTelegramMedia(client, media.provider_key);
-      body = stream;
-    } catch (firstErr) {
-      const isTg400 = firstErr instanceof TelegramStorageError && firstErr.status === 400;
-      if (isTg400) {
-        // Bot mismatch (wrong file_id) - attempt alternative bot
-        const altBotRef = botRef === 'MANGA_STORAGE_2' ? 'MANGA_STORAGE_01' : 'MANGA_STORAGE_2';
-        try {
-          const altClient = resolveBotDownloadClient(altBotRef);
-          const stream = await downloadTelegramMedia(altClient, media.provider_key);
-          body = stream;
-          botRef = altBotRef;
-          downloadBotRef = altBotRef;
-          // Self-heal DB mapping synchronously within request lifecycle
-          try {
-            await executeYugabyteSql(
-              'UPDATE media SET bot_reference = $1 WHERE id = $2;',
-              [altBotRef, media.id],
-              platform?.env
-            );
-          } catch (e: any) {
-            console.warn('[MEDIA_HEAL_WARN]', e?.message);
-          }
-        } catch {
-          console.error('[MEDIA_DOWNLOAD_FAILED]', {
-            id: params.id,
-            botRef,
-            shardId,
-            stage: firstErr instanceof TelegramStorageError ? firstErr.stage : 'unknown',
-            status: firstErr instanceof TelegramStorageError ? firstErr.status : undefined
-          });
-          return new Response(JSON.stringify({ error: 'Página temporariamente indisponível' }), {
-            status: 502,
-            headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
-            }
-          });
+    for (const candidateRef of candidateBots) {
+      let client: ReturnType<typeof resolveBotDownloadClient>;
+      try {
+        client = resolveBotDownloadClient(candidateRef);
+      } catch (credErr) {
+        lastDownloadErr = credErr;
+        if (candidateRef === 'PRODUCTION_STORAGE') break;
+        continue;
+      }
+
+      try {
+        downloaded = await downloadTelegramMedia(client, media.provider_key);
+        resolvedBotRef = candidateRef;
+        break;
+      } catch (err) {
+        lastDownloadErr = err;
+        const status = err instanceof TelegramStorageError ? err.status : undefined;
+        // Retry alternate bots on bot-mismatch (400/404) or when primary differs from stored/deduced shard.
+        if (candidateRef === 'PRODUCTION_STORAGE') break;
+        if (status !== undefined && status !== 400 && status !== 404 && status < 500 && status !== 429) {
+          break;
         }
-      } else {
-        console.error('[MEDIA_DOWNLOAD_FAILED]', {
-          id: params.id,
-          botRef,
-          shardId,
-          stage: firstErr instanceof TelegramStorageError ? firstErr.stage : 'unknown',
-          status: firstErr instanceof TelegramStorageError ? firstErr.status : undefined
-        });
-        return new Response(JSON.stringify({ error: 'Página temporariamente indisponível' }), {
-          status: 502,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
-          }
-        });
+      }
+    }
+
+    if (!downloaded) {
+      console.error('[MEDIA_DOWNLOAD_FAILED]', {
+        id: params.id,
+        botRef,
+        shardId,
+        stage: lastDownloadErr instanceof TelegramStorageError ? lastDownloadErr.stage : 'unknown',
+        status: lastDownloadErr instanceof TelegramStorageError ? lastDownloadErr.status : undefined
+      });
+      return new Response(JSON.stringify({ error: 'Página temporariamente indisponível' }), {
+        status: 502,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+        }
+      });
+    }
+
+    body = downloaded;
+    downloadBotRef = resolvedBotRef;
+    if (resolvedBotRef !== botRef && resolvedBotRef !== 'PRODUCTION_STORAGE') {
+      // Self-heal DB mapping asynchronously/safely within request lifecycle
+      try {
+        await executeYugabyteSql(
+          'UPDATE media SET bot_reference = $1 WHERE id = $2;',
+          [resolvedBotRef, media.id],
+          platform?.env
+        );
+      } catch (e: any) {
+        console.warn('[MEDIA_HEAL_WARN]', e?.message);
       }
     }
   }

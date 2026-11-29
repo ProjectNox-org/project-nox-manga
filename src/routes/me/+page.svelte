@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { goto } from '$app/navigation';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import { page } from '$app/state';
   import { enhance, type SubmitFunction } from '$app/forms';
   import {
@@ -604,22 +605,25 @@
 
                 <div class="recent-history-list">
                   {#each data.history.slice(0, 5) as item (item.chapter_id)}
-                    <a href="/ler/{item.chapter_id}" class="history-item-row">
-                      {#if item.chapters?.works?.cover_id}
-                        <img
-                          src="/media/{item.chapters.works.cover_id}?size=thumb&v=3"
-                          alt={item.chapters.works.title}
-                          loading="lazy"
-                          decoding="async"
-                          class="h-mini-cover"
-                        />
-                      {/if}
-                      <div class="h-meta">
-                        <span class="h-work">{item.chapters?.works?.title}</span>
-                        <span class="h-ch">Capítulo {item.chapters?.number} · Pág. {item.page}</span>
-                      </div>
-                      <span class="h-time">{relativeTime(item.updated_at)}</span>
-                    </a>
+                    {@const histHref = chapterReaderHref(item?.chapter_id)}
+                    {#if histHref}
+                      <a href={histHref} class="history-item-row">
+                        {#if item.chapters?.works?.cover_id}
+                          <img
+                            src="/media/{item.chapters.works.cover_id}?size=thumb&v=3"
+                            alt={item.chapters.works.title}
+                            loading="lazy"
+                            decoding="async"
+                            class="h-mini-cover"
+                          />
+                        {/if}
+                        <div class="h-meta">
+                          <span class="h-work">{item.chapters?.works?.title}</span>
+                          <span class="h-ch">Capítulo {item.chapters?.number} · Pág. {item.page}</span>
+                        </div>
+                        <span class="h-time">{relativeTime(item.updated_at)}</span>
+                      </a>
+                    {/if}
                   {/each}
                 </div>
               </div>
@@ -706,22 +710,25 @@
             {#if data.history.length > 0}
               <div class="history-table">
                 {#each data.history as item (item.chapter_id)}
-                  <a href="/ler/{item.chapter_id}" class="history-item-row">
-                    {#if item.chapters?.works?.cover_id}
-                      <img
-                        src="/media/{item.chapters.works.cover_id}?size=thumb&v=3"
-                        alt={item.chapters.works.title}
-                        loading="lazy"
-                        decoding="async"
-                        class="h-mini-cover"
-                      />
-                    {/if}
-                    <div class="h-meta">
-                      <span class="h-work">{item.chapters?.works?.title}</span>
-                      <span class="h-ch">Capítulo {item.chapters?.number} {item.completed_at ? '✓ Concluído' : `· Pág. ${item.page}`}</span>
-                    </div>
-                    <span class="h-time">{relativeTime(item.updated_at)}</span>
-                  </a>
+                  {@const histHref = chapterReaderHref(item?.chapter_id)}
+                  {#if histHref}
+                    <a href={histHref} class="history-item-row">
+                      {#if item.chapters?.works?.cover_id}
+                        <img
+                          src="/media/{item.chapters.works.cover_id}?size=thumb&v=3"
+                          alt={item.chapters.works.title}
+                          loading="lazy"
+                          decoding="async"
+                          class="h-mini-cover"
+                        />
+                      {/if}
+                      <div class="h-meta">
+                        <span class="h-work">{item.chapters?.works?.title}</span>
+                        <span class="h-ch">Capítulo {item.chapters?.number} {item.completed_at ? '✓ Concluído' : `· Pág. ${item.page}`}</span>
+                      </div>
+                      <span class="h-time">{relativeTime(item.updated_at)}</span>
+                    </a>
+                  {/if}
                 {/each}
               </div>
             {:else}
@@ -1019,7 +1026,9 @@
                       <span class="off-ch">Capítulo {ch.number} ({ch.totalPages} páginas)</span>
                     </div>
                     <div class="off-actions">
-                      <a href="/ler/{ch.chapterId}" class="btn-read-offline">Ler</a>
+                      {#if chapterReaderHref(ch?.chapterId)}
+                        <a href={chapterReaderHref(ch?.chapterId)!} class="btn-read-offline">Ler</a>
+                      {/if}
                       <button
                         type="button"
                         class="btn-trash"

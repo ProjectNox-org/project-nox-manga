@@ -3,6 +3,7 @@
   import { page } from '$app/state';
   import { invalidateAll } from '$app/navigation';
   import { date, memberRank } from '$lib/types';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import { getLevelProgress } from '$lib/levels';
   import {
     Sparkles,
@@ -665,10 +666,16 @@
                       <div class="reading-details">
                         <a href="/obra/{r.workSlug}" class="reading-work-title">{r.workTitle}</a>
                         <div class="reading-ch-row">
-                          <a href="/ler/{r.chapterId}" class="reading-chapter-badge">
-                            <span>Capítulo {r.chapterNumber}</span>
-                            <ExternalLink size={11} />
-                          </a>
+                          {#if chapterReaderHref(r?.chapterId)}
+                            <a href={chapterReaderHref(r?.chapterId)!} class="reading-chapter-badge">
+                              <span>Capítulo {r.chapterNumber}</span>
+                              <ExternalLink size={11} />
+                            </a>
+                          {:else}
+                            <span class="reading-chapter-badge">
+                              <span>Capítulo {r.chapterNumber}</span>
+                            </span>
+                          {/if}
                           {#if r.page}
                             <span class="reading-page-info">Pág. {r.page}</span>
                           {/if}

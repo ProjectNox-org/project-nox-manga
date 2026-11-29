@@ -22,8 +22,8 @@
   import XpProgressionToast from '$lib/components/XpProgressionToast.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
-  import { page } from '$app/state';
-  import { invalidateAll } from '$app/navigation';
+  import { page, updated } from '$app/state';
+  import { beforeNavigate, invalidateAll } from '$app/navigation';
 
   let { data, children } = $props();
 
@@ -199,6 +199,39 @@
       navigator.serviceWorker.register('/service-worker.js').catch(() => {});
     }
 
+    const triggerDeployReloadOnce = (reasonUrl?: string) => {
+      try {
+        const now = Date.now();
+        const key = 'nox_chunk_reload_at';
+        const last = Number(sessionStorage.getItem(key) || '0');
+        if (last && now - last < 15_000) return;
+        sessionStorage.setItem(key, String(now));
+        if (reasonUrl && reasonUrl !== window.location.href) {
+          window.location.href = reasonUrl;
+        } else {
+          window.location.reload();
+        }
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+    };
+
+    const handleVitePreloadError = (ev: Event) => {
+      ev.preventDefault();
+      triggerDeployReloadOnce();
+    };
+    const handleChunkRejection = (ev: PromiseRejectionEvent) => {
+      const msg = String((ev.reason as Error)?.message || ev.reason || '');
+      if (
+        /_app\/immutable\//.test(msg) &&
+        /(Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module)/i.test(msg)
+      ) {
+        triggerDeployReloadOnce();
+      }
+    };
+    window.addEventListener('vite:preloadError', handleVitePreloadError);
+    window.addEventListener('unhandledrejection', handleChunkRejection);
+
     handleScroll();
     return () => {
       window.removeEventListener('scroll', handleScroll);
@@ -210,8 +243,16 @@
       window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('nox:notifications-updated', handleNotificationsUpdate);
+      window.removeEventListener('vite:preloadError', handleVitePreloadError);
+      window.removeEventListener('unhandledrejection', handleChunkRejection);
       notifsBc?.close();
     };
+  });
+
+  beforeNavigate(({ willUnload, to }) => {
+    if (updated.current && !willUnload && to?.url) {
+      window.location.href = to.url.href;
+    }
   });
 </script>
 

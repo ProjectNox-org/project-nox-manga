@@ -11,7 +11,7 @@
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
-  import { chapterDisplayNumber, compareChapterIdentity } from '$lib/chapter-identity';
+  import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
   import { deferImage } from '$lib/actions/defer-image';
 
   type ReleaseItem = {
@@ -161,17 +161,20 @@
               {#each displayedChapters as ch, idx (ch.id)}
                 {@const chNum = chapterDisplayNumber(ch)}
                 {@const chTitle = ch.title ? decodeHtmlEntities(ch.title) : ''}
-                <a
-                  href="/ler/{ch.id}"
-                  class="chapter-pill"
-                  class:latest-pill={idx === 0}
-                  title={`Ler Capítulo ${chNum}${chTitle ? ` — ${chTitle}` : ''}`}
-                >
-                  {#if idx === 0}
-                    <span class="pill-dot"></span>
-                  {/if}
-                  <span class="ch-text">Cap. {chNum}</span>
-                </a>
+                {@const chHref = chapterReaderHref(ch?.id)}
+                {#if chHref}
+                  <a
+                    href={chHref}
+                    class="chapter-pill"
+                    class:latest-pill={idx === 0}
+                    title={`Ler Capítulo ${chNum}${chTitle ? ` — ${chTitle}` : ''}`}
+                  >
+                    {#if idx === 0}
+                      <span class="pill-dot"></span>
+                    {/if}
+                    <span class="ch-text">Cap. {chNum}</span>
+                  </a>
+                {/if}
               {/each}
             </div>
           </div>

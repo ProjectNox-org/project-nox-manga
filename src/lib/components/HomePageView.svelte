@@ -4,7 +4,7 @@
   import HeroCarousel from '$lib/components/HeroCarousel.svelte';
   import WorkShelf from '$lib/components/WorkShelf.svelte';
   import RecentReleases from '$lib/components/RecentReleases.svelte';
-  import { resolveOriginalCoverUrl } from '$lib/covers';
+  import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { onMount } from 'svelte';
 
@@ -273,7 +273,7 @@
                   {#if item.coverId}
                     <img
                       use:fallbackCover
-                      src="/media/{item.coverId}?size=thumb&v=3"
+                      src={resolveCoverUrl(item.coverId, item.workSlug, item.workId, 'thumb')}
                       alt={item.workTitle}
                       width="64"
                       height="90"

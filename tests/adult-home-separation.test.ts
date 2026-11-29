@@ -614,4 +614,46 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
     expect(css).toContain('grid-template-columns: repeat(6, minmax(0, 1fr))');
     expect(css).toContain('@media (max-width: 360px)');
   });
+
+  it('detects production adult tags (pornhwa, bdsm, netorare, sem-censura) over GENERAL + age_rating 12', () => {
+    for (const slug of ['pornhwa', 'bdsm', 'netorare', 'sem-censura', 'com-censura', 'violencia-sexual', 'sex-toys']) {
+      expect(
+        classifyWorkAudience({
+          content_rating: 'GENERAL',
+          age_rating: 12,
+          tags: [{ slug, name: slug }]
+        })
+      ).toBe('ADULT');
+      expect(isAdultTag({ slug, name: slug })).toBe(true);
+    }
+
+    expect(
+      classifyWorkAudience({
+        content_rating: 'GENERAL',
+        age_rating: 12,
+        tags: [{ slug: 'ecchi', name: 'Ecchi' }, { slug: 'yaoi', name: 'Yaoi' }]
+      })
+    ).toBe('NORMAL');
+  });
+
+  it('clears both NORMAL and ADULT caches when invalidateHomePublicCache() is called with no arguments (PR #180 compat)', () => {
+    const samplePayload = { timestamp: Date.now(), works: [{ id: 'w1' }], recentReleases: [], mostReadWorks: [] };
+    writeHomePublicCache(samplePayload, 'NORMAL');
+    writeHomePublicCache(samplePayload, 'ADULT');
+
+    invalidateHomePublicCache();
+
+    expect(readHomePublicCache('NORMAL')).toBeNull();
+    expect(readHomePublicCache('ADULT')).toBeNull();
+  });
+
+  it('preserves PR #180 chapterReaderHref null-route protection in home-loader continueReading', () => {
+    const homeLoader = read('src/lib/server/home-loader.ts');
+    const homeView = read('src/lib/components/HomePageView.svelte');
+
+    expect(homeLoader).toContain('chapterReaderHref');
+    expect(homeLoader).not.toContain('destinationUrl: `/ler/${ch.id}`');
+    expect(homeLoader).not.toContain('destinationUrl: `/ler/${nextCh.id}`');
+    expect(homeView).toContain('resolveCoverUrl(item.coverId, item.workSlug, item.workId, \'thumb\')');
+  });
 });

@@ -7,7 +7,7 @@ import {
   fetchRecentReleasesFromYugabyte,
   executeYugabyteSql
 } from '$lib/server/yugabyte';
-import { chapterDisplayNumber, compareChapterIdentity } from '$lib/chapter-identity';
+import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { getTrendingWorks } from '$lib/server/trending';
 import {
@@ -244,6 +244,7 @@ export async function loadHomePage(
       const incomplete = rows.find((r) => !r.completed_at);
       if (incomplete) {
         const ch = incomplete.chapters as any;
+        const destinationUrl = chapterReaderHref(ch?.id) || (work?.slug ? `/obra/${work.slug}` : '/catalogo');
         continueReading.push({
           workId: wid,
           workTitle: work.title,
@@ -254,7 +255,7 @@ export async function loadHomePage(
           isAdult: Boolean(work.is_adult),
           chapterId: ch.id,
           chapterNumber: chapterDisplayNumber(ch),
-          destinationUrl: `/ler/${ch.id}`,
+          destinationUrl,
           progressText: `Capítulo ${chapterDisplayNumber(ch)} · Pág. ${incomplete.page}`,
           actionLabel: 'Retomar leitura ↗',
           updatedAt: new Date(incomplete.updated_at).toISOString()
@@ -291,7 +292,8 @@ export async function loadHomePage(
         const nextCh = currentIndex >= 0 ? ordered[currentIndex + 1] : null;
         const work = (rows[0].chapters as any).works;
         const mostRecent = rows[0];
-        if (nextCh) {
+        const nextHref = chapterReaderHref(nextCh?.id);
+        if (nextCh && nextHref) {
           continueReading.push({
             workId: wid,
             workTitle: work.title,
@@ -302,7 +304,7 @@ export async function loadHomePage(
             isAdult: Boolean(work.is_adult),
             chapterId: nextCh.id,
             chapterNumber: chapterDisplayNumber(nextCh),
-            destinationUrl: `/ler/${nextCh.id}`,
+            destinationUrl: nextHref,
             progressText: `Próximo: Capítulo ${chapterDisplayNumber(nextCh)}`,
             actionLabel: 'Ler próximo ↗',
             updatedAt: new Date(mostRecent.updated_at).toISOString()
