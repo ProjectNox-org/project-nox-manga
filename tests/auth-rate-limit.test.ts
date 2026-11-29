@@ -5,9 +5,10 @@ const secret = 'test-only-secret-at-least-thirty-two-characters';
 const request = (ip = '203.0.113.8') => new Request('https://projectnox.org/entrar', { headers: { 'cf-connecting-ip': ip } });
 
 describe('optional authentication rate-limit bindings', () => {
-  it('allows local development but fails closed when a platform lacks bindings', async () => {
+  it('allows deployments that never received rate-limit bindings (local dev and Node adapter)', async () => {
     expect(await checkAuthRateLimit(request(), undefined, 'entrar', 'reader@example.invalid')).toBe('allow');
-    expect(await checkAuthRateLimit(request(), {}, 'entrar', 'reader@example.invalid')).toBe('unavailable');
+    expect(await checkAuthRateLimit(request(), {}, 'entrar', 'reader@example.invalid')).toBe('allow');
+    expect(await checkAuthRateLimit(request(), { OTHER: 1 }, 'entrar', 'reader@example.invalid')).toBe('allow');
   });
 
   it('fails closed for partial configuration, missing trusted origin, or service failure', async () => {
