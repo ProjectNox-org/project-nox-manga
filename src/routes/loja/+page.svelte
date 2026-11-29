@@ -34,6 +34,7 @@
   import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
+  import CosmeticPreview from '$lib/components/CosmeticPreview.svelte';
 
   let { data } = $props();
 
@@ -757,7 +758,6 @@
         </div>
       {:else}
         {#each filteredItems as item (item.id)}
-          {@const style = getStyle(item)}
           {@const isOwned = inventorySet.has(item.id)}
           {@const isEquipped = checkEquipped(item)}
           {@const canAfford = currentXp >= item.price_xp}
@@ -788,48 +788,7 @@
                   {rarityConf.label}
                 </span>
 
-                {#if item.kind === 'AVATAR_FRAME'}
-                  <div class="frame-demo-wrap">
-                    <UserAvatar
-                      user={data.profile}
-                      avatarId={data.profile?.avatar_id}
-                      crop={data.profile?.avatar_crop}
-                      frameId={item.asset_url ? null : item.id}
-                      frameUrl={item.asset_url || null}
-                      frameScale={item.style_data?.frame_scale}
-                      frameOffsetX={item.style_data?.frame_offset_x}
-                      frameOffsetY={item.style_data?.frame_offset_y}
-                      frameFit={item.style_data?.frame_fit}
-                      frameColor={selectedCardVariants[item.id] === 'default' ? null : selectedCardVariants[item.id]}
-                      displayName={item.name}
-                      size={72}
-                    />
-                  </div>
-                {:else if item.kind === 'NAME_COLOR'}
-                  {@const cardColorInfo = getNameColorInfo(item.id)}
-                  <div class="color-demo-wrap">
-                    <span
-                      class="color-demo-text {cardColorInfo.className}"
-                      style={cardColorInfo.style}
-                    >
-                      {data.profile?.username || 'ProjetoNox'}
-                    </span>
-                  </div>
-                {:else if item.kind === 'TITLE'}
-                  <div class="title-demo-wrap">
-                    <span class="title-demo-badge">
-                      <Crown size={13} />
-                      <span>{item.name}</span>
-                    </span>
-                  </div>
-                {:else if item.kind === 'PROFILE_BANNER'}
-                  <div
-                    class="banner-demo-wrap"
-                    style={style.background ? `background: ${style.background};` : 'background: #1e1b4b;'}
-                  >
-                    <span class="banner-label">{item.name}</span>
-                  </div>
-                {/if}
+                <CosmeticPreview {item} profile={data.profile} variant={selectedCardVariants[item.id]} />
 
                 {#if item.is_animated}
                   <span class="animated-chip">Animado</span>
@@ -3342,4 +3301,3 @@
     }
   }
 </style>
-

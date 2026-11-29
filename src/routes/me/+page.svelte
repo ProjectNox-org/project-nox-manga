@@ -46,6 +46,7 @@
     ExternalLink
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import CosmeticsInventory from '$lib/components/CosmeticsInventory.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import WorkCard from '$lib/components/WorkCard.svelte';
   import { relativeTime, date } from '$lib/types';
@@ -136,6 +137,7 @@
     conquistas: 'achievements',
     inventory: 'inventory',
     inventario: 'inventory',
+    cosmeticos: 'inventory',
     downloads: 'downloads',
     baixados: 'downloads',
     notifications: 'notifications',
@@ -194,7 +196,12 @@
   });
 
   // Notifications State
-  let notifsList = $derived<any[]>(data.notifications || []);
+  // Mutated locally when a notification is marked as read, so it cannot be $derived.
+  // eslint-disable-next-line svelte/prefer-writable-derived
+  let notifsList = $state<any[]>(data.notifications || []);
+  $effect(() => {
+    notifsList = data.notifications || [];
+  });
   let notifFilter = $state<'ALL' | 'UNREAD'>('ALL');
 
   let displayedNotifs = $derived(
@@ -432,8 +439,8 @@
             <Crown size={13} />
             <span>Nível {userLevel}</span>
           </span>
-          {#if data.member.equipped_title_id}
-            <span class="cosmetic-title">{data.member.equipped_title_id}</span>
+          {#if data.equipped_title_name}
+            <span class="cosmetic-title">{data.equipped_title_name}</span>
           {/if}
         </div>
 
@@ -610,7 +617,7 @@
                       <a href={histHref} class="history-item-row">
                         {#if item.chapters?.works?.cover_id}
                           <img
-                            src="/media/{item.chapters.works.cover_id}?size=thumb&v=3"
+                            src="/media/{item.chapters.works.cover_id}?size=thumb&v=4"
                             alt={item.chapters.works.title}
                             loading="lazy"
                             decoding="async"
@@ -715,7 +722,7 @@
                     <a href={histHref} class="history-item-row">
                       {#if item.chapters?.works?.cover_id}
                         <img
-                          src="/media/{item.chapters.works.cover_id}?size=thumb&v=3"
+                          src="/media/{item.chapters.works.cover_id}?size=thumb&v=4"
                           alt={item.chapters.works.title}
                           loading="lazy"
                           decoding="async"
@@ -976,30 +983,12 @@
           </div>
 
         {:else if activeTab === 'inventory'}
-          <!-- 6. Inventory -->
           <div class="pane-section">
             <div class="sub-header">
               <h2 class="pane-title">Meus Cosméticos ({data.inventory.length})</h2>
               <a href="/loja" class="btn-primary-subtle">Ir para a Loja Nox ↗</a>
             </div>
-
-            {#if data.inventory.length > 0}
-              <div class="inventory-grid">
-                {#each data.inventory as item (item.id)}
-                  <div class="inv-card">
-                    <h4>{item.name}</h4>
-                    <p>{item.description}</p>
-                    <span class="inv-kind">{item.kind}</span>
-                  </div>
-                {/each}
-              </div>
-            {:else}
-              <div class="empty-state">
-                <ShoppingBag size={36} />
-                <p>Você ainda não possui itens cosméticos. Visite a Loja Nox para adquirir molduras e cores!</p>
-                <a href="/loja" class="btn-primary">Visitar Loja Nox</a>
-              </div>
-            {/if}
+            <CosmeticsInventory items={data.inventory} member={data.member} profile={{ ...data.member }} />
           </div>
 
         {:else if activeTab === 'downloads'}
