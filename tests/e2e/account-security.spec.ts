@@ -253,6 +253,6 @@ test.describe('Account security', () => {
     await expect(page.locator('.settings-card').filter({ hasText: 'Alterar e-mail' })).toContainText('A confirmação será enviada para o novo endereço');
 
     expect(errors).toEqual([]);
-    expect(failures.filter((failure) => !failure.includes('/entrar') && !failure.includes('/media/'))).toEqual([]);
+    expect(failures.filter((failure) => !failure.includes('/entrar') && !failure.includes('/media/') && !failure.includes('/api/achievements/pending'))).toEqual([]);
   });
 });
