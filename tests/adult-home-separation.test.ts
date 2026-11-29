@@ -659,6 +659,7 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
 
   it('removes the +18 pill from Adulto nav items (desktop and mobile) while keeping 6-item order and standardized titles', () => {
     const layout = read('src/routes/+layout.svelte');
+    const errorPage = read('src/routes/+error.svelte');
     const homeView = read('src/lib/components/HomePageView.svelte');
     const catalogo = read('src/routes/catalogo/+page.svelte');
     const ranking = read('src/routes/ranking/+page.svelte');
@@ -675,7 +676,9 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
       expect(nav).toContain('<span>Adulto</span>');
     }
 
-    expect(layout).toContain("<title>{data.config.site_name || 'Project Nox'}</title>");
+    // +layout.svelte must not declare a competing <title> so Svelte 5 bind: subsume() pages like /obra/[slug] keep their own SSR <title>.
+    expect(layout).not.toContain('<title');
+    expect(errorPage).toContain('<title>{page.status === 404 ? \'Página não encontrada | Project Nox\' : \'Project Nox\'}</title>');
     expect(homeView).toContain('<title>Project Nox</title>');
     expect(homeView).toContain('<title>Adulto | Project Nox</title>');
     expect(homeView).toContain('<meta name="robots" content="noindex, nofollow" />');
@@ -684,7 +687,7 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
     expect(scans).toContain('<title>Scans | Project Nox</title>');
     expect(loja).toContain('<title>Loja | Project Nox</title>');
 
-    for (const src of [layout, homeView, catalogo, ranking, scans, loja]) {
+    for (const src of [errorPage, homeView, catalogo, ranking, scans, loja]) {
       const titles = [...src.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/g)].map((m) => m[1]);
       expect(titles.length).toBeGreaterThan(0);
       for (const t of titles) {

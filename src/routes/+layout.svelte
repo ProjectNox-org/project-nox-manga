@@ -272,7 +272,6 @@
 />
 
 <svelte:head>
-  <title>{data.config.site_name || 'Project Nox'}</title>
   <meta
     name="description"
     content={data.config.description ||

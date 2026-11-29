@@ -18,6 +18,10 @@
   });
 </script>
 
+<svelte:head>
+  <title>{page.status === 404 ? 'Página não encontrada | Project Nox' : 'Project Nox'}</title>
+</svelte:head>
+
 <div class="container error-page">
   <span class="eyebrow">PROJECT NOX · {page.status}</span>
   <h1>
