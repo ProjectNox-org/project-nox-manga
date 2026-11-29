@@ -77,7 +77,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
       executeYugabyteSql(
         `SELECT mi.item_id, mi.acquired_at, row_to_json(si.*) AS shop_items
          FROM public.member_inventory mi
-         JOIN public.shop_items si ON si.id = mi.item_id
+         LEFT JOIN public.shop_items si ON si.id = mi.item_id
          WHERE mi.user_id = $1
          ORDER BY mi.acquired_at DESC;`,
         [locals.user.id],
@@ -181,11 +181,13 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         shopItem = {};
       }
     }
-    const curated = CURATED_COSMETIC_ITEMS.find((item) => item.id === shopItem?.id);
+    const itemId = shopItem?.id ?? inv.item_id;
+    const curated = CURATED_COSMETIC_ITEMS.find((item) => item.id === itemId);
     return {
-      acquired_at: inv.acquired_at,
-      ...(shopItem || {}),
       ...(curated || {}),
+      acquired_at: inv.acquired_at,
+      id: itemId,
+      ...(shopItem || {}),
       style_data: { ...(curated?.style_data || {}), ...(shopItem?.style_data || {}) }
     };
   });

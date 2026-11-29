@@ -87,6 +87,8 @@ test.describe('Shop purchase and cosmetic equip', () => {
     await purchasedCard().getByRole('button', { name: 'Adquirir' }).click();
     const purchaseResult = await purchaseResponse;
     expect(purchaseResult.status(), `${purchaseResult.status()} ${await purchaseResult.text()}`).toBe(200);
+    const purchaseBody = await purchaseResult.json();
+    const purchasedItemId: string = purchaseBody.item_id;
     await expect(purchasedCard().getByText('Adquirido', { exact: true })).toBeVisible();
     await expect(purchasedCard().getByRole('button', { name: 'Equipar' })).toBeVisible();
     await page.screenshot({ path: `${screenshots}/shop-purchased.png`, fullPage: true });
@@ -94,10 +96,23 @@ test.describe('Shop purchase and cosmetic equip', () => {
     await page.reload({ waitUntil: 'networkidle' });
     await expect(purchasedCard().getByText('Adquirido', { exact: true })).toBeVisible();
     const afterPurchaseXp = parseXp(await balance.innerText());
-    expect(afterPurchaseXp).toBe(beforeXp - purchasedPrice);
+    // The first purchase can also unlock an achievement that grants XP, so the net
+    // movement must stay between "nothing charged" and the full price.
+    expect(afterPurchaseXp).toBeLessThanOrEqual(beforeXp);
+    expect(afterPurchaseXp).toBeGreaterThanOrEqual(beforeXp - purchasedPrice);
 
     await expect(purchasedCard().locator('.btn-action.buy')).toHaveCount(0);
     await expect(parseXp(await balance.innerText())).toBe(afterPurchaseXp);
+
+    // Buying the same item again must not charge XP a second time.
+    const duplicate = await page.request.post(new URL('/api/shop/purchase', page.url()).toString(), {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { itemId: purchasedItemId }
+    });
+    expect(duplicate.status(), await duplicate.text()).toBe(200);
+    expect((await duplicate.json()).already_owned).toBe(true);
+    await page.reload({ waitUntil: 'networkidle' });
+    expect(parseXp(await balance.innerText())).toBe(afterPurchaseXp);
 
     await page.goto('/me?tab=cosmeticos', { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /Molduras/ }).click();
@@ -111,6 +126,7 @@ test.describe('Shop purchase and cosmetic equip', () => {
     await expect(inventoryCard().getByText('Equipado', { exact: true })).toBeVisible();
     await page.reload({ waitUntil: 'networkidle' });
     await expect(inventoryCard().getByText('Equipado', { exact: true })).toBeVisible();
+    await expect(page.locator('.header-avatar-col .avatar-frame-overlay')).not.toHaveCount(0);
     await page.screenshot({ path: `${screenshots}/profile-equipped.png`, fullPage: true });
 
     const otherAvailableFrames = page
