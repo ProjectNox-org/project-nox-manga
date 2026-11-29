@@ -8,7 +8,8 @@ describe('home Em alta', () => {
   it('expoe os quatro periodos no servidor e na interface', () => {
     const endpoint = read('src/routes/api/trending/+server.ts');
     expect(endpoint).toContain("raw === 'total'");
-    expect(read('src/routes/+page.svelte')).toContain("{ key: 'total', label: 'Total' }");
+    expect(read('src/routes/+page.svelte')).toContain('HomePageView');
+    expect(read('src/lib/components/HomePageView.svelte')).toContain("{ key: 'total', label: 'Total' }");
   });
 
   it('conta visualizacoes por janela em chapter_views', () => {

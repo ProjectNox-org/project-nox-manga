@@ -75,6 +75,18 @@ O **Importer V3** é um serviço independente que coleta, valida e publica obras
 - **Armazenamento de imagens (`storage-router.ts` + `telegram.ts`):** páginas de capítulos, avatares e artefatos de scan são armazenados em shards/canais privados no Telegram, enquanto metadados e dimensões ficam na tabela `public.media`. As URLs reais do bot nunca são expostas ao navegador; o proxy `/media/[id]` e `/api/media/[id]` verifica acesso e publica cabeçalhos de cache conforme a classe de acesso.
 - **E-mails transacionais (`brevo.ts`):** confirmação de conta, recuperação de senha e notificações da outbox são enviadas pela API HTTP v3 da Brevo (`BREVO_API_KEY`).
 
+### 2.6 Separação das Páginas Iniciais (`/` Normal e `/adulto` +18)
+
+- **Estrutura compartilhada:** A Home normal (`/`) e a Home adulto (`/adulto`) compartilham o mesmo layout e componentes visuais via `src/lib/components/HomePageView.svelte` (`HeroCarousel`, `WorkShelf`, `RecentReleases`, e trilha de `Continuar Lendo`), alimentados pelo loader unificado `src/lib/server/home-loader.ts` nos modos `NORMAL` e `ADULT`.
+- **Classificação centralizada:** A segregação lógica é definida em `src/lib/adult-classification.ts` (client/server) e `src/lib/server/adult-classification.ts` (`workIsAdultSql`, `workIsNormalSql`, `workModeSql`), sem duplicar registros, IDs ou históricos no PostgreSQL.
+  - Obras com `content_rating = 'ADULT_18'` (ou equivalentes), `age_rating >= 18` ou tags adultas (`adulto-18`, `hentai`, `nsfw`, etc.) pertencem exclusivamente ao modo `ADULT`.
+  - Obras inconsistentes (ex.: `content_rating = 'GENERAL'` com `age_rating = 18` ou tag adulta) são tratadas de forma conservadora como `ADULT` e nunca vazam para `/`. Obras com campos ausentes/corrompidos sem sinal adulto recebem classificação `AMBIGUOUS` e não aparecem na Home normal.
+- **Segregação de caches e borda:**
+  - `src/lib/server/home-cache.ts`, `src/lib/server/hero-discovery.ts` (`cardCacheByMode`, `lastKnownGoodByMode`), `src/lib/server/trending.ts`, `src/lib/server/yugabyte.ts` (LKG por modo) e `/api/releases` mantêm chaves totalmente isoladas entre `NORMAL` e `ADULT`.
+  - `/adulto` é marcada como rota privada/não indexável em `src/hooks.server.ts` (`Cache-Control: private, no-cache, no-store, must-revalidate`, `X-Robots-Tag: noindex, nofollow`) e ignorada pelo cache compartilhado em `src/worker-wrapper.js` (`scripts/patch-worker-runtime.mjs`).
+- **Controle etário e limitações conhecidas:** `src/lib/server/age-access.ts` (`resolveServerAgeStatus`) prioriza `members.age_status` do usuário autenticado (impedindo burla por cookie para contas `MINOR`) e usa o cookie `nox-age-status` para visitantes anônimos. Como visitantes anônimos ainda dependem de autodeclaração via cookie (sem verificação documental externa), o gate protege contra exposição acidental, indexação e vazamento em cache compartilhado, mas não substitui verificação de identidade caso exigida futuramente.
+- **Endpoints segregados:** `/api/hero`, `/api/trending`, `/api/works` e `/api/releases` aceitam `mode=normal|adult` e bloqueiam `mode=adult` com HTTP `403` quando `resolveServerAgeStatus` não retorna `'ADULT'`.
+
 ---
 
 ## 3. O que é Ativo vs. o que é Legado
