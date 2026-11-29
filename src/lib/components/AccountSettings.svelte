@@ -23,11 +23,12 @@
 
   type ActionData = { success?: boolean; action?: string; error?: string; message?: string; username?: string; secret?: string; qrSvg?: string; recoveryCodes?: string[] };
 
-  let { member, sessions = [], totpEnabled, currentSessionId }: {
+  let { member, sessions = [], totpEnabled, currentSessionId, view = 'account' }: {
     member: Member;
     sessions?: Session[];
     totpEnabled: boolean;
     currentSessionId: string | null;
+    view?: 'account' | 'privacy';
   } = $props();
 
   let pendingAction = $state<string | null>(null);
@@ -168,15 +169,17 @@
   };
 </script>
 
-<div class="account-settings">
+<div class="account-settings" class:single-view={view === 'privacy'}>
   {#if formError}<p class="feedback error" role="alert">{formError}</p>{/if}
   {#if formSuccess}<p class="feedback success" role="status">{formSuccess}</p>{/if}
 
+  {#if view === 'account'}
   <section class="settings-card">
     <div><h3>Conta</h3><p>Atualize suas credenciais de acesso.</p></div>
     <div class="settings-stack">
-      <form method="POST" action="?/changeUsername" use:enhance={submit('username', (data) => displayedUsername = data.username || displayedUsername)} class="settings-form">
-        <h4>Alterar @usuário</h4>
+      <details class="disclosure" open={errorAction === 'username'}>
+        <summary>Alterar @usuário</summary>
+        <form method="POST" action="?/changeUsername" use:enhance={submit('username', (data) => displayedUsername = data.username || displayedUsername)} class="settings-form">
         <p class="hint">Atual: @{displayedUsername}</p>
         <label for="new-username">Novo @usuário</label>
         <div class="username-wrap"><span aria-hidden="true">@</span><input id="new-username" name="newUsername" value={username} oninput={(event) => checkUsername(event.currentTarget.value)} autocomplete="username" maxlength="30" required /></div>
@@ -193,10 +196,12 @@
           <button type="button" aria-pressed={!!passwordVisible.username} onclick={() => togglePassword('username')}>{passwordVisible.username ? 'Ocultar' : 'Mostrar'}</button>
         </div>
         <button class="button compact" type="submit" disabled={!usernameAvailable || usernameChecking || pendingAction === 'username'}>{pendingAction === 'username' ? 'Salvando…' : 'Alterar @usuário'}</button>
-      </form>
+        </form>
+      </details>
 
-      <form method="POST" action="?/requestEmailChange" use:enhance={submit('email')} class="settings-form">
-        <h4>Alterar e-mail</h4>
+      <details class="disclosure" open={errorAction === 'email'}>
+        <summary>Alterar e-mail</summary>
+        <form method="POST" action="?/requestEmailChange" use:enhance={submit('email')} class="settings-form">
         <p class="hint">A confirmação será enviada para o novo endereço.</p>
         <label for="new-email">Novo e-mail</label>
         <input id="new-email" name="newEmail" type="email" autocomplete="email" required />
@@ -207,10 +212,12 @@
           <button type="button" aria-pressed={!!passwordVisible.email} onclick={() => togglePassword('email')}>{passwordVisible.email ? 'Ocultar' : 'Mostrar'}</button>
         </div>
         <button class="button compact" type="submit" disabled={pendingAction === 'email'}>{pendingAction === 'email' ? 'Enviando…' : 'Solicitar alteração'}</button>
-      </form>
+        </form>
+      </details>
 
-      <form method="POST" action="?/changePassword" use:enhance={submit('password')} class="settings-form">
-        <h4>Alterar senha</h4>
+      <details class="disclosure" open={errorAction === 'password'}>
+        <summary>Alterar senha</summary>
+        <form method="POST" action="?/changePassword" use:enhance={submit('password')} class="settings-form">
         <label for="password-current">Senha atual</label>
         <div class="pw-wrap">
           <input id="password-current" name="currentPassword" type={passwordVisible.passwordCurrent ? 'text' : 'password'} autocomplete="current-password" required />
@@ -226,7 +233,8 @@
         <p class="hint">Use pelo menos 10 caracteres.</p>
         {#if formError && errorAction === 'password'}<p class="field-error">Confira a senha atual e a nova senha.</p>{/if}
         <button class="button compact" type="submit" disabled={pendingAction === 'password'}>{pendingAction === 'password' ? 'Salvando…' : 'Alterar senha'}</button>
-      </form>
+        </form>
+      </details>
     </div>
   </section>
 
@@ -286,7 +294,9 @@
       <button class="button danger" type="button" onclick={(event) => openDialog(otherSessionsDialog, event)}>Encerrar outras sessões</button>
     {/if}
   </section>
+  {/if}
 
+  {#if view === 'privacy'}
   <section class="settings-card">
     <div><h3>Privacidade</h3><p>Escolha o que aparece no seu perfil público.</p><p class="hint">Perfil público: <a href={`/u/${member.username}`}>/u/{member.username}</a></p></div>
     <form method="POST" action="?/updateSettings" use:enhance={submit('settings')} class="settings-form privacy-form">
@@ -301,6 +311,7 @@
       <button class="button" type="submit" disabled={pendingAction === 'settings'}>{pendingAction === 'settings' ? 'Salvando…' : 'Salvar configurações'}</button>
     </form>
   </section>
+  {/if}
 </div>
 
 {#if recoveryCodes.length}
@@ -333,6 +344,15 @@
 
 <style>
   .account-settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:1rem; color:var(--text,#f5f2ff); }
+  .account-settings.single-view { grid-template-columns:minmax(0,1fr); }
+  .disclosure { border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.02); overflow:hidden; }
+  .disclosure > summary { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-height:48px; padding:.85rem 1rem; font-weight:650; font-size:.95rem; cursor:pointer; list-style:none; }
+  .disclosure > summary::-webkit-details-marker { display:none; }
+  .disclosure > summary::after { content:'+'; color:var(--muted); font-size:1.15rem; line-height:1; }
+  .disclosure[open] > summary::after { content:'–'; }
+  .disclosure[open] > summary { border-bottom:1px solid var(--line); }
+  .disclosure > .settings-form { padding:.85rem 1rem 1rem; }
+  .disclosure > summary:focus-visible { outline:2px solid var(--purple); outline-offset:-2px; }
   .settings-card { min-width:0; align-self:start; padding:1.25rem; border:1px solid var(--line); border-radius:var(--radius); background:var(--panel); display:grid; gap:1rem; }
   h3,h4,p { margin:0; } h3 { font-size:1.1rem; } h4 { font-size:1rem; } .settings-card > div > p,.hint,small { color:var(--muted); font-size:.9rem; line-height:1.45; }
   .settings-stack,.settings-form,.totp-setup { display:grid; gap:.65rem; } label { font-weight:650; font-size:.9rem; }

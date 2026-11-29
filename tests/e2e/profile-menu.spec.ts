@@ -4,7 +4,8 @@ import { ownerCookies } from '../../scripts/owner-session.mjs';
 const screenshots = 'test-results/screenshots';
 const navItems = [
   ['Editar Perfil', 'Editar Perfil'],
-  ['Configurações', 'Configurações da Conta'],
+  ['Privacidade', 'Privacidade'],
+  ['Configurações', 'Configurações'],
   ['Biblioteca', 'Minha Biblioteca'],
   ['Favoritos', 'Obras Favoritas'],
   ['Histórico', 'Histórico de Leitura'],
@@ -52,10 +53,13 @@ test.describe('Profile menu', () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/me', { waitUntil: 'networkidle' });
-    const mobileLabels = await nav.locator('.me-nav-item').evaluateAll((items) =>
-      items.map((item) => item.querySelector('span')?.textContent)
-    );
-    expect(mobileLabels).toEqual(navItems.map(([label]) => label));
+    await expect(nav).toBeHidden();
+    const mobileSelector = page.getByLabel('Seção do Meu Espaço');
+    await expect(mobileSelector).toBeVisible();
+    await expect(mobileSelector.locator('option')).toHaveCount(navItems.length);
+    await mobileSelector.selectOption('privacy');
+    await expect(page.getByRole('heading', { name: 'Privacidade', exact: true })).toBeVisible();
+    await expect(mobileSelector).toHaveValue('privacy');
     await page.screenshot({ path: `${screenshots}/profile-menu-mobile.png`, fullPage: true });
   });
 });

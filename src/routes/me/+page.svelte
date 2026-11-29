@@ -122,6 +122,7 @@
     | 'downloads'
     | 'notifications'
     | 'edit'
+    | 'privacy'
     | 'settings';
 
   const tabAliases: Record<string, TabId> = {
@@ -144,6 +145,8 @@
     notificacoes: 'notifications',
     edit: 'edit',
     editar: 'edit',
+    privacy: 'privacy',
+    privacidade: 'privacy',
     settings: 'settings',
     configuracoes: 'settings'
   };
@@ -463,15 +466,21 @@
     <div class="me-layout">
       <!-- Navigation Sidebar / Tabs -->
       <nav class="me-nav-sidebar" aria-label="Navegação do Meu Espaço">
+        <p class="nav-group-label">Perfil e conta</p>
         <button type="button" class="me-nav-item" class:active={activeTab === 'edit'} aria-current={activeTab === 'edit' ? 'page' : undefined} onclick={() => switchTab('edit')}>
           <Edit3 size={17} />
           <span>Editar Perfil</span>
+        </button>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'privacy'} aria-current={activeTab === 'privacy' ? 'page' : undefined} onclick={() => switchTab('privacy')}>
+          <Shield size={17} />
+          <span>Privacidade</span>
         </button>
         <button type="button" class="me-nav-item" class:active={activeTab === 'settings'} aria-current={activeTab === 'settings' ? 'page' : undefined} onclick={() => switchTab('settings')}>
           <Settings size={17} />
           <span>Configurações</span>
         </button>
         <div class="nav-separator"></div>
+        <p class="nav-group-label">Biblioteca e atividade</p>
         <button type="button" class="me-nav-item" class:active={activeTab === 'library'} aria-current={activeTab === 'library' ? 'page' : undefined} onclick={() => switchTab('library')}>
           <BookOpen size={17} />
           <span>Biblioteca</span>
@@ -491,6 +500,7 @@
           <span>Conquistas</span>
         </button>
         <div class="nav-separator"></div>
+        <p class="nav-group-label">Recursos</p>
         <button type="button" class="me-nav-item" class:active={activeTab === 'inventory'} aria-current={activeTab === 'inventory' ? 'page' : undefined} onclick={() => switchTab('inventory')}>
           <ShoppingBag size={17} />
           <span>Cosméticos</span>
@@ -510,6 +520,28 @@
           {/if}
         </button>
       </nav>
+
+      <div class="me-nav-compact">
+        <label for="me-section-select">Seção do Meu Espaço</label>
+        <select id="me-section-select" bind:value={activeTab} onchange={() => switchTab(activeTab)}>
+          <optgroup label="Perfil e conta">
+            <option value="edit">Editar Perfil</option>
+            <option value="privacy">Privacidade</option>
+            <option value="settings">Configurações</option>
+          </optgroup>
+          <optgroup label="Biblioteca e atividade">
+            <option value="library">Biblioteca ({data.library.length})</option>
+            <option value="favorites">Favoritos ({favorites.length})</option>
+            <option value="history">Histórico</option>
+            <option value="achievements">Conquistas</option>
+          </optgroup>
+          <optgroup label="Recursos">
+            <option value="inventory">Cosméticos</option>
+            <option value="downloads">Downloads{offlineList.length > 0 ? ` (${offlineList.length})` : ''}</option>
+            <option value="notifications">Notificações{unreadNotifsCount > 0 ? ` (${unreadNotifsCount})` : ''}</option>
+          </optgroup>
+        </select>
+      </div>
 
       <!-- Tab View Pane -->
       <main class="me-content-pane">
@@ -1148,11 +1180,23 @@
             {/if}
           </div>
 
+        {:else if activeTab === 'privacy'}
+          <div class="pane-section">
+            <h2 class="pane-title">Privacidade</h2>
+            <AccountSettings
+              view="privacy"
+              member={data.member}
+              sessions={data.sessions}
+              totpEnabled={data.totpEnabled}
+              currentSessionId={data.currentSessionId}
+            />
+          </div>
         {:else if activeTab === 'settings'}
           <!-- 10. Settings -->
           <div class="pane-section">
             <h2 class="pane-title">Configurações</h2>
             <AccountSettings
+              view="account"
               member={data.member}
               sessions={data.sessions}
               totpEnabled={data.totpEnabled}
@@ -1634,6 +1678,46 @@
     position: sticky;
     top: 88px;
     align-self: start;
+  }
+
+  .nav-group-label {
+    margin: 0.5rem 0 0.15rem 0.75rem;
+    color: #64748b;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+
+  .me-nav-compact {
+    display: none;
+  }
+
+  .me-nav-compact label {
+    display: block;
+    margin-bottom: 0.4rem;
+    color: #94a3b8;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .me-nav-compact select {
+    width: 100%;
+    min-height: 48px;
+    padding: 0.6rem 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    color: #ffffff;
+    font: inherit;
+    font-weight: 650;
+  }
+
+  .me-nav-compact select:focus-visible {
+    outline: 2px solid var(--purple);
+    outline-offset: 2px;
   }
 
   .me-nav-item {
@@ -2494,37 +2578,12 @@
     }
 
     .me-nav-sidebar {
-      position: static;
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0.5rem;
-    }
-
-    .me-nav-item {
-      min-width: 0;
-      min-height: 72px;
-      justify-content: center;
-      flex-direction: column;
-      gap: 0.35rem;
-      padding: 0.5rem 0.25rem;
-      border: 1px solid var(--line);
-      background: var(--panel);
-      color: var(--muted);
-      font-size: 0.75rem;
-      line-height: 1.15;
-      text-align: center;
-      overflow-wrap: anywhere;
-    }
-
-    .me-nav-item.active {
-      border-color: var(--purple);
-      background: rgba(139, 92, 246, 0.18);
-      color: #fff;
-    }
-
-    .me-nav-item .count-badge,
-    .nav-separator {
       display: none;
+    }
+
+    .me-nav-compact {
+      display: block;
+      margin-bottom: 1rem;
     }
 
     .media-uploaders-grid {
