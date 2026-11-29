@@ -32,6 +32,9 @@
   } = $props();
 
   let pendingAction = $state<string | null>(null);
+  let openUsername = $state(false);
+  let openEmail = $state(false);
+  let openPassword = $state(false);
   let errorAction = $state('');
   let formError = $state('');
   let formSuccess = $state('');
@@ -163,6 +166,9 @@
           errorAction = name;
           formError = data.error || data.message || 'Não foi possível concluir esta ação.';
         }
+        if (name === 'username' || name === 'email' || name === 'password') {
+          document.getElementById(`disclosure-${name}`)?.focus({ preventScroll: true });
+        }
         pendingAction = null;
       };
     };
@@ -177,8 +183,8 @@
   <section class="settings-card">
     <div><h3>Conta</h3><p>Atualize suas credenciais de acesso.</p></div>
     <div class="settings-stack">
-      <details class="disclosure" open={errorAction === 'username'}>
-        <summary>Alterar @usuário</summary>
+      <details class="disclosure" bind:open={openUsername}>
+        <summary id="disclosure-username">Alterar @usuário</summary>
         <form method="POST" action="?/changeUsername" use:enhance={submit('username', (data) => displayedUsername = data.username || displayedUsername)} class="settings-form">
         <p class="hint">Atual: @{displayedUsername}</p>
         <label for="new-username">Novo @usuário</label>
@@ -199,8 +205,8 @@
         </form>
       </details>
 
-      <details class="disclosure" open={errorAction === 'email'}>
-        <summary>Alterar e-mail</summary>
+      <details class="disclosure" bind:open={openEmail}>
+        <summary id="disclosure-email">Alterar e-mail</summary>
         <form method="POST" action="?/requestEmailChange" use:enhance={submit('email')} class="settings-form">
         <p class="hint">A confirmação será enviada para o novo endereço.</p>
         <label for="new-email">Novo e-mail</label>
@@ -215,8 +221,8 @@
         </form>
       </details>
 
-      <details class="disclosure" open={errorAction === 'password'}>
-        <summary>Alterar senha</summary>
+      <details class="disclosure" bind:open={openPassword}>
+        <summary id="disclosure-password">Alterar senha</summary>
         <form method="POST" action="?/changePassword" use:enhance={submit('password')} class="settings-form">
         <label for="password-current">Senha atual</label>
         <div class="pw-wrap">
@@ -298,14 +304,14 @@
 
   {#if view === 'privacy'}
   <section class="settings-card">
-    <div><h3>Privacidade</h3><p>Escolha o que aparece no seu perfil público.</p><p class="hint">Perfil público: <a href={`/u/${member.username}`}>/u/{member.username}</a></p></div>
+    <div><h3>Preferências de privacidade</h3><p>Escolha o que aparece no seu perfil público.</p><p class="hint">Perfil público: <a href={`/u/${member.username}`}>/u/{member.username}</a></p></div>
     <form method="POST" action="?/updateSettings" use:enhance={submit('settings')} class="settings-form privacy-form">
-      <label class="toggle-row"><span><strong>Ocultar capas adultas (+18)</strong><small>Aplica efeito de desfoque nas capas de obras adultas em listas e catálogo.</small></span><input type="checkbox" name="blur_nsfw" checked={member.blur_nsfw} /></label>
-      <label class="toggle-row"><span><strong>Exibir conquistas no Perfil Público</strong><small>Permite que outros leitores vejam suas conquistas desbloqueadas no seu perfil público.</small></span><input type="checkbox" name="privacy_show_achievements" checked={member.privacy_show_achievements ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir cosméticos no Perfil Público</strong><small>Permite que outros leitores vejam sua vitrine de cosméticos no seu perfil público.</small></span><input type="checkbox" name="privacy_show_cosmetics" checked={member.privacy_show_cosmetics ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir favoritos no Perfil Público</strong><small>Permite que outros leitores vejam suas obras favoritas no seu perfil público.</small></span><input type="checkbox" name="privacy_show_favorites" checked={member.privacy_show_favorites ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir últimas leituras no Perfil Público</strong><small>Permite que outros leitores vejam seu histórico recente de capítulos lidos.</small></span><input type="checkbox" name="privacy_show_reading_history" checked={member.privacy_show_reading_history ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir Vínculos e Títulos de Scans no Perfil</strong><small>Permite exibir seus cargos editoriais e equipes parceiras na sua página pública de leitor.</small></span><input type="checkbox" name="privacy_show_scans" checked={member.privacy_show_scans ?? true} /></label>
+      <label class="toggle-row"><span><strong>Ocultar capas adultas (+18)</strong><small>Aplica desfoque nas capas de obras adultas em listas e catálogo.</small></span><input type="checkbox" name="blur_nsfw" checked={member.blur_nsfw} /></label>
+      <label class="toggle-row"><span><strong>Exibir conquistas no Perfil Público</strong><small>Mostra suas conquistas desbloqueadas no perfil público.</small></span><input type="checkbox" name="privacy_show_achievements" checked={member.privacy_show_achievements ?? true} /></label>
+      <label class="toggle-row"><span><strong>Exibir cosméticos no Perfil Público</strong><small>Mostra sua vitrine de cosméticos no perfil público.</small></span><input type="checkbox" name="privacy_show_cosmetics" checked={member.privacy_show_cosmetics ?? true} /></label>
+      <label class="toggle-row"><span><strong>Exibir favoritos no Perfil Público</strong><small>Mostra suas obras favoritas no perfil público.</small></span><input type="checkbox" name="privacy_show_favorites" checked={member.privacy_show_favorites ?? true} /></label>
+      <label class="toggle-row"><span><strong>Exibir últimas leituras no Perfil Público</strong><small>Mostra seu histórico recente de capítulos lidos.</small></span><input type="checkbox" name="privacy_show_reading_history" checked={member.privacy_show_reading_history ?? true} /></label>
+      <label class="toggle-row"><span><strong>Exibir Vínculos e Títulos de Scans no Perfil</strong><small>Mostra seus cargos editoriais e equipes parceiras.</small></span><input type="checkbox" name="privacy_show_scans" checked={member.privacy_show_scans ?? true} /></label>
       <label for="scan-mode">Modo de Exibição das Scans</label>
       <select id="scan-mode" name="privacy_scan_mode"><option value="PRIMARY" selected={(member.privacy_scan_mode ?? 'PRIMARY') === 'PRIMARY'}>Somente Cargo Principal</option><option value="ALL" selected={member.privacy_scan_mode === 'ALL'}>Todas as Equipes</option><option value="NONE" selected={member.privacy_scan_mode === 'NONE'}>Nenhuma (Ocultar)</option></select>
       <button class="button" type="submit" disabled={pendingAction === 'settings'}>{pendingAction === 'settings' ? 'Salvando…' : 'Salvar configurações'}</button>
@@ -343,7 +349,7 @@
 </dialog>
 
 <style>
-  .account-settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:1rem; color:var(--text,#f5f2ff); }
+  .account-settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); align-items:start; gap:1rem; color:var(--text,#f5f2ff); }
   .account-settings.single-view { grid-template-columns:minmax(0,1fr); }
   .disclosure { border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.02); overflow:hidden; }
   .disclosure > summary { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-height:48px; padding:.85rem 1rem; font-weight:650; font-size:.95rem; cursor:pointer; list-style:none; }
@@ -363,12 +369,12 @@
    .pw-wrap,.username-wrap { position:relative; } .pw-wrap input { min-width:0; padding-right:5.5rem; } .pw-wrap button { position:absolute; right:8px; top:50%; transform:translateY(-50%); min-height:auto; padding:8px 10px; border:0; background:transparent; color:var(--muted); } .username-wrap span { position:absolute; z-index:1; left:14px; top:50%; transform:translateY(-50%); color:var(--muted); } .username-wrap input { padding-left:2rem; }
   .secret-box,.dialog-actions,.recovery-modal > div { display:flex; gap:.5rem; align-items:center; } .button.secondary { background:var(--bg-surface); border:1px solid var(--line); color:var(--text,#f2effa); }
    .feedback,.field-error { padding:.75rem; border-radius:8px; } .feedback.error,.field-error { color:#ffb4b4; background:#4a1820; } .feedback.success { color:#bbf7d0; background:#163b2a; } .field-error { padding:.4rem .6rem; font-size:.85rem; } .username-available { color:#bbf7d0; font-size:.9rem; }
-  .active-badge,.current-device { width:max-content; padding:.25rem .55rem; border-radius:999px; color:#e9d5ff; background:#3b1b5d; font-size:.8rem; } .current-device { margin-left:.4rem; }
+  .active-badge,.current-device { width:max-content; padding:.25rem .55rem; border-radius:999px; color:#e9d5ff; background:#3b1b5d; font-size:.8rem; } .current-device { margin-left:0; white-space:nowrap; display:inline-block; vertical-align:middle; }
   .secret-box { padding:.5rem; background:var(--bg-void); border:1px solid var(--line); border-radius:8px; } .secret-box code { overflow-wrap:anywhere; flex:1; }
   .totp-setup :global(svg) { max-width:220px; background:white; border-radius:8px; padding:.5rem; }
-  .session-list { display:grid; gap:.65rem; } .session-row { display:flex; justify-content:space-between; gap:.75rem; align-items:center; padding:.75rem 0; border-bottom:1px solid var(--line); } .session-row div { display:grid; gap:.25rem; min-width:0; } .session-row span { color:var(--muted); font-size:.85rem; }
+  .session-list { display:grid; gap:.65rem; } .session-row { display:flex; justify-content:space-between; gap:.75rem; align-items:center; padding:.75rem 0; border-bottom:1px solid var(--line); } .session-row strong { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; } .session-row div { display:grid; gap:.25rem; min-width:0; } .session-row span { color:var(--muted); font-size:.85rem; }
   .toggle-row { display:flex; justify-content:space-between; gap:1rem; align-items:center; min-height:52px; padding:.75rem 0; border-bottom:1px solid var(--line); cursor:pointer; } .toggle-row span { display:grid; gap:.25rem; } .toggle-row input { appearance:none; width:44px; height:24px; min-height:24px; flex:0 0 44px; margin:0; border-radius:999px; background:radial-gradient(circle at 12px center,#fff 8px,transparent 9px),#475569; border:0; cursor:pointer; transition:background .2s ease; } .toggle-row input:checked { background:radial-gradient(circle at 32px center,#fff 8px,transparent 9px),var(--purple); }
   .recovery-modal { position:fixed; z-index:10; inset:50% auto auto 50%; transform:translate(-50%,-50%); width:min(32rem,calc(100vw - 2rem)); display:grid; gap:1rem; padding:1.25rem; border:1px solid var(--purple); border-radius:var(--radius); background:var(--bg-surface); box-shadow:0 16px 60px #000b; } pre { margin:0; padding:1rem; overflow:auto; background:var(--bg-void); border-radius:8px; } dialog { max-width:min(30rem,calc(100vw - 2rem)); color:var(--text,#f5f2ff); background:var(--bg-surface); border:1px solid var(--line); border-radius:var(--radius); } dialog::backdrop { background:#000a; } dialog .settings-form { margin-top:1rem; } .dialog-actions { justify-content:flex-end; margin-top:1rem; }
-  @media (max-width:899px) { .account-settings { grid-template-columns:1fr; } } @media (max-width:480px) { .session-row,.secret-box,.dialog-actions,.recovery-modal > div { align-items:stretch; flex-direction:column; } .session-row .button { width:100%; } }
+  @media (max-width:640px) { .account-settings { gap:.75rem; } .settings-card { padding:.85rem; } .toggle-row { gap:.6rem; padding:.6rem 0; } .settings-card > div > p,.hint,small { font-size:.85rem; line-height:1.35; } .disclosure > summary { padding:.7rem .8rem; } .disclosure > .settings-form { padding:.7rem .8rem .85rem; } } @media (max-width:480px) { .session-row,.secret-box,.dialog-actions,.recovery-modal > div { align-items:stretch; flex-direction:column; } .session-row .button { width:100%; } }
   @media (prefers-reduced-motion:reduce) { *,::before,::after { scroll-behavior:auto !important; transition:none !important; animation:none !important; } }
 </style>

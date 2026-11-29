@@ -152,19 +152,26 @@
   };
 
   let activeTab = $state<TabId>('edit');
+  let pendingTab = $state<TabId | null>(null);
 
   $effect(() => {
     const rawParam = page.url.searchParams.get('tab')?.toLowerCase();
-    if (rawParam && tabAliases[rawParam] && tabAliases[rawParam] !== activeTab) {
-      activeTab = tabAliases[rawParam];
+    const nextTab = (rawParam && tabAliases[rawParam]) || 'edit';
+    if (pendingTab) {
+      // The URL still carries the previous tab while goto() settles.
+      if (nextTab !== pendingTab) return;
+      pendingTab = null;
     }
+    if (nextTab !== activeTab) activeTab = nextTab;
   });
 
   function switchTab(t: TabId) {
+    if (t === activeTab && page.url.searchParams.get('tab') === t) return;
+    pendingTab = t;
     activeTab = t;
     const url = new URL(window.location.href);
     url.searchParams.set('tab', t);
-    goto(url.toString(), { keepFocus: true, noScroll: true, replaceState: true });
+    goto(url.toString(), { keepFocus: true, noScroll: true });
   }
 
   // Library filter status
@@ -523,7 +530,7 @@
 
       <div class="me-nav-compact">
         <label for="me-section-select">Seção do Meu Espaço</label>
-        <select id="me-section-select" bind:value={activeTab} onchange={() => switchTab(activeTab)}>
+        <select id="me-section-select" value={activeTab} onchange={(event) => switchTab(event.currentTarget.value as TabId)}>
           <optgroup label="Perfil e conta">
             <option value="edit">Editar Perfil</option>
             <option value="privacy">Privacidade</option>
@@ -1180,23 +1187,11 @@
             {/if}
           </div>
 
-        {:else if activeTab === 'privacy'}
+        {:else if activeTab === 'privacy' || activeTab === 'settings'}
           <div class="pane-section">
-            <h2 class="pane-title">Privacidade</h2>
+            <h2 class="pane-title">{activeTab === 'privacy' ? 'Privacidade' : 'Configurações'}</h2>
             <AccountSettings
-              view="privacy"
-              member={data.member}
-              sessions={data.sessions}
-              totpEnabled={data.totpEnabled}
-              currentSessionId={data.currentSessionId}
-            />
-          </div>
-        {:else if activeTab === 'settings'}
-          <!-- 10. Settings -->
-          <div class="pane-section">
-            <h2 class="pane-title">Configurações</h2>
-            <AccountSettings
-              view="account"
+              view={activeTab === 'privacy' ? 'privacy' : 'account'}
               member={data.member}
               sessions={data.sessions}
               totpEnabled={data.totpEnabled}
@@ -2583,7 +2578,7 @@
 
     .me-nav-compact {
       display: block;
-      margin-bottom: 1rem;
+      margin-bottom: 0.75rem;
     }
 
     .media-uploaders-grid {
@@ -2593,15 +2588,15 @@
 
    @media (max-width: 640px) {
     .me-page {
-      padding: 1rem 0.75rem calc(5.75rem + env(safe-area-inset-bottom));
+      padding: 0.6rem 0.5rem calc(6.25rem + env(safe-area-inset-bottom));
     }
 
     .me-header-strip {
       align-items: flex-start;
-      gap: 1rem;
-      padding: 1.15rem;
-      margin-bottom: 1.25rem;
-      border-radius: 16px;
+      gap: 0.7rem;
+      padding: 0.85rem;
+      margin-bottom: 0.75rem;
+      border-radius: 14px;
     }
 
     .banner-preview-box {
@@ -2679,17 +2674,17 @@
     }
 
     .me-layout {
-      gap: 1rem;
+      gap: 0.75rem;
     }
 
     .me-content-pane {
-      padding: 1.1rem;
-      border-radius: 16px;
+      padding: 0.85rem;
+      border-radius: 14px;
     }
 
     .pane-title {
-      margin-bottom: 1rem;
-      font-size: 1.25rem;
+      margin-bottom: 0.7rem;
+      font-size: 1.15rem;
     }
 
     .uploader-box {
@@ -2767,6 +2762,65 @@
 
     .sub-header .btn-primary-subtle {
       font-size: 13px;
+    }
+  }
+
+  @media (max-width: 400px) {
+    .me-page {
+      padding: 0.5rem 0.4rem calc(6.25rem + env(safe-area-inset-bottom));
+    }
+
+    .me-header-strip {
+      padding: 0.7rem;
+      gap: 0.55rem;
+    }
+
+    .me-display-name {
+      font-size: clamp(1.2rem, 6.6vw, 1.5rem);
+    }
+
+    .public-link {
+      min-height: 42px;
+      padding: 0.5rem 0.7rem;
+      font-size: 0.8rem;
+    }
+
+    .me-content-pane {
+      padding: 0.7rem;
+    }
+
+    .banner-preview-box {
+      height: 92px;
+      min-height: 84px;
+    }
+
+    .banner-preview-placeholder {
+      position: absolute;
+      left: 0.75rem;
+      top: 0.75rem;
+      font-size: 0.72rem;
+    }
+
+    .user-handle {
+      display: block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .uploader-box {
+      padding: 0.8rem;
+    }
+
+    .uploader-box:first-child {
+      grid-template-columns: 84px minmax(0, 1fr);
+      column-gap: 0.75rem;
+    }
+
+    .avatar-preview-wrap {
+      width: 84px;
+      height: 84px;
     }
   }
 
