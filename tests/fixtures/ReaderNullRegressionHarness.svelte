@@ -177,8 +177,8 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div onclick={handleContainerClick}>
   {#if activeView === 'work'}
-    <WorkPage data={makeWorkData(scenario)} />
+    <WorkPage data={makeWorkData(scenario) as any} />
   {:else}
-    <ReaderRoute data={makeReaderData(activeChapterId, scenario)} />
+    <ReaderRoute data={makeReaderData(activeChapterId, scenario) as any} />
   {/if}
 </div>

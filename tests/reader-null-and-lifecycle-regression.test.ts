@@ -2,12 +2,12 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(async () => ({ rows: [], rowCount: 0 })),
+  executeYugabyteSql: vi.fn(async (_sql?: string, _params?: any[], _env?: any): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
   readerChapter: vi.fn(async () => ({ data: null as any })),
-  readerContent: vi.fn(async () => ({ data: { pages: [], siblings: [] } })),
-  readerPreviewTarget: vi.fn(async () => ({ data: null })),
-  readerPreviewWork: vi.fn(async () => ({ data: null })),
-  createNotification: vi.fn(async () => {})
+  readerContent: vi.fn(async (): Promise<{ data: { pages: any[]; siblings: any[] } }> => ({ data: { pages: [], siblings: [] } })),
+  readerPreviewTarget: vi.fn(async () => ({ data: null as any })),
+  readerPreviewWork: vi.fn(async () => ({ data: null as any })),
+  createNotification: vi.fn(async (_payload?: any) => {})
 }));
 
 vi.mock('$lib/server/yugabyte', () => ({
@@ -325,9 +325,10 @@ describe('chapter API endpoints and comment notifications reject literal "null" 
     } as any);
 
     expect(mocks.createNotification).toHaveBeenCalled();
-    const callArg = mocks.createNotification.mock.calls[0][0];
-    expect(callArg.deepLink).not.toContain('/ler/null');
-    expect(callArg.deepLink).toContain('/obra/obra-teste');
+    const callArg = mocks.createNotification.mock.calls[0]?.[0] as { deepLink?: string } | undefined;
+    expect(callArg?.deepLink).toBeTruthy();
+    expect(callArg?.deepLink).not.toContain('/ler/null');
+    expect(callArg?.deepLink).toContain('/obra/obra-teste');
   });
 });
 
