@@ -12,7 +12,7 @@ services:
     ports:
       - "127.0.0.1:${NOX_DEV_PG_PORT:-54329}:5432"
     volumes:
-      - nox_pg18_dev_data:/var/lib/postgresql/data
+      - nox_pg18_dev_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${NOX_DEV_PG_USER:-nox_dev} -d ${NOX_DEV_PG_DB:-project_nox_dev}"]
       interval: 5s

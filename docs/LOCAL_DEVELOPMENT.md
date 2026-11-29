@@ -179,17 +179,23 @@ npm run test:secrets
 # 5. ESLint nos arquivos alterados (mesmo critério do CI)
 npx eslint caminho/do/arquivo1.ts caminho/do/arquivo2.svelte
 
-# 6. Build de produção (SvelteKit + adapter-cloudflare)
-npm run build
-
-# 7. Checagem de tipos (compare com o baseline do CI em .github/workflows/quality.yml)
+# 6. Checagem de tipos (execute ANTES de `npm run build` para evitar leitura de artefatos em `.svelte-kit/output`; compare com o baseline do CI em .github/workflows/quality.yml)
 npm run check
+
+# 7. Build de produção (SvelteKit + adapter-cloudflare)
+npm run build
 ```
 
 ### Observação sobre testes Playwright (`test:e2e` e `test:browser`)
 
-- **Atenção:** `tests/browser/live-smoke.spec.ts` usa `PUBLIC_SITE_URL` / `TEST_BASE_URL` e aponta para `https://projectnox.org` se essas variáveis não forem definidas para o servidor local. Além disso, `tests/e2e/public-profile.spec.ts` consulta um usuário real de produção (`/u/kiritsuguxs`).
-- Para testar localmente com Playwright contra o seu servidor local, passe explicitamente a URL local e rode apenas os specs compatíveis com o seed local:
+- **Atenção:** vários specs em `tests/browser/` (`live-smoke.spec.ts`, `opengraph.spec.ts`, `visual-supreme2.spec.ts`, `capture-middle.spec.ts`, `antigravity-mobile-responsive.spec.ts`, `visual-audit.spec.ts`) usam `PUBLIC_SITE_URL` / `TEST_BASE_URL` e assumem `https://projectnox.org` (e slugs/IDs reais de produção) se essas variáveis não forem definidas. Além disso, `tests/e2e/public-profile.spec.ts` consulta um usuário real de produção (`/u/kiritsuguxs`).
+- Para rodar testes Playwright de componentes localmente sem depender de dados de produção, execute specs isolados com mocks de fixture, por exemplo:
+
+```bash
+npx playwright test --config playwright.components.config.ts tests/browser/defer-image.spec.ts tests/browser/frame-registry.spec.ts tests/browser/work-shelf-error.spec.ts
+```
+
+- Para executar `tests/e2e/public.spec.ts` contra o seu servidor local (com obras/capítulos e capas reais configuradas no banco local), passe explicitamente a URL local:
 
 ```bash
 PUBLIC_SITE_URL=http://127.0.0.1:5173 TEST_BASE_URL=http://127.0.0.1:5173 npx playwright test tests/e2e/public.spec.ts
@@ -201,6 +207,6 @@ PUBLIC_SITE_URL=http://127.0.0.1:5173 TEST_BASE_URL=http://127.0.0.1:5173 npx pl
 
 - **`AUTH_SECRET_MISSING` ao tentar autenticar:** execute `npm run dev:init-env` ou defina `AUTH_SECRET` e `JWT_SECRET` no `.env` (mínimo 32 caracteres).
 - **`db:local:start` falha com caminho de socket Unix muito longo (Linux):** `scripts/dev-db.mjs` coloca o socket em `os.tmpdir()` (`/tmp/nox-pg-...`). Caso tenha criado `.local-pg/` com versão anterior, remova apenas `.local-pg/` e execute `npm run db:local:start` novamente.
-- **Porta `54329` ocupada:** ajuste `NOX_DEV_PG_PORT` e `DATABASE_URL` no `.env` mantendo o host `127.0.0.1`.
+- **Porta `54329` ocupada (Docker Compose ou cluster nativo):** caso outro serviço local ou um dos dois modos (`db:local:start` vs `docker compose`) já esteja usando `127.0.0.1:54329`, o segundo falhará ao tentar escutar na mesma porta. Pare o outro serviço (`npm run db:local:stop` ou `docker compose down`) ou altere `NOX_DEV_PG_PORT` e a porta em `DATABASE_URL` no `.env` mantendo o host `127.0.0.1`.
 - **`npm run lint` global falha em arquivos antigos:** o repositório possui erros legados de lint em scripts históricos; o CI (`.github/workflows/quality.yml`) executa `npx eslint` **apenas nos arquivos modificados** no PR. Sempre valide seus arquivos alterados com `npx eslint <arquivos>`.
 - **`npm run test:secrets` acusa segredo no `.env.example`:** nunca copie o segredo literal de exemplo para `.env`; use `npm run dev:init-env` ou gere um valor próprio com `openssl rand -hex 32`.

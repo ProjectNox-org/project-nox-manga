@@ -29,6 +29,8 @@ export const DEFAULT_LOCAL_DATABASE_URL =
 /**
  * Validates that `databaseUrl` targets an isolated local PostgreSQL instance.
  * Throws if the URL is missing, invalid, forces remote TLS, or points outside localhost.
+ * @param {string} databaseUrl
+ * @returns {URL}
  */
 export function assertLocalDevDatabaseUrl(databaseUrl) {
   if (!databaseUrl || typeof databaseUrl !== 'string') {
@@ -58,6 +60,20 @@ export function assertLocalDevDatabaseUrl(databaseUrl) {
   if (!ALLOWED_LOCAL_HOSTS.has(host)) {
     throw new Error(
       `BLOQUEIO DE SEGURANÇA: host "${host}" recusado. Apenas hosts locais (${Array.from(ALLOWED_LOCAL_HOSTS).join(', ')}) são permitidos.`
+    );
+  }
+
+  const queryHost = parsed.searchParams.get('host');
+  if (queryHost) {
+    throw new Error(
+      `BLOQUEIO DE SEGURANÇA: parâmetro "?host=${queryHost}" não é permitido em DATABASE_URL local.`
+    );
+  }
+
+  const dbName = parsed.pathname.replace(/^\//, '').trim();
+  if (!dbName) {
+    throw new Error(
+      'DATABASE_URL inválida: informe o nome do banco local no caminho da URL (ex.: /project_nox_dev).'
     );
   }
 

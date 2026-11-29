@@ -62,7 +62,7 @@ function runBinary(bin, args, options = {}) {
 function getPgConfigFromUrl(urlString) {
   const parsed = assertLocalDevDatabaseUrl(urlString);
   return {
-    host: parsed.hostname || '127.0.0.1',
+    host: (parsed.hostname || '127.0.0.1').replace(/^\[|\]$/g, ''),
     port: Number(parsed.port || 54329),
     user: decodeURIComponent(parsed.username || 'nox_dev'),
     password: decodeURIComponent(parsed.password || 'nox_dev_local'),
