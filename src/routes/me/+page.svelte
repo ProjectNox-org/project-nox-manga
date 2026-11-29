@@ -607,7 +607,10 @@
               <!-- Banner Upload -->
               <div class="uploader-box">
                 <span class="upload-label">Banner de Perfil (Suporta GIFs)</span>
-                <div class="banner-preview-box">
+                <div
+                  class="banner-preview-box"
+                  class:is-empty={!draftBanner?.previewUrl && !data.member.banner_id}
+                >
                   {#if draftBanner?.previewUrl || data.member.banner_id}
                     <img
                       src={draftBanner?.previewUrl || `/media/${data.member.banner_id}`}
@@ -2380,6 +2383,17 @@
     color: #64748b;
   }
 
+  /* Empty state: stack placeholder above the upload button instead of
+     centering the text under the absolutely positioned button. */
+  .banner-preview-box.is-empty {
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .banner-preview-box.is-empty .banner-upload-button {
+    position: static;
+  }
+
   .btn-file-upload {
     display: inline-flex;
     align-items: center;
@@ -2795,9 +2809,6 @@
     }
 
     .banner-preview-placeholder {
-      position: absolute;
-      left: 0.75rem;
-      top: 0.75rem;
       font-size: 0.72rem;
     }
 
