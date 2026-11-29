@@ -109,7 +109,7 @@ function getSharedCacheKey(req) {
     if (p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/_app/') ||
         p.startsWith('/admin') || p.startsWith('/me') || p.startsWith('/perfil') || 
         p.startsWith('/biblioteca') || p.startsWith('/scan') || p.startsWith('/auth') ||
-        p.startsWith('/settings')) {
+        p.startsWith('/settings') || p === '/adulto' || p.startsWith('/adulto/')) {
       return null;
     }
 

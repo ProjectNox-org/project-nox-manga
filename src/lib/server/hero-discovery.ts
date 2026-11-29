@@ -1,3 +1,5 @@
+import { normalizeHomeMode, type HomeMode } from '$lib/adult-classification';
+import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 
 export const HERO_ROTATION_MS = 15 * 60 * 1000;
@@ -45,12 +47,30 @@ export type HeroWork = Record<string, any>;
 
 type CardCache = { key: string; works: HeroWork[] };
 
-let cardCache: CardCache | null = null;
-let lastKnownGood: HeroWork[] | null = null;
+const cardCacheByMode: Record<HomeMode, CardCache | null> = {
+  NORMAL: null,
+  ADULT: null
+};
 
-const ADULT_SLUGS = `('adulto','adulto-18','adult','hentai','nsfw','smut','futanari','incesto','incest','creampie','ahegao','orgia','orgy','gangbang','netorare','mindbreak','loli','lolicon','shotacon','shota','pedofilia')`;
+const lastKnownGoodByMode: Record<HomeMode, HeroWork[] | null> = {
+  NORMAL: null,
+  ADULT: null
+};
 
-function selectionSql(withSynopsis: boolean, withCooldown: boolean): string {
+export function invalidateHeroDiscoveryCache(mode?: HomeMode): void {
+  if (mode) {
+    cardCacheByMode[mode] = null;
+    lastKnownGoodByMode[mode] = null;
+    return;
+  }
+  cardCacheByMode.NORMAL = null;
+  cardCacheByMode.ADULT = null;
+  lastKnownGoodByMode.NORMAL = null;
+  lastKnownGoodByMode.ADULT = null;
+}
+
+function selectionSql(mode: HomeMode, withSynopsis: boolean, withCooldown: boolean): string {
+  const limitParam = withCooldown ? '$3::int' : '$1::int';
   return `
     SELECT w.id::text AS id
       FROM public.works w
@@ -58,32 +78,34 @@ function selectionSql(withSynopsis: boolean, withCooldown: boolean): string {
        AND w.cover_id IS NOT NULL
        ${withSynopsis ? `AND char_length(btrim(COALESCE(w.synopsis, ''))) >= ${MIN_SYNOPSIS_CHARS}
        AND w.synopsis !~* '(fansub|mangadex|para\\s+evitar\\s+violar|https?://|</?(p|br|div|span|b|i|strong|em)\\b|&lt;|&gt;)'` : ''}
-       AND ($1::boolean OR (
-         w.content_rating IS DISTINCT FROM 'ADULT_18'
-         AND COALESCE(w.age_rating, 0) < 18
-         AND NOT EXISTS (
-           SELECT 1
-             FROM public.work_tags wt
-             JOIN public.tags t ON t.id = wt.tag_id
-            WHERE wt.work_id = w.id
-              AND (lower(t.slug) IN ${ADULT_SLUGS}
-                   OR t.name ILIKE '%+18%' OR t.name ILIKE '%hentai%')
-         )
-       ))
+       AND ${workModeSql(mode, 'w')}
        ${withCooldown ? `AND NOT EXISTS (
          SELECT 1
            FROM public.hero_discovery_selection h
            CROSS JOIN LATERAL unnest(h.work_ids) AS prior(work_id)
           WHERE prior.work_id = w.id
+            AND h.adult_allowed = $1::boolean
             AND h.rotation_slot >= $2::bigint - ${HERO_COOLDOWN_SLOTS}
             AND h.rotation_slot < $2::bigint
        )` : ''}
      ORDER BY -ln(random()) * (1 + GREATEST(COALESCE(w.views_total, 0), 0)) ASC
-     LIMIT $3::int`;
+     LIMIT ${limitParam}`;
 }
 
-async function pickIds(env: any, adultAllowed: boolean, slot: number, withSynopsis: boolean, withCooldown: boolean): Promise<string[]> {
-  const res = await executeYugabyteSql<any>(selectionSql(withSynopsis, withCooldown), [adultAllowed, slot, HERO_SIZE], env);
+async function pickIds(
+  env: any,
+  mode: HomeMode,
+  slot: number,
+  withSynopsis: boolean,
+  withCooldown: boolean
+): Promise<string[]> {
+  const adultSlotFlag = mode === 'ADULT';
+  const params = withCooldown ? [adultSlotFlag, slot, HERO_SIZE] : [HERO_SIZE];
+  const res = await executeYugabyteSql<any>(
+    selectionSql(mode, withSynopsis, withCooldown),
+    params,
+    env
+  );
   return (res.rows || []).map((row: any) => String(row.id)).filter(Boolean);
 }
 
@@ -96,32 +118,27 @@ async function readManifest(env: any, slot: number, adultAllowed: boolean): Prom
   return (res.rows?.[0]?.work_ids || []).map((id: any) => String(id));
 }
 
-async function writeManifest(env: any, slot: number, adultAllowed: boolean, ids: string[]): Promise<void> {
+async function writeManifest(
+  env: any,
+  slot: number,
+  adultAllowed: boolean,
+  ids: string[],
+  overwrite = false
+): Promise<void> {
   if (!ids.length) return;
+  const conflictClause = overwrite
+    ? `ON CONFLICT (rotation_slot, adult_allowed) DO UPDATE SET work_ids = EXCLUDED.work_ids, selected_at = now()`
+    : `ON CONFLICT (rotation_slot, adult_allowed) DO NOTHING`;
   await executeYugabyteSql<any>(
     `INSERT INTO public.hero_discovery_selection (rotation_slot, adult_allowed, work_ids)
      VALUES ($1::bigint, $2::boolean, $3::uuid[])
-     ON CONFLICT (rotation_slot, adult_allowed) DO NOTHING`,
+     ${conflictClause}`,
     [slot, adultAllowed, ids],
     env
   );
 }
 
-async function selectForSlot(env: any, adultAllowed: boolean, slot: number): Promise<string[]> {
-  const existing = await readManifest(env, slot, adultAllowed);
-  if (existing.length) return existing;
-
-  let ids = await pickIds(env, adultAllowed, slot, true, true);
-  if (ids.length < 2) ids = await pickIds(env, adultAllowed, slot, true, false);
-  if (ids.length < 1) ids = await pickIds(env, adultAllowed, slot, false, false);
-  if (!ids.length) return [];
-
-  await writeManifest(env, slot, adultAllowed, ids);
-  const winner = await readManifest(env, slot, adultAllowed);
-  return winner.length ? winner : ids;
-}
-
-async function enrich(env: any, ids: string[]): Promise<HeroWork[]> {
+async function enrich(env: any, ids: string[], mode: HomeMode): Promise<HeroWork[]> {
   if (!ids.length) return [];
   const res = await executeYugabyteSql<any>(
     `SELECT w.id::text AS id,
@@ -135,6 +152,7 @@ async function enrich(env: any, ids: string[]): Promise<HeroWork[]> {
             w.views_total,
             w.content_rating,
             w.age_rating,
+            (${workIsAdultSql('w')}) AS is_adult,
             (SELECT COUNT(*)::int FROM public.chapters c WHERE c.work_id = w.id) AS chapter_count,
             COALESCE(tg.names, ARRAY[]::text[]) AS tag_names,
             COALESCE(tg.slugs, ARRAY[]::text[]) AS tag_slugs
@@ -151,7 +169,9 @@ async function enrich(env: any, ids: string[]): Promise<HeroWork[]> {
               LIMIT 4
            ) x
        ) tg ON true
-      WHERE w.id = ANY($1::uuid[])`,
+      WHERE w.id = ANY($1::uuid[])
+        AND w.published = true
+        AND ${workModeSql(mode, 'w')}`,
     [ids],
     env
   );
@@ -168,6 +188,38 @@ async function enrich(env: any, ids: string[]): Promise<HeroWork[]> {
     });
   }
   return ids.map((id) => byId.get(id)).filter(Boolean) as HeroWork[];
+}
+
+async function selectFreshIds(env: any, mode: HomeMode, slot: number): Promise<string[]> {
+  let ids = await pickIds(env, mode, slot, true, true);
+  if (ids.length < 2) ids = await pickIds(env, mode, slot, true, false);
+  if (ids.length < 1) ids = await pickIds(env, mode, slot, false, false);
+  return ids;
+}
+
+async function selectAndEnrichForSlot(env: any, mode: HomeMode, slot: number): Promise<HeroWork[]> {
+  const adultSlotFlag = mode === 'ADULT';
+  const existing = await readManifest(env, slot, adultSlotFlag);
+  if (existing.length > 0) {
+    const validExisting = await enrich(env, existing, mode);
+    if (validExisting.length > 0) {
+      return validExisting;
+    }
+    // Manifest anterior (ex.: pré-deploy misto ou obras despublicadas/reclassificadas) não tem itens válidos para este modo.
+    const refreshedIds = await selectFreshIds(env, mode, slot);
+    if (!refreshedIds.length) return [];
+    await writeManifest(env, slot, adultSlotFlag, refreshedIds, true);
+    return enrich(env, refreshedIds, mode);
+  }
+
+  const ids = await selectFreshIds(env, mode, slot);
+  if (!ids.length) return [];
+
+  await writeManifest(env, slot, adultSlotFlag, ids, false);
+  const winner = await readManifest(env, slot, adultSlotFlag);
+  const winnerWorks = await enrich(env, winner.length ? winner : ids, mode);
+  if (winnerWorks.length > 0) return winnerWorks;
+  return enrich(env, ids, mode);
 }
 
 export async function getHeroViews(ids: string[], env: any): Promise<Record<string, number>> {
@@ -194,23 +246,30 @@ export async function withFreshViews(works: HeroWork[], env: any): Promise<HeroW
 
 export async function getHeroDiscovery(
   env: any,
-  { adultAllowed = false, now = Date.now() }: { adultAllowed?: boolean; now?: number } = {}
+  {
+    mode,
+    adultAllowed = false,
+    now = Date.now()
+  }: { mode?: HomeMode; adultAllowed?: boolean; now?: number } = {}
 ): Promise<HeroWork[]> {
+  const resolvedMode: HomeMode = mode ? normalizeHomeMode(mode) : adultAllowed ? 'ADULT' : 'NORMAL';
   const slot = currentSlot(now);
-  const key = `${slot}:${adultAllowed ? 'adult' : 'general'}`;
-  if (cardCache?.key === key) return cardCache.works;
+  const key = `${slot}:${resolvedMode}`;
+  const modeCache = cardCacheByMode[resolvedMode];
+  if (modeCache?.key === key) return modeCache.works;
 
   try {
-    const ids = await selectForSlot(env, adultAllowed, slot);
-    const works = await enrich(env, ids);
+    const works = await selectAndEnrichForSlot(env, resolvedMode, slot);
     if (works.length) {
-      cardCache = { key, works };
-      lastKnownGood = works;
+      cardCacheByMode[resolvedMode] = { key, works };
+      lastKnownGoodByMode[resolvedMode] = works;
       return works;
     }
+    return [];
   } catch (error: any) {
-    console.warn('[HERO_DISCOVERY_ERROR]', error?.message || error);
+    console.warn('[HERO_DISCOVERY_ERROR]', resolvedMode, error?.message || error);
+    const cached = cardCacheByMode[resolvedMode];
+    if (cached?.works?.length) return cached.works;
+    return lastKnownGoodByMode[resolvedMode] || [];
   }
-
-  return cardCache?.works?.length ? cardCache.works : lastKnownGood || [];
 }
