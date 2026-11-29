@@ -6,6 +6,8 @@ node_modules/
 .env.*
 !.env.example
 .dev.vars*
+.local-pg/
+svelte-check-output.txt
 playwright-report/
 test-results/
 coverage/

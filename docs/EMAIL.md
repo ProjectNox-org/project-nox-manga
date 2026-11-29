@@ -1,5 +1,7 @@
 # E-mails de autenticação
 
+> **Nota de atualização:** o projeto não utiliza mais Supabase Auth em runtime; atualmente o envio transacional da Brevo é executado diretamente pela aplicação via `src/lib/server/brevo.ts` (`BREVO_API_KEY`) e tokens HS256 próprios. Em desenvolvimento local, a chave da Brevo é opcional (veja [`docs/LOCAL_DEVELOPMENT.md`](LOCAL_DEVELOPMENT.md)). O registro operacional original abaixo é mantido por histórico.
+
 O banco público Project Nox Manga usa Supabase Auth com Brevo Free. A configuração da central da staff não foi alterada.
 
 ## Configuração operacional

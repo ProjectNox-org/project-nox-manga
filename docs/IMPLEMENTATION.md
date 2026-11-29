@@ -1,5 +1,7 @@
 # Project Nox Manga — execução
 
+> **Nota histórica:** registro da etapa inicial de implantação (2026-09, fase Supabase). A plataforma atual opera com **PostgreSQL 18**, autenticação própria sem Supabase em runtime e desenvolvimento local isolado descrito em [`docs/LOCAL_DEVELOPMENT.md`](LOCAL_DEVELOPMENT.md) e [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
+
 ## Compromissos
 
 Somente planos gratuitos, sem cartão ou ativação de cobrança. Nenhum reset ou alteração de migration antiga da central. Não publicar material intermediário. Não declarar conclusão antes de testar produção com os quatro papéis.

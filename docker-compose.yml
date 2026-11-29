@@ -1,0 +1,23 @@
+# Ambiente opcional de PostgreSQL 18 isolado para desenvolvimento local.
+# Nunca utiliza dados de produção; expõe a porta apenas em 127.0.0.1.
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: project-nox-manga-pg18-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${NOX_DEV_PG_USER:-nox_dev}
+      POSTGRES_PASSWORD: ${NOX_DEV_PG_PASSWORD:-nox_dev_local}
+      POSTGRES_DB: ${NOX_DEV_PG_DB:-project_nox_dev}
+    ports:
+      - "127.0.0.1:${NOX_DEV_PG_PORT:-54329}:5432"
+    volumes:
+      - nox_pg18_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NOX_DEV_PG_USER:-nox_dev} -d ${NOX_DEV_PG_DB:-project_nox_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  nox_pg18_dev_data:

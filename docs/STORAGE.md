@@ -1,5 +1,7 @@
 # Armazenamento de páginas
 
+> **Nota de atualização:** o provider legado `'supabase'` foi descontinuado em runtime (retorna HTTP 502 no proxy de mídia) e o catálogo principal opera em **PostgreSQL 18**. Para simular ou testar validações de mídia sem tokens do Telegram em desenvolvimento local, consulte [`docs/LOCAL_DEVELOPMENT.md`](LOCAL_DEVELOPMENT.md). O registro técnico abaixo é mantido por histórico.
+
 ## Configuração validada em 6 de setembro de 2026
 
 O conteúdo editorial usa um bot exclusivo do Project Nox Manga no canal privado SITE MANGÁ. O bot da central da staff não foi reutilizado nem alterado. A API confirmou que o bot do site pode publicar, mas não pode promover administradores, alterar o canal, moderar usuários, editar/excluir mensagens de outros ou gerenciar stories.
