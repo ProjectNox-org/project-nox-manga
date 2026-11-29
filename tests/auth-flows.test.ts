@@ -36,8 +36,8 @@ function event(mode = 'entrar', fields: Record<string, string> = { email: 'reade
     params: { auth: mode },
     url: new URL(`https://nox.invalid/${mode}`),
     locals: { user: null },
-    cookies: { set: vi.fn(), get: vi.fn() },
-    request: { formData: async () => form }
+    cookies: { set: vi.fn(), get: vi.fn(), delete: vi.fn() },
+    request: { formData: async () => form, headers: new Headers() }
   } as any;
 }
 
@@ -49,7 +49,9 @@ beforeEach(() => {
       user: { id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', role: 'USER' },
       access_token: 'valid-token',
       token_type: 'bearer',
-      expires_in: 3600
+      expires_in: 3600,
+      expires_at: new Date(Date.now() + 3_600_000),
+      session_id: '22222222-2222-2222-2222-222222222222'
     }
   });
   mocks.registerWithYugabyte.mockResolvedValue({

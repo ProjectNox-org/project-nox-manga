@@ -275,6 +275,31 @@
           </section>
         {/if}
 
+        {#if form?.step === '2fa' || data.pending2fa}
+          <form method="POST" class="auth-form-body">
+            <input type="hidden" name="intent" value="verify_2fa" />
+            <div class="form-group">
+              <label for="totp" class="input-label"><span>Confirmação em duas etapas</span></label>
+              <div class="input-wrap">
+                <input
+                  id="totp"
+                  name="code"
+                  type="text"
+                  autocomplete="one-time-code"
+                  autocapitalize="characters"
+                  maxlength="9"
+                  required
+                  placeholder="000000"
+                />
+              </div>
+              <small>Digite o código de 6 dígitos do aplicativo autenticador ou um código de recuperação (XXXX-XXXX).</small>
+            </div>
+            <button class="btn-primary" type="submit" disabled={busy}>
+              <span>{busy ? 'Verificando…' : 'Confirmar'}</span>
+              <ArrowRight size={17} />
+            </button>
+          </form>
+        {:else}
         <form
           method="POST"
           onsubmit={validateSignup}
@@ -466,6 +491,7 @@
             {/if}
           </button>
         </form>
+        {/if}
 
         <!-- Mode Switcher -->
         <footer class="auth-card-footer">

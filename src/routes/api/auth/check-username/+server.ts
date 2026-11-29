@@ -1,47 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
-
-const RESERVED_USERNAMES = new Set([
-  'admin',
-  'administrator',
-  'administrador',
-  'root',
-  'staff',
-  'editor',
-  'mod',
-  'moderador',
-  'project-nox',
-  'projectnox',
-  'nox',
-  'sistema',
-  'system',
-  'suporte',
-  'support',
-  'ajuda',
-  'help',
-  'api',
-  'auth',
-  'login',
-  'cadastrar',
-  'entrar',
-  'sair',
-  'recuperar',
-  'redefinir',
-  'scans',
-  'scan',
-  'catalogo',
-  'ranking',
-  'loja',
-  'shop',
-  'me',
-  'u',
-  'obra',
-  'ler',
-  'media',
-  'termos',
-  'privacidade',
-  'sobre'
-]);
+import { validateUsername } from '$lib/usernames';
 
 export const GET = async ({ url, locals, platform }: any) => {
   const raw = (url.searchParams.get('username') || url.searchParams.get('q') || '').trim().toLowerCase();
@@ -50,21 +9,8 @@ export const GET = async ({ url, locals, platform }: any) => {
     return json({ available: false, reason: 'Informe um @handle.' }, { headers: { 'Cache-Control': 'no-store' } });
   }
 
-  if (raw.length < 3) {
-    return json({ available: false, reason: 'Mínimo de 3 caracteres.' }, { headers: { 'Cache-Control': 'no-store' } });
-  }
-
-  if (raw.length > 30) {
-    return json({ available: false, reason: 'Máximo de 30 caracteres.' }, { headers: { 'Cache-Control': 'no-store' } });
-  }
-
-  if (!/^[a-z0-9_]+$/.test(raw)) {
-    return json({ available: false, reason: 'Use apenas letras minúsculas, números e sublinhados (_).' }, { headers: { 'Cache-Control': 'no-store' } });
-  }
-
-  if (RESERVED_USERNAMES.has(raw)) {
-    return json({ available: false, reason: 'Este @handle é reservado pelo Project Nox.' }, { headers: { 'Cache-Control': 'no-store' } });
-  }
+  const validation = validateUsername(raw);
+  if (!validation.ok) return json({ available: false, reason: validation.reason }, { headers: { 'Cache-Control': 'no-store' } });
 
   let collision = false;
 

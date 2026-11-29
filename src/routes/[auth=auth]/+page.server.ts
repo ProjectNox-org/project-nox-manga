@@ -10,6 +10,8 @@ import {
   getAuthSecret,
   signSessionJwt
 } from '$lib/server/yugabyte-auth';
+import { createSessionRow, decryptSecret, hashRecoveryCode } from '$lib/server/account-security';
+import { verifyTotp } from '$lib/server/totp';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { sendBrevoEmail } from '$lib/server/brevo';
 import { invalidateUserSession } from '$lib/server/session-cache';
@@ -32,8 +34,9 @@ function isUnconfirmedEmailError(error: unknown): boolean {
     /^email not confirmed$/i.test(details.message.trim());
 }
 
-export const load = ({ params, url }) => ({
+export const load = ({ params, url, cookies }: any) => ({
   mode: params.auth,
+  pending2fa: Boolean(cookies.get('nox-2fa-pending')),
   error:
     params.auth === 'entrar' && url.searchParams.get('erro') === 'link-expirado'
       ? 'Este link é inválido, já foi utilizado ou expirou. Solicite um novo link e abra o e-mail mais recente.'
@@ -47,6 +50,34 @@ export const actions = {
       password = String(f.get('password') || ''),
       intent = String(f.get('intent') || '');
     const redirectOrigin = authOrigin(url);
+    if (intent === 'verify_2fa') {
+      const pending = cookies.get('nox-2fa-pending');
+      if (!pending) return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
+      const payload = await (await import('$lib/server/yugabyte-auth')).verifySessionJwt(pending, getAuthSecret(platform?.env));
+      if (!payload || (payload as any).type !== '2fa') return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
+      const totp = (await executeYugabyteSql(`SELECT * FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL`, [payload.sub], platform?.env)).rows[0];
+      if (!totp || (totp.locked_until && new Date(totp.locked_until) > new Date())) return fail(400, { message: 'Autenticação em duas etapas bloqueada temporariamente.' });
+      const code = String(f.get('code') || '');
+      let step = null;
+      try { step = verifyTotp(decryptSecret(totp.secret, platform?.env), code, { lastUsedStep: totp.last_used_step }); } catch { /* malformed stored secret */ }
+      let recovery = false;
+      if (step === null && code) {
+        const recoveryRow = (await executeYugabyteSql(`SELECT code_hash FROM public.member_recovery_codes WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL`, [payload.sub, hashRecoveryCode(payload.sub, code)], platform?.env)).rows[0];
+        recovery = Boolean(recoveryRow);
+      }
+      if (step === null && !recovery) {
+        await executeYugabyteSql(`UPDATE public.member_totp SET failed_attempts=failed_attempts+1, locked_until=CASE WHEN failed_attempts+1 >= 5 THEN now()+interval '15 minutes' ELSE locked_until END WHERE user_id=$1`, [payload.sub], platform?.env);
+        return fail(400, { message: 'Código inválido.' });
+      }
+      await executeYugabyteSql(`UPDATE public.member_totp SET last_used_step=COALESCE($2,last_used_step), failed_attempts=0, locked_until=NULL WHERE user_id=$1`, [payload.sub, step], platform?.env);
+      if (recovery) await executeYugabyteSql(`UPDATE public.member_recovery_codes SET used_at=now() WHERE user_id=$1 AND code_hash=$2`, [payload.sub, hashRecoveryCode(payload.sub, code)], platform?.env);
+      const user = (await executeYugabyteSql(`SELECT id,email,raw_user_meta_data,email_confirmed_at FROM auth.users WHERE id=$1`, [payload.sub], platform?.env)).rows[0];
+      const now = Math.floor(Date.now()/1000), exp = now + 60 * 60 * 24 * 30, sessionId = crypto.randomUUID();
+      const token = await signSessionJwt({ aud:'authenticated', sub:user.id, email:user.email, role:'authenticated', exp, iat:now, session_id:sessionId }, getAuthSecret(platform?.env));
+      setAuthCookie(cookies, { access_token:token, refresh_token:crypto.randomUUID(), token_type:'bearer', expires_in:exp-now, expires_at:exp, session_id:sessionId, user:{ id:user.id, email:user.email, role:'authenticated', email_confirmed_at:user.email_confirmed_at } }, url.protocol === 'https:');
+      await createSessionRow(user.id, sessionId, exp, request.headers.get('user-agent'), request.headers.get('cf-connecting-ip'), platform?.env);
+      cookies.delete('nox-2fa-pending', { path:'/' }); redirect(303, '/biblioteca');
+    }
 
     const isLocalBrowserDev =
       dev &&
@@ -148,10 +179,17 @@ export const actions = {
 
       // 1. Authoritative direct YugabyteDB authentication (bcrypt in SQL, zero Supabase dependency)
       const ybResult = await authenticateWithYugabyte(email, password, platform?.env);
-      if (ybResult.success && ybResult.session) {
-        authSuccess = true;
+       if (ybResult.success && ybResult.session) {
+         const twoFactor = (await executeYugabyteSql(`SELECT 1 FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL LIMIT 1`, [ybResult.session.user.id], platform?.env)).rows[0];
+         if (twoFactor) {
+           const now = Math.floor(Date.now() / 1000);
+           cookies.set('nox-2fa-pending', await signSessionJwt({ sub: ybResult.session.user.id, type: '2fa', exp: now + 300 }, getAuthSecret(platform?.env)), { path:'/', httpOnly:true, sameSite:'lax', secure:url.protocol === 'https:', maxAge:300 });
+           return { success: true, step: '2fa' };
+         }
+         authSuccess = true;
         const isSecure = url.protocol === 'https:' || !['localhost', '127.0.0.1'].includes(url.hostname);
-        setAuthCookie(cookies, ybResult.session, isSecure);
+         setAuthCookie(cookies, ybResult.session, isSecure);
+         await createSessionRow(ybResult.session.user.id, ybResult.session.session_id!, ybResult.session.expires_at, request.headers.get('user-agent'), request.headers.get('cf-connecting-ip'), platform?.env);
         locals.user = ybResult.session.user as any;
         locals.role = ybResult.session.user.role || 'USER';
       } else if (ybResult.error?.unconfirmed || isUnconfirmedEmailError(ybResult.error)) {

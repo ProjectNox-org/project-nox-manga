@@ -58,6 +58,8 @@
   }
 
   let coverSrc = $derived(resolveCoverUrl(work.cover_id || work.coverId, work.slug, work.id, { size: 'thumb' }));
+  let hasCover = $derived(Boolean(work.cover_id || work.coverId));
+  let placeholderLetter = $derived(decodeHtmlEntities(work.title).trim().charAt(0).toUpperCase() || '?');
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
@@ -85,19 +87,23 @@
   style="--stagger:{index * 40}ms"
 >
   <div class="card-media">
-    <img
-      use:fallbackCover
-      use:deferImage={{ src: eager ? null : coverSrc }}
-      src={eager ? coverSrc : undefined}
-      alt="Capa de {decodeHtmlEntities(work.title)}"
-      loading={eager ? 'eager' : 'lazy'}
-      fetchpriority={priority}
-      decoding="async"
-      width="300"
-      height="400"
-      class="card-img"
-      class:blurred-cover={effectiveBlur}
-    />
+    {#if hasCover}
+      <img
+        use:fallbackCover
+        use:deferImage={{ src: eager ? null : coverSrc }}
+        src={eager ? coverSrc : undefined}
+        alt="Capa de {decodeHtmlEntities(work.title)}"
+        loading={eager ? 'eager' : 'lazy'}
+        fetchpriority={priority}
+        decoding="async"
+        width="300"
+        height="400"
+        class="card-img"
+        class:blurred-cover={effectiveBlur}
+      />
+    {:else}
+      <div class="cover-placeholder" aria-hidden="true">{placeholderLetter}</div>
+    {/if}
 
     <!-- 1. Views: Superior Esquerdo (Top-Left) -->
     <div class="card-views-top-left" title="{work.views_total || 0} visualizações">
@@ -144,6 +150,7 @@
 
   <div class="card-meta">
     <h3 class="card-title" title={decodeHtmlEntities(work.title)}>{decodeHtmlEntities(work.title)}</h3>
+    <span class="kind-chip mobile-kind-chip">{kindLabels[work.kind] || 'Mangá'}</span>
     <div class="card-sub">
       <span class="card-status">{statusLabels[work.status] || work.status}</span>
       {#if work.year}
@@ -188,9 +195,10 @@
   .card-media {
     position: relative;
     width: 100%;
-    aspect-ratio: 200 / 285;
+    aspect-ratio: 3 / 4;
     overflow: hidden;
-    background: #090a12;
+    background: linear-gradient(135deg, #0f1220, #191c32);
+    max-height: 240px;
   }
 
   .card-img {
@@ -199,6 +207,17 @@
     object-fit: cover;
     object-position: center;
     transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .cover-placeholder {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, #17122a, #302052);
+    color: #e9ddff;
+    font-size: clamp(28px, 5vw, 48px);
+    font-weight: 800;
   }
 
   .editorial-card:hover .card-img {
@@ -329,6 +348,11 @@
     border: 1px solid rgba(201, 170, 115, 0.3);
   }
 
+  .mobile-kind-chip {
+    display: none;
+    align-self: flex-start;
+  }
+
   .featured-chip {
     display: inline-flex;
     align-items: center;
@@ -441,6 +465,47 @@
   .blurred-cover {
     filter: blur(18px) brightness(0.65);
     transform: scale(1.12);
+  }
+
+  @media (max-width: 639px) {
+    .editorial-card {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
+      padding: 10px;
+      min-height: 0;
+    }
+
+    .card-media {
+      width: 96px;
+      height: auto;
+      max-height: none;
+      aspect-ratio: 3 / 4;
+      border-radius: 8px;
+    }
+
+    .card-meta {
+      min-width: 0;
+      padding: 0;
+      gap: 7px;
+    }
+
+    .card-title {
+      min-height: 0;
+      font-size: 14px;
+      line-height: 1.35;
+    }
+
+    .card-badges-top-right,
+    .card-scan-bottom-right,
+    .card-hover-action {
+      display: none;
+    }
+
+    .mobile-kind-chip {
+      display: inline-flex;
+    }
   }
 
   .adult-badge {

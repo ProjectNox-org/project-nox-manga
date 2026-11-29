@@ -43,6 +43,7 @@
     "fflate": "latest",
     "jpeg-js": "^0.4.4",
     "pg": "^8.23.0",
+    "qrcode": "^1.5.4",
     "zod": "latest"
   },
   "devDependencies": {
@@ -53,6 +54,7 @@
     "@sveltejs/kit": "latest",
     "@sveltejs/vite-plugin-svelte": "latest",
     "@types/node": "latest",
+    "@types/qrcode": "^1.5.6",
     "eslint": "latest",
     "eslint-plugin-svelte": "latest",
     "globals": "latest",
@@ -61,7 +63,7 @@
     "prettier-plugin-svelte": "^4.1.1",
     "svelte": "latest",
     "svelte-check": "latest",
-    "typescript": "latest",
+    "typescript": "^6.0.3",
     "typescript-eslint": "latest",
     "vite": "latest",
     "vitest": "latest",
