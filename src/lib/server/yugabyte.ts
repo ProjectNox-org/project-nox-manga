@@ -665,7 +665,7 @@ export async function fetchHomeBundleFromYugabyte(
       };
     },
     { homeWorks: [], mostRead: [], recentReleases: [], isDegraded: true },
-    60_000
+    5_000
   );
 }
 
@@ -790,7 +790,7 @@ export async function fetchRecentReleasesFromYugabyte(
       return res.rows;
     },
     [],
-    15_000
+    5_000
   );
 }
 
@@ -1046,7 +1046,7 @@ export async function fetchRecentReleaseTimelineFromYugabyte(
       return res.rows;
     },
     [],
-    15_000
+    5_000
   );
 }
 

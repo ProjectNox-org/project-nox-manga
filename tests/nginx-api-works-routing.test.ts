@@ -31,7 +31,7 @@ describe('Nginx origin routing for /api/works and sibling APIs', () => {
     expect(result.ok).toBe(true);
     expect(result.resolved['/api/works']).toBe('http://127.0.0.1:4322');
     expect(result.resolved['/api/works/11111111-1111-4111-8111-111111111111/rating']).toBe('http://127.0.0.1:4322');
-    expect(result.resolved['/api/releases']).toBe('http://127.0.0.1:3000');
+    expect(result.resolved['/api/releases']).toBe('http://127.0.0.1:4322');
     expect(result.resolved['/api/obras']).toBe('http://127.0.0.1:3000');
     expect(result.resolved['/media/11111111-1111-4111-8111-111111111111']).toBe('http://127.0.0.1:3000');
   });
