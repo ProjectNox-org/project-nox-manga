@@ -153,7 +153,7 @@
     />
     <meta name="robots" content="noindex, nofollow" />
   {:else}
-    <title>Project Nox</title>
+    <title>Início | Project Nox</title>
     <meta
       name="description"
       content="Leia seus mangás e manhwas favoritos no Project Nox com a melhor experiência de leitura, alta densidade e qualidade visual."

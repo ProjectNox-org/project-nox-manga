@@ -679,7 +679,7 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
     // +layout.svelte must not declare a competing <title> so Svelte 5 bind: subsume() pages like /obra/[slug] keep their own SSR <title>.
     expect(layout).not.toContain('<title');
     expect(errorPage).toContain('<title>{page.status === 404 ? \'Página não encontrada | Project Nox\' : \'Project Nox\'}</title>');
-    expect(homeView).toContain('<title>Project Nox</title>');
+    expect(homeView).toContain('<title>Início | Project Nox</title>');
     expect(homeView).toContain('<title>Adulto | Project Nox</title>');
     expect(homeView).toContain('<meta name="robots" content="noindex, nofollow" />');
     expect(catalogo).toContain('<title>Catálogo | Project Nox</title>');
