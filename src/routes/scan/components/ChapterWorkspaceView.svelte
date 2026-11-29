@@ -30,6 +30,7 @@
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
   import { relativeTime } from '$lib/types';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
 
@@ -210,9 +211,9 @@
     </div>
 
     <div class="nav-right-actions">
-      {#if isPublished}
+      {#if isPublished && chapterReaderHref(chapterData.target_chapter_id || previewId)}
         <a
-          href="/ler/{chapterData.target_chapter_id || previewId}"
+          href={chapterReaderHref(chapterData.target_chapter_id || previewId)}
           target="_blank"
           rel="noopener noreferrer"
           class="btn-preview"

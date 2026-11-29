@@ -7,7 +7,7 @@ import type { PageServerLoad, Actions } from "./$types";
 export const load: PageServerLoad = async ({ locals, params, platform, setHeaders }) => {
   if (!locals.user && setHeaders) {
     setHeaders({
-      "cache-control": "public, max-age=60, s-maxage=120, stale-while-revalidate=300"
+      "cache-control": "public, max-age=0, s-maxage=30, stale-while-revalidate=60"
     });
   }
 

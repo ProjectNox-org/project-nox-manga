@@ -39,7 +39,7 @@
     registerDownloadController,
     unregisterDownloadController
   } from '$lib/offline-storage';
-  import { chapterIdentityLabel } from '$lib/chapter-identity';
+  import { chapterIdentityLabel, chapterReaderHref } from '$lib/chapter-identity';
   import {
     loadReaderSettings,
     saveReaderSettings,
@@ -53,6 +53,15 @@
   const currentUser = $derived((page.data as any)?.user || (data as any)?.user);
   const currentProfile = $derived((page.data as any)?.profile || (data as any)?.profile);
   const isAuthenticated = $derived(Boolean(currentUser || currentProfile));
+  const prevHref = $derived(chapterReaderHref(data.previous?.id));
+  const nextHref = $derived(chapterReaderHref(data.next?.id));
+  const workHref = $derived(
+    data.preview
+      ? (data.chapter?.work_id ? `/admin/obras/${data.chapter.work_id}` : '/admin/obras')
+      : (data.chapter?.works?.slug
+          ? `/obra/${data.chapter.works.slug}`
+          : (data.chapter?.work_id ? `/obra/${data.chapter.work_id}` : '/catalogo'))
+  );
 
   // Settings State
   let readerSettings = $state<ReaderSettings>(loadReaderSettings());
@@ -624,7 +633,7 @@
       clearTimeout(saveProgressTimer);
       saveProgressTimer = null;
     }
-    if (sending || data.preview || !isAuthenticated || pageNumber <= lastSavedPage) return;
+    if (!browser || sending || data.preview || !isAuthenticated || pageNumber <= lastSavedPage) return;
     sending = true;
     try {
       await action('member', 'read_page', {
@@ -702,8 +711,8 @@
       }
     } else {
       void completeChapter();
-      if (data.next) {
-        goto(`/ler/${data.next.id}`);
+      if (nextHref) {
+        goto(nextHref);
       }
     }
   }
@@ -712,8 +721,8 @@
     if (current > 1) {
       current--;
       handleSeen(current, true);
-    } else if (data.previous) {
-      goto(`/ler/${data.previous.id}`);
+    } else if (prevHref) {
+      goto(prevHref);
     }
   }
 
@@ -760,23 +769,32 @@
       : data.siblings || []
   );
 
-  onMount(async () => {
+  onMount(() => {
+    let cancelled = false;
     try {
       sessionStorage.setItem('nox:from-reader', data.chapter.work_id);
     } catch {
       /* sessionStorage indisponivel */
     }
-    // Check offline status & hydrate local page blobs if present
-    const off = await getOfflineChapter(data.chapter.id);
-    if (off && off.pages?.length) {
-      isDownloadedOffline = true;
-      const offMap = new Map(off.pages.map((p) => [p.position, p.blobUrl]));
-      for (const p of data.pages) {
-        if (!p.blobUrl && offMap.has(p.position)) {
-          p.blobUrl = offMap.get(p.position);
+    // Check offline status & hydrate local page blobs asynchronously without making onMount async
+    // (an async onMount returns a Promise and prevents Svelte from invoking the returned cleanup).
+    void (async () => {
+      try {
+        const off = await getOfflineChapter(data.chapter.id);
+        if (cancelled) return;
+        if (off && off.pages?.length) {
+          isDownloadedOffline = true;
+          const offMap = new Map(off.pages.map((p) => [p.position, p.blobUrl]));
+          for (const p of data.pages) {
+            if (!p.blobUrl && offMap.has(p.position)) {
+              p.blobUrl = offMap.get(p.position);
+            }
+          }
         }
+      } catch {
+        // Non-blocking offline cache check
       }
-    }
+    })();
 
     // Subscribe to cross-tab / cross-component offline sync
     unsubscribeOfflineSync = subscribeOfflineChanges(async (event) => {
@@ -907,6 +925,7 @@
     }
 
     return () => {
+      cancelled = true;
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('scroll', markReaderActive);
       window.removeEventListener('wheel', markReaderActive);
@@ -925,6 +944,9 @@
   });
 
   onDestroy(() => {
+    // onDestroy executes during SSR in Svelte 5 after ssr_context is popped;
+    // browser-only cleanup and progress flushing must never run on the server.
+    if (!browser) return;
     preloadAbortController?.abort();
     for (const bUrl of createdBlobUrls) {
       try {
@@ -992,7 +1014,7 @@
     <!-- Left: Back to Work & Work Meta -->
     <div class="header-left-col">
       <a
-        href={data.preview ? `/admin/obras/${data.chapter.work_id}` : (data.chapter.works?.slug ? `/obra/${data.chapter.works.slug}` : `/obra/${data.chapter.work_id}`)}
+        href={workHref}
         class="btn-glass-back"
         aria-label="Voltar para a obra"
         title="Voltar para a obra"
@@ -1003,7 +1025,7 @@
 
       <div class="header-work-info">
         <a
-          href={data.preview ? `/admin/obras/${data.chapter.work_id}` : (data.chapter.works?.slug ? `/obra/${data.chapter.works.slug}` : `/obra/${data.chapter.work_id}`)}
+          href={workHref}
           class="header-work-title-link"
           title={data.chapter.works?.title}
         >
@@ -1022,9 +1044,9 @@
     <div class="header-center-col">
       <!-- Chapter Switching Controls -->
       <div class="chapter-nav-cluster">
-        {#if data.previous}
+        {#if data.previous && prevHref}
           <a
-            href="/ler/{data.previous.id}"
+            href={prevHref}
             class="chapter-quick-btn prev"
             title="Capítulo Anterior ({chapterIdentityLabel(data.previous)})"
             aria-label="Capítulo Anterior"
@@ -1049,9 +1071,9 @@
           <ChevronDown size={13} class="opacity-60 shrink-0" />
         </button>
 
-        {#if data.next}
+        {#if data.next && nextHref}
           <a
-            href="/ler/{data.next.id}"
+            href={nextHref}
             class="chapter-quick-btn next"
             title="Próximo Capítulo ({chapterIdentityLabel(data.next)})"
             onclick={() => void trackChapterView()}
@@ -1270,7 +1292,7 @@
         {#if data.chapter.works?.title}
           <a
             class="completion-work-link"
-            href={data.preview ? `/admin/obras/${data.chapter.work_id}` : (data.chapter.works?.slug ? `/obra/${data.chapter.works.slug}` : `/obra/${data.chapter.work_id}`)}
+            href={workHref}
           >
             <BookOpen size={13} />
             <span class="truncate">{data.chapter.works.title}</span>
@@ -1278,7 +1300,7 @@
         {/if}
       </div>
 
-      {#if data.next}
+      {#if data.next && nextHref}
         <div class="next-hero-banner">
           <div class="next-hero-left">
             <span class="next-eyebrow-tag">A SEGUIR</span>
@@ -1291,7 +1313,7 @@
           </div>
           <a
             class="btn-primary-next-hero"
-            href="/ler/{data.next.id}"
+            href={nextHref}
             onclick={() => void completeChapter()}
           >
             <span>Continuar Leitura</span>
@@ -1312,8 +1334,8 @@
 
       <!-- INTEGRATED SECONDARY NAVIGATION CONSOLE -->
       <nav class="integrated-nav-deck" aria-label="Navegação secundária">
-        {#if data.previous}
-          <a class="deck-btn deck-btn-prev" href="/ler/{data.previous.id}">
+        {#if data.previous && prevHref}
+          <a class="deck-btn deck-btn-prev" href={prevHref}>
             <ArrowLeft size={15} />
             <span>Capítulo Anterior</span>
           </a>
@@ -1332,7 +1354,7 @@
 
         <a
           class="deck-btn deck-btn-work"
-          href={data.preview ? `/admin/obras/${data.chapter.work_id}` : (data.chapter.works?.slug ? `/obra/${data.chapter.works.slug}` : `/obra/${data.chapter.work_id}`)}
+          href={workHref}
         >
           <BookOpen size={15} />
           <span>Sobre a Obra</span>
@@ -1480,22 +1502,25 @@
       <div class="drawer-chapters-list">
         {#each filteredSiblings as sibling (sibling.id)}
           {@const isCurrent = sibling.id === data.chapter.id}
-          <a
-            href="/ler/{sibling.id}"
-            class="drawer-chapter-item"
-            class:active={isCurrent}
-            onclick={() => (showChaptersDrawer = false)}
-          >
-            <div class="chapter-item-meta">
-              <strong class="chapter-item-num">Capítulo {chapterIdentityLabel(sibling)}</strong>
-              {#if sibling.title}
-                <span class="chapter-item-title">{sibling.title}</span>
+          {@const siblingHref = chapterReaderHref(sibling?.id)}
+          {#if siblingHref}
+            <a
+              href={siblingHref}
+              class="drawer-chapter-item"
+              class:active={isCurrent}
+              onclick={() => (showChaptersDrawer = false)}
+            >
+              <div class="chapter-item-meta">
+                <strong class="chapter-item-num">Capítulo {chapterIdentityLabel(sibling)}</strong>
+                {#if sibling.title}
+                  <span class="chapter-item-title">{sibling.title}</span>
+                {/if}
+              </div>
+              {#if isCurrent}
+                <span class="badge-reading">Lendo</span>
               {/if}
-            </div>
-            {#if isCurrent}
-              <span class="badge-reading">Lendo</span>
-            {/if}
-          </a>
+            </a>
+          {/if}
         {/each}
       </div>
     </aside>

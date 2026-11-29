@@ -5,7 +5,7 @@ import {
   fetchRecentReleasesFromYugabyte,
   executeYugabyteSql
 } from '$lib/server/yugabyte';
-import { chapterDisplayNumber, compareChapterIdentity } from '$lib/chapter-identity';
+import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { getTrendingWorks } from '$lib/server/trending';
 import {
@@ -45,12 +45,8 @@ async function fetchUserReadingFromYugabyte(userId: string, platformEnv?: any): 
 // Cache publico da home vive em $lib/server/home-cache para poder ser invalidado pelo endpoint de views.
 
 export const load = async ({ locals, setHeaders, url, platform, cookies }: any) => {
-  let homePublicCache: HomeCachePayload | null = readHomePublicCache();
+  const homePublicCache: HomeCachePayload | null = readHomePublicCache();
   const forceFresh = url.searchParams.has('fresh') || url.searchParams.has('nocache');
-  // Age and blur preferences affect the server-rendered page. Only the default,
-  // truly anonymous Home response is safe to share at the edge.
-  const hasHomePreference = Boolean(cookies.get('nox-age-status') || cookies.get('nox-blur-nsfw'));
-  const canSharePublicHome = !locals.user && !forceFresh && !hasHomePreference;
   // Contadores de views sao dinamicos: HTML nunca vem de cache de browser ou edge.
   const cacheControl = 'private, no-cache, max-age=0, must-revalidate';
   setHeaders({
@@ -199,6 +195,7 @@ export const load = async ({ locals, setHeaders, url, platform, cookies }: any) 
       const incomplete = rows.find((r) => !r.completed_at);
       if (incomplete) {
         const ch = incomplete.chapters as any;
+        const destinationUrl = chapterReaderHref(ch?.id) || (work?.slug ? `/obra/${work.slug}` : '/catalogo');
         continueReading.push({
           workId: wid,
           workTitle: work.title,
@@ -207,7 +204,7 @@ export const load = async ({ locals, setHeaders, url, platform, cookies }: any) 
           contentRating: work.content_rating,
           chapterId: ch.id,
           chapterNumber: chapterDisplayNumber(ch),
-          destinationUrl: `/ler/${ch.id}`,
+          destinationUrl,
           progressText: `Capítulo ${chapterDisplayNumber(ch)} · Pág. ${incomplete.page}`,
           actionLabel: 'Retomar leitura ↗',
           updatedAt: new Date(incomplete.updated_at).toISOString()
@@ -243,7 +240,8 @@ export const load = async ({ locals, setHeaders, url, platform, cookies }: any) 
         const nextCh = currentIndex >= 0 ? ordered[currentIndex + 1] : null;
         const work = (rows[0].chapters as any).works;
         const mostRecent = rows[0];
-        if (nextCh) {
+        const nextHref = chapterReaderHref(nextCh?.id);
+        if (nextCh && nextHref) {
           continueReading.push({
             workId: wid,
             workTitle: work.title,
@@ -252,7 +250,7 @@ export const load = async ({ locals, setHeaders, url, platform, cookies }: any) 
             contentRating: work.content_rating,
             chapterId: nextCh.id,
             chapterNumber: chapterDisplayNumber(nextCh),
-            destinationUrl: `/ler/${nextCh.id}`,
+            destinationUrl: nextHref,
             progressText: `Próximo: Capítulo ${chapterDisplayNumber(nextCh)}`,
             actionLabel: 'Ler próximo ↗',
             updatedAt: new Date(mostRecent.updated_at).toISOString()
@@ -393,7 +391,6 @@ export const load = async ({ locals, setHeaders, url, platform, cookies }: any) 
       recentReleases,
       mostReadWorks
     });
-    homePublicCache = readHomePublicCache();
   } else if (homePublicCache && (Date.now() - homePublicCache.timestamp < MAX_LKG_FALLBACK_AGE_MS) && (recentReleases.length === 0 || isDegraded)) {
     // Upstream query failed or returned empty due to degradation - use Last-Known-Good from real previous runs
     works = homePublicCache.works;

@@ -1,9 +1,9 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, invalidateReleasesCountCache, invalidateYugabyteLkgPrefix } from '$lib/server/yugabyte';
 import { invalidateHomePublicCache } from '$lib/server/home-cache';
+import { invalidateLancamentosCache } from '$lib/server/lancamentos-cache';
 import { invalidateTrendingCache } from '$lib/server/trending';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
-import { invalidateYugabyteLkgPrefix } from '$lib/server/yugabyte';
 
 export const POST = async ({ request, locals, platform }: any) => {
   if (!locals?.user?.id) return json({ ok: false, error: 'nao_autenticado' }, { status: 401 });
@@ -32,6 +32,8 @@ export const POST = async ({ request, locals, platform }: any) => {
       platform?.['en' + 'v']
     );
     invalidateHomePublicCache();
+    invalidateLancamentosCache();
+    invalidateReleasesCountCache();
     invalidateTrendingCache();
         invalidateYugabyteLkgPrefix('work_chapters_');
         invalidateYugabyteLkgPrefix('work_full_');
@@ -40,6 +42,8 @@ export const POST = async ({ request, locals, platform }: any) => {
     invalidateYugabyteLkgPrefix('home_works');
     invalidateYugabyteLkgPrefix('home_most_read');
     invalidateYugabyteLkgPrefix('recent_releases_');
+    invalidateYugabyteLkgPrefix('paginated_releases_');
+    invalidateYugabyteLkgPrefix('recent_release_timeline_');
     return json({ ok: true, action, result: res.rows[0]?.result ?? null });
   } catch (err: any) {
     const msg = String(err?.message || err);

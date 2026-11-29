@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { page } from '$app/state';
-  import { goto } from '$app/navigation';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import {
     Download,
     BookOpen,
@@ -32,7 +31,7 @@
     type OfflineChapter,
     type DownloadedWorkGroup
   } from '$lib/offline-storage';
-  import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
+  import { resolveCoverUrl } from '$lib/covers';
 
   // State
   let loading = $state(true);
@@ -647,9 +646,9 @@
                 </button>
 
                 <!-- Canonical Reader Link (if online) -->
-                {#if isOnline}
+                {#if isOnline && chapterReaderHref(chapter?.chapterId)}
                   <a
-                    href="/ler/{chapter.chapterId}"
+                    href={chapterReaderHref(chapter?.chapterId)!}
                     class="btn-read-online"
                     title="Abrir no leitor completo com comentários e reações"
                   >
