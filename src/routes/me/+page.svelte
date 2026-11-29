@@ -193,10 +193,7 @@
   });
 
   // Notifications State
-  let notifsList = $state<any[]>(data.notifications || []);
-  $effect(() => {
-    notifsList = data.notifications || [];
-  });
+  let notifsList = $derived<any[]>(data.notifications || []);
   let notifFilter = $state<'ALL' | 'UNREAD'>('ALL');
 
   let displayedNotifs = $derived(

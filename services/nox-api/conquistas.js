@@ -10,7 +10,7 @@ async function usuario(req, pool) {
 }
 
 export default async function conquistasRoutes(app, pool) {
-  app.get('/api/conquistas', async (req, reply) => {
+  app.get('/api/conquistas', async (req, _reply) => {
     const u = await usuario(req, pool);
     const { rows: achs } = await pool.query(
       `SELECT id, title, description, category, icon, badge_color, xp_reward, condition_type,

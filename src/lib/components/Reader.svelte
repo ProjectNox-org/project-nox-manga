@@ -539,7 +539,7 @@
     viewRecorded = true;
   }
 
-  const viewTrackedIds = new Set<string>();
+  const viewTrackedIds = new SvelteSet<string>();
 
   async function trackChapterView(): Promise<void> {
     if (data.preview) return;

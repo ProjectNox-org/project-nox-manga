@@ -1,4 +1,3 @@
-\set ON_ERROR_STOP on
 BEGIN;
 CREATE TABLE IF NOT EXISTS public.achievement_user_resets (
   user_id uuid PRIMARY KEY, reset_at timestamptz NOT NULL DEFAULT now(), baseline jsonb NOT NULL DEFAULT '{}'::jsonb
@@ -13,7 +12,6 @@ INSERT INTO public.achievement_owner_cleanup_bak_20261128(kind,payload)
 INSERT INTO public.achievement_owner_cleanup_bak_20261128(kind,payload)
   SELECT 'award', to_jsonb(a) FROM xp_awards a WHERE user_id='732fbe87-5040-41fb-9983-0aedb2af44c8' AND source='ACHIEVEMENT';
 SELECT coalesce(sum(amount),0) AS revert_xp FROM xp_awards WHERE user_id='732fbe87-5040-41fb-9983-0aedb2af44c8' AND source='ACHIEVEMENT';
-\echo revert_from_awards
 DELETE FROM member_achievements WHERE user_id='732fbe87-5040-41fb-9983-0aedb2af44c8';
 DELETE FROM achievement_unlock_events WHERE user_id='732fbe87-5040-41fb-9983-0aedb2af44c8';
 DELETE FROM xp_awards WHERE user_id='732fbe87-5040-41fb-9983-0aedb2af44c8' AND source='ACHIEVEMENT';

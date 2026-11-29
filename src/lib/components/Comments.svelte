@@ -3,7 +3,7 @@
   import { action } from '$lib/actions';
   import { date } from '$lib/types';
   import { tick, onMount, onDestroy } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { parseCommentBody } from '$lib/comments';
   import {
     MessageSquare,
@@ -20,8 +20,7 @@
     Sparkles,
     ArrowUpDown,
     Send,
-    ChevronDown,
-    ChevronUp,
+    AlertTriangle,
     AtSign,
     Image as ImageIcon,
     Loader2,
@@ -167,18 +166,6 @@
   // V15: Natural thread composition comparison (Alternativa A: Reddit Minimalista vs Alternativa B: Agrupada)
   let threadStyle = $state<'a' | 'b'>('a');
 
-  function setThreadStyle(style: 'a' | 'b') {
-    threadStyle = style;
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('nox_thread_style', style);
-        const url = new URL(window.location.href);
-        url.searchParams.set('thread_style', style);
-        window.history.replaceState({}, '', url.toString());
-      } catch {}
-    }
-  }
-
   // Reactivity sets
   const deletedCommentIds = new SvelteSet<string>();
   const collapsedThreads = new SvelteSet<string>();
@@ -209,7 +196,7 @@
   let commentTree = $derived.by<CommentNode[]>(() => {
     if (!comments?.length) return [];
 
-    const allMap = new Map<string, Comment>();
+    const allMap = new SvelteMap<string, Comment>();
     for (const c of comments) {
       allMap.set(c.id, c);
     }
@@ -237,7 +224,7 @@
     // Keep only active living comments (NO tombstones ever returned)
     const living = comments.filter((c) => !isDeleted(c.id));
 
-    const nodeMap = new Map<string, CommentNode>();
+    const nodeMap = new SvelteMap<string, CommentNode>();
     for (const c of living) {
       const livingParent = getLivingAncestor(c);
       let parentAuthor: { id: string; username: string; displayName: string } | null = null;
@@ -791,7 +778,7 @@
   function getCommentDescendants(commentId: string): string[] {
     const descendantIds: string[] = [];
     const queue = [commentId];
-    const visited = new Set<string>([commentId]);
+    const visited = new SvelteSet<string>([commentId]);
 
     while (queue.length > 0) {
       const parentId = queue.shift()!;
@@ -913,7 +900,9 @@
         } else {
           threadStyle = 'a';
         }
-      } catch {}
+      } catch {
+        // ignore URL parse error in constrained environments
+      }
     }
     checkHashAndScroll();
     window.addEventListener('hashchange', checkHashAndScroll);
@@ -1318,8 +1307,6 @@
     {@const commentBanner = bannerKey ? (CURATED_BANNER_BACKGROUNDS[bannerKey] || bannerKey) : null}
     {@const hasLiked = profile && comment.comment_likes?.some((l) => l.user_id === profile.id)}
     {@const isAuthor = profile && profile.id === comment.user_id}
-    {@const canDelete = isAuthor || canModerate}
-    {@const canEdit = isAuthor}
     {@const isEditing = editingCommentId === comment.id}
     {@const descCount = countDescendants(node)}
 
@@ -1486,7 +1473,7 @@
                       title={revealedSpoilers.has(comment.id + ':' + idx) ? 'Clique para ocultar spoiler' : 'Spoiler oculto: clique para ler'}
                     >
                       {#if revealedSpoilers.has(comment.id + ':' + idx)}
-                        {#each parseMentionSubChunks(chunk.content) as subChunk}
+                        {#each parseMentionSubChunks(chunk.content) as subChunk, subIdx (`${subIdx}:${subChunk.type}`)}
                           {#if subChunk.type === 'mention'}
                             <a
                               href={`/u/${subChunk.username || subChunk.content}`}
@@ -1967,7 +1954,7 @@
             <div class="modal-media-selector">
               <span class="media-selector-label">Mídia selecionada ({selectedMediaIdx + 1}/{targetMedia.length}):</span>
               <div class="media-selector-strip">
-                {#each targetMedia as url, idx}
+                {#each targetMedia as url, idx (`${idx}:${url}`)}
                   <button
                     type="button"
                     class="media-selector-item"

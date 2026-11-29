@@ -89,7 +89,7 @@ for (const r of retiredCatalog) {
 
 // Seed clean synthetic works, chapters, tags, scans and helper users inside nox_ach_test
 console.log('[3/6] Seeding isolated fixture data in nox_ach_test...');
-const seedOut = runPsql(`
+runPsql(`
 DO $$
 DECLARE
   v_suffix text := to_char(clock_timestamp(), 'YYYYMMDDHH24MISSMS');
@@ -291,7 +291,7 @@ function assertIntegrity(uid, expectedIds) {
       (SELECT season_xp FROM public.members WHERE id = '${uid}'),
       (SELECT lifetime_xp FROM public.members WHERE id = '${uid}');
   `).split('\t').map(Number);
-  const [maCnt, xaCnt, xaSum, maXpSum, mXp, mSeasonXp, mLifeXp] = counts;
+  const [, , xaSum, maXpSum, mXp, mSeasonXp, mLifeXp] = counts;
   assert(xaSum === maXpSum, `XP awards sum (${xaSum}) !== unlocked sum (${maXpSum}) for ${uid}`);
   // Verify no retired achievements ever unlocked
   const retiredHit = runPsql(`
@@ -334,7 +334,7 @@ console.log('[4/6] Testing all 103 active achievements individually (locked -> b
 
   // Bio update -> unlocks BOTH profile_setup AND profile_perfectionist
   runPsql(`UPDATE public.members SET bio = 'Leitor dedicado do cosmos' WHERE id = '${u}';`);
-  unl = assertIntegrity(u, ['first_step', 'first_avatar', 'first_banner_upload', 'profile_setup', 'profile_perfectionist']);
+  assertIntegrity(u, ['first_step', 'first_avatar', 'first_banner_upload', 'profile_setup', 'profile_perfectionist']);
   recordResult('profile_setup', 'APROVADA', 'Desbloqueou ao preencher bio (+75 XP)');
   recordResult('profile_perfectionist', 'APROVADA', 'Desbloqueou com avatar+banner+bio completos (+300 XP)');
 
@@ -504,7 +504,6 @@ console.log('[4/6] Testing all 103 active achievements individually (locked -> b
         FROM public.chapters c JOIN public.works w ON w.id = c.work_id
         WHERE w.slug = 'ach-qa-mass-2500' AND c.number > ${cur} AND c.number <= ${batchUntil};
       `);
-      cur = batchUntil;
     }
     assert(!getUnlocked(u).has(id), `${target - 1} chapters must not unlock ${id}`);
     runPsql(`
@@ -762,7 +761,6 @@ console.log('[4/6] Testing all 103 active achievements individually (locked -> b
 // --- Group H: Comments, Likes Received (no self-like!), Reactions, Follows ---
 {
   const u = createUser('social_main');
-  const otherUsers = Array.from({ length: 100 }, (_, i) => i + 1);
   // Create 100 helper users in one SQL batch
   const helpers = runPsql(`
     WITH ins_u AS (

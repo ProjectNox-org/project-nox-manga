@@ -39,25 +39,25 @@ select public.member_action('like','{"work_id":"30000000-0000-4000-8000-00000000
 select pg_temp.assert_true((select count(*)=0 from public.likes where work_id='30000000-0000-4000-8000-000000000001'),'vote toggles instead of duplicates');
 select public.member_action('comment','{"work_id":"30000000-0000-4000-8000-000000000001","body":"<img src=x onerror=alert(1)> literal test"}');
 do $$begin perform public.member_action('comment','{"work_id":"30000000-0000-4000-8000-000000000001","body":"spam"}');raise exception 'FAIL: flood allowed';exception when raise_exception then if sqlerrm not like '%30 segundos%' then raise;end if;end$$;
--- Track reading XP relative to prior activity (favorites award XP independently).
-select set_config('test.reading_xp_base',(select xp::text from public.members where id=auth.uid()),true);
+-- Track non-achievement XP relative to prior activity (favorites and achievement triggers award XP independently).
+select set_config('test.reading_xp_base',(select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))::text from public.members m where m.id=auth.uid()),true);
 select public.member_action('read_start','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000001"}');
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000001","page":2}');
-select pg_temp.assert_true((select xp=current_setting('test.reading_xp_base')::integer from public.members where id=auth.uid()),'jump to final page earns no XP');
+select pg_temp.assert_true((select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))=current_setting('test.reading_xp_base')::integer from public.members m where m.id=auth.uid()),'jump to final page earns no XP');
 set local role postgres;
 update public.reading set started_at=now()-interval '30 seconds' where user_id='10000003-0000-4000-8000-000000000003';
 update public.reading_sessions set accepted_at=now()-interval '4 seconds' where user_id='10000003-0000-4000-8000-000000000003';
 set local role authenticated;
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000001","page":2}');
-select pg_temp.assert_true((select xp=current_setting('test.reading_xp_base')::integer from public.members where id=auth.uid()),'waiting cannot bypass sequential reading');
+select pg_temp.assert_true((select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))=current_setting('test.reading_xp_base')::integer from public.members m where m.id=auth.uid()),'waiting cannot bypass sequential reading');
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000001","page":1}');
 set local role postgres;
 update public.reading_sessions set accepted_at=now()-interval '4 seconds' where user_id='10000003-0000-4000-8000-000000000003';
 set local role authenticated;
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000001","page":2}');
-select pg_temp.assert_true((select xp=current_setting('test.reading_xp_base')::integer+150 from public.members where id=auth.uid()),'sequential timed reading earns XP');
+select pg_temp.assert_true((select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))=current_setting('test.reading_xp_base')::integer+150 from public.members m where m.id=auth.uid()),'sequential timed reading earns XP');
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000001","page":2}');
-select pg_temp.assert_true((select xp=current_setting('test.reading_xp_base')::integer+150 from public.members where id=auth.uid()),'reload cannot duplicate XP');
+select pg_temp.assert_true((select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))=current_setting('test.reading_xp_base')::integer+150 from public.members m where m.id=auth.uid()),'reload cannot duplicate XP');
 -- Use a distinct chapter and age the first award past the documented cooldown.
 set local role postgres;
 insert into public.chapters(id,work_id,number,published_at) values('40000000-0000-4000-8000-000000000002','30000000-0000-4000-8000-000000000001',2,now());
@@ -73,12 +73,12 @@ set local role postgres;
 update public.reading_sessions set accepted_at=now()-interval '4 seconds' where user_id='10000003-0000-4000-8000-000000000003' and chapter_id='40000000-0000-4000-8000-000000000002';
 set local role authenticated;
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000002","page":2}');
-select pg_temp.assert_true((select xp=current_setting('test.reading_xp_base')::integer+150 from public.members where id=auth.uid()),'short chapter must still meet minimum time');
+select pg_temp.assert_true((select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))=current_setting('test.reading_xp_base')::integer+150 from public.members m where m.id=auth.uid()),'short chapter must still meet minimum time');
 set local role postgres;
 update public.reading set started_at=now()-interval '20 seconds' where user_id='10000003-0000-4000-8000-000000000003' and chapter_id='40000000-0000-4000-8000-000000000002';
 set local role authenticated;
 select public.member_action('read_page','{"work_id":"30000000-0000-4000-8000-000000000001","chapter_id":"40000000-0000-4000-8000-000000000002","page":2}');
-select pg_temp.assert_true((select xp=current_setting('test.reading_xp_base')::integer+300 from public.members where id=auth.uid()),'short chapter can complete after waiting at last page');
+select pg_temp.assert_true((select (m.xp-coalesce((select sum(a.amount) from public.xp_awards a where a.user_id=m.id and a.source='ACHIEVEMENT'),0))=current_setting('test.reading_xp_base')::integer+300 from public.members m where m.id=auth.uid()),'short chapter can complete after waiting at last page');
 select pg_temp.assert_true((select favorites=1 and readers=1 from public.work_metrics('30000000-0000-4000-8000-000000000001')),'public metrics aggregate real activity');
 select pg_temp.assert_true((select count(*)=0 from public.work_metrics('30000000-0000-4000-8000-000000000002')),'draft metrics remain private');
 select set_config('request.jwt.claim.sub','10000002-0000-4000-8000-000000000002',true);

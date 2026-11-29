@@ -2,6 +2,9 @@ BEGIN;
 
 ALTER TABLE public.xp_awards ALTER COLUMN chapter_id DROP NOT NULL;
 ALTER TABLE public.xp_awards ALTER COLUMN work_id DROP NOT NULL;
+ALTER TABLE public.xp_awards DROP CONSTRAINT IF EXISTS xp_awards_source_check;
+ALTER TABLE public.xp_awards ADD CONSTRAINT xp_awards_source_check
+  CHECK (source IN ('web', 'mihon', 'ACHIEVEMENT', 'COMMENT', 'REPLY', 'COMMENT_LIKE', 'RATE_WORK', 'FAVORITE'));
 ALTER TABLE public.xp_awards ADD COLUMN IF NOT EXISTS ref_id uuid;
 ALTER TABLE public.xp_awards ADD COLUMN IF NOT EXISTS meta jsonb;
 

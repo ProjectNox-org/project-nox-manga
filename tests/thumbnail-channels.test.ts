@@ -20,9 +20,9 @@ describe('thumbnail channel integrity',()=>{
     const result=await generateThumbnail(encode({width:600,height:900,data,channels:4}),'image/png');
     expect(result.mime).toBe('image/png');const d=decode(result.data);expect(d.data[3]).toBe(80);expect(d.data[0]).toBe(255);
   });
-  it('versions thumbnail requests without changing full-size editorial media',()=>{
-    expect(resolveCoverUrl('id',null,null,'thumb')).toBe('/media/id?size=thumb&v=3');
-    expect(resolveCoverUrl('id')).toBe('/media/id');
+  it('versions cover requests with the unified cache key',()=>{
+    expect(resolveCoverUrl('id',null,null,'thumb')).toBe('/media/id?v=3');
+    expect(resolveCoverUrl('id')).toBe('/media/id?v=3');
   });
 
   it('correctly extracts JPEG dimensions even with 0xFF 0xFF fill bytes and non-payload markers', () => {

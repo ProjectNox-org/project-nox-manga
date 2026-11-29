@@ -125,12 +125,17 @@ CREATE INDEX IF NOT EXISTS idx_ach_unlock_events_pending
   ON public.achievement_unlock_events (user_id, created_at ASC, id ASC)
   WHERE seen_at IS NULL;
 
-GRANT SELECT, INSERT, UPDATE ON public.reading_time_sessions TO nox_app;
-GRANT SELECT, INSERT, UPDATE ON public.member_achievement_activities TO nox_app;
-GRANT USAGE, SELECT ON SEQUENCE public.member_achievement_activities_id_seq TO nox_app;
-GRANT SELECT, INSERT ON public.reading_sync_events TO nox_app;
-GRANT USAGE, SELECT ON SEQUENCE public.reading_sync_events_id_seq TO nox_app;
-GRANT SELECT ON public.achievement_user_resets TO nox_app;
+DO $$
+BEGIN
+  IF to_regrole('nox_app') IS NOT NULL THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE ON public.reading_time_sessions TO nox_app';
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE ON public.member_achievement_activities TO nox_app';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE public.member_achievement_activities_id_seq TO nox_app';
+    EXECUTE 'GRANT SELECT, INSERT ON public.reading_sync_events TO nox_app';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE public.reading_sync_events_id_seq TO nox_app';
+    EXECUTE 'GRANT SELECT ON public.achievement_user_resets TO nox_app';
+  END IF;
+END $$;
 
 -- Ensure owner baseline stores LEVEL_REACHED if missing
 UPDATE public.achievement_user_resets r
@@ -1012,9 +1017,14 @@ REVOKE ALL ON FUNCTION public.ach_eval_comment_like() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.ach_eval_reaction() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.ach_eval_follow() FROM PUBLIC;
 
-GRANT EXECUTE ON FUNCTION public.achievement_condition_group(text) TO nox_app;
-GRANT EXECUTE ON FUNCTION public.achievement_metrics(uuid, timestamptz) TO nox_app;
-GRANT EXECUTE ON FUNCTION public.evaluate_achievements(uuid, text, text[]) TO nox_app;
-GRANT EXECUTE ON FUNCTION public.record_reading_heartbeat(uuid, uuid, text, integer, text) TO nox_app;
+DO $$
+BEGIN
+  IF to_regrole('nox_app') IS NOT NULL THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.achievement_condition_group(text) TO nox_app';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.achievement_metrics(uuid, timestamptz) TO nox_app';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.evaluate_achievements(uuid, text, text[]) TO nox_app';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.record_reading_heartbeat(uuid, uuid, text, integer, text) TO nox_app';
+  END IF;
+END $$;
 
 COMMIT;
