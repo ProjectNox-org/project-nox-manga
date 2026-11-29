@@ -4,6 +4,7 @@ import { storeImage, RateLimitError } from '$lib/server/media';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
+import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = async ({ locals, platform }) => {
@@ -180,11 +181,18 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         shopItem = {};
       }
     }
+    const curated = CURATED_COSMETIC_ITEMS.find((item) => item.id === shopItem?.id);
     return {
       acquired_at: inv.acquired_at,
-      ...(shopItem || {})
+      ...(shopItem || {}),
+      ...(curated || {}),
+      style_data: { ...(curated?.style_data || {}), ...(shopItem?.style_data || {}) }
     };
   });
+  const equippedTitle = [...inventory, ...CURATED_COSMETIC_ITEMS].find(
+    (item: any) => item.id === member?.equipped_title_id || item.name === member?.equipped_title_id
+  );
+  const equipped_title_name = equippedTitle?.name || null;
 
   const library = (libraryData || []).map((item: any) => {
     if (typeof item.works === 'string') {
@@ -208,7 +216,8 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
     history: enrichedHistory,
     notifications: notificationsData,
     achievements,
-    inventory
+    inventory,
+    equipped_title_name
   };
 };
 
