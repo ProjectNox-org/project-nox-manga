@@ -113,7 +113,6 @@
 
   // Active tab synchronized with URL param
   type TabId =
-    | 'overview'
     | 'library'
     | 'favorites'
     | 'history'
@@ -125,8 +124,8 @@
     | 'settings';
 
   const tabAliases: Record<string, TabId> = {
-    overview: 'overview',
-    geral: 'overview',
+    overview: 'edit',
+    geral: 'edit',
     library: 'library',
     biblioteca: 'library',
     favorites: 'favorites',
@@ -148,7 +147,7 @@
     configuracoes: 'settings'
   };
 
-  let activeTab = $state<TabId>('overview');
+  let activeTab = $state<TabId>('edit');
 
   $effect(() => {
     const rawParam = page.url.searchParams.get('tab')?.toLowerCase();
@@ -463,181 +462,202 @@
     <div class="me-layout">
       <!-- Navigation Sidebar / Tabs -->
       <nav class="me-nav-sidebar" aria-label="Navegação do Meu Espaço">
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'overview'}
-          onclick={() => switchTab('overview')}
-        >
-          <Sparkles size={17} />
-          <span>Visão Geral</span>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>
+          <Edit3 size={17} />
+          <span>Editar Perfil</span>
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'library'}
-          onclick={() => switchTab('library')}
-        >
+        <button type="button" class="me-nav-item" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>
+          <Settings size={17} />
+          <span>Configurações</span>
+        </button>
+        <div class="nav-separator"></div>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>
           <BookOpen size={17} />
           <span>Biblioteca</span>
           <span class="count-badge">{data.library.length}</span>
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'favorites'}
-          onclick={() => switchTab('favorites')}
-        >
+        <button type="button" class="me-nav-item" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>
           <Bookmark size={17} />
           <span>Favoritos</span>
           <span class="count-badge">{favorites.length}</span>
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'history'}
-          onclick={() => switchTab('history')}
-        >
+        <button type="button" class="me-nav-item" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>
           <Clock size={17} />
           <span>Histórico</span>
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'achievements'}
-          onclick={() => switchTab('achievements')}
-        >
+        <button type="button" class="me-nav-item" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>
           <Trophy size={17} />
           <span>Conquistas</span>
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'inventory'}
-          onclick={() => switchTab('inventory')}
-        >
+        <div class="nav-separator"></div>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>
           <ShoppingBag size={17} />
           <span>Cosméticos</span>
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'downloads'}
-          onclick={() => switchTab('downloads')}
-        >
+        <button type="button" class="me-nav-item" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>
           <Download size={17} />
           <span>Downloads</span>
           {#if offlineList.length > 0}
             <span class="count-badge highlight">{offlineList.length}</span>
           {/if}
         </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'notifications'}
-          onclick={() => switchTab('notifications')}
-        >
+        <button type="button" class="me-nav-item" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
           <Bell size={17} />
           <span>Notificações</span>
           {#if unreadNotifsCount > 0}
             <span class="count-badge">{unreadNotifsCount}</span>
           {/if}
         </button>
-
-        <div class="nav-separator"></div>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'edit'}
-          onclick={() => switchTab('edit')}
-        >
-          <Edit3 size={17} />
-          <span>Editar Perfil</span>
-        </button>
-
-        <button
-          type="button"
-          class="me-nav-item"
-          class:active={activeTab === 'settings'}
-          onclick={() => switchTab('settings')}
-        >
-          <Settings size={17} />
-          <span>Configurações</span>
-        </button>
       </nav>
 
       <!-- Tab View Pane -->
       <main class="me-content-pane">
-        {#if activeTab === 'overview'}
-          <!-- 1. Overview -->
+        {#if activeTab === 'edit'}
+          <!-- 9. Edit Profile -->
           <div class="pane-section">
-            <h2 class="pane-title">Visão Geral</h2>
+            <h2 class="pane-title">Editar Perfil</h2>
 
-            <div class="overview-stats-grid">
-              <div class="ov-card">
-                <span class="ov-num">{data.library.length}</span>
-                <span class="ov-lbl">Obras na Biblioteca</span>
+            {#if uploadNotice}
+              <div class="info-toast">
+                <CheckCircle2 size={16} />
+                <span>{uploadNotice}</span>
               </div>
-              <div class="ov-card">
-                <span class="ov-num">{favorites.length}</span>
-                <span class="ov-lbl">Obras Favoritadas</span>
+            {/if}
+
+            <!-- Avatar & Banner Uploaders -->
+            <div class="media-uploaders-grid">
+              <!-- Avatar Upload -->
+              <div class="uploader-box">
+                <span class="upload-label">Foto de Perfil (Suporta GIFs)</span>
+                <div class="avatar-preview-wrap">
+                  <UserAvatar
+                    avatarId={draftAvatar ? null : data.member.avatar_id}
+                    avatarUrl={draftAvatar?.previewUrl || undefined}
+                    frameId={data.member.frame_id}
+                    crop={draftAvatar?.crop || data.member.avatar_crop}
+                    displayName={data.member.display_name || data.member.username}
+                    size={80}
+                  />
+                </div>
+                <div class="uploader-actions-row">
+                  <label class="btn-file-upload">
+                    <Upload size={14} />
+                    <span>Escolher Avatar</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onchange={handleAvatarUpload}
+                      disabled={profileSaving}
+                      hidden
+                    />
+                  </label>
+                  {#if data.member.avatar_id || draftAvatar}
+                    <button
+                      type="button"
+                      class="btn-reposition"
+                      onclick={() => openReposition('avatar')}
+                    >
+                      <Move size={14} />
+                      <span>Reposicionar</span>
+                    </button>
+                  {/if}
+                </div>
               </div>
-              <div class="ov-card">
-                <span class="ov-num">{data.history.length}</span>
-                <span class="ov-lbl">Capítulos Lidos</span>
-              </div>
-              <div class="ov-card">
-                <span class="ov-num">{data.achievements.filter((a: any) => a.unlocked).length}</span>
-                <span class="ov-lbl">Conquistas Desbloqueadas</span>
+
+              <!-- Banner Upload -->
+              <div class="uploader-box">
+                <span class="upload-label">Banner de Perfil (Suporta GIFs)</span>
+                <div class="banner-preview-box">
+                  {#if draftBanner?.previewUrl || data.member.banner_id}
+                    <img
+                      src={draftBanner?.previewUrl || `/media/${data.member.banner_id}`}
+                      alt="Preview do banner"
+                      class="banner-preview-img"
+                      style={(draftBanner?.crop || data.member.banner_crop) ? `object-position: ${(draftBanner?.crop || data.member.banner_crop as any).x ?? 50}% ${(draftBanner?.crop || data.member.banner_crop as any).y ?? 50}%; transform: scale(${(draftBanner?.crop || data.member.banner_crop as any).zoom ?? 1});` : ''}
+                    />
+                  {:else}
+                    <div class="banner-preview-placeholder">Nenhum banner</div>
+                  {/if}
+                </div>
+                <div class="uploader-actions-row">
+                  <label class="btn-file-upload">
+                    <Upload size={14} />
+                    <span>Escolher Banner</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onchange={handleBannerUpload}
+                      disabled={profileSaving}
+                      hidden
+                    />
+                  </label>
+                  {#if data.member.banner_id || draftBanner}
+                    <button
+                      type="button"
+                      class="btn-reposition"
+                      onclick={() => openReposition('banner')}
+                    >
+                      <Move size={14} />
+                      <span>Reposicionar</span>
+                    </button>
+                  {/if}
+                </div>
               </div>
             </div>
 
-            <!-- Quick Continue Reading -->
-            {#if data.history.length > 0}
-              <div class="sub-block">
-                <div class="sub-header">
-                  <h3>Leituras Recentes</h3>
-                  <button type="button" class="btn-text" onclick={() => switchTab('history')}>
-                    Ver histórico completo ↗
-                  </button>
+            <!-- Profile Info Form -->
+            <form method="POST" action="?/updateProfile" enctype="multipart/form-data" use:enhance={submitProfile} class="profile-form">
+              {#if form?.success && form?.action === 'profile'}
+                <div class="success-banner">
+                  <CheckCircle2 size={16} />
+                  <span>Informações do perfil salvas com sucesso!</span>
                 </div>
+              {/if}
+              {#if (form as any)?.message && (form as any)?.action === 'profile'}
+                <div class="error-banner">
+                  <AlertCircle size={16} />
+                  <span>{(form as any).message}</span>
+                </div>
+              {/if}
 
-                <div class="recent-history-list">
-                  {#each data.history.slice(0, 5) as item (item.chapter_id)}
-                    {@const histHref = chapterReaderHref(item?.chapter_id)}
-                    {#if histHref}
-                      <a href={histHref} class="history-item-row">
-                        {#if item.chapters?.works?.cover_id}
-                          <img
-                            src="/media/{item.chapters.works.cover_id}?size=thumb&v=4"
-                            alt={item.chapters.works.title}
-                            loading="lazy"
-                            decoding="async"
-                            class="h-mini-cover"
-                          />
-                        {/if}
-                        <div class="h-meta">
-                          <span class="h-work">{item.chapters?.works?.title}</span>
-                          <span class="h-ch">Capítulo {item.chapters?.number} · Pág. {item.page}</span>
-                        </div>
-                        <span class="h-time">{relativeTime(item.updated_at)}</span>
-                      </a>
-                    {/if}
-                  {/each}
-                </div>
+              <div class="form-field">
+                <label for="display_name">Nome de Exibição</label>
+                <input
+                  id="display_name"
+                  name="display_name"
+                  type="text"
+                  bind:value={editDisplayName}
+                  required
+                  minlength="2"
+                  maxlength="50"
+                />
               </div>
-            {/if}
+
+              <div class="form-field">
+                <label for="bio">Biografia</label>
+                <textarea
+                  id="bio"
+                  name="bio"
+                  rows="4"
+                  maxlength="500"
+                  placeholder="Escreva algo sobre seus gostos de mangás..."
+                  bind:value={editBio}
+                ></textarea>
+              </div>
+
+              <div class="profile-form-actions">
+                <button type="button" class="btn-cancel-profile" onclick={cancelProfileChanges} disabled={profileSaving}>
+                  Cancelar alterações
+                </button>
+                <button type="submit" class="btn-primary" disabled={profileSaving}>
+                  {profileSaving ? 'Salvando...' : 'Salvar Alterações'}
+                </button>
+              </div>
+            </form>
           </div>
 
         {:else if activeTab === 'library'}
+
           <!-- 2. Library -->
           <div class="pane-section">
             <div class="sub-header">
@@ -1125,150 +1145,6 @@
                 <p>{notifFilter === 'UNREAD' ? 'Nenhuma notificação não lida.' : 'Nenhuma notificação recebida.'}</p>
               </div>
             {/if}
-          </div>
-
-        {:else if activeTab === 'edit'}
-          <!-- 9. Edit Profile -->
-          <div class="pane-section">
-            <h2 class="pane-title">Editar Perfil</h2>
-
-            {#if uploadNotice}
-              <div class="info-toast">
-                <CheckCircle2 size={16} />
-                <span>{uploadNotice}</span>
-              </div>
-            {/if}
-
-            <!-- Avatar & Banner Uploaders -->
-            <div class="media-uploaders-grid">
-              <!-- Avatar Upload -->
-              <div class="uploader-box">
-                <span class="upload-label">Foto de Perfil (Suporta GIFs)</span>
-                <div class="avatar-preview-wrap">
-                  <UserAvatar
-                    avatarId={draftAvatar ? null : data.member.avatar_id}
-                    avatarUrl={draftAvatar?.previewUrl || undefined}
-                    frameId={data.member.frame_id}
-                    crop={draftAvatar?.crop || data.member.avatar_crop}
-                    displayName={data.member.display_name || data.member.username}
-                    size={80}
-                  />
-                </div>
-                <div class="uploader-actions-row">
-                  <label class="btn-file-upload">
-                    <Upload size={14} />
-                    <span>Escolher Avatar</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      onchange={handleAvatarUpload}
-                      disabled={profileSaving}
-                      hidden
-                    />
-                  </label>
-                  {#if data.member.avatar_id || draftAvatar}
-                    <button
-                      type="button"
-                      class="btn-reposition"
-                      onclick={() => openReposition('avatar')}
-                    >
-                      <Move size={14} />
-                      <span>Reposicionar</span>
-                    </button>
-                  {/if}
-                </div>
-              </div>
-
-              <!-- Banner Upload -->
-              <div class="uploader-box">
-                <span class="upload-label">Banner de Perfil (Suporta GIFs)</span>
-                <div class="banner-preview-box">
-                  {#if draftBanner?.previewUrl || data.member.banner_id}
-                    <img
-                      src={draftBanner?.previewUrl || `/media/${data.member.banner_id}`}
-                      alt="Preview do banner"
-                      class="banner-preview-img"
-                      style={(draftBanner?.crop || data.member.banner_crop) ? `object-position: ${(draftBanner?.crop || data.member.banner_crop as any).x ?? 50}% ${(draftBanner?.crop || data.member.banner_crop as any).y ?? 50}%; transform: scale(${(draftBanner?.crop || data.member.banner_crop as any).zoom ?? 1});` : ''}
-                    />
-                  {:else}
-                    <div class="banner-preview-placeholder">Nenhum banner</div>
-                  {/if}
-                </div>
-                <div class="uploader-actions-row">
-                  <label class="btn-file-upload">
-                    <Upload size={14} />
-                    <span>Escolher Banner</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      onchange={handleBannerUpload}
-                      disabled={profileSaving}
-                      hidden
-                    />
-                  </label>
-                  {#if data.member.banner_id || draftBanner}
-                    <button
-                      type="button"
-                      class="btn-reposition"
-                      onclick={() => openReposition('banner')}
-                    >
-                      <Move size={14} />
-                      <span>Reposicionar</span>
-                    </button>
-                  {/if}
-                </div>
-              </div>
-            </div>
-
-            <!-- Profile Info Form -->
-            <form method="POST" action="?/updateProfile" enctype="multipart/form-data" use:enhance={submitProfile} class="profile-form">
-              {#if form?.success && form?.action === 'profile'}
-                <div class="success-banner">
-                  <CheckCircle2 size={16} />
-                  <span>Informações do perfil salvas com sucesso!</span>
-                </div>
-              {/if}
-              {#if (form as any)?.message && (form as any)?.action === 'profile'}
-                <div class="error-banner">
-                  <AlertCircle size={16} />
-                  <span>{(form as any).message}</span>
-                </div>
-              {/if}
-
-              <div class="form-field">
-                <label for="display_name">Nome de Exibição</label>
-                <input
-                  id="display_name"
-                  name="display_name"
-                  type="text"
-                  bind:value={editDisplayName}
-                  required
-                  minlength="2"
-                  maxlength="50"
-                />
-              </div>
-
-              <div class="form-field">
-                <label for="bio">Biografia</label>
-                <textarea
-                  id="bio"
-                  name="bio"
-                  rows="4"
-                  maxlength="500"
-                  placeholder="Escreva algo sobre seus gostos de mangás..."
-                  bind:value={editBio}
-                ></textarea>
-              </div>
-
-              <div class="profile-form-actions">
-                <button type="button" class="btn-cancel-profile" onclick={cancelProfileChanges} disabled={profileSaving}>
-                  Cancelar alterações
-                </button>
-                <button type="submit" class="btn-primary" disabled={profileSaving}>
-                  {profileSaving ? 'Salvando...' : 'Salvar Alterações'}
-                </button>
-              </div>
-            </form>
           </div>
 
         {:else if activeTab === 'settings'}
@@ -1892,9 +1768,9 @@
   }
 
   .nav-separator {
-    height: 1px;
-    background: rgba(255, 255, 255, 0.08);
-    margin: 0.75rem 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.14), transparent);
+    margin: 1rem 0;
   }
 
   /* Panes */
@@ -1920,33 +1796,6 @@
     margin-bottom: 1.5rem;
   }
 
-  .overview-stats-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 1rem;
-    margin-bottom: 2rem;
-  }
-
-  .ov-card {
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 12px;
-    padding: 1.25rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .ov-num {
-    font-size: 1.5rem;
-    font-weight: 800;
-    color: #ffffff;
-  }
-
-  .ov-lbl {
-    font-size: 0.8rem;
-    color: #94a3b8;
-  }
 
   .filter-pills {
     display: flex;
@@ -2834,9 +2683,10 @@
 
     .nav-separator {
       align-self: stretch;
-      width: 1px;
+      width: 2px;
       height: auto;
-      margin: 0.15rem 0.1rem;
+      margin: 0.15rem 0.2rem;
+      background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.14), transparent);
     }
 
     .me-content-pane {
@@ -2849,20 +2699,6 @@
       font-size: 1.25rem;
     }
 
-    .overview-stats-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.7rem;
-      margin-bottom: 1.25rem;
-    }
-
-    .ov-card {
-      min-width: 0;
-      padding: 0.9rem;
-    }
-
-    .ov-lbl {
-      line-height: 1.35;
-    }
 
     .works-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));

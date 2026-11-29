@@ -96,6 +96,8 @@ const EXPECTED_ROUTE_UPSTREAMS: Array<{ path: string; upstream: string }> = [
   { path: '/api/hero', upstream: 'http://127.0.0.1:4322' },
   { path: '/api/trending', upstream: 'http://127.0.0.1:4322' },
   { path: '/api/releases', upstream: 'http://127.0.0.1:4322' },
+  { path: '/api/shop/purchase', upstream: 'http://127.0.0.1:4322' },
+  { path: '/api/shop/equip', upstream: 'http://127.0.0.1:4322' },
   { path: '/api/v1/works', upstream: 'http://127.0.0.1:4322' },
   { path: '/api/v1/chapters', upstream: 'http://127.0.0.1:4322' },
   { path: '/lancamentos', upstream: 'http://127.0.0.1:4322' },
