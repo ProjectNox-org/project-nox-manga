@@ -310,7 +310,7 @@
 />
 
 <svelte:head>
-  <title>Loja Cósmica & Cosméticos | Project Nox</title>
+  <title>Loja | Project Nox</title>
   <meta
     name="description"
     content="Personalize seu perfil e comentários no Project Nox com molduras animadas, cores de nome animadas, títulos cósmicos e banners de comentário."

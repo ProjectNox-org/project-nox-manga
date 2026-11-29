@@ -130,7 +130,7 @@
 </script>
 
 <svelte:head>
-  <title>Obras do Catálogo — Nox Editorial</title>
+  <title>Obras do Catálogo | Project Nox Admin</title>
 </svelte:head>
 
 <div class="works-manager-shell">

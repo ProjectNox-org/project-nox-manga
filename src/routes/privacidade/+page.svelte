@@ -1,4 +1,4 @@
-<svelte:head><title>Privacidade — Project Nox</title></svelte:head>
+<svelte:head><title>Privacidade | Project Nox</title></svelte:head>
 <article class="prose">
   <span class="eyebrow">SEU ESPAÇO, SEUS DADOS</span>
   <h1>Privacidade</h1>

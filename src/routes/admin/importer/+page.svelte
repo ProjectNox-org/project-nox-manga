@@ -483,7 +483,7 @@
 </script>
 
 <svelte:head>
-  <title>Monitor do Importer — Painel Editorial Project Nox</title>
+  <title>Monitor do Importer | Project Nox Admin</title>
 </svelte:head>
 
 <div class="importer-dashboard">

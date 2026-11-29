@@ -197,7 +197,7 @@
 </script>
 
 <svelte:head>
-  <title>{data.member.display_name} (@{data.member.username}) — Project Nox</title>
+  <title>{data.member.display_name} (@{data.member.username}) | Project Nox</title>
   <meta
     name="description"
     content={data.member.bio || `Perfil de ${data.member.display_name} no Project Nox.`}

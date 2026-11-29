@@ -551,7 +551,7 @@
 </script>
 
 <svelte:head>
-  <title>{decodedTitle} — Ler na Project Nox</title>
+  <title>{decodedTitle} | Project Nox</title>
   <meta name="description" content={decodedSynopsis ? decodedSynopsis.slice(0, 160) : `Leia ${decodedTitle} online na Project Nox.`} />
   <meta property="og:title" content={decodedTitle} />
   <meta property="og:description" content={decodedSynopsis ? decodedSynopsis.slice(0, 200) : `Leia ${decodedTitle} online na Project Nox.`} />

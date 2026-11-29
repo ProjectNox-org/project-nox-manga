@@ -441,7 +441,7 @@
 </script>
 
 <svelte:head>
-  <title>Central de Notificações — Project Nox</title>
+  <title>Notificações | Project Nox</title>
   <meta name="description" content="Acompanhe lançamentos, respostas, menções e conquistas na Project Nox." />
 </svelte:head>
 

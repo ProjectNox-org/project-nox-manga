@@ -12,7 +12,8 @@
     LogOut,
     Shield,
     ShoppingBag,
-    Users
+    Users,
+    Flame
   } from '@lucide/svelte';
   import { memberRank } from '$lib/types';
   import ParticleBackground from '$lib/components/ParticleBackground.svelte';
@@ -271,10 +272,7 @@
 />
 
 <svelte:head>
-  <title
-    >{data.config.site_name || 'Project Nox'} — {data.config.description ||
-      'Histórias que nascem nas sombras e conquistam a noite'}</title
-  >
+  <title>{data.config.site_name || 'Project Nox'}</title>
   <meta
     name="description"
     content={data.config.description ||
@@ -340,7 +338,6 @@
           data-sveltekit-preload-data="off"
         >
           <span>Adulto</span>
-          <span class="nav-age-pill" aria-hidden="true">+18</span>
         </a>
         <a class:active={currentPath.startsWith('/catalogo')} href="/catalogo">
           <span>Catálogo</span>
@@ -597,32 +594,8 @@
       href="/adulto"
       class:active={currentPath === '/adulto' || currentPath.startsWith('/adulto/')}
       data-sveltekit-preload-data="off"
-      aria-label="Adulto (+18)"
     >
-      <svg
-        width="19"
-        height="19"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.9"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <rect x="2.5" y="4.5" width="19" height="15" rx="4" />
-        <text
-          x="12"
-          y="15"
-          text-anchor="middle"
-          fill="currentColor"
-          stroke="none"
-          font-size="8.6"
-          font-weight="800"
-          font-family="Manrope, sans-serif"
-          letter-spacing="-0.03em"
-        >18+</text>
-      </svg>
+      <Flame size={19} />
       <span>Adulto</span>
     </a>
     <a href="/catalogo" class:active={currentPath.startsWith('/catalogo')}>
@@ -798,27 +771,6 @@
     white-space: nowrap;
     position: relative;
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  }
-
-  .nav-age-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 10px;
-    font-weight: 800;
-    line-height: 1;
-    padding: 2px 5px;
-    border-radius: 5px;
-    background: rgba(220, 38, 38, 0.16);
-    border: 1px solid rgba(248, 113, 113, 0.32);
-    color: #fca5a5;
-    letter-spacing: 0.02em;
-  }
-
-  .desktop-nav a.active .nav-age-pill {
-    background: rgba(220, 38, 38, 0.26);
-    border-color: rgba(248, 113, 113, 0.55);
-    color: #fecaca;
   }
 
   .desktop-nav a:hover {
@@ -1540,10 +1492,6 @@
       padding: 6px 10px;
       font-size: 13px;
       gap: 4px;
-    }
-    .nav-age-pill {
-      font-size: 9px;
-      padding: 1.5px 4px;
     }
     .brand-project {
       font-size: 9.5px;

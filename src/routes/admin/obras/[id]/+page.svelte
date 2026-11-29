@@ -203,7 +203,7 @@
 </script>
 
 <svelte:head>
-  <title>{data.work ? 'Editar ' + data.work.title : 'Nova Obra'} — Nox Editorial</title>
+  <title>{data.work ? 'Editar ' + data.work.title : 'Nova Obra'} | Project Nox Admin</title>
 </svelte:head>
 
 <div class="work-editor-shell">

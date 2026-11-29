@@ -323,7 +323,7 @@
 </script>
 
 <svelte:head>
-  <title>Capítulo {number || 'Especial'} — {data.work.title} — Nox Editorial</title>
+  <title>Capítulo {number || 'Especial'} · {data.work.title} | Project Nox Admin</title>
 </svelte:head>
 
 <div class="chapter-editor-view">

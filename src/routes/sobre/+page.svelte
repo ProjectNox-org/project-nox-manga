@@ -1,4 +1,4 @@
-<svelte:head><title>Sobre a Project Nox</title></svelte:head>
+<svelte:head><title>Sobre | Project Nox</title></svelte:head>
 
 <div class="container spacer-bottom" style="max-width: 800px; margin: 0 auto;">
   <div style="text-align: center; margin: 40px 0 32px;">

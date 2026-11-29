@@ -20,7 +20,7 @@
 </script>
 
 <svelte:head>
-  <title>Hall da Fama Cósmico — Project Nox</title>
+  <title>Hall da Fama | Project Nox</title>
   <meta
     name="description"
     content="O Panteão dos Campeões Imortais do Project Nox. Registros históricos dos vencedores de cada temporada."

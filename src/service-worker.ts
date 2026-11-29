@@ -228,7 +228,7 @@ self.addEventListener('fetch', (event: FetchEvent) => {
           if (cachedDownloads) return cachedDownloads;
 
           return new Response(
-            `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Project Nox — Offline</title></head><body style="background:#06070c;color:#fff;font-family:sans-serif;text-align:center;padding:50px;"><h2>Você está offline</h2><p>Acesse seus capítulos baixados:</p><a href="/downloads" style="color:#a78bfa;font-weight:bold;">Ir para Downloads</a></body></html>`,
+            `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Offline | Project Nox</title></head><body style="background:#06070c;color:#fff;font-family:sans-serif;text-align:center;padding:50px;"><h2>Você está offline</h2><p>Acesse seus capítulos baixados:</p><a href="/downloads" style="color:#a78bfa;font-weight:bold;">Ir para Downloads</a></body></html>`,
             {
               headers: { 'Content-Type': 'text/html; charset=utf-8' },
               status: 200
