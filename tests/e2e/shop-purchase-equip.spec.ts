@@ -40,7 +40,7 @@ test.describe('Shop purchase and cosmetic equip', () => {
 
     await page.goto('/entrar', { waitUntil: 'networkidle' });
     await page.getByLabel('E-mail').fill(email);
-    await page.getByLabel('Senha').fill(password);
+    await page.locator('input[name="password"]').fill(password);
     await Promise.all([
       page.waitForURL(/\/biblioteca(?:\?|$)/),
       page.getByRole('button', { name: 'Entrar na Nox' }).click()
@@ -79,15 +79,14 @@ test.describe('Shop purchase and cosmetic equip', () => {
         has: page.getByRole('heading', { name: purchasedName, exact: true })
       }).first();
 
-    await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          response.url().includes('/api/shop/purchase') &&
-          response.request().method() === 'POST' &&
-          response.ok()
-      ),
-      purchasedCard().getByRole('button', { name: 'Adquirir' }).click()
-    ]);
+    const purchaseResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/shop/purchase') &&
+        response.request().method() === 'POST'
+    );
+    await purchasedCard().getByRole('button', { name: 'Adquirir' }).click();
+    const purchaseResult = await purchaseResponse;
+    expect(purchaseResult.status(), `${purchaseResult.status()} ${await purchaseResult.text()}`).toBe(200);
     await expect(purchasedCard().getByText('Adquirido', { exact: true })).toBeVisible();
     await expect(purchasedCard().getByRole('button', { name: 'Equipar' })).toBeVisible();
     await page.screenshot({ path: `${screenshots}/shop-purchased.png`, fullPage: true });
