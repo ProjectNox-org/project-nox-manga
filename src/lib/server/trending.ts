@@ -1,10 +1,14 @@
+import { normalizeHomeMode, type HomeMode } from '$lib/adult-classification';
+import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
 import { executeYugabyteSql } from './yugabyte';
 
 export type TrendingPeriod = 'week' | 'rising' | 'month' | 'total';
 
 const TRENDING_TTL_MS = 5 * 60 * 1000;
 const TRENDING_COLUMNS = `
-  id, slug, title, author, kind, status, featured, cover_id, content_rating, views_total
+  w.id, w.slug, w.title, w.author, w.kind, w.status, w.featured, w.cover_id,
+  w.content_rating, w.age_rating, w.views_total,
+  (${workIsAdultSql('w')}) AS is_adult
 `;
 
 // Uma linha de chapter_views = uma visualizacao unica de leitor+capitulo.
@@ -17,20 +21,21 @@ const viewsCte = (fromDays: number, toDays: number) => `
    GROUP BY c.work_id
 `;
 
-function periodSql(period: TrendingPeriod, limit: number, offset: number): string {
+function periodSql(period: TrendingPeriod, limit: number, offset: number, mode: HomeMode): string {
+  const modeFilter = workModeSql(mode, 'w');
   if (period === 'rising') {
     return `
       WITH cur AS (${viewsCte(7, 0)}),
            prev AS (${viewsCte(14, 7)}),
            agg AS (
-             SELECT w.id, w.slug, w.title, w.author, w.kind, w.status, w.featured,
-                    w.cover_id, w.content_rating, w.views_total,
+             SELECT ${TRENDING_COLUMNS},
                     COALESCE(cur.views, 0)::int AS period_views,
                     COALESCE(prev.views, 0)::int AS previous_views
                FROM works w
                LEFT JOIN cur ON cur.work_id = w.id
                LEFT JOIN prev ON prev.work_id = w.id
               WHERE w.published = true
+                AND ${modeFilter}
            )
       SELECT *, (period_views - previous_views)::int AS growth,
              CASE WHEN previous_views > 0
@@ -48,10 +53,11 @@ function periodSql(period: TrendingPeriod, limit: number, offset: number): strin
   }
   if (period === 'total') {
     return `
-      SELECT ${TRENDING_COLUMNS}, views_total::int AS period_views
-        FROM works
-       WHERE published = true
-       ORDER BY views_total DESC, id
+      SELECT ${TRENDING_COLUMNS}, w.views_total::int AS period_views
+        FROM works w
+       WHERE w.published = true
+         AND ${modeFilter}
+       ORDER BY w.views_total DESC, w.id
        LIMIT ${limit} OFFSET ${offset};
     `;
   }
@@ -62,6 +68,7 @@ function periodSql(period: TrendingPeriod, limit: number, offset: number): strin
       FROM works w
       JOIN cur ON cur.work_id = w.id
      WHERE w.published = true
+       AND ${modeFilter}
      ORDER BY cur.views DESC, w.views_total DESC, w.id
      LIMIT ${limit} OFFSET ${offset};
   `;
@@ -73,21 +80,22 @@ const cache = new Map<string, CacheEntry>();
 export async function getTrendingWorks(
   platformEnv: any,
   period: TrendingPeriod,
-  opts: { limit?: number; offset?: number } = {}
+  opts: { limit?: number; offset?: number; mode?: HomeMode } = {}
 ): Promise<any[]> {
+  const mode = normalizeHomeMode(opts.mode);
   const limit = Math.min(60, Math.max(1, Number(opts.limit) || 24));
   const offset = Math.min(10_000, Math.max(0, Number(opts.offset) || 0));
-  const key = `${period}:${limit}:${offset}`;
+  const key = `${mode}:${period}:${limit}:${offset}`;
   const now = Date.now();
   const hit = cache.get(key);
   if (hit && now - hit.at < TRENDING_TTL_MS) return hit.works;
   try {
-    const res = await executeYugabyteSql<any>(periodSql(period, limit, offset), [], platformEnv);
+    const res = await executeYugabyteSql<any>(periodSql(period, limit, offset, mode), [], platformEnv);
     const works = res.rows || [];
     if (works.length > 0) cache.set(key, { at: now, works });
     return works;
   } catch (err: any) {
-    console.warn('[TRENDING_WARN]', period, err?.message || err);
+    console.warn('[TRENDING_WARN]', mode, period, err?.message || err);
     return hit?.works ?? [];
   }
 }

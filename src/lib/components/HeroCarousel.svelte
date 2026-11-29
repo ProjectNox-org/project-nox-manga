@@ -12,6 +12,7 @@
   } from '@lucide/svelte';
   import type { Work } from '$lib/types';
   import { kindLabels } from '$lib/types';
+  import { isAdultWork, type HomeMode } from '$lib/adult-classification';
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl, coverVariantUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
@@ -23,11 +24,22 @@
       chapterId: string;
       destinationUrl: string;
     }>;
+    mode?: HomeMode;
   };
 
-  let { works = [], continueReading = [] }: Props = $props();
+  let { works = [], continueReading = [], mode = 'NORMAL' }: Props = $props();
 
   let currentIndex = $state(0);
+  let lastScopeKey = '';
+  $effect(() => {
+    const scopeKey = `${mode}:${works[0]?.id ?? ''}:${works.length}`;
+    if (scopeKey !== lastScopeKey) {
+      lastScopeKey = scopeKey;
+      currentIndex = 0;
+      progressRatio = 0;
+      if (progressFillEl) progressFillEl.style.width = '0%';
+    }
+  });
   let isPaused = $state(false);
   let touchStartX = $state(0);
   let touchEndX = $state(0);
@@ -87,10 +99,14 @@
       : ''
   );
 
-  let isAdult = $derived(
-    Boolean((currentWork?.content_rating || (currentWork as any)?.contentRating) === 'ADULT_18')
-  );
+  let isAdult = $derived(Boolean(currentWork && (mode === 'ADULT' || isAdultWork(currentWork))));
   let effectiveBlur = $derived(isAdult && (page.data?.blurNsfw ?? true));
+  let prevEffectiveBlur = $derived(
+    Boolean(prevWork && (mode === 'ADULT' || isAdultWork(prevWork)) && (page.data?.blurNsfw ?? true))
+  );
+  let nextEffectiveBlur = $derived(
+    Boolean(nextWork && (mode === 'ADULT' || isAdultWork(nextWork)) && (page.data?.blurNsfw ?? true))
+  );
 
   // Check if current featured work has reading progress
   let progressItem = $derived(
@@ -361,6 +377,7 @@
                 src={prevCover}
                 alt={decodeHtmlEntities(prevWork.title)}
                 class="deck-img"
+                class:blurred-cover={prevEffectiveBlur}
                 loading="lazy"
                 decoding="async"
                 use:fallbackCover
@@ -444,6 +461,7 @@
                 src={nextCover}
                 alt={decodeHtmlEntities(nextWork.title)}
                 class="deck-img"
+                class:blurred-cover={nextEffectiveBlur}
                 loading="eager"
                 decoding="sync"
                 use:fallbackCover
@@ -469,14 +487,14 @@
 
               <span class="badge-status">
                 <span class="status-dot"></span>
-                {currentWork.status === 'ONGOING' ? 'Em andamento' : 'Completo'}{#if currentWork.chapter_count} · {currentWork.chapter_count} capítulos{/if}
+                {currentWork.status === 'ONGOING' ? 'Em andamento' : 'Completo'}{#if currentWork.chapter_count} · {currentWork.chapter_count === 1 ? '1 capítulo' : `${currentWork.chapter_count} capítulos`}{/if}
               </span>
 
               {#if currentWork.year}
                 <span class="badge-year">{currentWork.year}</span>
               {/if}
 
-              {#if currentWork.content_rating === 'ADULT_18' || Number(currentWork.age_rating || 0) >= 18}
+              {#if isAdult}
                 <span class="badge-age" aria-label="Classificação 18 anos" title="Conteúdo adulto (+18)">+18</span>
               {/if}
             </div>
@@ -497,7 +515,7 @@
 
             {#if currentWork.tags && currentWork.tags.length > 0}
               <ul class="hero-tags" aria-label="Gêneros">
-                {#each currentWork.tags.slice(0, 3) as tag}
+                {#each currentWork.tags.slice(0, 3) as tag, idx (typeof tag === 'string' ? `${idx}:${tag}` : (tag.slug || tag.name || idx))}
                   <li title={typeof tag === 'string' ? tag : tag.name}>
                     {typeof tag === 'string' ? tag : tag.name}
                   </li>

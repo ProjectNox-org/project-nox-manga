@@ -1,4 +1,5 @@
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 import { withTimeout } from '$lib/server/resilience';
 
 export interface EnrichedChapterWork {
@@ -10,6 +11,8 @@ export interface EnrichedChapterWork {
   status?: string | null;
   published?: boolean;
   content_rating?: string | null;
+  age_rating?: number | string | null;
+  is_adult?: boolean;
 }
 
 export interface EnrichedReadingChapter {
@@ -65,7 +68,9 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
           kind: work.kind || null,
           status: work.status || null,
           published: Boolean(work.published),
-          content_rating: work.content_rating || null
+          content_rating: work.content_rating || null,
+          age_rating: work.age_rating ?? null,
+          is_adult: work.is_adult === true
         }
       };
     }
@@ -91,7 +96,9 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
         kind: row.work_kind || null,
         status: row.work_status || null,
         published: Boolean(row.work_published),
-        content_rating: row.work_content_rating || null
+        content_rating: row.work_content_rating || null,
+        age_rating: row.work_age_rating ?? null,
+        is_adult: row.work_is_adult === true
       }
     };
   };
@@ -134,7 +141,9 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
            w.kind AS work_kind,
            w.status AS work_status,
            w.published AS work_published,
-           w.content_rating AS work_content_rating
+           w.content_rating AS work_content_rating,
+           w.age_rating AS work_age_rating,
+           (${workIsAdultSql('w')}) AS work_is_adult
          FROM public.chapters c
          JOIN public.works w ON w.id = c.work_id
          WHERE c.id = ANY($1::uuid[])
@@ -166,7 +175,9 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
             kind: row.work_kind || null,
             status: row.work_status || null,
             published: Boolean(row.work_published),
-            content_rating: row.work_content_rating || null
+            content_rating: row.work_content_rating || null,
+            age_rating: row.work_age_rating ?? null,
+            is_adult: row.work_is_adult === true
           }
         });
       }

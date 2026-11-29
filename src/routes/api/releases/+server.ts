@@ -1,4 +1,6 @@
 import { json } from '@sveltejs/kit';
+import { parseOptionalHomeMode } from '$lib/adult-classification';
+import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
 import { fetchRecentReleaseTimelineFromYugabyte } from '$lib/server/yugabyte';
 
 const RELEASES_CACHE_TTL_MS = 30_000;
@@ -30,31 +32,59 @@ function cachedReleases(key: string, load: () => Promise<unknown>, ttlMs = RELEA
     pruneReleasesCache(now);
   }
 
-  const pending = load().then((value) => {
-    releasesCache.set(key, { value, expiresAt: Date.now() + ttlMs });
-    return value;
-  }).finally(() => releasesInFlight.delete(key));
+  const pending = load()
+    .then((value) => {
+      releasesCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+      return value;
+    })
+    .finally(() => releasesInFlight.delete(key));
   releasesInFlight.set(key, pending);
   return pending;
 }
 
-export const GET = async ({ url, platform, setHeaders }: any) => {
+export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) => {
   const cursorTime = url.searchParams.get('cursorTime') || null;
   const cursorId = url.searchParams.get('cursorId') || null;
   const rawKind = url.searchParams.get('kind');
   const kind = rawKind && rawKind.toUpperCase() !== 'ALL' ? rawKind.toUpperCase() : null;
   const limit = Math.min(48, Math.max(1, parseInt(url.searchParams.get('limit') || '15', 10)));
+  const mode = parseOptionalHomeMode(url.searchParams.get('mode'));
 
-  const isProbe = limit === 1 && !cursorTime && !cursorId && !kind;
+  if (mode === 'ADULT') {
+    const ageStatus = await resolveServerAgeStatus(locals, cookies, platform?.env);
+    if (!isAdultAccessAuthorized(ageStatus)) {
+      if (setHeaders) {
+        setHeaders({
+          'cache-control': 'private, no-store, no-cache, must-revalidate',
+          vary: 'Cookie, Authorization'
+        });
+      }
+      return json(
+        { error: 'Conteúdo restrito a maiores de 18 anos', releases: [], hasMore: false },
+        {
+          status: 403,
+          headers: {
+            'cache-control': 'private, no-store, no-cache, must-revalidate',
+            vary: 'Cookie, Authorization'
+          }
+        }
+      );
+    }
+  }
+
+  const isProbe = limit === 1 && !cursorTime && !cursorId && !kind && !mode;
   const probeTtlMs = 300_000;
-  const cacheKey = JSON.stringify([limit, cursorTime, cursorId, kind]);
-  const chaptersData = await cachedReleases(
+  const cacheKey = mode
+    ? JSON.stringify([limit, cursorTime, cursorId, kind, mode])
+    : JSON.stringify([limit, cursorTime, cursorId, kind]);
+  const chaptersData = (await cachedReleases(
     cacheKey,
-    () => fetchRecentReleaseTimelineFromYugabyte(
-      limit, cursorTime, cursorId, platform?.env, kind
-    ),
+    () =>
+      mode
+        ? fetchRecentReleaseTimelineFromYugabyte(limit, cursorTime, cursorId, platform?.env, kind, mode)
+        : fetchRecentReleaseTimelineFromYugabyte(limit, cursorTime, cursorId, platform?.env, kind),
     isProbe ? probeTtlMs : RELEASES_CACHE_TTL_MS
-  ) as any[];
+  )) as any[];
 
   const releasesMap = new Map();
   for (const row of chaptersData) {
@@ -68,6 +98,8 @@ export const GET = async ({ url, platform, setHeaders }: any) => {
         coverId: (row as any).work_cover_id || null,
         kind: (row as any).work_kind || 'UNKNOWN',
         contentRating: (row as any).work_content_rating || null,
+        ageRating: (row as any).work_age_rating ?? null,
+        isAdult: Boolean((row as any).work_is_adult),
         latestPublishedAt: (row as any).latest_published_at || '',
         chapters: []
       });
@@ -90,11 +122,18 @@ export const GET = async ({ url, platform, setHeaders }: any) => {
   const releases = Array.from(releasesMap.values());
 
   if (setHeaders) {
-    setHeaders({
-      'cache-control': isProbe
-        ? 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
-        : 'public, max-age=30, s-maxage=30, stale-while-revalidate=60'
-    });
+    setHeaders(
+      mode === 'ADULT'
+        ? {
+            'cache-control': 'private, no-cache, max-age=0, must-revalidate',
+            vary: 'Cookie, Authorization'
+          }
+        : {
+            'cache-control': isProbe
+              ? 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
+              : 'public, max-age=30, s-maxage=30, stale-while-revalidate=60'
+          }
+    );
   }
 
   return json({

@@ -49,10 +49,12 @@ describe('hero discovery selection', () => {
 describe('hero discovery wiring', () => {
   it('serves the hero from the shared discovery selector and invalidates nothing per request', () => {
     const home = read('src/routes/+page.server.ts');
-    expect(home).toContain("from '$lib/server/hero-discovery'");
-    expect(home).toContain('await getHeroDiscovery(');
-    expect(home).toContain('withFreshViews(');
-    expect(home).not.toContain('ROUND 5');
+    const loader = read('src/lib/server/home-loader.ts');
+    expect(home).toContain('loadHomePage(event, \'NORMAL\')');
+    expect(loader).toContain("from '$lib/server/hero-discovery'");
+    expect(loader).toContain('await getHeroDiscovery(');
+    expect(loader).toContain('withFreshViews(');
+    expect(loader).not.toContain('ROUND 5');
   });
 
   it('does not cache featured works in the shared home cache', () => {
@@ -69,10 +71,13 @@ describe('hero discovery wiring', () => {
 
   it('refreshes the hero without polling or reloading', () => {
     const page = read('src/routes/+page.svelte');
-    expect(page).toContain("fetch('/api/hero'");
-    expect(page).toContain('heroLastInteraction');
-    expect(page).toContain('scheduleHeroRefresh');
-    expect(page).not.toContain('setInterval');
+    const view = read('src/lib/components/HomePageView.svelte');
+    expect(page).toContain('HomePageView');
+    expect(view).toContain("fetch(endpoint,");
+    expect(view).toContain("'/api/hero'");
+    expect(view).toContain('heroLastInteraction');
+    expect(view).toContain('scheduleHeroRefresh');
+    expect(view).not.toContain('setInterval');
   });
 
   it('renders age rating, tags and chapter count in the carousel', () => {

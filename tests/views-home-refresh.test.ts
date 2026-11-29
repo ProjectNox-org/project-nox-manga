@@ -14,10 +14,12 @@ describe('home view counters refresh', () => {
 
   it('home load uses the shared cache and never serves cached HTML', () => {
     const page = read('src/routes/+page.server.ts');
-    expect(page).toContain("from '$lib/server/home-cache'");
-    expect(page).toContain('writeHomePublicCache({');
-    expect(page).toContain('private, no-cache, max-age=0, must-revalidate');
-    expect(page).not.toContain('s-maxage=30');
+    const loader = read('src/lib/server/home-loader.ts');
+    expect(page).toContain("from '$lib/server/home-loader'");
+    expect(loader).toContain("from '$lib/server/home-cache'");
+    expect(loader).toContain('writeHomePublicCache(');
+    expect(loader).toContain('private, no-cache, max-age=0, must-revalidate');
+    expect(loader).not.toContain('s-maxage=30');
   });
 
   it('view endpoint invalidates home cache and home LKG bundles when counted', () => {
@@ -38,6 +40,7 @@ describe('home view counters refresh', () => {
     expect(layout).toContain("window.addEventListener('pageshow', handlePageShow)");
     expect(layout).toContain("document.addEventListener('visibilitychange', handleVisibilityChange)");
     expect(layout).toContain("currentPath === '/'");
+    expect(layout).toContain("currentPath === '/adulto'");
     expect(layout).toContain("currentPath.startsWith('/obra/')");
   });
 });

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ShieldAlert, Eye, EyeOff, Check, AlertTriangle } from '@lucide/svelte';
+  import { onMount } from 'svelte';
+  import { ShieldAlert, Eye, EyeOff, Check } from '@lucide/svelte';
   import { setAgeStatus, setBlurNsfw, type AgeStatus } from '$lib/preferences';
   import { action } from '$lib/actions';
   import { invalidateAll } from '$app/navigation';
@@ -13,10 +14,23 @@
   } = $props();
 
   let dismissed = $state(false);
-  let visible = $derived(status === 'UNKNOWN' && !dismissed);
+  let forceOpen = $state(false);
+  let visible = $derived((status === 'UNKNOWN' || forceOpen) && !dismissed);
   let step = $state<1 | 2>(1);
   let blurChoice = $state(true);
   let busy = $state(false);
+
+  onMount(() => {
+    const handleOpenAgeGate = () => {
+      dismissed = false;
+      forceOpen = true;
+      step = 1;
+    };
+    window.addEventListener('nox:open-age-gate', handleOpenAgeGate);
+    return () => {
+      window.removeEventListener('nox:open-age-gate', handleOpenAgeGate);
+    };
+  });
 
   async function handleMinor() {
     busy = true;
@@ -27,6 +41,7 @@
         await action('member', 'preferences', { age_status: 'MINOR', blur_nsfw: true }).catch(() => {});
       }
       dismissed = true;
+      forceOpen = false;
       await invalidateAll();
     } finally {
       busy = false;
@@ -49,6 +64,7 @@
         }).catch(() => {});
       }
       dismissed = true;
+      forceOpen = false;
       await invalidateAll();
     } finally {
       busy = false;

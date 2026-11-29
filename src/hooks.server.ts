@@ -279,6 +279,8 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       user ||
       hasAuthCookie ||
       Boolean(event.request.headers.get('authorization')) ||
+      event.url.pathname === '/adulto' ||
+      event.url.pathname.startsWith('/adulto/') ||
       event.url.pathname.startsWith('/admin') ||
       event.url.pathname.startsWith('/api/admin') ||
       event.url.pathname.startsWith('/api/staff') ||
@@ -345,7 +347,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     }
   }
   if (
-    /^\/(?:admin|auth|api|entrar|cadastrar|recuperar|redefinir|perfil|biblioteca|favoritos|historico|notificacoes|ler)(?:\/|$)/.test(
+    /^\/(?:adulto|admin|auth|api|entrar|cadastrar|recuperar|redefinir|perfil|biblioteca|favoritos|historico|notificacoes|ler)(?:\/|$)/.test(
       event.url.pathname
     )
   )

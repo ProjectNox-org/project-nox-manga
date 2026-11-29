@@ -33,13 +33,15 @@ describe('home sections', () => {
 
   it('home renders Em alta with four filters and no Mais Lidos', () => {
     const page = read('src/routes/+page.svelte');
-    expect(page).toContain('title="Em alta"');
-    expect(page).not.toContain('title="Mais Lidos"');
-    expect(page).toContain("label: 'Semanal'");
-    expect(page).not.toContain("label: 'Em ascensão'");
-    expect(page).toContain("label: 'Mensal'");
-    expect(page).toContain("label: 'Total'");
-    expect(page).toContain('endpoint="/api/trending"');
+    const view = read('src/lib/components/HomePageView.svelte');
+    expect(page).toContain('HomePageView');
+    expect(view).toContain('title="Em alta"');
+    expect(view).not.toContain('title="Mais Lidos"');
+    expect(view).toContain("label: 'Semanal'");
+    expect(view).not.toContain("label: 'Em ascensão'");
+    expect(view).toContain("label: 'Mensal'");
+    expect(view).toContain("label: 'Total'");
+    expect(view).toContain('endpoint="/api/trending"');
   });
 
   it('shelf exposes accessible period filters with aria-pressed', () => {
@@ -51,9 +53,9 @@ describe('home sections', () => {
   });
 
   it('continue cards keep uniform height and two-line clamped title', () => {
-    const page = read('src/routes/+page.svelte');
-    expect(page).toMatch(/\.continue-card \{[^}]*height: 116px/s);
-    expect(page).toMatch(/\.continue-work-title \{[^}]*line-clamp: 2/s);
-    expect(page).toMatch(/\.continue-work-title \{[^}]*min-height: 2\.6em/s);
+    const view = read('src/lib/components/HomePageView.svelte');
+    expect(view).toMatch(/\.continue-card \{[^}]*height: 116px/s);
+    expect(view).toMatch(/\.continue-work-title \{[^}]*line-clamp: 2/s);
+    expect(view).toMatch(/\.continue-work-title \{[^}]*min-height: 2\.6em/s);
   });
 });

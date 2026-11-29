@@ -30,7 +30,7 @@ describe('YSQL & Site Performance Lock invariants', () => {
   it('prevents redundant SQL round-trips on /obra/[slug], /ler/[id], and reading-history routes', () => {
     const obraServer = readRepoFile('src/routes/obra/[slug]/+page.server.ts');
     const lerServer = readRepoFile('src/routes/ler/[id]/+page.server.ts');
-    const homeServer = readRepoFile('src/routes/+page.server.ts');
+    const homeLoader = readRepoFile('src/lib/server/home-loader.ts');
     const meServer = readRepoFile('src/routes/me/+page.server.ts');
     const memberServer = readRepoFile('src/routes/[area=member]/+page.server.ts');
     const profileServer = readRepoFile('src/routes/u/[username]/+page.server.ts');
@@ -39,7 +39,7 @@ describe('YSQL & Site Performance Lock invariants', () => {
     expect(lerServer).toContain('AND NOT EXISTS (SELECT 1 FROM cs)');
     expect(profileServer).toContain('COUNT(DISTINCT c.work_id) FILTER (WHERE r.completed_at IS NOT NULL) AS completed_works');
 
-    for (const src of [homeServer, meServer, memberServer, profileServer]) {
+    for (const src of [homeLoader, meServer, memberServer, profileServer]) {
       expect(src).toContain('AS chapter_catalog_id');
       expect(src).toContain('AS work_slug');
       expect(src).not.toContain('r.work_id');

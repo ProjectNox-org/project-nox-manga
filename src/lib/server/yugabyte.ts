@@ -1,4 +1,6 @@
 import { Client, Pool } from 'pg';
+import type { HomeMode } from '../adult-classification';
+import { workIsAdultSql, workModeSql } from './adult-classification';
 import { enforceSieveSqlParams } from './data-sieve';
 
 export interface SqlResponse<T = any> {
@@ -485,13 +487,14 @@ export interface YugabyteWork {
   kind: string;
   status: string;
   year: number | null;
-  age_rating: string | null;
+  age_rating: string | number | null;
   published: boolean;
   featured: boolean;
   cover_id: string | null;
   updated_at: string;
   created_at: string;
   content_rating: string | null;
+  is_adult?: boolean;
   views_total: number;
 }
 
@@ -526,6 +529,8 @@ export interface YugabyteReleaseRow {
   work_cover_id: string | null;
   work_kind: string;
   work_content_rating: string | null;
+  work_age_rating?: number | string | null;
+  work_is_adult?: boolean;
   latest_published_at: string;
   chapter_id: string;
   chapter_number: number | string | null;
@@ -549,25 +554,33 @@ const WORK_SELECT_COLUMNS = `
 // small: detail-only fields such as aliases and description can otherwise add
 // substantial CPU and response size to every cold public Home render.
 const HOME_WORK_SELECT_COLUMNS = `
-  id, slug, title, LEFT(COALESCE(synopsis, ''), 1200) AS synopsis,
-  author, artist, kind, status, featured, cover_id, content_rating, views_total
+  w.id, w.slug, w.title, LEFT(COALESCE(w.synopsis, ''), 1200) AS synopsis,
+  w.author, w.artist, w.kind, w.status, w.featured, w.cover_id,
+  w.content_rating, w.age_rating, w.views_total,
+  (${workIsAdultSql('w')}) AS is_adult
 `;
 
 const HOME_MOST_READ_SELECT_COLUMNS = `
-  id, slug, title, author, kind, status, featured, cover_id, content_rating, views_total
+  w.id, w.slug, w.title, w.author, w.kind, w.status, w.featured, w.cover_id,
+  w.content_rating, w.age_rating, w.views_total,
+  (${workIsAdultSql('w')}) AS is_adult
 `;
 
 export interface YugabyteHomeBundle {
   homeWorks: YugabyteWork[];
   mostRead: YugabyteWork[];
   recentReleases: YugabyteReleaseRow[];
+  isDegraded?: boolean;
 }
 
 /**
  * Fetch authoritative home page bundle (Novas Obras, Mais Lidos, Recent Releases)
  * in a SINGLE round-trip query. Eliminates multiple parallel Client TLS handshakes in CF Workers.
  */
-export async function fetchHomeBundleFromYugabyte(platformEnv?: any): Promise<YugabyteHomeBundle> {
+export async function fetchHomeBundleFromYugabyte(
+  platformEnv?: any,
+  mode: HomeMode = 'NORMAL'
+): Promise<YugabyteHomeBundle> {
   // If unit test mocks are active on individual fetchers, respect them
   if (
     typeof (fetchHomeWorksFromYugabyte as any).mock !== 'undefined' ||
@@ -575,44 +588,53 @@ export async function fetchHomeBundleFromYugabyte(platformEnv?: any): Promise<Yu
     typeof (fetchMostReadFromYugabyte as any).mock !== 'undefined'
   ) {
     const [homeWorks, mostRead, recentReleases] = await Promise.all([
-      fetchHomeWorksFromYugabyte(platformEnv),
-      fetchMostReadFromYugabyte(platformEnv),
-      fetchRecentReleasesFromYugabyte(15, 4, null, null, platformEnv)
+      mode === 'NORMAL' ? fetchHomeWorksFromYugabyte(platformEnv) : fetchHomeWorksFromYugabyte(platformEnv, mode),
+      mode === 'NORMAL' ? fetchMostReadFromYugabyte(platformEnv) : fetchMostReadFromYugabyte(platformEnv, mode),
+      mode === 'NORMAL'
+        ? fetchRecentReleasesFromYugabyte(15, 4, null, null, platformEnv)
+        : fetchRecentReleasesFromYugabyte(15, 4, null, null, platformEnv, null, mode)
     ]);
     return { homeWorks, mostRead, recentReleases };
   }
 
+  const modeFilter = workModeSql(mode, 'w');
+
   return withYugabyteLkg(
-    'home_bundle',
+    `home_bundle_${mode.toLowerCase()}`,
     async () => {
       const sql = `
         SELECT
-          COALESCE((SELECT json_agg(w) FROM (
+          COALESCE((SELECT json_agg(w_row) FROM (
             SELECT ${HOME_WORK_SELECT_COLUMNS}
-            FROM works
-            WHERE published = true
+            FROM works w
+            WHERE w.published = true
+              AND ${modeFilter}
             ORDER BY first_published_at DESC, id DESC
             LIMIT 24
-          ) w), '[]'::json) AS home_works,
+          ) w_row), '[]'::json) AS home_works,
           COALESCE((SELECT json_agg(mr) FROM (
             SELECT ${HOME_MOST_READ_SELECT_COLUMNS}
-            FROM works
-            WHERE published = true
-            ORDER BY views_total DESC
+            FROM works w
+            WHERE w.published = true
+              AND ${modeFilter}
+            ORDER BY w.views_total DESC
             LIMIT 24
           ) mr), '[]'::json) AS most_read,
           COALESCE((SELECT json_agg(rr) FROM (
             WITH latest_works AS MATERIALIZED (
               SELECT w.id as work_id, w.slug as work_slug, w.title as work_title, w.cover_id as work_cover_id,
                      w.kind as work_kind, w.content_rating as work_content_rating,
+                     w.age_rating as work_age_rating,
+                     (${workIsAdultSql('w')}) as work_is_adult,
                      w.latest_chapter_published_at as latest_published_at
               FROM works w
               WHERE w.latest_chapter_published_at IS NOT NULL AND w.published = true
+                AND ${modeFilter}
               ORDER BY w.latest_chapter_published_at DESC
               LIMIT 15
             )
             SELECT lw.work_id, lw.work_slug, lw.work_title, lw.work_cover_id, lw.work_kind, lw.work_content_rating,
-                   lw.latest_published_at,
+                   lw.work_age_rating, lw.work_is_adult, lw.latest_published_at,
                    c.id AS chapter_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
                    c.canonical_chapter_key, c.chapter_order_key, c.chapter_kind,
                    c.edition AS chapter_edition, c.language AS chapter_language,
@@ -638,25 +660,30 @@ export async function fetchHomeBundleFromYugabyte(platformEnv?: any): Promise<Yu
       return {
         homeWorks: (row?.home_works || []) as YugabyteWork[],
         mostRead: (row?.most_read || []) as YugabyteWork[],
-        recentReleases: (row?.recent_releases || []) as YugabyteReleaseRow[]
+        recentReleases: (row?.recent_releases || []) as YugabyteReleaseRow[],
+        isDegraded: false
       };
     },
-    { homeWorks: [], mostRead: [], recentReleases: [] },
+    { homeWorks: [], mostRead: [], recentReleases: [], isDegraded: true },
     60_000
   );
 }
 
 /**
- * Fetch top published works ordered by updated_at (Novas Obras).
+ * Fetch top published works ordered by first_published_at (Novas Obras).
  */
-export async function fetchHomeWorksFromYugabyte(platformEnv?: any): Promise<YugabyteWork[]> {
+export async function fetchHomeWorksFromYugabyte(
+  platformEnv?: any,
+  mode: HomeMode = 'NORMAL'
+): Promise<YugabyteWork[]> {
   return withYugabyteLkg(
-    'home_works',
+    `home_works_${mode.toLowerCase()}`,
     async () => {
       const sql = `
         SELECT ${HOME_WORK_SELECT_COLUMNS}
-        FROM works
-        WHERE published = true
+        FROM works w
+        WHERE w.published = true
+          AND ${workModeSql(mode, 'w')}
         ORDER BY first_published_at DESC, id DESC
         LIMIT 24;
       `;
@@ -671,15 +698,19 @@ export async function fetchHomeWorksFromYugabyte(platformEnv?: any): Promise<Yug
 /**
  * Fetch top published works ordered by views_total (Mais Lidos).
  */
-export async function fetchMostReadFromYugabyte(platformEnv?: any): Promise<YugabyteWork[]> {
+export async function fetchMostReadFromYugabyte(
+  platformEnv?: any,
+  mode: HomeMode = 'NORMAL'
+): Promise<YugabyteWork[]> {
   return withYugabyteLkg(
-    'home_most_read',
+    `home_most_read_${mode.toLowerCase()}`,
     async () => {
       const sql = `
         SELECT ${HOME_MOST_READ_SELECT_COLUMNS}
-        FROM works
-        WHERE published = true
-        ORDER BY views_total DESC
+        FROM works w
+        WHERE w.published = true
+          AND ${workModeSql(mode, 'w')}
+        ORDER BY w.views_total DESC
         LIMIT 24;
       `;
       const res = await executeYugabyteSql<YugabyteWork>(sql, [], platformEnv);
@@ -699,9 +730,11 @@ export async function fetchRecentReleasesFromYugabyte(
   cursorTime?: string | null,
   cursorId?: string | null,
   platformEnv?: any,
-  kind?: string | null
+  kind?: string | null,
+  mode?: HomeMode | null
 ): Promise<YugabyteReleaseRow[]> {
-  const opKey = `recent_releases_${limit}_${chaptersPerWork}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}`;
+  const modeSuffix = mode ? `_${mode.toLowerCase()}` : '';
+  const opKey = `recent_releases_${limit}_${chaptersPerWork}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}${modeSuffix}`;
   return withYugabyteLkg(
     opKey,
     async () => {
@@ -709,6 +742,7 @@ export async function fetchRecentReleasesFromYugabyte(
       // works/latest and chapters/work/published indexes, not a catalogue-wide GROUP BY.
       let cursorClause = '';
       let kindClause = '';
+      const modeClause = mode ? `AND ${workModeSql(mode, 'w')}` : '';
       const params: any[] = [limit, chaptersPerWork];
       if (cursorTime && cursorId) {
         params.push(cursorTime, cursorId);
@@ -723,16 +757,19 @@ export async function fetchRecentReleasesFromYugabyte(
         WITH latest_works AS MATERIALIZED (
           SELECT w.id as work_id, w.slug as work_slug, w.title as work_title, w.cover_id as work_cover_id,
                  w.kind as work_kind, w.content_rating as work_content_rating,
+                 w.age_rating as work_age_rating,
+                 (${workIsAdultSql('w')}) as work_is_adult,
                  w.latest_chapter_published_at as latest_published_at
           FROM works w
           WHERE w.latest_chapter_published_at IS NOT NULL AND w.published = true
+            ${modeClause}
             ${kindClause}
             ${cursorClause}
           ORDER BY w.latest_chapter_published_at DESC
           LIMIT $1
         )
         SELECT lw.work_id, lw.work_slug, lw.work_title, lw.work_cover_id, lw.work_kind, lw.work_content_rating,
-               lw.latest_published_at,
+               lw.work_age_rating, lw.work_is_adult, lw.latest_published_at,
                c.id AS chapter_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
                c.canonical_chapter_key, c.chapter_order_key, c.chapter_kind,
                c.edition AS chapter_edition, c.language AS chapter_language,
@@ -961,14 +998,17 @@ export async function fetchRecentReleaseTimelineFromYugabyte(
   cursorTime?: string | null,
   cursorId?: string | null,
   platformEnv?: any,
-  kind?: string | null
+  kind?: string | null,
+  mode?: HomeMode | null
 ): Promise<YugabyteReleaseRow[]> {
-  const opKey = `recent_release_timeline_${limit}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}`;
+  const modeSuffix = mode ? `_${mode.toLowerCase()}` : '';
+  const opKey = `recent_release_timeline_${limit}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}${modeSuffix}`;
   return withYugabyteLkg(
     opKey,
     async () => {
       let cursorClause = '';
       let kindClause = '';
+      const modeClause = mode ? `AND ${workModeSql(mode, 'w')}` : '';
       const params: any[] = [limit];
       if (cursorTime && cursorId) {
         params.push(cursorTime, cursorId);
@@ -983,6 +1023,8 @@ export async function fetchRecentReleaseTimelineFromYugabyte(
         SELECT w.id AS work_id, w.slug AS work_slug, w.title AS work_title,
                w.cover_id AS work_cover_id, w.kind AS work_kind,
                w.content_rating AS work_content_rating,
+               w.age_rating AS work_age_rating,
+               (${workIsAdultSql('w')}) AS work_is_adult,
                c.published_at AS latest_published_at,
                c.id AS chapter_id, c.number AS chapter_number,
                c.display_number AS chapter_display_number,
@@ -993,6 +1035,7 @@ export async function fetchRecentReleaseTimelineFromYugabyte(
         INNER JOIN works w ON w.id = c.work_id
         WHERE c.published_at IS NOT NULL
           AND w.published = true
+          ${modeClause}
           ${kindClause}
           ${cursorClause}
         ORDER BY c.published_at DESC, c.id DESC
@@ -1187,7 +1230,8 @@ export interface YugabyteCatalogOptions {
   kind?: string;
   status?: string;
   contentRating?: string;
-  sort?: 'recentes' | 'titulo' | 'views' | 'updated_at';
+  audienceMode?: HomeMode;
+  sort?: 'recentes' | 'titulo' | 'views' | 'updated_at' | 'first_published';
   limit?: number;
   offset?: number;
   /** Public SSR only needs a correct next-page signal, not a blocking exact count. */
@@ -1328,7 +1372,14 @@ export async function fetchCatalogFromYugabyte(
   const includeTotal = options.includeTotal !== false;
   const queryLimit = includeTotal ? limit : limit + 1;
   const sort = options.sort || 'recentes';
-  const sortCol = sort === 'titulo' ? 'title' : sort === 'views' ? 'views_total' : 'updated_at';
+  const sortCol =
+    sort === 'titulo'
+      ? 'title'
+      : sort === 'views'
+        ? 'views_total'
+        : sort === 'first_published'
+          ? 'first_published_at'
+          : 'updated_at';
   const sortAsc = sort === 'titulo';
 
   const rawQ = options.q !== undefined ? options.q.trim() : '';
@@ -1351,10 +1402,11 @@ export async function fetchCatalogFromYugabyte(
   const status = (options.status || '').trim().toUpperCase();
   const contentRating = (options.contentRating || '').trim().toUpperCase();
   const tag = (options.tag || '').trim().toLowerCase();
+  const audienceMode = options.audienceMode;
 
-  const isUnfiltered = !q && !kind && !status && !contentRating && !tag;
+  const isUnfiltered = !q && !kind && !status && !contentRating && !tag && !audienceMode;
 
-  const cacheKey = `catalog_${isUnfiltered ? 'unfiltered' : `${q}_${kind}_${status}_${contentRating}_${tag}`}_${sort}_${limit}_${offset}_${includeTotal ? 'total' : 'page'}`;
+  const cacheKey = `catalog_${isUnfiltered ? 'unfiltered' : `${q}_${kind}_${status}_${contentRating}_${tag}_${audienceMode || ''}`}_${sort}_${limit}_${offset}_${includeTotal ? 'total' : 'page'}`;
 
   const pageResult = (rows: YugabyteWork[]): { works: YugabyteWork[]; total: number; hasMore: boolean } => {
     const hasMore = !includeTotal && rows.length > limit;
@@ -1402,6 +1454,9 @@ export async function fetchCatalogFromYugabyte(
         if (contentRating) {
           params.push(contentRating);
           where.push(`content_rating = $${params.length}`);
+        }
+        if (audienceMode) {
+          where.push(workModeSql(audienceMode, 'works'));
         }
         if (tag) {
           params.push(tag);
@@ -1502,6 +1557,9 @@ export async function fetchCatalogFromYugabyte(
       if (contentRating) {
         params.push(contentRating);
         where.push(`content_rating = $${params.length}`);
+      }
+      if (audienceMode) {
+        where.push(workModeSql(audienceMode, 'works'));
       }
       if (tag) {
         params.push(tag);

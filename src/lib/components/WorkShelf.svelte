@@ -9,6 +9,7 @@
   } from '@lucide/svelte';
   import type { Work } from '$lib/types';
   import { kindLabels } from '$lib/types';
+  import { isAdultWork, type HomeMode } from '$lib/adult-classification';
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
@@ -22,6 +23,7 @@
     shelfIndex?: number;
     periods?: Array<{ key: string; label: string }>;
     endpoint?: string;
+    mode?: HomeMode;
   };
 
   let {
@@ -32,7 +34,8 @@
     works = [],
     shelfIndex = 1,
     periods = [],
-    endpoint
+    endpoint,
+    mode
   }: Props = $props();
 
   let extraWorks = $state<Work[]>([]);
@@ -42,6 +45,24 @@
   let periodError = $state('');
   let requestSeq = 0;
   let inflight: AbortController | null = null;
+  let lastScopeKey = '';
+
+  $effect(() => {
+    const scopeKey = `${mode ?? ''}:${works[0]?.id ?? ''}:${periods[0]?.key ?? ''}`;
+    if (scopeKey !== lastScopeKey) {
+      lastScopeKey = scopeKey;
+      inflight?.abort();
+      inflight = null;
+      remote = null;
+      extraWorks = [];
+      isExpanded = false;
+      hasMore = true;
+      loadMoreError = false;
+      pendingPeriod = null;
+      periodError = '';
+      activePeriod = periods[0]?.key ?? '';
+    }
+  });
   let currentWorks = $derived(remote ? [...remote.works, ...extraWorks] : [...works, ...extraWorks]);
   // A metrica pertence ao periodo dos dados EXIBIDOS, nao ao botao ja pressionado.
   let displayedPeriod = $derived(remote?.period ?? periods[0]?.key ?? '');
@@ -89,7 +110,8 @@
     const seq = ++requestSeq;
     pendingPeriod = key;
     try {
-      const res = await fetch(`${endpoint}?period=${encodeURIComponent(key)}`, {
+      const modeQuery = mode ? `&mode=${mode.toLowerCase()}` : '';
+      const res = await fetch(`${endpoint}?period=${encodeURIComponent(key)}${modeQuery}`, {
         signal: controller.signal
       });
       if (!res.ok) throw new Error('Falha ao carregar o ranking');
@@ -185,10 +207,11 @@
     loadMoreError = false;
     try {
       // Fetch 12 items to neatly fill responsive grid rows (divisible by 6, 4, 3, 2)
+      const modeQuery = mode ? `&mode=${mode.toLowerCase()}` : '';
       const url =
         periods.length > 0 && endpoint
-          ? `${endpoint}?period=${encodeURIComponent(displayedPeriod)}&offset=${currentWorks.length}&limit=12`
-          : `/api/works?sort=${loadMoreSort}&offset=${currentWorks.length}&limit=12&include_total=false`;
+          ? `${endpoint}?period=${encodeURIComponent(displayedPeriod)}&offset=${currentWorks.length}&limit=12${modeQuery}`
+          : `/api/works?sort=${loadMoreSort}&offset=${currentWorks.length}&limit=12&include_total=false${modeQuery}`;
       const res = await fetch(url);
       if (!res.ok) throw new Error('Falha ao carregar mais obras');
       const data = await res.json();
@@ -348,7 +371,7 @@
           {/each}
         {:else}
         {#each currentWorks as work, i (work.id)}
-          {@const isAdult = (work.content_rating || (work as any).contentRating) === 'ADULT_18'}
+          {@const isAdult = mode === 'ADULT' || isAdultWork(work)}
           {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
           {@const shelfCover = resolveCoverUrl(work.cover_id || (work as any).coverId, work.slug, work.id, { size: 'thumb' })}
           {@const scanInfo = getScanInfo(work)}

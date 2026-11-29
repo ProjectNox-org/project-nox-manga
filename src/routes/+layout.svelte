@@ -138,6 +138,7 @@
     // Contador de views e dinamico: leitor avisa a obra/home para revalidar do servidor.
     const isViewCounterRoute = () =>
       currentPath === '/' ||
+      currentPath === '/adulto' ||
       currentPath.startsWith('/obra/') ||
       currentPath === '/catalogo' ||
       currentPath === '/lancamentos';
@@ -294,8 +295,10 @@
       name="twitter:image"
       content="{(data.siteUrl || 'https://projectnox.org')}/brand/nox-symbol-256.webp?v=3"
     />
-    <link rel="canonical" href="{`https://projectnox.org${currentPath === '/' ? '' : currentPath}`}" />
-    <meta property="og:url" content="{`https://projectnox.org${currentPath === '/' ? '' : currentPath}`}" />
+    {#if currentPath !== '/adulto' && !currentPath.startsWith('/adulto/')}
+      <link rel="canonical" href="{`https://projectnox.org${currentPath === '/' ? '' : currentPath}`}" />
+      <meta property="og:url" content="{`https://projectnox.org${currentPath === '/' ? '' : currentPath}`}" />
+    {/if}
   {/if}
 </svelte:head>
 
@@ -330,6 +333,14 @@
       <nav class="desktop-nav" aria-label="Navegação principal" data-sveltekit-preload-data="hover">
         <a class:active={currentPath === '/'} href="/">
           <span>Início</span>
+        </a>
+        <a
+          class:active={currentPath === '/adulto' || currentPath.startsWith('/adulto/')}
+          href="/adulto"
+          data-sveltekit-preload-data="off"
+        >
+          <span>Adulto</span>
+          <span class="nav-age-pill" aria-hidden="true">+18</span>
         </a>
         <a class:active={currentPath.startsWith('/catalogo')} href="/catalogo">
           <span>Catálogo</span>
@@ -579,23 +590,55 @@
 {#if !reader && !currentPath.startsWith('/admin') && !currentPath.startsWith('/scan')}
   <nav class="mobile-bottom" aria-label="Navegação Principal" data-sveltekit-preload-data="tap">
     <a href="/" class:active={currentPath === '/'}>
-      <BookOpen size={20} />
+      <BookOpen size={19} />
       <span>Início</span>
     </a>
+    <a
+      href="/adulto"
+      class:active={currentPath === '/adulto' || currentPath.startsWith('/adulto/')}
+      data-sveltekit-preload-data="off"
+      aria-label="Adulto (+18)"
+    >
+      <svg
+        width="19"
+        height="19"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.9"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <rect x="2.5" y="4.5" width="19" height="15" rx="4" />
+        <text
+          x="12"
+          y="15"
+          text-anchor="middle"
+          fill="currentColor"
+          stroke="none"
+          font-size="8.6"
+          font-weight="800"
+          font-family="Manrope, sans-serif"
+          letter-spacing="-0.03em"
+        >18+</text>
+      </svg>
+      <span>Adulto</span>
+    </a>
     <a href="/catalogo" class:active={currentPath.startsWith('/catalogo')}>
-      <Search size={20} />
+      <Search size={19} />
       <span>Catálogo</span>
     </a>
     <a href="/ranking" class:active={currentPath === '/ranking'}>
-      <Trophy size={20} />
+      <Trophy size={19} />
       <span>Ranking</span>
     </a>
     <a href="/scans" class:active={currentPath.startsWith('/scans')}>
-      <Users size={20} />
+      <Users size={19} />
       <span>Scans</span>
     </a>
     <a href="/loja" class:active={currentPath.startsWith('/loja')}>
-      <ShoppingBag size={20} />
+      <ShoppingBag size={19} />
       <span>Loja</span>
     </a>
   </nav>
@@ -730,7 +773,7 @@
   .desktop-nav {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     padding: 6px 8px;
     border-radius: 999px;
     background: rgba(14, 18, 28, 0.65);
@@ -743,16 +786,39 @@
   .desktop-nav a {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
     font-family: var(--font-heading, Manrope, sans-serif);
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 600;
     letter-spacing: 0.01em;
     color: #b5b1c7;
     text-decoration: none;
-    padding: 8px 20px;
+    padding: 8px 16px;
     border-radius: 999px;
+    white-space: nowrap;
     position: relative;
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .nav-age-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 800;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 5px;
+    background: rgba(220, 38, 38, 0.16);
+    border: 1px solid rgba(248, 113, 113, 0.32);
+    color: #fca5a5;
+    letter-spacing: 0.02em;
+  }
+
+  .desktop-nav a.active .nav-age-pill {
+    background: rgba(220, 38, 38, 0.26);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #fecaca;
   }
 
   .desktop-nav a:hover {
@@ -1450,26 +1516,44 @@
     }
   }
 
-  @media (max-width: 980px) and (min-width: 769px) {
+  @media (max-width: 1180px) and (min-width: 981px) {
     .header-inner {
       padding: 0 24px;
-      gap: 20px;
-    }
-    .desktop-nav {
-      gap: 4px;
-      padding: 5px 6px;
+      gap: 18px;
     }
     .desktop-nav a {
-      padding: 7px 14px;
-      font-size: 14px;
+      padding: 7px 12px;
+      font-size: 13.5px;
     }
-    .brand-project,
+  }
+
+  @media (max-width: 980px) and (min-width: 769px) {
+    .header-inner {
+      padding: 0 16px;
+      gap: 12px;
+    }
+    .desktop-nav {
+      gap: 2px;
+      padding: 4px 5px;
+    }
+    .desktop-nav a {
+      padding: 6px 10px;
+      font-size: 13px;
+      gap: 4px;
+    }
+    .nav-age-pill {
+      font-size: 9px;
+      padding: 1.5px 4px;
+    }
+    .brand-project {
+      font-size: 9.5px;
+    }
     .brand-nox {
-      font-size: 20px;
+      font-size: 15px;
     }
     .header-symbol {
-      width: 42px;
-      height: 42px;
+      width: 40px;
+      height: 40px;
     }
   }
 
