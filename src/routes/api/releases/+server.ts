@@ -3,7 +3,7 @@ import { parseOptionalHomeMode } from '$lib/adult-classification';
 import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
 import { fetchRecentReleaseTimelineFromYugabyte } from '$lib/server/yugabyte';
 
-const RELEASES_CACHE_TTL_MS = 30_000;
+const RELEASES_CACHE_TTL_MS = 5_000;
 const MAX_RELEASES_CACHE_SIZE = 100;
 const releasesCache = new Map<string, { expiresAt: number; value: unknown }>();
 const releasesInFlight = new Map<string, Promise<unknown>>();
@@ -125,14 +125,17 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
     setHeaders(
       mode === 'ADULT'
         ? {
-            'cache-control': 'private, no-cache, max-age=0, must-revalidate',
+            'cache-control': 'private, no-cache, no-store, must-revalidate',
             vary: 'Cookie, Authorization'
           }
-        : {
-            'cache-control': isProbe
-              ? 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
-              : 'public, max-age=30, s-maxage=30, stale-while-revalidate=60'
-          }
+        : isProbe
+          ? {
+              'cache-control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
+            }
+          : {
+              'cache-control': 'public, max-age=5, s-maxage=5, stale-while-revalidate=5',
+              vary: 'Cookie, Authorization, Accept'
+            }
     );
   }
 

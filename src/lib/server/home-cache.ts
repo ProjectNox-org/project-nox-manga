@@ -8,7 +8,7 @@ export type HomeCachePayload = {
   mostReadWorks: any[];
 };
 
-export const HOME_CACHE_TTL_MS = 60_000;
+export const HOME_CACHE_TTL_MS = 5_000;
 export const MAX_LKG_FALLBACK_AGE_MS = 15 * 60 * 1000; // 15-minute maximum safe stale fallback window
 
 const homePublicCache: Record<HomeMode, HomeCachePayload | null> = {
