@@ -2056,7 +2056,7 @@
   /* Cards Grid */
   .achievements-catalog-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
     gap: 1rem;
   }
 
