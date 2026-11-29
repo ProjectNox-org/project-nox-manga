@@ -16,9 +16,10 @@ export async function checkAuthRateLimit(
 ): Promise<Decision> {
   const origin: Limiter | undefined = env?.AUTH_ORIGIN_RATE_LIMIT;
   const identity: Limiter | undefined = env?.AUTH_IDENTITY_RATE_LIMIT;
-  // Local development may not provide a platform environment. A deployed
-  // Worker must not silently lose its abuse guard if bindings are absent.
-  if (!origin && !identity) return env ? 'unavailable' : 'allow';
+  // Local development and the Node (legacy) deployment have no Cloudflare
+  // bindings at all: fail open there. A partially configured deployment is a
+  // real misconfiguration and must fail closed.
+  if (!origin && !identity) return 'allow';
   if (typeof origin?.limit !== 'function' || typeof identity?.limit !== 'function') return 'unavailable';
 
   // Cloudflare supplies this header. Do not trust X-Forwarded-For, which a
