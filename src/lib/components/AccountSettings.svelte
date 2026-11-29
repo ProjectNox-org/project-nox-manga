@@ -35,6 +35,13 @@
   let openUsername = $state(false);
   let openEmail = $state(false);
   let openPassword = $state(false);
+  const SESSION_PAGE_SIZE = 4;
+  let sessionsExpanded = $state(false);
+  let visibleSessions = $derived(
+    sessionsExpanded || sessions.length <= SESSION_PAGE_SIZE
+      ? sessions
+      : sessions.filter((session, index) => index < SESSION_PAGE_SIZE || session.id === currentSessionId)
+  );
   let errorAction = $state('');
   let formError = $state('');
   let formSuccess = $state('');
@@ -119,6 +126,11 @@
     return parts.length === 4 ? `${parts[0]}.${parts[1]}.•••.••` : 'IP indisponível';
   }
 
+  function focusSessionsRegion() {
+    const target = document.getElementById('session-list-toggle') ?? document.getElementById('sessions-heading');
+    (target as HTMLElement | null)?.focus({ preventScroll: true });
+  }
+
   async function copyText(text: string) {
     await navigator.clipboard?.writeText(text);
     formSuccess = 'Copiado para a área de transferência.';
@@ -169,6 +181,7 @@
         if (name === 'username' || name === 'email' || name === 'password') {
           document.getElementById(`disclosure-${name}`)?.focus({ preventScroll: true });
         }
+        if (name === 'revokeSession' || name === 'revokeOthers') focusSessionsRegion();
         pendingAction = null;
       };
     };
@@ -284,10 +297,10 @@
     {/if}
   </section>
 
-  <section class="settings-card">
-    <div><h3>Sessões ativas</h3><p>Revise os dispositivos conectados à sua conta.</p></div>
-    <div class="session-list">
-      {#each sessions as session (session.id)}
+  <section class="settings-card sessions">
+    <div><h3 id="sessions-heading" tabindex="-1">Sessões ativas {#if sessions.length}<span class="sessions-count">{sessions.length}</span>{/if}</h3><p>Revise os dispositivos conectados à sua conta.</p></div>
+    <div class="session-list" id="session-list">
+      {#each visibleSessions as session (session.id)}
         <div class="session-row" data-session-id={session.id} data-current={session === activeSession}>
           <div><strong>{deviceName(session.user_agent)} {#if session === activeSession}<span class="current-device">Este dispositivo</span>{/if}</strong><span>Visto {relativeDate(session.last_seen_at)} · {dateFormatter.format(new Date(session.last_seen_at))} · {maskIp(session.ip)}</span></div>
           {#if session !== activeSession}<button class="button compact danger" type="button" onclick={(event) => openDialog(sessionDialog, event, session)}>Encerrar</button>{/if}
@@ -296,6 +309,11 @@
         <p class="hint">Nenhuma sessão ativa encontrada.</p>
       {/each}
     </div>
+    {#if sessions.length > SESSION_PAGE_SIZE}
+      <button id="session-list-toggle" class="button secondary" type="button" aria-expanded={sessionsExpanded} aria-controls="session-list" onclick={() => (sessionsExpanded = !sessionsExpanded)}>
+        {sessionsExpanded ? 'Mostrar menos sessões' : `Ver todas as ${sessions.length} sessões`}
+      </button>
+    {/if}
     {#if sessions.some((session) => session !== activeSession)}
       <button class="button danger" type="button" onclick={(event) => openDialog(otherSessionsDialog, event)}>Encerrar outras sessões</button>
     {/if}
@@ -349,7 +367,9 @@
 </dialog>
 
 <style>
-  .account-settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); align-items:start; gap:1rem; color:var(--text,#f5f2ff); }
+  .account-settings { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:1rem; color:var(--text,#f5f2ff); }
+  .account-settings .settings-card.sessions { grid-column:1 / -1; }
+  .sessions-count { display:inline-block; margin-left:.4rem; padding:.05rem .5rem; border-radius:999px; background:rgba(139,92,246,.2); color:#ddd6fe; font-size:.8rem; }
   .account-settings.single-view { grid-template-columns:minmax(0,1fr); }
   .disclosure { border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.02); overflow:hidden; }
   .disclosure > summary { display:flex; align-items:center; justify-content:space-between; gap:.75rem; min-height:48px; padding:.85rem 1rem; font-weight:650; font-size:.95rem; cursor:pointer; list-style:none; }
@@ -375,6 +395,8 @@
   .session-list { display:grid; gap:.65rem; } .session-row { display:flex; justify-content:space-between; gap:.75rem; align-items:center; padding:.75rem 0; border-bottom:1px solid var(--line); } .session-row strong { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; } .session-row div { display:grid; gap:.25rem; min-width:0; } .session-row span { color:var(--muted); font-size:.85rem; }
   .toggle-row { display:flex; justify-content:space-between; gap:1rem; align-items:center; min-height:52px; padding:.75rem 0; border-bottom:1px solid var(--line); cursor:pointer; } .toggle-row span { display:grid; gap:.25rem; } .toggle-row input { appearance:none; width:44px; height:24px; min-height:24px; flex:0 0 44px; margin:0; border-radius:999px; background:radial-gradient(circle at 12px center,#fff 8px,transparent 9px),#475569; border:0; cursor:pointer; transition:background .2s ease; } .toggle-row input:checked { background:radial-gradient(circle at 32px center,#fff 8px,transparent 9px),var(--purple); }
   .recovery-modal { position:fixed; z-index:10; inset:50% auto auto 50%; transform:translate(-50%,-50%); width:min(32rem,calc(100vw - 2rem)); display:grid; gap:1rem; padding:1.25rem; border:1px solid var(--purple); border-radius:var(--radius); background:var(--bg-surface); box-shadow:0 16px 60px #000b; } pre { margin:0; padding:1rem; overflow:auto; background:var(--bg-void); border-radius:8px; } dialog { max-width:min(30rem,calc(100vw - 2rem)); color:var(--text,#f5f2ff); background:var(--bg-surface); border:1px solid var(--line); border-radius:var(--radius); } dialog::backdrop { background:#000a; } dialog .settings-form { margin-top:1rem; } .dialog-actions { justify-content:flex-end; margin-top:1rem; }
+  @media (max-width:760px) { .account-settings { grid-template-columns:1fr; } .account-settings .settings-card.sessions { grid-column:auto; } }
+  @media (min-width:900px) { .settings-card.sessions .session-list { grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:2rem; } }
   @media (max-width:640px) { .account-settings { gap:.75rem; } .settings-card { padding:.85rem; } .toggle-row { gap:.6rem; padding:.6rem 0; } .settings-card > div > p,.hint,small { font-size:.85rem; line-height:1.35; } .disclosure > summary { padding:.7rem .8rem; } .disclosure > .settings-form { padding:.7rem .8rem .85rem; } } @media (max-width:480px) { .session-row,.secret-box,.dialog-actions,.recovery-modal > div { align-items:stretch; flex-direction:column; } .session-row .button { width:100%; } }
   @media (prefers-reduced-motion:reduce) { *,::before,::after { scroll-behavior:auto !important; transition:none !important; animation:none !important; } }
 </style>

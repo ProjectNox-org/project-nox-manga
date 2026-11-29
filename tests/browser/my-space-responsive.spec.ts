@@ -105,10 +105,31 @@ for (const width of [320, 1440]) {
     const columns = await page
       .locator('.account-settings')
       .evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length);
-    expect(columns).toBe(width >= 1100 ? 3 : 1);
+    expect(columns).toBe(width >= 900 ? 2 : 1);
     await page.locator('summary').filter({ hasText: 'Alterar senha' }).click();
     await expect(page.locator('details.disclosure[open]')).toHaveCount(1);
     await expect(page.getByText('Este dispositivo', { exact: true })).toBeVisible();
+
+    const sessionRows = page.locator('#session-list .session-row');
+    const sessionToggle = page.locator('#session-list-toggle');
+    await expect(sessionRows).toHaveCount(4);
+    await expect(sessionToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(sessionToggle).toContainText('Ver todas as 9 sessões');
+    if (width >= 900) {
+      const ratio = await page.locator('.settings-card.sessions').evaluate(
+        (element) => element.getBoundingClientRect().width / element.parentElement!.getBoundingClientRect().width
+      );
+      expect(ratio).toBeGreaterThan(0.9);
+    }
+    await sessionToggle.click();
+    await expect(sessionToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(sessionRows).toHaveCount(9);
+    await expect(sessionToggle).toBeFocused();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: testInfo.outputPath(`account-sessions-expanded-${width}.png`), fullPage: true });
+    await sessionToggle.click();
+    await expect(sessionRows).toHaveCount(4);
+
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: testInfo.outputPath(`account-settings-${width}.png`), fullPage: true });

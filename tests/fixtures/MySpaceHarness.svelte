@@ -5,10 +5,14 @@
 
   const accountView = new URLSearchParams(window.location.search).get('account') as 'account' | 'privacy' | null;
   let accountPanel = $state<'account' | 'privacy'>(accountView === 'privacy' ? 'privacy' : 'account');
-  const sessions = [
-    { id: 'session-current', created_at: '2026-09-01T10:00:00Z', last_seen_at: new Date().toISOString(), expires_at: '2026-10-01T10:00:00Z', user_agent: 'Mozilla/5.0 (Linux; Android 14) Chrome/130.0', ip: '203.0.113.10' },
-    { id: 'session-other', created_at: '2026-08-20T10:00:00Z', last_seen_at: '2026-09-01T09:00:00Z', expires_at: '2026-10-01T10:00:00Z', user_agent: 'Mozilla/5.0 (Windows NT 10.0) Firefox/131.0', ip: '198.51.100.20' }
-  ];
+  const sessions = Array.from({ length: 9 }, (_, index) => ({
+    id: index === 0 ? 'session-current' : `session-${index}`,
+    created_at: '2026-09-01T10:00:00Z',
+    last_seen_at: new Date(Date.now() - index * 8 * 60_000).toISOString(),
+    expires_at: '2026-10-01T10:00:00Z',
+    user_agent: index === 0 ? 'Mozilla/5.0 (Linux; Android 14) Chrome/130.0' : index % 2 ? 'Mozilla/5.0 (Windows NT 10.0) Firefox/131.0' : 'Mozilla/5.0 (Macintosh) Safari/605.1',
+    ip: '203.0.113.10'
+  }));
 
   const works = Array.from({ length: 8 }, (_, index) => ({
     id: `work-${index}`,
