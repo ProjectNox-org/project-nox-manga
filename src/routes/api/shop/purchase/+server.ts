@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { CURATED_COSMETIC_ITEMS, LEGACY_UNREFURBISHED_IDS } from '$lib/cosmetics-catalog';
 
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
@@ -31,7 +32,22 @@ export const POST = async ({ request, locals, platform }: any) => {
     platform?.env
   );
 
-  const item = itemRes.rows[0];
+  let item: { id: string; name: string; price_xp: number; min_level: number; is_active: boolean } | undefined =
+    itemRes.rows[0];
+  if (!item) {
+    // Store shows curated catalog items that have no shop_items row yet; sell them at catalog price.
+    const curated = CURATED_COSMETIC_ITEMS.find((entry) => entry.id === itemId);
+    if (curated && !LEGACY_UNREFURBISHED_IDS.has(curated.id)) {
+      item = {
+        id: curated.id,
+        name: curated.name,
+        price_xp: curated.price_xp ?? 500,
+        min_level: curated.min_level ?? 1,
+        is_active: true
+      };
+    }
+  }
+
   if (!item) {
     error(404, 'Item não encontrado no catálogo.');
   }
