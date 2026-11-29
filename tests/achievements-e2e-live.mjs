@@ -509,7 +509,7 @@ async function dismissAgeGate(page) {
 
   // Easter egg in console (valid code)
   const abyssRes = await page.evaluate(async () => {
-    // @ts-ignore
+    // @ts-expect-error exposed on window by root layout for easter-egg challenge
     return window.__noxRevealAbyss('NOX-ABYSS-ARCHIVE-07');
   });
   assert.equal(abyssRes?.ok, true, `Easter egg failed: ${JSON.stringify(abyssRes)}`);

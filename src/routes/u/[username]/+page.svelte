@@ -15,7 +15,6 @@
     Calendar,
     Lock,
     Users,
-    Star,
     Palette,
     CheckCircle2,
     ExternalLink,

@@ -497,6 +497,7 @@
 <AchievementNotifier authenticated={Boolean(profile?.id)} />
 
 {#if !reader}
+  <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html '<!-- [NOX-ABYSS-ARCHIVE] Segredo oculto do codigo: execute window.__noxRevealAbyss(\'NOX-ABYSS-ARCHIVE-07\') no console -->'}
   <footer class="site-footer">
     <div class="footer-inner">

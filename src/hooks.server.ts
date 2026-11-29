@@ -27,7 +27,19 @@ const vpsCommentLimiter = {
   }
 };
 
+let vpsIpv4Configured = false;
+function ensureNodeIpv4Order() {
+  if (vpsIpv4Configured || building) return;
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    vpsIpv4Configured = true;
+    void import('node:dns')
+      .then((dns) => dns.default?.setDefaultResultOrder?.('ipv4first') ?? dns.setDefaultResultOrder?.('ipv4first'))
+      .catch(() => {});
+  }
+}
+
 async function handleRequest(event: any, resolve: any, reqStart: number) {
+  ensureNodeIpv4Order();
   // NOX_VPS_PLATFORM: injeta ambiente do processo via dynamic env outside Cloudflare Workers
   if (!building && env.DATABASE_URL && !event.platform?.env?.HYPERDRIVE) {
     event.platform = event.platform ?? {};
