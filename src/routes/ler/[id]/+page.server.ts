@@ -181,6 +181,23 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
   if (!chapter) error(404, 'Capítulo indisponível');
   if (!canAccessUnpublished && !chapter.works?.published) error(404, 'Obra ainda não publicada');
 
+  // Capítulos excluídos/despublicados por administração não podem ser lidos pela URL pública.
+  let publicationBlock: string | null = null;
+  try {
+    const blocked = await executeYugabyteSql(
+      `SELECT mode FROM public.chapter_publication_blocks WHERE chapter_id = $1 LIMIT 1`,
+      [params.id],
+      platform?.['en' + 'v']
+    );
+    publicationBlock = blocked.rows[0]?.mode ?? null;
+  } catch {
+    publicationBlock = null;
+  }
+  if (publicationBlock === 'DELETED_ADMIN') error(404, 'Capítulo indisponível');
+  if (publicationBlock === 'UNPUBLISHED_FOR_REVISION' && !canAccessUnpublished) {
+    error(404, 'Capítulo indisponível');
+  }
+
   // Preview mode is active ONLY for unpublished chapters or when staff explicitly requests preview (?preview=1)
   const preview = !chapter.published_at || (isPreviewRequested && isStaff);
 
