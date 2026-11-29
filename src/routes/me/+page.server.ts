@@ -2,12 +2,17 @@ import { redirect, fail } from '@sveltejs/kit';
 import { normalizeAvatarCrop } from '$lib/avatar';
 import { storeImage, RateLimitError } from '$lib/server/media';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
+import { decryptSecret, encryptSecret, generateRecoveryCodes, hashRecoveryCode, listActiveSessions, revokeAllSessions, revokeSession, signEmailChangeToken } from '$lib/server/account-security';
+import { generateTotpSecret, totpUri, verifyTotp } from '$lib/server/totp';
+import { sendBrevoEmail } from '$lib/server/brevo';
+import { validateUsername } from '$lib/usernames';
+import QRCode from 'qrcode';
 import type { PageServerLoad, Actions } from './$types';
 
-export const load: PageServerLoad = async ({ locals, platform }) => {
+export const load: PageServerLoad = async ({ locals, platform }: any) => {
   if (!locals.user) {
     redirect(303, '/entrar');
   }
@@ -21,6 +26,8 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
   let achievementMetrics: Record<string, number> = {};
   let resetBaseline: Record<string, number> | null = null;
   let inventoryData: any[] = [];
+  let sessions: any[] = [];
+  let totpEnabled = false;
 
   try {
     const [
@@ -143,6 +150,17 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
     frame_id: rawMember.avatar_frame_id
   };
 
+  try {
+    const [activeSessions, totpResult] = await Promise.all([
+      listActiveSessions(locals.user.id, platform?.env),
+      executeYugabyteSql(`SELECT enabled_at FROM public.member_totp WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env)
+    ]);
+    sessions = activeSessions || [];
+    totpEnabled = Boolean(totpResult.rows?.[0]?.enabled_at);
+  } catch (securityLoadError) {
+    console.warn('ME_SECURITY_LOAD_ERROR', securityLoadError);
+  }
+
   const unlockedMap = new Map(
     (memberAchievementsData || []).map((ma: any) => [ma.achievement_id, ma.unlocked_at])
   );
@@ -219,11 +237,144 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
     notifications: notificationsData,
     achievements,
     inventory,
-    equipped_title_name
+    equipped_title_name,
+    sessions,
+    totpEnabled,
+    currentSessionId: locals.sessionCache?.sessionId || null
   };
 };
 
 export const actions: Actions = {
+  changeUsername: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { action: 'username', error: 'Não autenticado.' });
+    const data = await request.formData();
+    const currentPassword = String(data.get('currentPassword') || '');
+    const validation = validateUsername(String(data.get('newUsername') || ''));
+
+    const password = await executeYugabyteSql(
+      `SELECT 1 FROM auth.users WHERE id=$1 AND encrypted_password=crypt($2,encrypted_password)`,
+      [locals.user.id, currentPassword],
+      platform?.env
+    );
+    if (!password.rows[0]) return fail(400, { action: 'username', error: 'Senha atual incorreta.' });
+    if (!validation.ok) return fail(400, { action: 'username', error: validation.reason });
+
+    const current = await executeYugabyteSql(
+      `SELECT username FROM public.members WHERE id=$1 LIMIT 1`,
+      [locals.user.id],
+      platform?.env
+    );
+    if (String(current.rows[0]?.username || '').toLowerCase() === validation.username) {
+      return fail(400, { action: 'username', error: 'Este já é o seu @usuário.' });
+    }
+
+    const recentChange = await executeYugabyteSql(
+      `SELECT changed_at FROM public.member_username_history WHERE user_id=$1 AND changed_at > now() - interval '30 days' ORDER BY changed_at DESC LIMIT 1`,
+      [locals.user.id],
+      platform?.env
+    );
+    if (recentChange.rows[0]?.changed_at) {
+      const nextAllowed = new Date(recentChange.rows[0].changed_at).getTime() + 30 * 24 * 60 * 60 * 1000;
+      return fail(400, {
+        action: 'username',
+        error: `Você poderá alterar seu @usuário novamente em ${new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(nextAllowed))}.`
+      });
+    }
+
+    const [memberCollision, historyCollision] = await Promise.all([
+      executeYugabyteSql(`SELECT id FROM public.members WHERE LOWER(username)=LOWER($1) AND id<>$2 LIMIT 1`, [validation.username, locals.user.id], platform?.env),
+      executeYugabyteSql(`SELECT user_id FROM public.member_username_history WHERE old_username=LOWER($1) AND user_id<>$2 LIMIT 1`, [validation.username, locals.user.id], platform?.env)
+    ]);
+    if (memberCollision.rows[0] || historyCollision.rows[0]) {
+      return fail(400, { action: 'username', error: 'Este @usuário já está em uso.' });
+    }
+
+    await withYugabyteTransaction(platform?.env, async (client) => {
+      await client.query(
+        `INSERT INTO public.member_username_history (old_username, user_id) VALUES ($1,$2)
+         ON CONFLICT (old_username) DO UPDATE SET user_id=EXCLUDED.user_id, changed_at=now()`,
+        [String(current.rows[0]?.username || '').toLowerCase(), locals.user.id]
+      );
+      await client.query(`UPDATE public.members SET username=$1 WHERE id=$2`, [validation.username, locals.user.id]);
+    });
+    invalidateUserSession(locals.user.id);
+    return { success: true, action: 'username', username: validation.username };
+  },
+  changePassword: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const data = await request.formData(), current = String(data.get('currentPassword') || ''), password = String(data.get('newPassword') || ''), confirm = String(data.get('confirmPassword') || '');
+    if (password.length < 10) return fail(400, { error: 'A nova senha deve ter pelo menos 10 caracteres.' });
+    if (password !== confirm) return fail(400, { error: 'A confirmação não confere com a nova senha.' });
+    if (password === current) return fail(400, { error: 'A nova senha deve ser diferente da atual.' });
+    const result = await executeYugabyteSql(`UPDATE auth.users SET encrypted_password=crypt($3, gen_salt('bf',10)), updated_at=now() WHERE id=$1 AND encrypted_password=crypt($2, encrypted_password)`, [locals.user.id, current, password], platform?.env);
+    if (!result.rowCount) return fail(400, { error: 'Senha atual incorreta.' });
+    await revokeAllSessions(locals.user.id, undefined, platform?.env);
+    invalidateUserSession(locals.user.id);
+    return { success: true, message: 'Senha alterada com sucesso.' };
+  },
+  requestEmailChange: async ({ request, locals, platform, url }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const data = await request.formData(), email = String(data.get('newEmail') || '').trim().toLowerCase(), password = String(data.get('currentPassword') || '');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, { error: 'Informe um e-mail válido.' });
+    const check = await executeYugabyteSql(`SELECT EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1)) AS exists, EXISTS(SELECT 1 FROM auth.users WHERE id=$2 AND encrypted_password=crypt($3, encrypted_password)) AS password_ok`, [email, locals.user.id, password], platform?.env);
+    if (check.rows[0]?.exists || !check.rows[0]?.password_ok) return fail(400, { error: 'E-mail indisponível ou senha atual incorreta.' });
+    const token = await signEmailChangeToken({ userId: locals.user.id, newEmail: email }, platform?.env);
+    await sendBrevoEmail({ toEmail: email, subject: '[Project Nox] Confirme seu novo e-mail', htmlContent: `<p>Confirme seu novo e-mail: <a href="${url.origin}/auth/confirm-email?token=${encodeURIComponent(token)}">Confirmar</a></p>`, tags: ['email-change'] });
+    return { success: true, message: 'Enviamos uma confirmação para o novo e-mail.' };
+  },
+  start2fa: async ({ locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const secret = generateTotpSecret();
+    await executeYugabyteSql(`INSERT INTO public.member_totp (user_id,secret,enabled_at,failed_attempts,locked_until) VALUES ($1,$2,NULL,0,NULL) ON CONFLICT (user_id) DO UPDATE SET secret=EXCLUDED.secret,enabled_at=NULL,failed_attempts=0,locked_until=NULL`, [locals.user.id, encryptSecret(secret, platform?.env)], platform?.env);
+    const uri = totpUri({ secret, account: locals.user.email, issuer: 'Project Nox' });
+    return { success: true, secret, uri, qrSvg: await QRCode.toString(uri, { type: 'svg', margin: 1, width: 220 }) };
+  },
+  enable2fa: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const code = String((await request.formData()).get('code') || ''), row = (await executeYugabyteSql(`SELECT secret FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NULL`, [locals.user.id], platform?.env)).rows[0];
+    const step = row && verifyTotp(decryptSecret(row.secret, platform?.env), code);
+    if (step === null || step === undefined) return fail(400, { error: 'Código inválido.' });
+    const codes = generateRecoveryCodes();
+    await executeYugabyteSql(`UPDATE public.member_totp SET enabled_at=now(),last_used_step=$2 WHERE user_id=$1`, [locals.user.id, step], platform?.env);
+    await executeYugabyteSql(`DELETE FROM public.member_recovery_codes WHERE user_id=$1`, [locals.user.id], platform?.env);
+    for (const code of codes) await executeYugabyteSql(`INSERT INTO public.member_recovery_codes(user_id,code_hash) VALUES($1,$2)`, [locals.user.id, hashRecoveryCode(locals.user.id, code)], platform?.env);
+    return { success: true, recoveryCodes: codes };
+  },
+  disable2fa: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const data = await request.formData(), password = String(data.get('currentPassword') || ''), code = String(data.get('code') || '');
+    const row = (await executeYugabyteSql(`SELECT t.secret FROM public.member_totp t JOIN auth.users u ON u.id=t.user_id WHERE t.user_id=$1 AND u.encrypted_password=crypt($2,u.encrypted_password)`, [locals.user.id, password], platform?.env)).rows[0];
+    if (!row || verifyTotp(decryptSecret(row.secret, platform?.env), code) === null) return fail(400, { error: 'Senha ou código inválido.' });
+    await executeYugabyteSql(`DELETE FROM public.member_recovery_codes WHERE user_id=$1`, [locals.user.id], platform?.env);
+    await executeYugabyteSql(`DELETE FROM public.member_totp WHERE user_id=$1`, [locals.user.id], platform?.env);
+    return { success: true, message: 'Autenticação em duas etapas desativada.' };
+  },
+  regenerateRecoveryCodes: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const password = String((await request.formData()).get('currentPassword') || '');
+    const valid = (await executeYugabyteSql(`SELECT 1 FROM auth.users WHERE id=$1 AND encrypted_password=crypt($2,encrypted_password)`, [locals.user.id, password], platform?.env)).rows[0];
+    if (!valid) return fail(400, { error: 'Senha atual incorreta.' });
+    const codes = generateRecoveryCodes();
+    await executeYugabyteSql(`DELETE FROM public.member_recovery_codes WHERE user_id=$1`, [locals.user.id], platform?.env);
+    for (const code of codes) await executeYugabyteSql(`INSERT INTO public.member_recovery_codes(user_id,code_hash) VALUES($1,$2)`, [locals.user.id, hashRecoveryCode(locals.user.id, code)], platform?.env);
+    return { success: true, recoveryCodes: codes };
+  },
+  revokeSession: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const id = String((await request.formData()).get('sessionId') || '');
+    if (!id) return fail(400, { error: 'Sessão inválida.' });
+    await revokeSession(locals.user.id, id, platform?.env);
+    invalidateUserSession(locals.user.id);
+    return { success: true };
+  },
+  revokeOtherSessions: async ({ locals, platform }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const currentSessionId = locals.sessionCache?.sessionId;
+    if (!currentSessionId) return fail(400, { error: 'Não foi possível determinar a sessão atual.' });
+    await revokeAllSessions(locals.user.id, currentSessionId, platform?.env);
+    invalidateUserSession(locals.user.id);
+    return { success: true };
+  },
   updateProfile: async ({ request, locals, platform }: { request: Request; locals: App.Locals; platform?: any }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
@@ -244,7 +395,7 @@ export const actions: Actions = {
     // canonical avatar/banner and profile fields untouched.
     const avatarFile = formData.get('avatar_file');
     const bannerFile = formData.get('banner_file');
-    const isPendingImage = (value: FormDataEntryValue | null): value is Blob =>
+    const isPendingImage = (value: FormDataEntryValue | null): value is File =>
       value instanceof Blob && value.size > 0;
     const avatarCropRaw = formData.get('avatar_crop');
     const bannerCropRaw = formData.get('banner_crop');
@@ -334,7 +485,8 @@ export const actions: Actions = {
     const privacyShowFavorites = formData.get('privacy_show_favorites') === 'on';
     const privacyShowReadingHistory = formData.get('privacy_show_reading_history') === 'on';
     const privacyShowScans = formData.get('privacy_show_scans') === 'on';
-    const privacyScanMode = (formData.get('privacy_scan_mode') as string) || 'PRIMARY';
+    const scanMode = String(formData.get('privacy_scan_mode') || 'PRIMARY').toUpperCase();
+    const privacyScanMode = ['PRIMARY', 'ALL', 'NONE'].includes(scanMode) ? scanMode : 'PRIMARY';
 
     try {
       await executeYugabyteSql(

@@ -3,6 +3,7 @@ import type { Cookies } from '@sveltejs/kit';
 
 export interface DecodedAuthToken {
   sub: string;
+  aud?: string;
   email?: string;
   exp?: number;
   role?: string;
@@ -16,6 +17,7 @@ export interface AuthSession {
   token_type: string;
   expires_in: number;
   expires_at: number;
+  session_id?: string;
   user: {
     id: string;
     email: string;
@@ -54,7 +56,6 @@ export function getAuthSecret(platformEnv?: any): string {
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const jwksCache = new Map<string, { key: CryptoKey; cachedAt: number }>();
 
 function base64UrlEncode(str: string): string {
   const bytes = new TextEncoder().encode(str);
@@ -285,6 +286,7 @@ export async function authenticateWithYugabyte(
       token_type: 'bearer',
       expires_in: expiresIn,
       expires_at: exp,
+      session_id: tokenPayload.session_id,
       user: {
         id: userRow.id,
         email: userRow.email,
@@ -320,7 +322,7 @@ export function setAuthCookie(cookies: Cookies, session: AuthSession, isSecure: 
   }
   try {
     cookies.delete(LEGACY_AUTH_COOKIE_NAME, { path: '/' });
-  } catch {}
+  } catch { /* cookie may be absent */ }
 
   const jsonStr = JSON.stringify(session);
   const bytes = new TextEncoder().encode(jsonStr);
@@ -353,7 +355,7 @@ export function clearAllAuthCookies(cookies: Cookies): void {
       cookies.delete(`${LEGACY_AUTH_COOKIE_NAME}.${i}`, { path: '/' });
       cookies.delete(`nox-auth-token.${i}`, { path: '/' });
     }
-  } catch {}
+  } catch { /* cookie may be absent */ }
 
   if (typeof cookies.getAll === 'function') {
     for (const c of cookies.getAll()) {
@@ -452,4 +454,3 @@ export async function registerWithYugabyte(
     };
   }
 }
-

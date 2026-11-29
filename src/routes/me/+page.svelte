@@ -47,6 +47,7 @@
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import CosmeticsInventory from '$lib/components/CosmeticsInventory.svelte';
+  import AccountSettings from '$lib/components/AccountSettings.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import WorkCard from '$lib/components/WorkCard.svelte';
   import { relativeTime, date } from '$lib/types';
@@ -462,46 +463,46 @@
     <div class="me-layout">
       <!-- Navigation Sidebar / Tabs -->
       <nav class="me-nav-sidebar" aria-label="Navegação do Meu Espaço">
-        <button type="button" class="me-nav-item" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'edit'} aria-current={activeTab === 'edit' ? 'page' : undefined} onclick={() => switchTab('edit')}>
           <Edit3 size={17} />
           <span>Editar Perfil</span>
         </button>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'settings'} aria-current={activeTab === 'settings' ? 'page' : undefined} onclick={() => switchTab('settings')}>
           <Settings size={17} />
           <span>Configurações</span>
         </button>
         <div class="nav-separator"></div>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'library'} aria-current={activeTab === 'library' ? 'page' : undefined} onclick={() => switchTab('library')}>
           <BookOpen size={17} />
           <span>Biblioteca</span>
           <span class="count-badge">{data.library.length}</span>
         </button>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'favorites'} aria-current={activeTab === 'favorites' ? 'page' : undefined} onclick={() => switchTab('favorites')}>
           <Bookmark size={17} />
           <span>Favoritos</span>
           <span class="count-badge">{favorites.length}</span>
         </button>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'history'} aria-current={activeTab === 'history' ? 'page' : undefined} onclick={() => switchTab('history')}>
           <Clock size={17} />
           <span>Histórico</span>
         </button>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'achievements'} aria-current={activeTab === 'achievements' ? 'page' : undefined} onclick={() => switchTab('achievements')}>
           <Trophy size={17} />
           <span>Conquistas</span>
         </button>
         <div class="nav-separator"></div>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'inventory'} aria-current={activeTab === 'inventory' ? 'page' : undefined} onclick={() => switchTab('inventory')}>
           <ShoppingBag size={17} />
           <span>Cosméticos</span>
         </button>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'downloads'} aria-current={activeTab === 'downloads' ? 'page' : undefined} onclick={() => switchTab('downloads')}>
           <Download size={17} />
           <span>Downloads</span>
           {#if offlineList.length > 0}
             <span class="count-badge highlight">{offlineList.length}</span>
           {/if}
         </button>
-        <button type="button" class="me-nav-item" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'notifications'} aria-current={activeTab === 'notifications' ? 'page' : undefined} onclick={() => switchTab('notifications')}>
           <Bell size={17} />
           <span>Notificações</span>
           {#if unreadNotifsCount > 0}
@@ -536,7 +537,7 @@
                     frameId={data.member.frame_id}
                     crop={draftAvatar?.crop || data.member.avatar_crop}
                     displayName={data.member.display_name || data.member.username}
-                    size={80}
+                     size={96}
                   />
                 </div>
                 <div class="uploader-actions-row">
@@ -578,11 +579,9 @@
                   {:else}
                     <div class="banner-preview-placeholder">Nenhum banner</div>
                   {/if}
-                </div>
-                <div class="uploader-actions-row">
-                  <label class="btn-file-upload">
+                  <label class="btn-file-upload banner-upload-button">
                     <Upload size={14} />
-                    <span>Escolher Banner</span>
+                    <span>Trocar banner</span>
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp,image/gif"
@@ -591,6 +590,8 @@
                       hidden
                     />
                   </label>
+                </div>
+                <div class="uploader-actions-row">
                   {#if data.member.banner_id || draftBanner}
                     <button
                       type="button"
@@ -1150,108 +1151,13 @@
         {:else if activeTab === 'settings'}
           <!-- 10. Settings -->
           <div class="pane-section">
-            <h2 class="pane-title">Configurações da Conta</h2>
-
-            <form method="POST" action="?/updateSettings" use:enhance class="settings-form">
-              {#if form?.success && form?.action === 'settings'}
-                <div class="success-banner">
-                  <CheckCircle2 size={16} />
-                  <span>Preferências salvas!</span>
-                </div>
-              {/if}
-
-              <div class="settings-row">
-                <div>
-                  <h4>Ocultar capas adultas (+18)</h4>
-                  <p>Aplica efeito de desfoque nas capas de obras adultas em listas e catálogo.</p>
-                </div>
-                <input
-                  type="checkbox"
-                  name="blur_nsfw"
-                  checked={data.member.blur_nsfw}
-                  class="toggle-input"
-                />
-              </div>
-
-              <div class="settings-row">
-                <div>
-                  <h4>Exibir conquistas no Perfil Público</h4>
-                  <p>Permite que outros leitores vejam suas conquistas desbloqueadas no seu perfil público.</p>
-                </div>
-                <input
-                  type="checkbox"
-                  name="privacy_show_achievements"
-                  checked={data.member.privacy_show_achievements ?? true}
-                  class="toggle-input"
-                />
-              </div>
-
-              <div class="settings-row">
-                <div>
-                  <h4>Exibir cosméticos no Perfil Público</h4>
-                  <p>Permite que outros leitores vejam sua vitrine de cosméticos no seu perfil público.</p>
-                </div>
-                <input
-                  type="checkbox"
-                  name="privacy_show_cosmetics"
-                  checked={data.member.privacy_show_cosmetics ?? true}
-                  class="toggle-input"
-                />
-              </div>
-
-              <div class="settings-row">
-                <div>
-                  <h4>Exibir favoritos no Perfil Público</h4>
-                  <p>Permite que outros leitores vejam suas obras favoritas no seu perfil público.</p>
-                </div>
-                <input
-                  type="checkbox"
-                  name="privacy_show_favorites"
-                  checked={data.member.privacy_show_favorites ?? true}
-                  class="toggle-input"
-                />
-              </div>
-
-              <div class="settings-row">
-                <div>
-                  <h4>Exibir últimas leituras no Perfil Público</h4>
-                  <p>Permite que outros leitores vejam seu histórico recente de capítulos lidos.</p>
-                </div>
-                <input
-                  type="checkbox"
-                  name="privacy_show_reading_history"
-                  checked={data.member.privacy_show_reading_history ?? true}
-                  class="toggle-input"
-                />
-              </div>
-
-              <div class="settings-row">
-                <div>
-                  <h4>Exibir Vínculos e Títulos de Scans no Perfil</h4>
-                  <p>Permite exibir seus cargos editoriais e equipes parceiras na sua página pública de leitor.</p>
-                </div>
-                <input
-                  type="checkbox"
-                  name="privacy_show_scans"
-                  checked={data.member.privacy_show_scans ?? true}
-                  class="toggle-input"
-                />
-              </div>
-
-              <div class="settings-row">
-                <div>
-                  <h4>Modo de Exibição das Scans</h4>
-                  <p>Escolha se deseja destacar apenas o cargo principal ou todas as equipes em que você atua.</p>
-                </div>
-                <select name="privacy_scan_mode" class="form-input" style="width: auto; padding: 6px 12px; border-radius: 8px; background: rgba(255,255,255,0.05); color: #fff; border: 1px solid rgba(255,255,255,0.15);">
-                  <option value="PRIMARY" selected={(data.member.privacy_scan_mode ?? 'PRIMARY') === 'PRIMARY'}>Somente Cargo Principal</option>
-                  <option value="ALL" selected={data.member.privacy_scan_mode === 'ALL'}>Todas as Equipes</option>
-                  <option value="NONE" selected={data.member.privacy_scan_mode === 'NONE'}>Nenhuma (Ocultar)</option>
-                </select>
-              </div>
-
-              <button type="submit" class="btn-primary">Salvar Configurações</button>
-            </form>
+            <h2 class="pane-title">Configurações</h2>
+            <AccountSettings
+              member={data.member}
+              sessions={data.sessions}
+              totpEnabled={data.totpEnabled}
+              currentSessionId={data.currentSessionId}
+            />
           </div>
         {/if}
       </main>
@@ -1725,6 +1631,9 @@
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+    position: sticky;
+    top: 88px;
+    align-self: start;
   }
 
   .me-nav-item {
@@ -1738,6 +1647,7 @@
     color: #94a3b8;
     font-size: 0.9rem;
     font-weight: 600;
+    min-height: 44px;
     cursor: pointer;
     text-align: left;
     transition: all 0.2s ease;
@@ -1779,6 +1689,8 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 20px;
     padding: 2rem;
+    width: 100%;
+    max-width: 1080px;
   }
 
   .pane-title {
@@ -1819,9 +1731,29 @@
     color: #ffffff;
   }
 
+  @media (max-width: 899px) {
+    .sub-header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+      overflow: visible;
+    }
+
+    .filter-pills {
+      flex-wrap: wrap;
+      gap: 8px;
+      overflow: visible;
+    }
+
+    .pill-btn {
+      min-height: 40px;
+      padding: 0 14px;
+    }
+  }
+
   .works-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 1.25rem;
   }
 
@@ -2355,6 +2287,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    position: relative;
   }
 
   .banner-preview-img {
@@ -2386,6 +2319,15 @@
   .btn-file-upload:hover {
     background: rgba(139, 92, 246, 0.25);
     color: #ffffff;
+  }
+
+  .banner-upload-button {
+    position: absolute;
+    right: 0.75rem;
+    bottom: 0.75rem;
+    min-height: 40px;
+    background: rgba(14, 17, 29, 0.82);
+    backdrop-filter: blur(6px);
   }
 
   .profile-form {
@@ -2542,25 +2484,47 @@
     cursor: pointer;
   }
 
-  @media (max-width: 900px) {
+  @media (max-width: 1023px) {
+    .me-page {
+      padding-bottom: calc(96px + env(safe-area-inset-bottom));
+    }
+
     .me-layout {
       grid-template-columns: 1fr;
     }
 
     .me-nav-sidebar {
-      flex-direction: row;
-      overflow-x: auto;
-      overscroll-behavior-x: contain;
-      scrollbar-width: none;
-      padding-bottom: 0.5rem;
-    }
-
-    .me-nav-sidebar::-webkit-scrollbar {
-      display: none;
+      position: static;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.5rem;
     }
 
     .me-nav-item {
-      white-space: nowrap;
+      min-width: 0;
+      min-height: 72px;
+      justify-content: center;
+      flex-direction: column;
+      gap: 0.35rem;
+      padding: 0.5rem 0.25rem;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      color: var(--muted);
+      font-size: 0.75rem;
+      line-height: 1.15;
+      text-align: center;
+      overflow-wrap: anywhere;
+    }
+
+    .me-nav-item.active {
+      border-color: var(--purple);
+      background: rgba(139, 92, 246, 0.18);
+      color: #fff;
+    }
+
+    .me-nav-item .count-badge,
+    .nav-separator {
+      display: none;
     }
 
     .media-uploaders-grid {
@@ -2568,10 +2532,7 @@
     }
   }
 
-  /* Meu Espaço uses a different composition on a phone instead of a squeezed
-     desktop sidebar. The navigation remains intentionally scrollable, while
-     identity and actions receive their own comfortable rows. */
-  @media (max-width: 640px) {
+   @media (max-width: 640px) {
     .me-page {
       padding: 1rem 0.75rem calc(5.75rem + env(safe-area-inset-bottom));
     }
@@ -2585,17 +2546,18 @@
     }
 
     .banner-preview-box {
-      aspect-ratio: 16 / 6;
-      min-height: 126px;
+      aspect-ratio: auto;
+      height: 108px;
+      min-height: 96px;
     }
 
     .uploader-actions-row {
-      flex-direction: column;
+      flex-direction: row;
+      flex-wrap: wrap;
     }
 
     .uploader-actions-row > * {
-      width: 100%;
-      justify-content: center;
+      width: auto;
     }
 
     .profile-form-actions > * {
@@ -2649,7 +2611,7 @@
       display: inline-flex;
       align-items: center;
       min-height: 42px;
-      width: 100%;
+      width: auto;
       padding: 0.6rem 0.8rem;
       border: 1px solid rgba(181, 154, 245, 0.28);
       border-radius: 10px;
@@ -2659,34 +2621,6 @@
 
     .me-layout {
       gap: 1rem;
-    }
-
-    .me-nav-sidebar {
-      gap: 0.45rem;
-      margin-inline: -0.75rem;
-      padding: 0.1rem 0.75rem 0.7rem;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    }
-
-    .me-nav-item {
-      flex: 0 0 auto;
-      min-height: 44px;
-      padding: 0.65rem 0.85rem;
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.025);
-    }
-
-    .me-nav-item.active {
-      border-color: rgba(139, 92, 246, 0.42);
-    }
-
-    .nav-separator {
-      align-self: stretch;
-      width: 2px;
-      height: auto;
-      margin: 0.15rem 0.2rem;
-      background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.14), transparent);
     }
 
     .me-content-pane {
@@ -2699,9 +2633,37 @@
       font-size: 1.25rem;
     }
 
+    .uploader-box {
+      align-items: flex-start;
+      padding: 1rem;
+      text-align: left;
+    }
+
+    .uploader-box:first-child {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      align-items: center;
+      column-gap: 1rem;
+    }
+
+    .uploader-box:first-child .upload-label {
+      grid-column: 1 / -1;
+    }
+
+    .avatar-preview-wrap {
+      width: 96px;
+      height: 96px;
+      display: grid;
+      place-items: center;
+    }
+
+    .uploader-box:first-child .uploader-actions-row {
+      justify-content: flex-start;
+    }
+
 
     .works-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: 1fr;
       gap: 0.75rem;
     }
 
@@ -2734,6 +2696,18 @@
 
     .settings-row :global(.button) {
       width: 100%;
+    }
+  }
+
+  @media (max-width: 639px) {
+    .sub-header:has(.btn-primary-subtle) {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+    }
+
+    .sub-header .btn-primary-subtle {
+      font-size: 13px;
     }
   }
 

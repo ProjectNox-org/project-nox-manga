@@ -208,12 +208,15 @@
       opacity: 1;
     }
   }
-  @media (max-width: 640px) {
+  @media (max-width: 1023px) {
     .ach-toast {
-      top: clamp(110px, 26vh, 32vh);
-      right: max(16px, env(safe-area-inset-right, 16px));
-      left: auto;
-      max-width: calc(100vw - 32px);
+      top: auto;
+      right: 12px;
+      bottom: calc(84px + env(safe-area-inset-bottom));
+      left: 12px;
+      z-index: 9;
+      width: auto;
+      max-width: none;
     }
   }
   @media (prefers-reduced-motion: reduce) {

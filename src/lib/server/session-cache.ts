@@ -1,6 +1,5 @@
-import { withTimeout } from './resilience';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { getAuthSecrets, verifySessionJwt, verifySessionJwtAny, AUTH_COOKIE_NAME } from '$lib/server/yugabyte-auth';
+import { verifySessionJwtAny, AUTH_COOKIE_NAME } from '$lib/server/yugabyte-auth';
 
 export interface DecodedJwt {
   sub: string;
@@ -9,6 +8,7 @@ export interface DecodedJwt {
   role?: string;
   user_metadata?: Record<string, any>;
   app_metadata?: Record<string, any>;
+  session_id?: string;
 }
 
 export interface CachedSession {
@@ -25,6 +25,7 @@ export interface CachedSession {
   unread: number;
   cachedAt: number;
   tokenExp?: number;
+  sessionId?: string;
 }
 
 const SESSION_CACHE_TTL_MS = 60_000; // 60s window (invalidated immediately on mutations via invalidateUserSession)
@@ -250,13 +251,15 @@ export async function resolveSessionData(
                 JOIN scans s ON s.id = sm.scan_id
                 WHERE sm.user_id = $1 AND s.status = 'ACTIVE'
              ) sc) AS scans,
-             (SELECT count(*)::int FROM notifications WHERE user_id = $1 AND read_at IS NULL) AS unread_count;`,
-          [userId],
+              (SELECT count(*)::int FROM notifications WHERE user_id = $1 AND read_at IS NULL) AS unread_count,
+              CASE WHEN $2::uuid IS NULL THEN true ELSE COALESCE((SELECT revoked_at IS NULL AND expires_at > now() FROM public.member_sessions WHERE user_id=$1 AND id=$2), true) END AS session_active;`,
+           [userId, decoded.session_id || null],
           platformEnv
         );
 
-        const row = ybRes.rows[0];
-        if (row) {
+         const row = ybRes.rows[0];
+         if (row) {
+           if (decoded.session_id && !row.session_active) throw new Error('SESSION_REVOKED');
           if (row.profile !== undefined || row.unread_count !== undefined) {
             profileData = row.profile || null;
             roleData = typeof row.role === 'object' && row.role !== null ? row.role : (row.role ? { role: row.role, suspended: Boolean(row.suspended) } : null);
@@ -272,6 +275,8 @@ export async function resolveSessionData(
           }
         }
       } catch (err: any) {
+        // A revoked session must never be downgraded to a warning.
+        if (err?.message === 'SESSION_REVOKED') throw err;
         console.warn('[SESSION_YUGABYTE_READ_WARN]', err?.message || err);
       }
 
@@ -344,7 +349,8 @@ export async function resolveSessionData(
         userScans: consolidatedUserScans,
         unread: unreadCount,
         cachedAt: now,
-        tokenExp: decoded.exp
+        tokenExp: decoded.exp,
+        sessionId: decoded.session_id
       };
 
       sessionCache.set(cacheKey, result);
@@ -359,6 +365,8 @@ export async function resolveSessionData(
 
       return result;
     } catch (error) {
+      // A revoked session must terminate the session, never fall back to a degraded identity.
+      if ((error as any)?.message === 'SESSION_REVOKED') throw error;
       if (!identityVerified) throw error;
       // Degraded fallback without breaking auth
       const userId = decoded.sub;
@@ -421,4 +429,3 @@ export function clearSessionCache() {
   verifiedTokens.clear();
   activeFlights.clear();
 }
-

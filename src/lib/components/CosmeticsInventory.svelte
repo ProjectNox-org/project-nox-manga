@@ -97,11 +97,11 @@
 {/if}
 
 <style>
-  .inventory-toolbar { display: flex; gap: .5rem; overflow-x: auto; padding-bottom: .75rem; }
-  .inventory-toolbar button { white-space: nowrap; border: 1px solid rgba(255,255,255,.13); border-radius: 999px; padding: .45rem .75rem; background: rgba(255,255,255,.04); color: #cbd5e1; font-weight: 700; cursor: pointer; }
+  .inventory-toolbar { display: flex; flex-wrap:wrap; gap: .5rem; padding-bottom: .75rem; }
+  .inventory-toolbar button { min-height:44px; white-space: nowrap; border: 1px solid rgba(255,255,255,.13); border-radius: 999px; padding: .45rem .75rem; background: rgba(255,255,255,.04); color: #cbd5e1; font-weight: 700; cursor: pointer; }
   .inventory-toolbar button.active { border-color: #a78bfa; background: rgba(139,92,246,.2); color: #fff; }
   .inventory-toolbar span { opacity: .7; }
-  .cosmetics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 1rem; }
+   .cosmetics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1rem; }
   .cosmetic-card { overflow: hidden; padding: 0; border: 1px solid rgba(255,255,255,.1); border-radius: 12px; background: rgba(13,16,28,.72); transition: transform .2s ease, border-color .2s ease; }
   .cosmetic-card:hover { transform: translateY(-2px); border-color: rgba(167,139,250,.65); }
   .cosmetic-card.equipped { border-color: rgba(223,194,141,.7); box-shadow: 0 0 20px -2px rgba(223,194,141,.25); }
@@ -115,5 +115,5 @@
   .inventory-error { color: #fca5a5; margin: 0 0 1rem; }
   .empty-state { display: grid; justify-items: center; gap: .75rem; padding: 2rem; text-align: center; color: #94a3b8; }.empty-state a { color: #c4b5fd; font-weight: 700; }
   @media (prefers-reduced-motion: reduce) { .cosmetic-card { transition: none; }.cosmetic-card:hover { transform: none; } }
-  @media (max-width: 520px) { .cosmetics-grid { grid-template-columns: 1fr; } }
+   @media (max-width: 359px) { .cosmetics-grid { grid-template-columns: 1fr; } }
 </style>

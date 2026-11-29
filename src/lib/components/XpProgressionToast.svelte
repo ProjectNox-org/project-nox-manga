@@ -223,12 +223,15 @@
     }
   }
 
-  @media (max-width: 640px) {
+  @media (max-width: 1024px) {
     .xp-toast-container {
-      top: clamp(110px, 26vh, 32vh);
-      right: max(16px, env(safe-area-inset-right, 16px));
-      left: auto;
-      max-width: calc(100vw - 32px);
+      top: auto;
+      right: 12px;
+      bottom: calc(84px + env(safe-area-inset-bottom));
+      left: 12px;
+      width: auto;
+      max-width: none;
+      z-index: 8;
     }
     .xp-toast-card {
       padding: 7px 15px 7px 12px;

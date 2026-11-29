@@ -1,4 +1,4 @@
-import { error, fail } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { NOX_TITLES } from '$lib/levels';
 import { formatScanRoleTitle, formatScanBadgeText, getScanPreposition } from '$lib/scans';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
@@ -43,6 +43,19 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
   }
 
   if (!member) {
+    const history = await executeYugabyteSql(
+      `SELECT user_id FROM public.member_username_history WHERE old_username = LOWER($1) LIMIT 1`,
+      [params.username],
+      platform?.env
+    ).catch(() => ({ rows: [] }));
+    if (history.rows[0]?.user_id) {
+      const current = await executeYugabyteSql(
+        `SELECT username FROM public.members WHERE id=$1 LIMIT 1`,
+        [history.rows[0].user_id],
+        platform?.env
+      ).catch(() => ({ rows: [] }));
+      if (current.rows[0]?.username) redirect(308, `/u/${current.rows[0].username}`);
+    }
     error(404, 'Perfil não encontrado');
   }
 
