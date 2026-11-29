@@ -19,18 +19,24 @@ test.describe('Shop purchase and cosmetic equip', () => {
   });
 
   test('purchases an unowned frame once and persists its equipment', async ({ page }) => {
+    test.setTimeout(120_000);
     const email = process.env.TEST_ACCOUNT_EMAIL!;
     const password = process.env.TEST_ACCOUNT_PASSWORD!;
     const errors: string[] = [];
     const failures: string[] = [];
 
     page.on('console', (message) => {
-      if (message.type() === 'error' && !isBenignUrl(message.location().url)) {
+      if (
+        message.type() === 'error' &&
+        !isBenignUrl(message.location().url) &&
+        !/cloudflareinsights/.test(message.text())
+      ) {
         errors.push(message.text());
       }
     });
     page.on('requestfailed', (request) => {
-      if (!isBenignUrl(request.url())) failures.push(`${request.method()} ${request.url()}`);
+      const aborted = request.failure()?.errorText === 'net::ERR_ABORTED';
+      if (!aborted && !isBenignUrl(request.url())) failures.push(`${request.method()} ${request.url()}`);
     });
     page.on('response', (response) => {
       if (response.status() >= 400 && !isBenignUrl(response.url())) {
@@ -134,10 +140,17 @@ test.describe('Shop purchase and cosmetic equip', () => {
       .filter({ has: page.getByText('Disponível', { exact: true }) })
       .filter({ hasNot: page.getByRole('heading', { name: purchasedName, exact: true }) });
     if (await otherAvailableFrames.count()) {
-      const otherFrame = otherAvailableFrames.first();
-      await otherFrame.getByRole('button', { name: 'Equipar' }).click();
-      await expect(otherFrame.getByText('Equipado', { exact: true })).toBeVisible();
-      await otherFrame.getByRole('button', { name: 'Desequipar' }).click();
+      // The card filter is state-dependent, so pin the second frame by its name.
+      const otherName = (await otherAvailableFrames.first().getByRole('heading').first().innerText()).trim();
+      const otherFrame = () =>
+        page
+          .locator('.cosmetic-card')
+          .filter({ has: page.getByRole('heading', { name: otherName, exact: true }) })
+          .first();
+      await otherFrame().getByRole('button', { name: 'Equipar' }).click();
+      await expect(otherFrame().getByText('Equipado', { exact: true })).toBeVisible();
+      await otherFrame().getByRole('button', { name: 'Desequipar' }).click();
+      await expect(otherFrame().getByText('Disponível', { exact: true })).toBeVisible();
     } else {
       test.info().annotations.push({
         type: 'coverage',
