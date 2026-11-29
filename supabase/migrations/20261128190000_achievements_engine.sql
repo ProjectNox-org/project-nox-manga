@@ -8,8 +8,13 @@ CREATE TABLE IF NOT EXISTS public.achievement_unlock_events (
   seen_at timestamptz,
   UNIQUE (user_id, achievement_id)
 );
-GRANT SELECT, INSERT, UPDATE ON public.achievement_unlock_events TO nox_app;
-GRANT USAGE, SELECT ON SEQUENCE public.achievement_unlock_events_id_seq TO nox_app;
+DO $$
+BEGIN
+  IF to_regrole('nox_app') IS NOT NULL THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE ON public.achievement_unlock_events TO nox_app';
+    EXECUTE 'GRANT USAGE, SELECT ON SEQUENCE public.achievement_unlock_events_id_seq TO nox_app';
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.achievement_metrics(p_user uuid)
 RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
@@ -63,8 +68,13 @@ BEGIN
   END LOOP;
   RETURN out;
 END $$;
-GRANT EXECUTE ON FUNCTION public.achievement_metrics(uuid) TO nox_app;
-GRANT EXECUTE ON FUNCTION public.evaluate_achievements(uuid) TO nox_app;
+DO $$
+BEGIN
+  IF to_regrole('nox_app') IS NOT NULL THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.achievement_metrics(uuid) TO nox_app';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.evaluate_achievements(uuid) TO nox_app';
+  END IF;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.ach_eval_row() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 BEGIN

@@ -12,7 +12,6 @@
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
-  import { deferImage } from '$lib/actions/defer-image';
 
   type Props = {
     title: string;
@@ -440,12 +439,12 @@
               <Loader2 size={16} class="spin" />
               <span>Carregando...</span>
             {:else}
-              <span>Carregar mais do ranking {expandTarget}</span>
+              <span>{periods.length > 0 ? `Carregar mais do ranking ${expandTarget}` : `Carregar mais em ${title}`}</span>
               <ArrowRight size={16} />
             {/if}
           </button>
         {:else}
-          <span class="all-loaded-text">Todas as obras do ranking {expandTarget} foram carregadas.</span>
+          <span class="all-loaded-text">{periods.length > 0 ? `Todas as obras do ranking ${expandTarget} foram carregadas.` : `Todas as obras em ${title} foram carregadas.`}</span>
         {/if}
       </div>
     {/if}

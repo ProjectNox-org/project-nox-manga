@@ -99,7 +99,7 @@
     // Volta do leitor: o SvelteKit restaura a posicao da entrada de historico e pode
     // cair no fim da pagina. Se esta obra veio do leitor, fixa o topo ate o usuario interagir.
     if (typeof window !== 'undefined' && !window.location.hash) {
-      let fromReader = false;
+      let fromReader: boolean;
       try {
         const markerWork = sessionStorage.getItem('nox:from-reader');
         if (markerWork) sessionStorage.removeItem('nox:from-reader');

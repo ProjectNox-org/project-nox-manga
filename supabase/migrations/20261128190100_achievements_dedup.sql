@@ -1,4 +1,3 @@
-\set ON_ERROR_STOP on
 BEGIN;
 ALTER TABLE achievements ADD COLUMN IF NOT EXISTS canonical_id text;
 ALTER TABLE achievements ADD COLUMN IF NOT EXISTS retired_at timestamptz;

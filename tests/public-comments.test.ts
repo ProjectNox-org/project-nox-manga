@@ -68,7 +68,9 @@ describe('moderated comments on public pages', () => {
   it('parses stringified JSON auxiliary payload safely without crashing or losing scans', async () => {
     invalidateObraAuxCache();
     const yugabyteModule = await import('../src/lib/server/yugabyte');
-    vi.mocked(yugabyteModule.executeYugabyteSql).mockImplementationOnce(async (sql: string) => {
+    const sqlMock = vi.mocked(yugabyteModule.executeYugabyteSql);
+    const prevImpl = sqlMock.getMockImplementation();
+    sqlMock.mockImplementation(async (sql: string, params?: any[], env?: any) => {
       if (sql.includes('FROM comments') && sql.includes('chapter_id IS NULL')) {
         return {
           rows: [
@@ -84,18 +86,24 @@ describe('moderated comments on public pages', () => {
           ]
         } as any;
       }
-      return { rows: [] };
+      return prevImpl ? prevImpl(sql, params, env) : { rows: [] };
     });
 
-    const data = await workLoad(event());
-    expect(data.comments.map((c: any) => c.id)).toEqual(['string-visible']);
-    expect(data.likesCount).toBe(99);
-    expect(data.scans).toEqual([{ id: 'scan-1', name: 'Scan One' }]);
+    try {
+      const data = await workLoad(event());
+      expect(data.comments.map((c: any) => c.id)).toEqual(['string-visible']);
+      expect(data.likesCount).toBe(99);
+      expect(data.scans).toEqual([{ id: 'scan-1', name: 'Scan One' }]);
+    } finally {
+      sqlMock.mockImplementation(prevImpl as any);
+    }
   });
   it('recovers gracefully when comments payload is malformed JSON without discarding metrics or scans', async () => {
     invalidateObraAuxCache();
     const yugabyteModule = await import('../src/lib/server/yugabyte');
-    vi.mocked(yugabyteModule.executeYugabyteSql).mockImplementationOnce(async (sql: string) => {
+    const sqlMock = vi.mocked(yugabyteModule.executeYugabyteSql);
+    const prevImpl = sqlMock.getMockImplementation();
+    sqlMock.mockImplementation(async (sql: string, params?: any[], env?: any) => {
       if (sql.includes('FROM comments') && sql.includes('chapter_id IS NULL')) {
         return {
           rows: [
@@ -109,12 +117,16 @@ describe('moderated comments on public pages', () => {
           ]
         } as any;
       }
-      return { rows: [] };
+      return prevImpl ? prevImpl(sql, params, env) : { rows: [] };
     });
 
-    const data = await workLoad(event());
-    expect(data.comments).toEqual([]);
-    expect(data.likesCount).toBe(42);
-    expect(data.scans).toEqual([{ id: 'scan-safe', name: 'Scan Safe' }]);
+    try {
+      const data = await workLoad(event());
+      expect(data.comments).toEqual([]);
+      expect(data.likesCount).toBe(42);
+      expect(data.scans).toEqual([{ id: 'scan-safe', name: 'Scan Safe' }]);
+    } finally {
+      sqlMock.mockImplementation(prevImpl as any);
+    }
   });
 });

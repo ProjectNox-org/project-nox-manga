@@ -512,7 +512,8 @@ describe('Zero Waste Cloudflare Optimizations', () => {
     expect(actionSource).toContain('ON CONFLICT (user_id, chapter_id) DO UPDATE SET');
     expect(actionSource).toContain('RETURNING page, max_page, completed_at');
     // Verifies atomic idempotent XP award eliminating separate statements via CTE
-    expect(actionSource).toContain('WITH new_award AS (');
+    expect(actionSource).toContain('WITH lock_user AS (');
+    expect(actionSource).toContain('new_award AS (');
     expect(actionSource).toContain('INSERT INTO xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)');
     expect(actionSource).toContain('ON CONFLICT (user_id, chapter_id) DO NOTHING');
     expect(actionSource).toContain('UPDATE members m');
