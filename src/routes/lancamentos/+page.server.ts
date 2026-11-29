@@ -1,8 +1,11 @@
 import { fetchPaginatedReleasesFromYugabyte } from "$lib/server/yugabyte";
+import {
+  getOrRunLancamentosFlight,
+  readLancamentosCache,
+  writeLancamentosCache
+} from "$lib/server/lancamentos-cache";
 
-const LANCAMENTOS_CACHE_TTL_MS = 60_000;
-const lancamentosCache = new Map<string, { timestamp: number; result: any }>();
-const lancamentosInFlight = new Map<string, Promise<any>>();
+const LANCAMENTOS_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=5, stale-while-revalidate=15";
 
 export const load = async ({ url, platform, setHeaders }: any) => {
   const rawPage = url.searchParams.get("page");
@@ -37,45 +40,45 @@ export const load = async ({ url, platform, setHeaders }: any) => {
   const currentPage = isNaN(parsedPage) || parsedPage < 1 ? 1 : parsedPage;
   const cacheKey = `${currentPage}_${kind || 'ALL'}`;
 
-  const cached = lancamentosCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < LANCAMENTOS_CACHE_TTL_MS) {
+  const cached = readLancamentosCache(cacheKey, currentPage);
+  if (cached) {
     if (setHeaders) {
       setHeaders({
-        "cache-control": "public, max-age=60, s-maxage=120, stale-while-revalidate=300"
+        "cache-control": LANCAMENTOS_HTML_CACHE_CONTROL
       });
     }
     return {
-      releases: cached.result.releases,
-      totalWorks: cached.result.totalWorks,
-      totalPages: cached.result.totalPages,
-      currentPage: cached.result.currentPage,
-      pageSize: cached.result.pageSize,
+      releases: cached.releases,
+      totalWorks: cached.totalWorks,
+      totalPages: cached.totalPages,
+      currentPage: cached.currentPage,
+      pageSize: cached.pageSize,
       selectedKind: kind || "ALL",
       loadError: false
     };
   }
 
   try {
-    let pending = lancamentosInFlight.get(cacheKey);
-    if (!pending) {
-      pending = fetchPaginatedReleasesFromYugabyte(
+    const result = await getOrRunLancamentosFlight(cacheKey, async (generation) => {
+      // Pass cacheTtlMs=0 so we do not stack an inner LKG TTL on top of lancamentos-cache,
+      // while keeping LKG error fallback inside withYugabyteLkg.
+      const fresh = await fetchPaginatedReleasesFromYugabyte(
         currentPage,
         PAGE_SIZE,
         CHAPTERS_PER_WORK,
         platform?.env,
-        kind
-      ).finally(() => lancamentosInFlight.delete(cacheKey));
-      lancamentosInFlight.set(cacheKey, pending);
-    }
-    const result = await pending;
-
-    if (currentPage <= 5) {
-      lancamentosCache.set(cacheKey, { timestamp: Date.now(), result });
-    }
+        kind,
+        0
+      );
+      if (currentPage <= 5 && fresh.releases.length > 0) {
+        writeLancamentosCache(cacheKey, fresh, generation);
+      }
+      return fresh;
+    });
 
     if (setHeaders) {
       setHeaders({
-        "cache-control": "public, max-age=60, s-maxage=120, stale-while-revalidate=300"
+        "cache-control": LANCAMENTOS_HTML_CACHE_CONTROL
       });
     }
 

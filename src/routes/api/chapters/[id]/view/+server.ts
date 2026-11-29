@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { executeYugabyteSql, withYugabyteReadSession, invalidateYugabyteLkgPrefix } from '$lib/server/yugabyte';
 import { invalidateHomePublicCache } from '$lib/server/home-cache';
 import { invalidateTrendingCache } from '$lib/server/trending';
+import { normalizeChapterUuid } from '$lib/chapter-identity';
 
 async function hashString(str: string): Promise<string> {
   const encoder = new TextEncoder();
@@ -37,10 +38,10 @@ async function ensureYugabyteViewsTable(platformEnv?: any) {
   }
 }
 
-export const POST = async ({ params, locals, request, getClientAddress, platform, cookies }: any) => {
-  const chapterId = params.id;
+export const POST = async ({ params, locals, request, getClientAddress: _getClientAddress, platform, cookies }: any) => {
+  const chapterId = normalizeChapterUuid(params.id);
   if (!chapterId) {
-    return json({ counted: false, error: 'Capítulo não informado' }, { status: 400 });
+    return json({ counted: false, error: 'Capítulo inválido' }, { status: 400 });
   }
 
   const userId = locals.user?.id || null;
@@ -169,6 +170,7 @@ export const POST = async ({ params, locals, request, getClientAddress, platform
     invalidateYugabyteLkgPrefix('home_works');
     invalidateYugabyteLkgPrefix('home_most_read');
     invalidateYugabyteLkgPrefix('recent_releases_');
+    invalidateYugabyteLkgPrefix('paginated_releases_');
     return json({
       counted: true,
       work_views: workViewsTotal,

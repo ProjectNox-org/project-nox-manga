@@ -7,6 +7,7 @@
   import Pagination from '$lib/components/Pagination.svelte';
   import { pageLink } from '$lib/pagination';
   import { date, statusLabels, memberRank } from '$lib/types';
+  import { chapterReaderHref } from '$lib/chapter-identity';
   import {
     getLevelProgress,
     NOX_TITLES,
@@ -687,8 +688,9 @@
       </div>
       <div class="continue-grid">
         {#each data.history as item (item.chapter_id)}
-          {#if item.chapters}
-            <a class="continue-card" href="/ler/{item.chapter_id}">
+          {@const histHref = chapterReaderHref(item?.chapter_id)}
+          {#if item.chapters && histHref}
+            <a class="continue-card" href={histHref}>
               <div>
                 <strong>{item.chapters.works?.title || 'Obra indisponível'}</strong>
                 <p>

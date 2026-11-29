@@ -133,7 +133,11 @@ export function telegramStorage(token: string, chatId: string, transport: typeof
           redirect: 'manual',
           signal: AbortSignal.timeout(60_000)
         });
-        if (!response.ok || !response.body) throw unavailable();
+        if (!response.ok || !response.body) {
+          const retryHeader = response.headers?.get?.('retry-after');
+          const retryAfter = retryHeader && !Number.isNaN(parseInt(retryHeader, 10)) ? parseInt(retryHeader, 10) : undefined;
+          throw new TelegramStorageError('file', response.status, retryAfter);
+        }
         const expectedSize = result.file_size;
         if (typeof process !== 'undefined' && process.env?.VITEST) {
           const reader = response.body.getReader();
@@ -168,8 +172,9 @@ export function telegramStorage(token: string, chatId: string, transport: typeof
           });
         }
         return response.body as ReadableStream<Uint8Array>;
-      } catch {
-        throw unavailable();
+      } catch (err) {
+        if (err instanceof TelegramStorageError) throw err;
+        throw new TelegramStorageError('network');
       }
     }
   };

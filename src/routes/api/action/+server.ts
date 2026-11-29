@@ -11,6 +11,7 @@ import { invalidateAdminCatalogCaches, invalidateAdminStaffCache } from '$lib/se
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
+import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
   const text = await request.text();
@@ -48,8 +49,8 @@ export const POST = async ({ request, locals, platform }: any) => {
   }
 
   // Resolve target work_id from chapter via YugabyteDB if not directly supplied
-  let targetWorkId = body.data?.work_id ? String(body.data.work_id) : null;
-  const targetChapterId = body.data?.chapter_id ? String(body.data.chapter_id) : null;
+  let targetWorkId = normalizeChapterUuid(body.data?.work_id);
+  const targetChapterId = normalizeChapterUuid(body.data?.chapter_id);
   if (!targetWorkId && targetChapterId) {
     try {
       const cRes = await executeYugabyteSql<{ work_id: string }>(
@@ -510,8 +511,8 @@ export const POST = async ({ request, locals, platform }: any) => {
       error(401, 'Faça login para registrar o progresso de leitura');
     }
 
-    const cid = body.data?.chapter_id ? String(body.data.chapter_id) : null;
-    const wid = body.data?.work_id ? String(body.data.work_id) : null;
+    const cid = normalizeChapterUuid(body.data?.chapter_id);
+    const wid = normalizeChapterUuid(body.data?.work_id);
     if (!cid) {
       error(400, 'chapter_id obrigatório');
     }
@@ -672,9 +673,9 @@ export const POST = async ({ request, locals, platform }: any) => {
   if (body.scope === 'member' && body.action === 'comment' && locals.user?.id) {
     const cBody = String(body.data?.body || '').trim();
     if (!cBody) error(400, 'Conteúdo do comentário obrigatório');
-    const cWid = body.data?.work_id ? String(body.data.work_id) : targetWorkId;
-    const cCid = body.data?.chapter_id ? String(body.data.chapter_id) : targetChapterId;
-    const cPid = body.data?.parent_id ? String(body.data.parent_id) : null;
+    const cWid = normalizeChapterUuid(body.data?.work_id) || targetWorkId;
+    const cCid = normalizeChapterUuid(body.data?.chapter_id) || targetChapterId;
+    const cPid = normalizeChapterUuid(body.data?.parent_id);
 
     const insRes = await executeYugabyteSql<{
       id: string;
@@ -884,9 +885,9 @@ export const POST = async ({ request, locals, platform }: any) => {
   if (body.scope === 'member' && (body.action === 'comment' || body.action === 'comment_edit') && locals.user) {
     const isEdit = body.action === 'comment_edit';
     const commentBody = String(body.data.body || '');
-    let chapterId = body.data.chapter_id ? String(body.data.chapter_id) : null;
-    let workId = body.data.work_id ? String(body.data.work_id) : null;
-    let parentId = body.data.parent_id ? String(body.data.parent_id) : null;
+    let chapterId = normalizeChapterUuid(body.data.chapter_id);
+    let workId = normalizeChapterUuid(body.data.work_id);
+    let parentId = normalizeChapterUuid(body.data.parent_id);
     const commentId = (data as any)?.id || body.data.id;
 
     if (isEdit && commentId && (!chapterId || !workId)) {
@@ -946,7 +947,9 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     const hash = commentId ? `#comment-${commentId}` : '';
-    const deepLink = chapterId ? `/ler/${chapterId}${hash}` : `/obra/${workSlug}${hash}`;
+    const chapterDeepLink = chapterReaderHref(chapterId, hash);
+    const workDeepLink = workSlug ? `/obra/${workSlug}${hash}` : '/catalogo';
+    const deepLink = chapterDeepLink || workDeepLink;
 
     let authorName =
       locals.sessionCache?.profile?.display_name ||
@@ -977,9 +980,9 @@ export const POST = async ({ request, locals, platform }: any) => {
         const parent = parentRes.rows[0];
         if (parent && parent.user_id && parent.user_id !== locals.user.id) {
           parentUserId = parent.user_id;
-          const replyDeepLink = chapterId
-            ? `/ler/${chapterId}#comment-${parentId}`
-            : `/obra/${workSlug}#comment-${parentId}`;
+          const replyDeepLink =
+            chapterReaderHref(chapterId, `#comment-${parentId}`) ||
+            (workSlug ? `/obra/${workSlug}#comment-${parentId}` : '/catalogo');
 
           await createNotification({
             recipientUserId: parent.user_id,

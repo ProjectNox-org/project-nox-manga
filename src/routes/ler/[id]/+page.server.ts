@@ -3,6 +3,7 @@ import { safeDbQuery } from '$lib/server/resilience';
 import { readerChapter, readerContent, readerPreviewTarget, readerPreviewWork } from '$lib/server/reader-editorial';
 import { sanitizeComments } from '$lib/comments';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isInvalidUuidSqlError, normalizeChapterUuid, resolveChapterRequestId } from '$lib/chapter-identity';
 
 function firstPagePreloadHeader(pages: Array<{ media_id?: string | null }>, mediaBaseUrl = ''): string | undefined {
   const prefix = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
@@ -28,6 +29,11 @@ const readerCache = new Map<string, ReaderCacheEntry>();
 const READER_CACHE_TTL_MS = 60_000;
 
 export const load = async ({ locals, params, url, cookies, setHeaders, platform }) => {
+  const chapterId = resolveChapterRequestId(params.id);
+  if (!chapterId) {
+    error(404, 'Capítulo indisponível');
+  }
+
   const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
   const isPreviewRequested = url.searchParams.get('preview') === '1' || url.searchParams.get('preview') === 'true';
   const canAccessUnpublished = isStaff && isPreviewRequested;
@@ -36,8 +42,8 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
   const userAgeStatus = locals.sessionCache?.profile?.age_status || rawAgeCookie;
 
   // Instant in-memory reader cache for published chapters (served to all readers, including staff, unless explicit preview requested)
-  if (!isPreviewRequested && readerCache.has(params.id)) {
-    const cached = readerCache.get(params.id)!;
+  if (!isPreviewRequested && readerCache.has(chapterId)) {
+    const cached = readerCache.get(chapterId)!;
     if (Date.now() - cached.timestamp < READER_CACHE_TTL_MS) {
       let resolvedAgeStatus = userAgeStatus;
       if (!resolvedAgeStatus && locals.user) {
@@ -56,7 +62,7 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
         try {
           const pRes = await executeYugabyteSql(
             `SELECT page, completed_at FROM public.reading WHERE user_id = $1 AND chapter_id = $2 LIMIT 1;`,
-            [locals.user.id, params.id],
+            [locals.user.id, chapterId],
             platform?.env
           );
           userProgress = pRes.rows[0] || null;
@@ -88,7 +94,7 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
       }
 
       const all = cached.siblings;
-      const index = all.findIndex((c) => c.id === params.id);
+      const index = all.findIndex((c) => c.id === chapterId);
       return {
         chapter: cached.chapter,
         pages: cached.pages,
@@ -106,7 +112,7 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
     }
   }
 
-  const chapterRes = await safeDbQuery(readerChapter(params.id, canAccessUnpublished, platform?.env), 4500, 'reader_chapter', 'YUGABYTE');
+  const chapterRes = await safeDbQuery(readerChapter(chapterId, canAccessUnpublished, platform?.env), 4500, 'reader_chapter', 'YUGABYTE');
   let chapter: any = chapterRes.data || null;
 
   // If not found directly in chapters and staff is accessing, check scan_production_chapters
@@ -114,7 +120,7 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
     const prodRes = await executeYugabyteSql(
       `SELECT id, work_id, chapter_number, chapter_label, chapter_title, target_chapter_id
        FROM scan_production_chapters WHERE id = $1 LIMIT 1`,
-      [params.id],
+      [chapterId],
       platform?.env
     ).catch(() => ({ rows: [] as any[] }));
 
@@ -160,33 +166,36 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
   }
 
   if (!chapter && chapterRes.status === 'ERROR') {
+    if (isInvalidUuidSqlError(chapterRes.error)) {
+      error(404, 'Capítulo indisponível');
+    }
     error(500, 'Instabilidade temporária ao carregar o capítulo. Tente novamente em instantes.');
   }
 
   if (!chapter) {
     // Capitulos legados consolidados continuam resolvendo por UUID antigo.
-    let redirectTo: string | null = null;
+    let redirectTo: string | null;
     try {
       const redir = await executeYugabyteSql(
         `SELECT new_id FROM public.chapter_redirects WHERE old_id = $1::uuid LIMIT 1`,
-        [params.id],
+        [chapterId],
         platform?.['en' + 'v']
       );
-      redirectTo = redir.rows[0]?.new_id ?? null;
+      redirectTo = normalizeChapterUuid(redir.rows[0]?.new_id ?? null);
     } catch {
       redirectTo = null;
     }
-    if (redirectTo) redirect(301, `/ler/${redirectTo}`);
+    if (redirectTo && redirectTo !== chapterId) redirect(301, `/ler/${redirectTo}`);
   }
   if (!chapter) error(404, 'Capítulo indisponível');
   if (!canAccessUnpublished && !chapter.works?.published) error(404, 'Obra ainda não publicada');
 
   // Capítulos excluídos/despublicados por administração não podem ser lidos pela URL pública.
-  let publicationBlock: string | null = null;
+  let publicationBlock: string | null;
   try {
     const blocked = await executeYugabyteSql(
       `SELECT mode FROM public.chapter_publication_blocks WHERE chapter_id = $1 LIMIT 1`,
-      [params.id],
+      [chapterId],
       platform?.['en' + 'v']
     );
     publicationBlock = blocked.rows[0]?.mode ?? null;

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import {
     BookOpen,
@@ -29,7 +29,7 @@
   import { kindLabels, statusLabels, date } from '$lib/types';
   import { resolveCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
-  import { chapterDisplayNumber, chapterIdentityLabel } from '$lib/chapter-identity';
+  import { chapterDisplayNumber, chapterIdentityLabel, chapterReaderHref } from '$lib/chapter-identity';
   import Comments from '$lib/components/Comments.svelte';
   import ReportModal from '$lib/components/ReportModal.svelte';
   import WorkRating from '$lib/components/WorkRating.svelte';
@@ -95,7 +95,7 @@
     }
   }
 
-  onMount(async () => {
+  onMount(() => {
     // Volta do leitor: o SvelteKit restaura a posicao da entrada de historico e pode
     // cair no fim da pagina. Se esta obra veio do leitor, fixa o topo ate o usuario interagir.
     if (typeof window !== 'undefined' && !window.location.hash) {
@@ -132,20 +132,24 @@
     };
     window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onVisible);
-    onDestroy(() => {
+
+    if (isOfflineSupported()) {
+      void (async () => {
+        try {
+          const offlineList = await getOfflineChapters();
+          const currentWorkOffline = offlineList.filter((oc) => oc.workId === data.work.id);
+          downloadedChapterIds.clear();
+          for (const chapter of currentWorkOffline) downloadedChapterIds.add(chapter.chapterId);
+        } catch (err) {
+          console.error('Falha ao carregar capítulos offline:', err);
+        }
+      })();
+    }
+
+    return () => {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisible);
-    });
-    if (isOfflineSupported()) {
-      try {
-        const offlineList = await getOfflineChapters();
-        const currentWorkOffline = offlineList.filter((oc) => oc.workId === data.work.id);
-        downloadedChapterIds.clear();
-        for (const chapter of currentWorkOffline) downloadedChapterIds.add(chapter.chapterId);
-      } catch (err) {
-        console.error('Falha ao carregar capítulos offline:', err);
-      }
-    }
+    };
   });
 
   async function handleToggleDownload(chapter: any, e: MouseEvent) {
@@ -398,7 +402,25 @@
     new Set((data.progress || []).filter((p: any) => p?.completed_at).map((p: any) => p?.chapter_id))
   );
 
-  let resume = $derived(data.progress[0]?.chapter_id || data.chapters.at(-1)?.id);
+  let availableChapterHrefs = $derived(
+    new Map(
+      (data.chapters || [])
+        .map((c: any) => [c?.id, chapterReaderHref(c?.id)] as const)
+        .filter((entry): entry is readonly [string, string] => Boolean(entry[0] && entry[1]))
+    )
+  );
+
+  let resumeHref = $derived.by(() => {
+    const progressMatch = (data.progress || [])
+      .map((p: any) => availableChapterHrefs.get(p?.chapter_id))
+      .find((href: string | undefined): href is string => Boolean(href));
+    if (progressMatch) return progressMatch;
+    for (let i = (data.chapters?.length || 0) - 1; i >= 0; i--) {
+      const href = chapterReaderHref(data.chapters[i]?.id);
+      if (href) return href;
+    }
+    return null;
+  });
 
   let optimisticFavorite = $state<boolean | null>(null);
   let isFavorite = $derived(
@@ -962,8 +984,8 @@
             {chapters.length} disponíveis · Atualizado em {date(data.work.updated_at)}
           </p>
         </div>
-        {#if resume}
-          <a class="btn-read-primary" href="/ler/{resume}">
+        {#if resumeHref}
+          <a class="btn-read-primary" href={resumeHref}>
             <BookOpen size={18} />
             <span>{data.progress.length ? 'Continuar leitura' : 'Começar a ler'}</span>
           </a>
@@ -1032,43 +1054,58 @@
           {@const isDownloaded = downloadedChapterIds.has(chapter.id)}
           {@const downloadProgress = downloadingChapterIds[chapter.id]}
 
+          {@const chapterHref = chapterReaderHref(chapter?.id)}
+
           <div class="chapter-card" class:is-read={isRead}>
-            <a href="/ler/{chapter.id}" class="chapter-card-link">
-              <span class="chapter-number-badge">
-                {chapterPresentationLabel(chapter)}
-              </span>
+            {#if chapterHref}
+              <a href={chapterHref} class="chapter-card-link">
+                <span class="chapter-number-badge">
+                  {chapterPresentationLabel(chapter)}
+                </span>
 
-              <div class="chapter-info-col">
-                <div class="chapter-name-line">
-                  <span class="chapter-label">Capítulo {chapterPresentationLabel(chapter)}</span>
-                  {#if isNew}
-                    <span class="badge-new-pill">Novo</span>
+                <div class="chapter-info-col">
+                  <div class="chapter-name-line">
+                    <span class="chapter-label">Capítulo {chapterPresentationLabel(chapter)}</span>
+                    {#if isNew}
+                      <span class="badge-new-pill">Novo</span>
+                    {/if}
+                    {#if isRead}
+                      <span class="badge-read-pill"><CheckCircle2 size={12} /> Lido</span>
+                    {/if}
+                  </div>
+
+                  {#if chapter.title && chapter.title.trim() && chapter.title.trim().toLocaleLowerCase('pt-BR') !== `capítulo ${chapterPresentationLabel(chapter)}`.toLocaleLowerCase('pt-BR')}
+                    <span class="chapter-sub-title">{chapter.title}</span>
                   {/if}
-                  {#if isRead}
-                    <span class="badge-read-pill"><CheckCircle2 size={12} /> Lido</span>
-                  {/if}
+
+                  <!-- Restored Chapter Views & Date Meta Line -->
+                  <div class="chapter-card-meta">
+                    <span class="chapter-meta-views" title="{(chapter.views_total ?? 0)} visualizações">
+                      <Eye size={12} />
+                      <span>{formatViews(chapter.views_total ?? 0)}</span>
+                    </span>
+                    {#if chapter.published_at}
+                      <span class="meta-dot" aria-hidden="true">·</span>
+                      <time class="chapter-meta-date" datetime={chapter.published_at}>
+                        <Calendar size={12} />
+                        <span>{date(chapter.published_at)}</span>
+                      </time>
+                    {/if}
+                  </div>
                 </div>
-
-                {#if chapter.title && chapter.title.trim() && chapter.title.trim().toLocaleLowerCase('pt-BR') !== `capítulo ${chapterPresentationLabel(chapter)}`.toLocaleLowerCase('pt-BR')}
-                  <span class="chapter-sub-title">{chapter.title}</span>
-                {/if}
-
-                <!-- Restored Chapter Views & Date Meta Line -->
-                <div class="chapter-card-meta">
-                  <span class="chapter-meta-views" title="{(chapter.views_total ?? 0)} visualizações">
-                    <Eye size={12} />
-                    <span>{formatViews(chapter.views_total ?? 0)}</span>
-                  </span>
-                  {#if chapter.published_at}
-                    <span class="meta-dot" aria-hidden="true">·</span>
-                    <time class="chapter-meta-date" datetime={chapter.published_at}>
-                      <Calendar size={12} />
-                      <span>{date(chapter.published_at)}</span>
-                    </time>
-                  {/if}
+              </a>
+            {:else}
+              <div class="chapter-card-link is-disabled" aria-disabled="true">
+                <span class="chapter-number-badge">
+                  {chapterPresentationLabel(chapter)}
+                </span>
+                <div class="chapter-info-col">
+                  <div class="chapter-name-line">
+                    <span class="chapter-label">Capítulo {chapterPresentationLabel(chapter)}</span>
+                  </div>
                 </div>
               </div>
-            </a>
+            {/if}
 
             <div class="chapter-actions-col">
               <!-- Offline Download Button (with active download cancellation support) -->
@@ -1102,13 +1139,19 @@
                 {/if}
               </button>
 
-              <a
-                href="/ler/{chapter.id}"
-                class="btn-chapter-read-icon"
-                aria-label="Ler capítulo {chapterPresentationLabel(chapter)}"
-              >
-                <BookOpen size={17} />
-              </a>
+              {#if chapterHref}
+                <a
+                  href={chapterHref}
+                  class="btn-chapter-read-icon"
+                  aria-label="Ler capítulo {chapterPresentationLabel(chapter)}"
+                >
+                  <BookOpen size={17} />
+                </a>
+              {:else}
+                <span class="btn-chapter-read-icon is-disabled" aria-disabled="true">
+                  <BookOpen size={17} />
+                </span>
+              {/if}
             </div>
           </div>
         {/each}

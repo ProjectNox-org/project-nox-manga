@@ -97,7 +97,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     const cached = catalogFilteredCache.get(queryKey)!;
     if (Date.now() - cached.timestamp < CATALOGO_FILTERED_TTL_MS) {
       if (!locals.user) {
-        setHeaders({ 'cache-control': 'public, max-age=60, s-maxage=120, stale-while-revalidate=300' });
+        setHeaders({ 'cache-control': 'public, max-age=0, s-maxage=30, stale-while-revalidate=60' });
       }
       return {
         works: cached.works,
@@ -158,7 +158,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     setHeaders({
       'cache-control': catalogRes.isDegraded
         ? 'private, no-store'
-        : 'public, max-age=60, s-maxage=120, stale-while-revalidate=300'
+        : 'public, max-age=0, s-maxage=30, stale-while-revalidate=60'
     });
   }
 
