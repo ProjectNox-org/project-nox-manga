@@ -32,8 +32,19 @@ describe('Nginx origin routing for /api/works and sibling APIs', () => {
     expect(result.resolved['/api/works']).toBe('http://127.0.0.1:4322');
     expect(result.resolved['/api/works/11111111-1111-4111-8111-111111111111/rating']).toBe('http://127.0.0.1:4322');
     expect(result.resolved['/api/releases']).toBe('http://127.0.0.1:4322');
+    expect(result.resolved['/api/shop/purchase']).toBe('http://127.0.0.1:4322');
+    expect(result.resolved['/api/shop/equip']).toBe('http://127.0.0.1:4322');
     expect(result.resolved['/api/obras']).toBe('http://127.0.0.1:3000');
     expect(result.resolved['/media/11111111-1111-4111-8111-111111111111']).toBe('http://127.0.0.1:3000');
+  });
+  it('detects regression when location = /api/shop/equip is removed and it falls back to nox-api (127.0.0.1:3000)', () => {
+    const conf = fs.readFileSync(NGINX_CONF_PATH, 'utf8');
+    const brokenConf = conf.replace(/location\s*=\s*\/api\/shop\/equip\s*\{[\s\S]*?\n\s*\}\n/, '');
+    const locations = parseNginxServerLocations(brokenConf);
+    expect(resolveNginxLocationForPath(locations, '/api/shop/equip')?.proxyPass).toBe('http://127.0.0.1:3000');
+    const result = validateNoxOriginRouting(brokenConf);
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.includes('/api/shop/equip') && e.includes('127.0.0.1:3000'))).toBe(true);
   });
 
   it('detects regression when location = /api/works is removed and /api/works falls back to nox-api (127.0.0.1:3000)', () => {

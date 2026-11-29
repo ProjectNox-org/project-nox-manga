@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
@@ -40,18 +40,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     error(400, 'Este item não está disponível no momento.');
   }
 
-  // 2. Check if user already owns this item
-  const invRes = await executeYugabyteSql(
-    `SELECT item_id FROM member_inventory WHERE user_id = $1 AND item_id = $2 LIMIT 1;`,
-    [userId, itemId],
-    platform?.env
-  );
-
-  if (invRes.rows.length > 0) {
-    return json({ ok: true, item_id: itemId, message: 'Item já adquirido.' });
-  }
-
-  // 3. Check user balance and level
+  // 2. Check user balance and level
   const memberRes = await executeYugabyteSql<{ id: string; xp: number }>(
     `SELECT id, COALESCE(xp, 0) AS xp FROM members WHERE id = $1 LIMIT 1;`,
     [userId],
@@ -76,25 +65,49 @@ export const POST = async ({ request, locals, platform }: any) => {
     error(400, 'XP insuficiente para adquirir este cosmético.');
   }
 
-  // 4. Atomic deduct and inventory insert
-  if (priceXp > 0) {
-    const updateRes = await executeYugabyteSql(
-      `UPDATE members SET xp = xp - $1 WHERE id = $2 AND xp >= $1 RETURNING xp;`,
-      [priceXp, userId],
-      platform?.env
-    );
-    if (updateRes.rows.length === 0) {
+  // 3. Insert first so duplicate clicks never deduct XP twice.
+  let purchase: { alreadyOwned: true; remainingXp: number } | { alreadyOwned: false; remainingXp: number };
+  try {
+    purchase = await withYugabyteTransaction(platform?.env, async (client) => {
+      const inventoryRes = await client.query(
+        `INSERT INTO member_inventory (user_id, item_id, acquired_at, origin)
+         VALUES ($1, $2, NOW(), 'SHOP')
+         ON CONFLICT (user_id, item_id) DO NOTHING
+         RETURNING item_id;`,
+        [userId, itemId]
+      );
+
+      if (inventoryRes.rows.length === 0) {
+        const xpRes = await client.query(
+          `SELECT COALESCE(xp, 0) AS xp FROM members WHERE id = $1 LIMIT 1;`,
+          [userId]
+        );
+        return { alreadyOwned: true, remainingXp: Number(xpRes.rows[0]?.xp) || 0 };
+      }
+
+      if (priceXp <= 0) {
+        return { alreadyOwned: false, remainingXp: currentXp };
+      }
+
+      const xpRes = await client.query(
+        `UPDATE members SET xp = xp - $1 WHERE id = $2 AND xp >= $1 RETURNING xp;`,
+        [priceXp, userId]
+      );
+      if (xpRes.rows.length === 0) {
+        throw new Error('SHOP_INSUFFICIENT_XP');
+      }
+      return { alreadyOwned: false, remainingXp: Number(xpRes.rows[0].xp) || 0 };
+    });
+  } catch (caught) {
+    if (caught instanceof Error && caught.message === 'SHOP_INSUFFICIENT_XP') {
       error(400, 'Saldo de XP insuficiente.');
     }
+    throw caught;
   }
 
-  await executeYugabyteSql(
-    `INSERT INTO member_inventory (user_id, item_id, acquired_at, origin)
-     VALUES ($1, $2, NOW(), 'SHOP')
-     ON CONFLICT (user_id, item_id) DO NOTHING;`,
-    [userId, itemId],
-    platform?.env
-  );
+  if (purchase.alreadyOwned) {
+    return json({ ok: true, item_id: itemId, message: 'Item já adquirido.', already_owned: true });
+  }
 
   invalidateUserSession(userId);
 
@@ -102,6 +115,6 @@ export const POST = async ({ request, locals, platform }: any) => {
     ok: true,
     item_id: itemId,
     price_xp: priceXp,
-    remaining_xp: Math.max(0, currentXp - priceXp)
+    remaining_xp: purchase.remainingXp
   });
 };
