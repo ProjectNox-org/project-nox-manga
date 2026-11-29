@@ -1,4 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { dev } from '$app/environment';
 import { z } from 'zod';
 import { claimInvite } from '$lib/server/invites';
 import { createNotification } from '$lib/server/notifications';
@@ -47,7 +48,16 @@ export const actions = {
       intent = String(f.get('intent') || '');
     const redirectOrigin = authOrigin(url);
 
-    const rateDecision = await checkAuthRateLimit(request, platform?.env, mode, email);
+    const isLocalBrowserDev =
+      dev &&
+      ['localhost', '127.0.0.1'].includes(url.hostname) &&
+      !request.headers.get('cf-connecting-ip');
+    const rateDecision = await checkAuthRateLimit(
+      request,
+      isLocalBrowserDev ? undefined : platform?.env,
+      mode,
+      email
+    );
     if (rateDecision === 'limited') {
       return fail(429, { message: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
     }

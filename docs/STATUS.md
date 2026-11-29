@@ -1,5 +1,7 @@
 # Estado verificável — 2026-09-08
 
+> **Nota histórica:** este documento registra o marco de 2026-09-08 (fase Supabase). A arquitetura atual utiliza **PostgreSQL 18 (OVHcloud VPS)**, autenticação própria via JWT HS256 e Cloudflare Workers. Para a arquitetura vigente e o guia de desenvolvimento local, consulte [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) e [`docs/LOCAL_DEVELOPMENT.md`](LOCAL_DEVELOPMENT.md).
+
 ## Criado e Configurado
 
 - Repositório: https://github.com/Awerkori/project-nox-manga

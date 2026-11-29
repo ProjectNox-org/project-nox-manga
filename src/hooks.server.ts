@@ -5,7 +5,7 @@ import { error } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit';
 import { withYugabyteReadSession } from '$lib/server/yugabyte';
 
-import { building } from '$app/environment';
+import { building, dev } from '$app/environment';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
 import { env } from '$env/dynamic/private';
 import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/yugabyte-auth';
@@ -38,22 +38,34 @@ function ensureNodeIpv4Order() {
   }
 }
 
-async function handleRequest(event: any, resolve: any, reqStart: number) {
-  ensureNodeIpv4Order();
+function injectVpsOrDevPlatform(event: any) {
+  if (building) return;
+  const existingEnv = event.platform?.env ?? {};
+  const dbUrl =
+    env.DATABASE_URL ||
+    existingEnv.DATABASE_URL ||
+    (typeof process !== 'undefined' ? process.env?.DATABASE_URL : undefined);
   // NOX_VPS_PLATFORM: injeta ambiente do processo via dynamic env outside Cloudflare Workers
-  if (!building && env.DATABASE_URL && !event.platform?.env?.HYPERDRIVE) {
+  // Em `vite dev`, o adapter-cloudflare injeta o `localConnectionString` padrão do wrangler.jsonc;
+  // priorizamos `DATABASE_URL` do `.env` local para isolar o banco de desenvolvimento.
+  if (dbUrl && (!existingEnv.HYPERDRIVE || dev)) {
     event.platform = event.platform ?? {};
     event.platform.env = {
-      ...(event.platform.env ?? {}),
-      HYPERDRIVE: { connectionString: env.DATABASE_URL },
-      AUTH_SECRET: env.AUTH_SECRET,
-      JWT_SECRET: env.JWT_SECRET,
-      PUBLIC_SITE_URL: env.PUBLIC_SITE_URL,
-      NOX_STORAGE_BRIDGE_TOKEN: env.NOX_STORAGE_BRIDGE_TOKEN,
-      NOX_IMPORTER_GATEWAY_URL: env.NOX_IMPORTER_GATEWAY_URL,
-      ...(event.platform.env?.COMMENT_POST_RATE_LIMITER ? {} : { COMMENT_POST_RATE_LIMITER: vpsCommentLimiter })
+      ...existingEnv,
+      HYPERDRIVE: { connectionString: dbUrl },
+      AUTH_SECRET: existingEnv.AUTH_SECRET || env.AUTH_SECRET,
+      JWT_SECRET: existingEnv.JWT_SECRET || env.JWT_SECRET,
+      PUBLIC_SITE_URL: existingEnv.PUBLIC_SITE_URL || env.PUBLIC_SITE_URL,
+      NOX_STORAGE_BRIDGE_TOKEN: existingEnv.NOX_STORAGE_BRIDGE_TOKEN || env.NOX_STORAGE_BRIDGE_TOKEN,
+      NOX_IMPORTER_GATEWAY_URL: existingEnv.NOX_IMPORTER_GATEWAY_URL || env.NOX_IMPORTER_GATEWAY_URL,
+      ...(existingEnv.COMMENT_POST_RATE_LIMITER ? {} : { COMMENT_POST_RATE_LIMITER: vpsCommentLimiter })
     };
   }
+}
+
+async function handleRequest(event: any, resolve: any, reqStart: number) {
+  ensureNodeIpv4Order();
+  injectVpsOrDevPlatform(event);
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(event.request.method)) {
     const isInternal = event.url.pathname.startsWith('/api/internal/');
     const originHeader = event.request.headers.get('origin');
@@ -349,6 +361,8 @@ export const handle: Handle = async ({ event, resolve }) => {
   if (isPrerenderableStatic) {
     return handleRequest(event, resolve, reqStart);
   }
+
+  injectVpsOrDevPlatform(event);
 
   return withYugabyteReadSession(
     event.platform?.env,
