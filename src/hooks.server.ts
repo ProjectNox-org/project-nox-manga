@@ -7,12 +7,61 @@ import { withYugabyteReadSession } from '$lib/server/yugabyte';
 
 import { building } from '$app/environment';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
+import { env } from '$env/dynamic/private';
 import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/yugabyte-auth';
 
+const vpsCommentLimiterStore = new Map<string, number[]>();
+const vpsCommentLimiter = {
+  async limit({ key }: { key: string }): Promise<{ success: boolean }> {
+    const now = Date.now();
+    const cutoff = now - 30_000;
+    const recent = (vpsCommentLimiterStore.get(key) || []).filter((t) => t > cutoff);
+    if (recent.length >= 6) return { success: false };
+    recent.push(now);
+    vpsCommentLimiterStore.set(key, recent);
+    if (vpsCommentLimiterStore.size > 2000) {
+      const oldest = vpsCommentLimiterStore.keys().next().value;
+      if (oldest) vpsCommentLimiterStore.delete(oldest);
+    }
+    return { success: true };
+  }
+};
+
+let vpsIpv4Configured = false;
+function ensureNodeIpv4Order() {
+  if (vpsIpv4Configured || building) return;
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    vpsIpv4Configured = true;
+    void import('node:dns')
+      .then((dns) => dns.default?.setDefaultResultOrder?.('ipv4first') ?? dns.setDefaultResultOrder?.('ipv4first'))
+      .catch(() => {});
+  }
+}
+
 async function handleRequest(event: any, resolve: any, reqStart: number) {
+  ensureNodeIpv4Order();
+  // NOX_VPS_PLATFORM: injeta ambiente do processo via dynamic env outside Cloudflare Workers
+  if (!building && env.DATABASE_URL && !event.platform?.env?.HYPERDRIVE) {
+    event.platform = event.platform ?? {};
+    event.platform.env = {
+      ...(event.platform.env ?? {}),
+      HYPERDRIVE: { connectionString: env.DATABASE_URL },
+      AUTH_SECRET: env.AUTH_SECRET,
+      JWT_SECRET: env.JWT_SECRET,
+      PUBLIC_SITE_URL: env.PUBLIC_SITE_URL,
+      NOX_STORAGE_BRIDGE_TOKEN: env.NOX_STORAGE_BRIDGE_TOKEN,
+      NOX_IMPORTER_GATEWAY_URL: env.NOX_IMPORTER_GATEWAY_URL,
+      ...(event.platform.env?.COMMENT_POST_RATE_LIMITER ? {} : { COMMENT_POST_RATE_LIMITER: vpsCommentLimiter })
+    };
+  }
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(event.request.method)) {
     const isInternal = event.url.pathname.startsWith('/api/internal/');
-    if (!isInternal && event.request.headers.get('origin') !== event.url.origin) error(403, 'Origem inválida');
+    const originHeader = event.request.headers.get('origin');
+    const isMihonBearerApi =
+      event.url.pathname === '/api/mihon/progress' &&
+      !originHeader &&
+      /^Bearer\s+[A-Za-z0-9_-]+$/i.test(event.request.headers.get('authorization') || '');
+    if (!isInternal && !isMihonBearerApi && originHeader !== event.url.origin) error(403, 'Origem inválida');
     const isScanProductionUpload = event.url.pathname === '/api/scan/production/upload';
     const max = isScanProductionUpload
       ? 524_288_000 // 500 MB for private pipeline RAWs and artifacts

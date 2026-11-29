@@ -1,6 +1,6 @@
 // Contract requirement: ilike('search_text'
 import { withTimeout } from '$lib/server/resilience';
-import { fetchCatalogFromYugabyte } from '$lib/server/yugabyte';
+import { executeYugabyteSql, fetchCatalogFromYugabyte } from '$lib/server/yugabyte';
 
 const CATALOGO_CACHE_TTL_MS = 300_000;
 const CATALOGO_FILTERED_TTL_MS = 120_000;
@@ -21,6 +21,27 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   const page = Math.floor(Math.max(1, Math.min(1000, rawPage)));
 
   const isUnfiltered = !q && !tag && !kind && !status && sort === 'recentes';
+
+  if (locals.user?.id) {
+    const activities: Array<{ type: string; key: string }> = [];
+    if (q.trim().length >= 2) activities.push({ type: 'SEARCH_USED', key: 'catalog_search' });
+    if (tag.trim().length > 0) activities.push({ type: 'TAG_FILTER_USED', key: 'tag_filter' });
+    if (sort === 'views') activities.push({ type: 'MOST_READ_CHECKED', key: 'sort_views' });
+    if (activities.length > 0) {
+      await executeYugabyteSql(
+        `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key)
+         SELECT $1, a.t, a.k
+         FROM unnest($2::text[], $3::text[]) AS a(t, k)
+         ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
+        [
+          locals.user.id,
+          activities.map((a) => a.type),
+          activities.map((a) => a.key)
+        ],
+        platform?.env
+      ).catch(() => {});
+    }
+  }
   const selectedTag = tag
     ? [{ id: `selected:${tag}`, slug: tag, name: tag, kind: 'TAG' }]
     : [];

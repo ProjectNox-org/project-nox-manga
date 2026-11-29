@@ -10,6 +10,7 @@ import { invalidateObraAuxCache } from '$lib/server/obra-cache';
 import { invalidateAdminCatalogCaches, invalidateAdminStaffCache } from '$lib/server/admin-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
+import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
   const text = await request.text();
@@ -132,7 +133,7 @@ export const POST = async ({ request, locals, platform }: any) => {
          SELECT c.id FROM comments c JOIN comment_tree ct ON c.parent_id = ct.id
        )
        UPDATE comments
-       SET removed = true, deleted = true, deleted_at = NOW(), updated_at = NOW()
+       SET removed = true, updated_at = NOW()
        WHERE id IN (SELECT id FROM comment_tree)
        RETURNING id;`,
       [commentId],
@@ -368,7 +369,34 @@ export const POST = async ({ request, locals, platform }: any) => {
   // Handle 'equip_title' action directly on YugabyteDB
   if (body.scope === 'member' && body.action === 'equip_title') {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
-    const titleId = body.data?.title_id ? String(body.data.title_id) : null;
+    const titleId = body.data?.title_id ? String(body.data.title_id).trim() : null;
+
+    if (titleId) {
+      const ownRes = await executeYugabyteSql<{ owned: boolean }>(
+        `SELECT (
+           EXISTS(SELECT 1 FROM public.member_inventory WHERE user_id = $1 AND item_id = $2)
+           OR EXISTS(SELECT 1 FROM public.shop_items WHERE id = $2 AND price_xp = 0)
+         ) AS owned;`,
+        [locals.user.id, titleId],
+        platform?.env
+      );
+      let allowed = Boolean(ownRes.rows?.[0]?.owned);
+      if (!allowed) {
+        const seasonTitle = NOX_SEASON_ACHIEVEMENT_TITLES.find((t) => t.id === titleId);
+        if (seasonTitle) {
+          const xpRes = await executeYugabyteSql<{ xp: number; season_xp: number }>(
+            `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp FROM public.members WHERE id = $1 LIMIT 1;`,
+            [locals.user.id],
+            platform?.env
+          );
+          const lvl = getLevelFromXp(Math.max(xpRes.rows?.[0]?.xp || 0, xpRes.rows?.[0]?.season_xp || 0));
+          allowed = lvl >= seasonTitle.minLevel;
+        }
+      }
+      if (!allowed) {
+        error(403, 'Você não possui este título.');
+      }
+    }
 
     await executeYugabyteSql(
       `UPDATE members SET equipped_title_id = $1 WHERE id = $2;`,
@@ -489,7 +517,17 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     const page = Math.max(1, Number(body.data?.page) || 1);
-    const totalPages = Math.max(1, Number(body.data?.total_pages) || 1);
+    const clientTotalPages = Math.max(1, Number(body.data?.total_pages) || 1);
+    const chMetaRes = await executeYugabyteSql<{ total_pages: number }>(
+      `SELECT (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
+       FROM public.chapters c
+       WHERE c.id = $1 AND c.published_at IS NOT NULL
+       LIMIT 1;`,
+      [cid],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ total_pages: number }> }));
+    const dbTotalPages = Number(chMetaRes.rows?.[0]?.total_pages || 0);
+    const totalPages = dbTotalPages > 0 ? dbTotalPages : clientTotalPages;
     const isCompleted = Boolean(body.data?.completed || body.action === 'complete_reading');
     const shouldMarkCompleted = Boolean(isCompleted && page >= totalPages);
 
@@ -525,33 +563,33 @@ export const POST = async ({ request, locals, platform }: any) => {
     const finalMaxPage = readRow.max_page || page;
     const finalCompleted = Boolean(readRow.completed_at);
 
-    // Award XP atomically if completed (Atomic CTE: INSERT xp_awards + UPDATE members in 1 statement)
+    // Award XP atomically if completed (Atomic CTE with 90s cooldown + 40/day gate + INSERT xp_awards + UPDATE members)
     let xpAward: any = null;
-    let xpGateAllowed = true;
     if (finalCompleted) {
-      const gate = await executeYugabyteSql<{ allowed: boolean }>(
-        `SELECT (
-           (SELECT count(*) FROM public.xp_awards
-             WHERE user_id = $1 AND chapter_id IS NOT NULL
-               AND created_at > now() - interval '90 seconds') = 0
-           AND (SELECT count(*) FROM public.xp_awards
-             WHERE user_id = $1 AND chapter_id IS NOT NULL
-               AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
-                   (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
-         ) AS allowed;`,
-        [locals.user.id],
-        platform?.['en' + 'v']
-      ).catch(() => ({ rows: [{ allowed: false }] as any[] }));
-      xpGateAllowed = gate.rows?.[0]?.allowed === true;
-    }
-    if (finalCompleted && xpGateAllowed) {
       let atomicXpRes: any = null;
       let xpDatabaseError = false;
       try {
         atomicXpRes = await executeYugabyteSql<{ xp: number }>(
-          `WITH new_award AS (
+          `WITH lock_user AS (
+             SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
+           ),
+           gate AS (
+             SELECT (
+               (SELECT count(*) FROM public.xp_awards
+                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+                   AND created_at > now() - interval '90 seconds') = 0
+               AND (SELECT count(*) FROM public.xp_awards
+                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+                   AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
+                       (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
+             ) AS allowed
+             FROM lock_user
+           ),
+           new_award AS (
              INSERT INTO xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
-             VALUES (gen_random_uuid(), $1, $2, COALESCE(NULLIF($3, '')::uuid, (SELECT work_id FROM public.chapters WHERE id = $2 LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid), $4, 'web', NOW())
+             SELECT gen_random_uuid(), $1::uuid, $2::uuid, COALESCE(NULLIF($3::text, '')::uuid, (SELECT work_id FROM public.chapters WHERE id = $2::uuid LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid), $4::int, 'web', NOW()
+             FROM gate
+             WHERE gate.allowed = true
              ON CONFLICT (user_id, chapter_id) DO NOTHING
              RETURNING user_id, amount
            )
@@ -758,6 +796,21 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     const targetCol = columnMap[slot];
     if (!targetCol) error(400, 'Slot de cosmético inválido');
+
+    if (!isUnequip && finalVal) {
+      const baseItemId = finalVal.includes(':') ? finalVal.split(':')[0] : finalVal;
+      const ownRes = await executeYugabyteSql<{ owned: boolean }>(
+        `SELECT (
+           EXISTS(SELECT 1 FROM public.member_inventory WHERE user_id = $1 AND item_id = $2)
+           OR EXISTS(SELECT 1 FROM public.shop_items WHERE id = $2 AND price_xp = 0)
+         ) AS owned;`,
+        [locals.user.id, baseItemId],
+        platform?.env
+      );
+      if (!ownRes.rows?.[0]?.owned) {
+        error(403, 'Você não possui este cosmético no seu inventário.');
+      }
+    }
 
     await executeYugabyteSql(
       `UPDATE members SET ${targetCol} = $1 WHERE id = $2;`,

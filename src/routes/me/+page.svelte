@@ -932,24 +932,6 @@
                             <CheckCircle2 size={12} />
                             <span>Desbloqueada {ach.unlocked_at ? `em ${date(ach.unlocked_at)}` : ''}</span>
                           </span>
-                          <form method="POST" action="?/setFeaturedAchievement" use:enhance>
-                            <input
-                              type="hidden"
-                              name="achievement_id"
-                              value={data.member.featured_achievement_id === ach.id ? '' : ach.id}
-                            />
-                            <button
-                              type="submit"
-                              class="btn-pin-featured"
-                              class:is-featured={data.member.featured_achievement_id === ach.id}
-                              title={data.member.featured_achievement_id === ach.id
-                                ? 'Remover destaque do perfil público'
-                                : 'Destacar esta conquista no seu perfil público'}
-                            >
-                              <Star size={12} />
-                              <span>{data.member.featured_achievement_id === ach.id ? 'Em Destaque' : 'Destacar'}</span>
-                            </button>
-                          </form>
                         </div>
                       {:else if isSecretLocked}
                         <span class="secret-tag">
@@ -957,10 +939,23 @@
                           <span>Conquista Secreta</span>
                         </span>
                       {:else}
-                        <span class="locked-tag">
-                          <Lock size={12} />
-                          <span>Bloqueada</span>
-                        </span>
+                        <div class="ach-locked-progress">
+                          <span class="locked-tag">
+                            <Lock size={12} />
+                            <span>Bloqueada</span>
+                          </span>
+                          {#if typeof ach.progress_current === 'number' && ach.progress_target > 1}
+                            <div class="ach-mini-progress" title="{ach.progress_current} de {ach.progress_target}">
+                              <div class="ach-mini-bar">
+                                <div
+                                  class="ach-mini-fill"
+                                  style="width: {Math.min(100, Math.round((ach.progress_current / ach.progress_target) * 100))}%"
+                                ></div>
+                              </div>
+                              <span class="ach-mini-label">{ach.progress_current}/{ach.progress_target}</span>
+                            </div>
+                          {/if}
+                        </div>
                       {/if}
                     </div>
                   </div>
@@ -1231,7 +1226,7 @@
             </div>
 
             <!-- Profile Info Form -->
-            <form method="POST" action="?/updateProfile" use:enhance={submitProfile} class="profile-form">
+            <form method="POST" action="?/updateProfile" enctype="multipart/form-data" use:enhance={submitProfile} class="profile-form">
               {#if form?.success && form?.action === 'profile'}
                 <div class="success-banner">
                   <CheckCircle2 size={16} />
@@ -2366,31 +2361,40 @@
     gap: 0.5rem;
   }
 
-  .btn-pin-featured {
-    display: inline-flex;
+  .ach-locked-progress {
+    display: flex;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.2rem 0.55rem;
-    font-size: 0.72rem;
-    font-weight: 700;
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    justify-content: space-between;
+    width: 100%;
+    gap: 0.5rem;
+  }
+
+  .ach-mini-progress {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 90px;
+  }
+
+  .ach-mini-bar {
+    width: 56px;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+
+  .ach-mini-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #8b5cf6, #dfc28d);
+    border-radius: 999px;
+  }
+
+  .ach-mini-label {
+    font-size: 0.7rem;
     color: #94a3b8;
-    cursor: pointer;
-    transition: all 0.2s ease;
-  }
-
-  .btn-pin-featured:hover {
-    background: rgba(223, 194, 141, 0.15);
-    border-color: rgba(223, 194, 141, 0.4);
-    color: #dfc28d;
-  }
-
-  .btn-pin-featured.is-featured {
-    background: rgba(223, 194, 141, 0.2);
-    border-color: #dfc28d;
-    color: #dfc28d;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
   }
 
   .secret-tag {

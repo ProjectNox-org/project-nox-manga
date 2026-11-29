@@ -25,6 +25,16 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   const requestedPage = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
   const searchQuery = (url.searchParams.get('q') || '').trim();
 
+  if (locals.user?.id) {
+    await executeYugabyteSql(
+      `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key)
+       VALUES ($1, 'RANKING_VISITED', 'ranking_visit')
+       ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => {});
+  }
+
   let currentSeason: any;
   let totalMembers: number;
 

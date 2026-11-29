@@ -18,6 +18,7 @@
   import ParticleBackground from '$lib/components/ParticleBackground.svelte';
   import AgeGateModal from '$lib/components/AgeGateModal.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import AchievementNotifier from '$lib/components/AchievementNotifier.svelte';
   import XpProgressionToast from '$lib/components/XpProgressionToast.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
@@ -107,6 +108,33 @@
     };
     window.addEventListener('nox-xp-awarded', handleXpAwarded);
 
+    const handleXpSync = (event: Event) => {
+      const detail = (event as CustomEvent<{ total_xp?: number }>).detail;
+      const total = Number(detail?.total_xp);
+      if (data.profile && Number.isFinite(total) && total >= 0 && total !== (profileOverride?.xp ?? data.profile.xp)) {
+        profileOverride = { ...(profileOverride || data.profile), xp: total };
+        data.profile = { ...data.profile, xp: total };
+        if (currentPath === '/ranking' || currentPath === '/loja' || currentPath === '/me' || currentPath.startsWith('/u/')) {
+          void invalidateAll();
+        }
+      }
+    };
+    window.addEventListener('nox:xp-sync', handleXpSync);
+
+    (window as any).__noxRevealAbyss = async (code: string) => {
+      const res = await fetch('/api/achievements/event', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'EASTER_EGG', code })
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (res.ok) {
+        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+      }
+      return payload;
+    };
+
     // Contador de views e dinamico: leitor avisa a obra/home para revalidar do servidor.
     const isViewCounterRoute = () =>
       currentPath === '/' ||
@@ -175,6 +203,8 @@
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('nox:profile-updated', handleProfileUpdate);
       window.removeEventListener('nox-xp-awarded', handleXpAwarded);
+      window.removeEventListener('nox:xp-sync', handleXpSync);
+      delete (window as any).__noxRevealAbyss;
       window.removeEventListener('nox:view-counted', handleViewCounted);
       window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -464,8 +494,11 @@
 </main>
 
 <XpProgressionToast />
+<AchievementNotifier authenticated={Boolean(profile?.id)} />
 
 {#if !reader}
+  <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+  {@html '<!-- [NOX-ABYSS-ARCHIVE] Segredo oculto do codigo: execute window.__noxRevealAbyss(\'NOX-ABYSS-ARCHIVE-07\') no console -->'}
   <footer class="site-footer">
     <div class="footer-inner">
       <div class="footer-brand-col">

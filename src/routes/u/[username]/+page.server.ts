@@ -24,7 +24,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     const mRes = await executeYugabyteSql(
       `SELECT id, username, display_name, bio, xp, avatar_id, banner_id,
               equipped_banner_id, avatar_frame_id, name_color,
-              equipped_title_id, equipped_badge_id, featured_achievement_id,
+              equipped_title_id, equipped_badge_id,
               privacy_show_achievements, privacy_show_cosmetics,
               privacy_show_favorites, privacy_show_reading_history,
               privacy_show_scans, privacy_scan_mode, admin_hide_scan_badges,
@@ -75,7 +75,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     executeYugabyteSql(
       `SELECT reading_stats.chapters_read, reading_stats.total_works, reading_stats.completed_works,
         (SELECT COUNT(*) FROM public.library WHERE user_id = $1 AND favorite = true) AS favorites,
-        (SELECT COUNT(*) FROM public.achievements) AS achievements_total,
+        (SELECT COUNT(*) FROM public.achievements WHERE retired_at IS NULL) AS achievements_total,
         (SELECT COUNT(*) FROM public.member_inventory WHERE user_id = $1) AS cosmetics_count
        FROM (
          SELECT COUNT(DISTINCT r.chapter_id) AS chapters_read,
@@ -127,7 +127,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
           `SELECT ma.unlocked_at, to_jsonb(a.*) AS achievements
            FROM public.member_achievements ma
            JOIN public.achievements a ON a.id = ma.achievement_id
-           WHERE ma.user_id = $1
+           WHERE ma.user_id = $1 AND a.retired_at IS NULL
            ORDER BY ma.unlocked_at DESC;`,
           [member.id],
           platform?.env
@@ -192,10 +192,14 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
 
   // Format unlocked achievements
   const rawAchievements = achievementsRes.rows || [];
-  const achievements = rawAchievements.map((row: any) => ({
-    unlocked_at: row.unlocked_at,
-    ...row.achievements
-  }));
+  const achievements = rawAchievements.map((row: any) => {
+    const rawRarity = String(row.achievements?.rarity || 'COMUM').toUpperCase();
+    return {
+      unlocked_at: row.unlocked_at,
+      ...row.achievements,
+      rarity: rawRarity === 'COMMON' ? 'COMUM' : rawRarity
+    };
+  });
 
   // Rarity Breakdown
   const rarityCounts: Record<string, number> = {
@@ -209,25 +213,6 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
   for (const ach of achievements) {
     const r = (ach.rarity || 'COMUM').toUpperCase();
     if (rarityCounts[r] !== undefined) rarityCounts[r]++;
-  }
-
-  // Determine Featured Achievement (Deterministic: user choice -> equipped badge -> rarest unlocked)
-  let featuredAchievement: any = null;
-  if (member.featured_achievement_id) {
-    featuredAchievement = achievements.find((a: any) => a.id === member.featured_achievement_id) || null;
-  }
-  if (!featuredAchievement && member.equipped_badge_id) {
-    featuredAchievement = achievements.find((a: any) => a.id === member.equipped_badge_id) || null;
-  }
-  if (!featuredAchievement && achievements.length > 0) {
-    const RARITY_WEIGHT: Record<string, number> = { MITICA: 6, LENDARIA: 5, EPICA: 4, RARA: 3, INCOMUM: 2, COMUM: 1 };
-    const sorted = [...achievements].sort((a: any, b: any) => {
-      const wa = RARITY_WEIGHT[a.rarity] || 1;
-      const wb = RARITY_WEIGHT[b.rarity] || 1;
-      if (wa !== wb) return wb - wa;
-      return new Date(b.unlocked_at).getTime() - new Date(a.unlocked_at).getTime();
-    });
-    featuredAchievement = sorted[0] || null;
   }
 
   // Format cosmetic items and deduplicate (canonical inventory + legacy items)
@@ -466,7 +451,6 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     followingCount,
     achievements,
     rarityCounts,
-    featuredAchievement,
     cosmetics,
     favorites,
     recentReadings,
@@ -505,6 +489,9 @@ export const actions = {
 
   moderateUserScans: async ({ request, locals, platform }: any) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+      return fail(403, { message: 'Acesso negado: permissão insuficiente.' });
+    }
     const formData = await request.formData();
     const targetUserId = (formData.get('target_user_id') as string)?.trim();
     const hideBadges = formData.get('hide_badges') === 'true';

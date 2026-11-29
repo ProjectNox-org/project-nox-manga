@@ -178,6 +178,15 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
     }
 
     const scan = publicBundle.scan;
+    if (locals.user?.id && scan?.id) {
+      await executeYugabyteSql(
+        `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
+         VALUES ($1::uuid, 'SCAN_PAGE_VIEW', $2::text, jsonb_build_object('scan_slug', $3::text))
+         ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
+        [locals.user.id, String(scan.id), String(scan.slug || params.slug)],
+        platform?.env
+      ).catch(() => {});
+    }
     const userAppsRes = locals.user
       ? await executeYugabyteSql<any>(`
           SELECT id, opening_id, status, created_at

@@ -94,6 +94,7 @@
 
       <select name="ordem" value={data.sort} aria-label="Ordenação" class="filter-select">
         <option value="recentes">Atualizados recentemente</option>
+        <option value="views">Mais Lidas</option>
         <option value="titulo">Título A–Z</option>
       </select>
 
