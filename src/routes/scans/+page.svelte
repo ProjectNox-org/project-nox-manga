@@ -57,7 +57,7 @@
 </script>
 
 <svelte:head>
-  <title>Scans & Grupos de Tradução | Project Nox</title>
+  <title>Scans | Project Nox</title>
   <meta
     name="description"
     content="Vitrine oficial das equipes de tradução e grupos parceiros que publicam mangás, manhwas e webtoons no Project Nox."

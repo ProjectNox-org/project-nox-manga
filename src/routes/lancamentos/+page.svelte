@@ -111,8 +111,8 @@
 <svelte:head>
   <title>
     {data.currentPage > 1
-      ? `Lançamentos (Página ${data.currentPage}) — Project Nox`
-      : 'Lançamentos — Capítulos Recentes | Project Nox'}
+      ? `Lançamentos (Página ${data.currentPage}) | Project Nox`
+      : 'Lançamentos | Project Nox'}
   </title>
   <meta
     name="description"

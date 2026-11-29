@@ -656,4 +656,40 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
     expect(homeLoader).not.toContain('destinationUrl: `/ler/${nextCh.id}`');
     expect(homeView).toContain('resolveCoverUrl(item.coverId, item.workSlug, item.workId, \'thumb\')');
   });
+
+  it('removes the +18 pill from Adulto nav items (desktop and mobile) while keeping 6-item order and standardized titles', () => {
+    const layout = read('src/routes/+layout.svelte');
+    const homeView = read('src/lib/components/HomePageView.svelte');
+    const catalogo = read('src/routes/catalogo/+page.svelte');
+    const ranking = read('src/routes/ranking/+page.svelte');
+    const scans = read('src/routes/scans/+page.svelte');
+    const loja = read('src/routes/loja/+page.svelte');
+
+    const desktopNav = layout.slice(layout.indexOf('<nav class="desktop-nav"'), layout.indexOf('</nav>', layout.indexOf('<nav class="desktop-nav"')));
+    const mobileNav = layout.slice(layout.indexOf('<nav class="mobile-bottom"'), layout.indexOf('</nav>', layout.indexOf('<nav class="mobile-bottom"')));
+
+    for (const nav of [desktopNav, mobileNav]) {
+      expect(nav).not.toContain('nav-age-pill');
+      expect(nav).not.toContain('+18');
+      expect(nav).not.toContain('18+');
+      expect(nav).toContain('<span>Adulto</span>');
+    }
+
+    expect(layout).toContain("<title>{data.config.site_name || 'Project Nox'}</title>");
+    expect(homeView).toContain('<title>Project Nox</title>');
+    expect(homeView).toContain('<title>Adulto | Project Nox</title>');
+    expect(homeView).toContain('<meta name="robots" content="noindex, nofollow" />');
+    expect(catalogo).toContain('<title>Catálogo | Project Nox</title>');
+    expect(ranking).toContain('<title>Ranking | Project Nox</title>');
+    expect(scans).toContain('<title>Scans | Project Nox</title>');
+    expect(loja).toContain('<title>Loja | Project Nox</title>');
+
+    for (const src of [layout, homeView, catalogo, ranking, scans, loja]) {
+      const titles = [...src.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/g)].map((m) => m[1]);
+      expect(titles.length).toBeGreaterThan(0);
+      for (const t of titles) {
+        expect(t).not.toContain('—');
+      }
+    }
+  });
 });

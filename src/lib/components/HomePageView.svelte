@@ -146,14 +146,14 @@
 
 <svelte:head>
   {#if isAdultMode}
-    <title>Adulto (+18) — Project Nox</title>
+    <title>Adulto | Project Nox</title>
     <meta
       name="description"
-      content="Seção exclusiva +18 do Project Nox para leitores maiores de idade."
+      content="Seção exclusiva para leitores adultos no Project Nox."
     />
     <meta name="robots" content="noindex, nofollow" />
   {:else}
-    <title>Project Nox — Plataforma de Leitura de Mangás e Manhwas</title>
+    <title>Project Nox</title>
     <meta
       name="description"
       content="Leia seus mangás e manhwas favoritos no Project Nox com a melhor experiência de leitura, alta densidade e qualidade visual."

@@ -92,7 +92,7 @@
 </script>
 
 <svelte:head>
-  <title>Rankings & Temporadas — Administração — Project Nox</title>
+  <title>Rankings & Temporadas | Project Nox Admin</title>
 </svelte:head>
 
 <div class="admin-page-container">

@@ -33,7 +33,7 @@
 </script>
 
 <svelte:head>
-  <title>Visão Geral — Painel Editorial Project Nox</title>
+  <title>Visão Geral | Project Nox Admin</title>
 </svelte:head>
 
 <div class="dashboard-shell">

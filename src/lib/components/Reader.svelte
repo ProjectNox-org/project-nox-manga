@@ -991,7 +991,7 @@
 />
 
 <svelte:head>
-  <title>{data.chapter.works?.title} — Capítulo {chapterIdentityLabel(data.chapter)} | Project Nox</title>
+  <title>{data.chapter.works?.title} · Capítulo {chapterIdentityLabel(data.chapter)} | Project Nox</title>
   <meta name="robots" content="noindex" />
 </svelte:head>
 

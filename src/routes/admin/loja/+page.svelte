@@ -571,7 +571,7 @@
 </script>
 
 <svelte:head>
-  <title>Gestão da Loja de Cosméticos — Project Nox Admin</title>
+  <title>Gestão da Loja | Project Nox Admin</title>
 </svelte:head>
 
 <div class="admin-page">

@@ -45,7 +45,7 @@
 </script>
 
 <svelte:head>
-  <title>Explorar mangás, manhwas e webtoons — Project Nox</title>
+  <title>Catálogo | Project Nox</title>
 </svelte:head>
 
 <div class="container catalog-page spacer-bottom">

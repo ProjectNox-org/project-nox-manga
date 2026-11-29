@@ -328,8 +328,8 @@
 <svelte:head>
   <title>
     {selectedWork
-      ? `${selectedWork.workTitle} — Capítulos Baixados | Project Nox`
-      : 'Biblioteca de Downloads | Project Nox'}
+      ? `${selectedWork.workTitle} · Downloads | Project Nox`
+      : 'Downloads | Project Nox'}
   </title>
   <meta
     name="description"

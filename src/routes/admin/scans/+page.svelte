@@ -222,7 +222,7 @@
 </script>
 
 <svelte:head>
-  <title>Gestão Global de Scans — Project Nox Admin</title>
+  <title>Gestão Global de Scans | Project Nox Admin</title>
 </svelte:head>
 
 <div class="admin-page">

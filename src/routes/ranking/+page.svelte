@@ -104,7 +104,7 @@
 </script>
 
 <svelte:head>
-  <title>Classificação de Leitores — Project Nox</title>
+  <title>Ranking | Project Nox</title>
   <meta
     name="description"
     content="Classificação cósmica e ranking de leitores da Temporada 1: Despertar Cósmico no Project Nox."

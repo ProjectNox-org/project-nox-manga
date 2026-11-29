@@ -140,7 +140,7 @@
 </script>
 
 <svelte:head>
-  <title>{data.scan.name} — Scan {data.scan.is_official ? "Oficial" : "Parceira"} | Project Nox</title>
+  <title>{data.scan.name} | Project Nox</title>
   <meta
     name="description"
     content={data.scan.description || `Perfil oficial de traduções de ${data.scan.name} no Project Nox.`}

@@ -240,7 +240,7 @@
 </script>
 
 <svelte:head>
-  <title>{title} — Project Nox</title>
+  <title>{title} | Project Nox</title>
   <meta name="robots" content="noindex" />
 </svelte:head>
 

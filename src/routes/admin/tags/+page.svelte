@@ -113,7 +113,7 @@
 </script>
 
 <svelte:head>
-  <title>Gêneros e Tags — Nox Editorial</title>
+  <title>Gêneros e Tags | Project Nox Admin</title>
 </svelte:head>
 
 <div class="tags-view">
