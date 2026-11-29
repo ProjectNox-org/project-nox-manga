@@ -133,7 +133,7 @@ export const POST = async ({ request, locals, platform }: any) => {
          SELECT c.id FROM comments c JOIN comment_tree ct ON c.parent_id = ct.id
        )
        UPDATE comments
-       SET removed = true, deleted = true, deleted_at = NOW(), updated_at = NOW()
+       SET removed = true, updated_at = NOW()
        WHERE id IN (SELECT id FROM comment_tree)
        RETURNING id;`,
       [commentId],
@@ -571,15 +571,15 @@ export const POST = async ({ request, locals, platform }: any) => {
       try {
         atomicXpRes = await executeYugabyteSql<{ xp: number }>(
           `WITH lock_user AS (
-             SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::text))
+             SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
            ),
            gate AS (
              SELECT (
                (SELECT count(*) FROM public.xp_awards
-                 WHERE user_id = $1 AND chapter_id IS NOT NULL
+                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
                    AND created_at > now() - interval '90 seconds') = 0
                AND (SELECT count(*) FROM public.xp_awards
-                 WHERE user_id = $1 AND chapter_id IS NOT NULL
+                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
                    AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
                        (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
              ) AS allowed
@@ -587,7 +587,7 @@ export const POST = async ({ request, locals, platform }: any) => {
            ),
            new_award AS (
              INSERT INTO xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
-             SELECT gen_random_uuid(), $1, $2, COALESCE(NULLIF($3, '')::uuid, (SELECT work_id FROM public.chapters WHERE id = $2 LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid), $4, 'web', NOW()
+             SELECT gen_random_uuid(), $1::uuid, $2::uuid, COALESCE(NULLIF($3::text, '')::uuid, (SELECT work_id FROM public.chapters WHERE id = $2::uuid LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid), $4::int, 'web', NOW()
              FROM gate
              WHERE gate.allowed = true
              ON CONFLICT (user_id, chapter_id) DO NOTHING

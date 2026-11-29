@@ -1226,7 +1226,7 @@
             </div>
 
             <!-- Profile Info Form -->
-            <form method="POST" action="?/updateProfile" use:enhance={submitProfile} class="profile-form">
+            <form method="POST" action="?/updateProfile" enctype="multipart/form-data" use:enhance={submitProfile} class="profile-form">
               {#if form?.success && form?.action === 'profile'}
                 <div class="success-banner">
                   <CheckCircle2 size={16} />

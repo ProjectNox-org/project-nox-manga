@@ -173,15 +173,15 @@ async function processSingleEvent(
   if (isCompletedNow) {
     const xpRes = await executeYugabyteSql<{ amount: number }>(
       `WITH lock_user AS (
-         SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::text))
+         SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
        ),
        gate AS (
          SELECT (
            (SELECT count(*) FROM public.xp_awards
-            WHERE user_id = $1 AND chapter_id IS NOT NULL
+            WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
               AND created_at > now() - interval '90 seconds') = 0
            AND (SELECT count(*) FROM public.xp_awards
-                WHERE user_id = $1 AND chapter_id IS NOT NULL
+                WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
                   AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
                       (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
          ) AS allowed
@@ -189,7 +189,7 @@ async function processSingleEvent(
        ),
        new_award AS (
          INSERT INTO public.xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
-         SELECT gen_random_uuid(), $1, $2, $3, 150, 'mihon', now()
+         SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, 150, 'mihon', now()
          FROM gate
          WHERE gate.allowed = true
          ON CONFLICT (user_id, chapter_id) DO NOTHING
@@ -286,6 +286,7 @@ export const POST = async ({ request, platform }: any) => {
   return json(
     {
       ok: true,
+      deduplicated: Boolean(first.deduplicated),
       chapter_id: first.chapter_id,
       page: first.page,
       total_pages: first.total_pages,

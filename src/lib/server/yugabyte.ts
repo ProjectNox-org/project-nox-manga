@@ -354,12 +354,14 @@ export async function executeYugabyteSql<T = any>(
     return activeSession.query<T>(query, params);
   }
 
-  // Strategy 1: Hyperdrive native pooled connection if available
-  const hyperdrive = platformEnv?.HYPERDRIVE;
-  if (hyperdrive?.connectionString) {
-    const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  // Strategy 1: Hyperdrive native pooled connection if available (or Node DATABASE_URL fallback)
+  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const connectionString =
+    platformEnv?.HYPERDRIVE?.connectionString ||
+    (isNode ? process.env?.DATABASE_URL : undefined);
+  if (connectionString) {
     if (isNode) {
-      const pool = getSharedPool(hyperdrive.connectionString);
+      const pool = getSharedPool(connectionString);
       const queryStart = performance.now();
       const res = await pool.query(query, params);
       const queryDur = Math.round(performance.now() - queryStart);
@@ -373,7 +375,7 @@ export async function executeYugabyteSql<T = any>(
     } else {
       const connectStart = performance.now();
       const client = new Client({
-        connectionString: hyperdrive.connectionString,
+        connectionString,
         connectionTimeoutMillis: 5000,
         query_timeout: 8000
       });
@@ -446,7 +448,10 @@ export async function withYugabyteTransaction<T>(
   platformEnv: any,
   operation: (client: Client) => Promise<T>
 ): Promise<T> {
-  const connectionString = platformEnv?.HYPERDRIVE?.connectionString;
+  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const connectionString =
+    platformEnv?.HYPERDRIVE?.connectionString ||
+    (isNode ? process.env?.DATABASE_URL : undefined);
   if (!connectionString) throw new Error('YUGABYTE_TRANSACTION_UNAVAILABLE');
 
   const client = new Client({ connectionString, connectionTimeoutMillis: 1_500 });

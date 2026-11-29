@@ -82,7 +82,7 @@ export const POST = async ({ locals, request, platform }: any) => {
 
     await executeYugabyteSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
-       VALUES ($1, 'OFFLINE_DOWNLOAD', $2, jsonb_build_object('chapter_id', $2))
+       VALUES ($1::uuid, 'OFFLINE_DOWNLOAD', $2::text, jsonb_build_object('chapter_id', $2::text))
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
       [userId, body.chapterId],
       platform?.env
@@ -92,7 +92,7 @@ export const POST = async ({ locals, request, platform }: any) => {
       `SELECT c.id
        FROM public.chapters c
        JOIN public.works w ON w.id = c.work_id
-       WHERE c.work_id = $1
+       WHERE c.work_id = $1::uuid
          AND c.id = ANY($2::uuid[])
          AND c.published_at IS NOT NULL
          AND w.published IS NOT FALSE;`,
@@ -106,7 +106,7 @@ export const POST = async ({ locals, request, platform }: any) => {
 
     await executeYugabyteSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
-       SELECT $1, 'OFFLINE_DOWNLOAD', cid::text, jsonb_build_object('chapter_id', cid::text, 'work_id', $2)
+       SELECT $1::uuid, 'OFFLINE_DOWNLOAD', cid::text, jsonb_build_object('chapter_id', cid::text, 'work_id', $2::text)
        FROM unnest($3::uuid[]) AS cid
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
       [userId, body.workId, validIds],
@@ -115,7 +115,7 @@ export const POST = async ({ locals, request, platform }: any) => {
 
     await executeYugabyteSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
-       VALUES ($1, 'OFFLINE_BATCH', $2, jsonb_build_object('work_id', $2, 'count', $3::int))
+       VALUES ($1::uuid, 'OFFLINE_BATCH', $2::text, jsonb_build_object('work_id', $2::text, 'count', $3::int))
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
       [userId, body.workId, validIds.length],
       platform?.env
