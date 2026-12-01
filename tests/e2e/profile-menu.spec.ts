@@ -48,7 +48,8 @@ test.describe('Profile menu', () => {
 
     for (const [label, title] of navItems) {
       await nav.getByRole('button', { name: label }).click();
-      await expect(page.getByRole('heading', { name: title, exact: false })).toBeVisible();
+      // Pane titles append live counts (e.g. "Minha Biblioteca (0)"), so match the level-2 pane heading by prefix.
+      await expect(page.getByRole('heading', { name: title, exact: false, level: 2 })).toBeVisible();
     }
 
     await page.setViewportSize({ width: 390, height: 844 });

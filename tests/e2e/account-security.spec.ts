@@ -121,7 +121,7 @@ test.describe('Account security', () => {
 
     await page.goto('/me?tab=settings', { waitUntil: 'networkidle' });
     for (const heading of ['Conta', 'Segurança', 'Sessões ativas']) {
-      await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { name: heading, exact: false, level: 3 })).toBeVisible();
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: `${screenshots}/account-security-settings-desktop.png`, fullPage: true });
