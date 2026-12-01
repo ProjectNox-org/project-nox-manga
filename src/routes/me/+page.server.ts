@@ -504,6 +504,7 @@ export const actions: Actions = {
       );
     } catch (ybErr) {
       console.warn('ME_SETTINGS_YUGABYTE_UPDATE_ERROR:', ybErr);
+      return fail(500, { error: 'Não foi possível salvar suas preferências. Tente novamente.' });
     }
 
     invalidateUserSession(locals.user.id);

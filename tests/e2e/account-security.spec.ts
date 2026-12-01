@@ -120,18 +120,25 @@ test.describe('Account security', () => {
     await expect(page).toHaveURL(/\/biblioteca(?:\?|$)/);
 
     await page.goto('/me?tab=settings', { waitUntil: 'networkidle' });
-    for (const heading of ['Conta', 'Segurança', 'Sessões ativas', 'Privacidade']) {
-      await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    for (const heading of ['Conta', 'Segurança', 'Sessões ativas']) {
+      await expect(page.getByRole('heading', { name: heading, exact: false, level: 3 })).toBeVisible();
     }
-    await expect(page.getByText('Ocultar capas adultas (+18)', { exact: true })).toBeVisible();
-    await expect(page.locator('.toggle-row input[type="checkbox"]')).toHaveCount(6);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: `${screenshots}/account-security-settings-desktop.png`, fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: `${screenshots}/account-security-settings-mobile.png`, fullPage: true });
-    await page.setViewportSize({ width: 1440, height: 900 });
 
+    await page.goto('/me?tab=privacidade', { waitUntil: 'networkidle' });
+    await expect(page.getByRole('heading', { name: 'Privacidade', exact: true })).toBeVisible();
+    await expect(page.getByText('Ocultar capas adultas (+18)', { exact: true })).toBeVisible();
+    await expect(page.locator('.toggle-row input[type="checkbox"]')).toHaveCount(6);
+    await page.screenshot({ path: `${screenshots}/account-security-privacy-mobile.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ path: `${screenshots}/account-security-privacy-desktop.png`, fullPage: true });
+
+    await page.goto('/me?tab=settings', { waitUntil: 'networkidle' });
     const passwordForm = page.locator('form[action="?/changePassword"]');
+    await page.locator('summary').filter({ hasText: 'Alterar senha' }).click();
     await passwordForm.locator('input[name="currentPassword"]').fill(originalPassword);
     await passwordForm.locator('input[name="newPassword"]').fill(changedPassword);
     await passwordForm.locator('#password-confirm').fill(changedPassword);
@@ -146,6 +153,7 @@ test.describe('Account security', () => {
     await expect(page.locator('body')).not.toContainText(originalPassword);
     await expect(page.locator('body')).not.toContainText(changedPassword);
     await page.goto('/me?tab=settings', { waitUntil: 'networkidle' });
+    await page.locator('summary').filter({ hasText: 'Alterar senha' }).click();
     await passwordForm.locator('input[name="currentPassword"]').fill(changedPassword);
     await passwordForm.locator('input[name="newPassword"]').fill(originalPassword);
     await passwordForm.locator('#password-confirm').fill(originalPassword);
@@ -158,8 +166,9 @@ test.describe('Account security', () => {
     await login(page, email, originalPassword);
     await expect(page).toHaveURL(/\/biblioteca(?:\?|$)/);
     await page.goto('/me?tab=settings', { waitUntil: 'networkidle' });
+    await page.locator('summary').filter({ hasText: 'Alterar @usuário' }).click();
 
-    const oldUsername = (await page.locator('.settings-form').filter({ hasText: 'Alterar @usuário' }).getByText(/^Atual: @/).innerText()).replace('Atual: @', '');
+    const oldUsername = (await page.locator('details.disclosure').filter({ hasText: 'Alterar @usuário' }).getByText(/^Atual: @/).innerText()).replace('Atual: @', '');
     const newUsername = `qa_sec_${Date.now()}`;
     const usernameForm = page.locator('form[action="?/changeUsername"]');
     await usernameForm.locator('input[name="newUsername"]').fill(newUsername);
@@ -244,6 +253,7 @@ test.describe('Account security', () => {
     await expect(page.getByText('2FA ativo', { exact: true })).toHaveCount(0);
 
     const newEmail = `${email}.new`;
+    await page.locator('summary').filter({ hasText: 'Alterar e-mail' }).click();
     const emailForm = page.locator('form[action="?/requestEmailChange"]');
     await emailForm.locator('input[name="newEmail"]').fill(newEmail);
     await emailForm.locator('input[name="currentPassword"]').fill(originalPassword);

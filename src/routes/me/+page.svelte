@@ -122,6 +122,7 @@
     | 'downloads'
     | 'notifications'
     | 'edit'
+    | 'privacy'
     | 'settings';
 
   const tabAliases: Record<string, TabId> = {
@@ -144,24 +145,33 @@
     notificacoes: 'notifications',
     edit: 'edit',
     editar: 'edit',
+    privacy: 'privacy',
+    privacidade: 'privacy',
     settings: 'settings',
     configuracoes: 'settings'
   };
 
   let activeTab = $state<TabId>('edit');
+  let pendingTab = $state<TabId | null>(null);
 
   $effect(() => {
     const rawParam = page.url.searchParams.get('tab')?.toLowerCase();
-    if (rawParam && tabAliases[rawParam] && tabAliases[rawParam] !== activeTab) {
-      activeTab = tabAliases[rawParam];
+    const nextTab = (rawParam && tabAliases[rawParam]) || 'edit';
+    if (pendingTab) {
+      // The URL still carries the previous tab while goto() settles.
+      if (nextTab !== pendingTab) return;
+      pendingTab = null;
     }
+    if (nextTab !== activeTab) activeTab = nextTab;
   });
 
   function switchTab(t: TabId) {
+    if (t === activeTab && page.url.searchParams.get('tab') === t) return;
+    pendingTab = t;
     activeTab = t;
     const url = new URL(window.location.href);
     url.searchParams.set('tab', t);
-    goto(url.toString(), { keepFocus: true, noScroll: true, replaceState: true });
+    goto(url.toString(), { keepFocus: true, noScroll: true });
   }
 
   // Library filter status
@@ -463,15 +473,21 @@
     <div class="me-layout">
       <!-- Navigation Sidebar / Tabs -->
       <nav class="me-nav-sidebar" aria-label="Navegação do Meu Espaço">
+        <p class="nav-group-label">Perfil e conta</p>
         <button type="button" class="me-nav-item" class:active={activeTab === 'edit'} aria-current={activeTab === 'edit' ? 'page' : undefined} onclick={() => switchTab('edit')}>
           <Edit3 size={17} />
           <span>Editar Perfil</span>
+        </button>
+        <button type="button" class="me-nav-item" class:active={activeTab === 'privacy'} aria-current={activeTab === 'privacy' ? 'page' : undefined} onclick={() => switchTab('privacy')}>
+          <Shield size={17} />
+          <span>Privacidade</span>
         </button>
         <button type="button" class="me-nav-item" class:active={activeTab === 'settings'} aria-current={activeTab === 'settings' ? 'page' : undefined} onclick={() => switchTab('settings')}>
           <Settings size={17} />
           <span>Configurações</span>
         </button>
         <div class="nav-separator"></div>
+        <p class="nav-group-label">Biblioteca e atividade</p>
         <button type="button" class="me-nav-item" class:active={activeTab === 'library'} aria-current={activeTab === 'library' ? 'page' : undefined} onclick={() => switchTab('library')}>
           <BookOpen size={17} />
           <span>Biblioteca</span>
@@ -491,6 +507,7 @@
           <span>Conquistas</span>
         </button>
         <div class="nav-separator"></div>
+        <p class="nav-group-label">Recursos</p>
         <button type="button" class="me-nav-item" class:active={activeTab === 'inventory'} aria-current={activeTab === 'inventory' ? 'page' : undefined} onclick={() => switchTab('inventory')}>
           <ShoppingBag size={17} />
           <span>Cosméticos</span>
@@ -510,6 +527,28 @@
           {/if}
         </button>
       </nav>
+
+      <div class="me-nav-compact">
+        <label for="me-section-select">Seção do Meu Espaço</label>
+        <select id="me-section-select" value={activeTab} onchange={(event) => switchTab(event.currentTarget.value as TabId)}>
+          <optgroup label="Perfil e conta">
+            <option value="edit">Editar Perfil</option>
+            <option value="privacy">Privacidade</option>
+            <option value="settings">Configurações</option>
+          </optgroup>
+          <optgroup label="Biblioteca e atividade">
+            <option value="library">Biblioteca ({data.library.length})</option>
+            <option value="favorites">Favoritos ({favorites.length})</option>
+            <option value="history">Histórico</option>
+            <option value="achievements">Conquistas</option>
+          </optgroup>
+          <optgroup label="Recursos">
+            <option value="inventory">Cosméticos</option>
+            <option value="downloads">Downloads{offlineList.length > 0 ? ` (${offlineList.length})` : ''}</option>
+            <option value="notifications">Notificações{unreadNotifsCount > 0 ? ` (${unreadNotifsCount})` : ''}</option>
+          </optgroup>
+        </select>
+      </div>
 
       <!-- Tab View Pane -->
       <main class="me-content-pane">
@@ -568,7 +607,10 @@
               <!-- Banner Upload -->
               <div class="uploader-box">
                 <span class="upload-label">Banner de Perfil (Suporta GIFs)</span>
-                <div class="banner-preview-box">
+                <div
+                  class="banner-preview-box"
+                  class:is-empty={!draftBanner?.previewUrl && !data.member.banner_id}
+                >
                   {#if draftBanner?.previewUrl || data.member.banner_id}
                     <img
                       src={draftBanner?.previewUrl || `/media/${data.member.banner_id}`}
@@ -1090,7 +1132,7 @@
                   notifsList = notifsList.map(n => ({ ...n, read_at: new Date().toISOString() }));
                   return async ({ update }) => { await update(); };
                 }}>
-                  <button type="submit" class="btn-text">Marcar todas como lidas</button>
+                  <button type="submit" class="button secondary">Marcar todas como lidas</button>
                 </form>
               {/if}
             </div>
@@ -1148,11 +1190,11 @@
             {/if}
           </div>
 
-        {:else if activeTab === 'settings'}
-          <!-- 10. Settings -->
+        {:else if activeTab === 'privacy' || activeTab === 'settings'}
           <div class="pane-section">
-            <h2 class="pane-title">Configurações</h2>
+            <h2 class="pane-title">{activeTab === 'privacy' ? 'Privacidade' : 'Configurações'}</h2>
             <AccountSettings
+              view={activeTab === 'privacy' ? 'privacy' : 'account'}
               member={data.member}
               sessions={data.sessions}
               totpEnabled={data.totpEnabled}
@@ -1636,6 +1678,46 @@
     align-self: start;
   }
 
+  .nav-group-label {
+    margin: 0.5rem 0 0.15rem 0.75rem;
+    color: #64748b;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+  }
+
+  .me-nav-compact {
+    display: none;
+  }
+
+  .me-nav-compact label {
+    display: block;
+    margin-bottom: 0.4rem;
+    color: #94a3b8;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .me-nav-compact select {
+    width: 100%;
+    min-height: 48px;
+    padding: 0.6rem 0.85rem;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    color: #ffffff;
+    font: inherit;
+    font-weight: 650;
+  }
+
+  .me-nav-compact select:focus-visible {
+    outline: 2px solid var(--purple);
+    outline-offset: 2px;
+  }
+
   .me-nav-item {
     display: flex;
     align-items: center;
@@ -1974,7 +2056,7 @@
   /* Cards Grid */
   .achievements-catalog-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
     gap: 1rem;
   }
 
@@ -2301,6 +2383,17 @@
     color: #64748b;
   }
 
+  /* Empty state: stack placeholder above the upload button instead of
+     centering the text under the absolutely positioned button. */
+  .banner-preview-box.is-empty {
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .banner-preview-box.is-empty .banner-upload-button {
+    position: static;
+  }
+
   .btn-file-upload {
     display: inline-flex;
     align-items: center;
@@ -2494,37 +2587,12 @@
     }
 
     .me-nav-sidebar {
-      position: static;
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0.5rem;
-    }
-
-    .me-nav-item {
-      min-width: 0;
-      min-height: 72px;
-      justify-content: center;
-      flex-direction: column;
-      gap: 0.35rem;
-      padding: 0.5rem 0.25rem;
-      border: 1px solid var(--line);
-      background: var(--panel);
-      color: var(--muted);
-      font-size: 0.75rem;
-      line-height: 1.15;
-      text-align: center;
-      overflow-wrap: anywhere;
-    }
-
-    .me-nav-item.active {
-      border-color: var(--purple);
-      background: rgba(139, 92, 246, 0.18);
-      color: #fff;
-    }
-
-    .me-nav-item .count-badge,
-    .nav-separator {
       display: none;
+    }
+
+    .me-nav-compact {
+      display: block;
+      margin-bottom: 0.75rem;
     }
 
     .media-uploaders-grid {
@@ -2534,15 +2602,15 @@
 
    @media (max-width: 640px) {
     .me-page {
-      padding: 1rem 0.75rem calc(5.75rem + env(safe-area-inset-bottom));
+      padding: 0.6rem 0.5rem calc(6.25rem + env(safe-area-inset-bottom));
     }
 
     .me-header-strip {
       align-items: flex-start;
-      gap: 1rem;
-      padding: 1.15rem;
-      margin-bottom: 1.25rem;
-      border-radius: 16px;
+      gap: 0.7rem;
+      padding: 0.85rem;
+      margin-bottom: 0.75rem;
+      border-radius: 14px;
     }
 
     .banner-preview-box {
@@ -2620,17 +2688,17 @@
     }
 
     .me-layout {
-      gap: 1rem;
+      gap: 0.75rem;
     }
 
     .me-content-pane {
-      padding: 1.1rem;
-      border-radius: 16px;
+      padding: 0.85rem;
+      border-radius: 14px;
     }
 
     .pane-title {
-      margin-bottom: 1rem;
-      font-size: 1.25rem;
+      margin-bottom: 0.7rem;
+      font-size: 1.15rem;
     }
 
     .uploader-box {
@@ -2708,6 +2776,62 @@
 
     .sub-header .btn-primary-subtle {
       font-size: 13px;
+    }
+  }
+
+  @media (max-width: 400px) {
+    .me-page {
+      padding: 0.5rem 0.4rem calc(6.25rem + env(safe-area-inset-bottom));
+    }
+
+    .me-header-strip {
+      padding: 0.7rem;
+      gap: 0.55rem;
+    }
+
+    .me-display-name {
+      font-size: clamp(1.2rem, 6.6vw, 1.5rem);
+    }
+
+    .public-link {
+      min-height: 42px;
+      padding: 0.5rem 0.7rem;
+      font-size: 0.8rem;
+    }
+
+    .me-content-pane {
+      padding: 0.7rem;
+    }
+
+    .banner-preview-box {
+      height: 92px;
+      min-height: 84px;
+    }
+
+    .banner-preview-placeholder {
+      font-size: 0.72rem;
+    }
+
+    .user-handle {
+      display: block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .uploader-box {
+      padding: 0.8rem;
+    }
+
+    .uploader-box:first-child {
+      grid-template-columns: 84px minmax(0, 1fr);
+      column-gap: 0.75rem;
+    }
+
+    .avatar-preview-wrap {
+      width: 84px;
+      height: 84px;
     }
   }
 
