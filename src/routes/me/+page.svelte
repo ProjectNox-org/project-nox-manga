@@ -1132,7 +1132,7 @@
                   notifsList = notifsList.map(n => ({ ...n, read_at: new Date().toISOString() }));
                   return async ({ update }) => { await update(); };
                 }}>
-                  <button type="submit" class="btn-text">Marcar todas como lidas</button>
+                  <button type="submit" class="button secondary">Marcar todas como lidas</button>
                 </form>
               {/if}
             </div>
