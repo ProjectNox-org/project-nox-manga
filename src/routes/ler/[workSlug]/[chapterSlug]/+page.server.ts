@@ -1,6 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { resolveChapterIdByWorkAndSlug } from '$lib/server/reader-editorial';
-import { loadReaderByChapterId } from '../../[id]/+page.server';
+import { _loadReaderByChapterId } from '../../[id]/+page.server';
 
 export const load = async ({ locals, params, url, cookies, setHeaders, platform }: any) => {
   const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
@@ -22,5 +22,5 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
     redirect(308, `/ler/${encodeURIComponent(resolved.workSlug)}/${encodeURIComponent(resolved.canonicalSlug)}${qs ? `?${qs}` : ''}`);
   }
 
-  return loadReaderByChapterId({ locals, url, cookies, setHeaders, platform }, resolved.chapterId, true);
+  return _loadReaderByChapterId({ locals, url, cookies, setHeaders, platform }, resolved.chapterId, true);
 };

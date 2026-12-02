@@ -239,8 +239,8 @@ describe('/ler/[id] server load invalid and edge cases', () => {
       }
     });
 
-    const { loadReaderByChapterId } = await import('../src/routes/ler/[id]/+page.server');
-    const data = await loadReaderByChapterId({
+    const { _loadReaderByChapterId } = await import('../src/routes/ler/[id]/+page.server');
+    const data = await _loadReaderByChapterId({
       locals: { user: null, role: null, sessionCache: null },
       url: new URL('https://projectnox.org/ler/obra-unica/capitulo-1'),
       cookies: { get: () => undefined },

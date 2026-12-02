@@ -45,10 +45,10 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
   if (!chapterId) {
     error(404, 'Capítulo indisponível');
   }
-  return loadReaderByChapterId({ locals, url, cookies, setHeaders, platform }, chapterId, false);
+  return _loadReaderByChapterId({ locals, url, cookies, setHeaders, platform }, chapterId, false);
 };
 
-export async function loadReaderByChapterId(
+export async function _loadReaderByChapterId(
   { locals, url, cookies, setHeaders, platform }: any,
   chapterId: string,
   isFriendlyRoute = false

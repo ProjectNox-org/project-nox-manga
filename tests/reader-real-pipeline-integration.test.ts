@@ -55,7 +55,7 @@ vi.mock('$lib/server/yugabyte', () => ({
 
 import { GET as getPublicMediaRoute } from '../src/routes/media/[id]/+server';
 import { revokeMedia, purgeMediaVariants, isMediaRevoked } from '../src/lib/server/media-revocation';
-import { loadReaderByChapterId } from '../src/routes/ler/[id]/+page.server';
+import { _loadReaderByChapterId } from '../src/routes/ler/[id]/+page.server';
 
 /**
  * PROJECT NOX — REAL READER PIPELINE INTEGRATION TEST SUITE
@@ -328,7 +328,7 @@ describe('Real Reader Pipeline Integration & 7-Metric Resource Accounting', () =
     };
 
     const startTime = performance.now();
-    const data = await loadReaderByChapterId(event as any, chapterId, true);
+    const data = await _loadReaderByChapterId(event as any, chapterId, true);
     const executionTimeMs = performance.now() - startTime;
     return { data, headersSet, executionTimeMs };
   }
