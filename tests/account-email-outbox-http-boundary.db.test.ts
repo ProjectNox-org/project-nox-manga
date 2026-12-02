@@ -55,12 +55,17 @@ suite('outbox to Brevo at the HTTP boundary (local HTTP stub)', () => {
 
     vi.stubGlobal('fetch', async (input: any, init?: any) => {
       const url = typeof input === 'string' ? input : input?.url || '';
-      if (url.startsWith('https://api.brevo.com')) {
-        const u = new URL(url);
-        u.protocol = 'http:';
-        u.hostname = '127.0.0.1';
-        u.port = String(port);
-        return realFetch(u.toString(), init);
+      let parsed: URL | null;
+      try {
+        parsed = new URL(url);
+      } catch {
+        parsed = null;
+      }
+      if (parsed && parsed.protocol === 'https:' && parsed.hostname === 'api.brevo.com') {
+        parsed.protocol = 'http:';
+        parsed.hostname = '127.0.0.1';
+        parsed.port = String(port);
+        return realFetch(parsed.toString(), init);
       }
       return realFetch(input, init);
     });

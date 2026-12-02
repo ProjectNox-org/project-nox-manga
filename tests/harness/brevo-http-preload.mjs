@@ -24,10 +24,17 @@ proc.stderr.write('[brevo-http-preload] local Brevo stub on 127.0.0.1:' + actual
 
 globalThis.fetch = async (input, init) => {
   const url = typeof input === 'string' ? input : (input && input.url) || '';
-  if (url.startsWith('https://api.brevo.com')) {
-    const u = new URL(url);
-    u.protocol = 'http:'; u.hostname = '127.0.0.1'; u.port = String(actualPort);
-    return realFetch(u.toString(), init);
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    parsed = null;
+  }
+  if (parsed && parsed.protocol === 'https:' && parsed.hostname === 'api.brevo.com') {
+    parsed.protocol = 'http:';
+    parsed.hostname = '127.0.0.1';
+    parsed.port = String(actualPort);
+    return realFetch(parsed.toString(), init);
   }
   return realFetch(input, init);
 };

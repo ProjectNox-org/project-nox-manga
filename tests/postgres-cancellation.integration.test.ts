@@ -35,34 +35,33 @@ const describePg = externalUrl || canProvision ? describe : describe.skip;
 let pgUrl = externalUrl || '';
 let dataDir = '';
 
-beforeAll(async () => {
-  if (pgUrl) return;
-  dataDir = mkdtempSync(join(tmpdir(), 'nox-pg-cancel-'));
-  execFileSync('initdb', ['-D', dataDir, '-A', 'trust', '-U', 'postgres', '--no-locale', '-E', 'UTF8', '--no-sync'], {
-    stdio: 'ignore'
-  });
-  const port = await freePort();
-  execFileSync(
-    'pg_ctl',
-    ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1 -k ${dataDir}`, '-l', join(dataDir, 'pg.log'), '-w', 'start'],
-    { stdio: 'ignore' }
-  );
-  pgUrl = `postgres://postgres@127.0.0.1:${port}/postgres`;
-}, 60_000);
-
-afterAll(() => {
-  if (!dataDir) return;
-  try {
-    execFileSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', '-w', 'stop'], { stdio: 'ignore' });
-  } catch {
-    // already stopped
-  }
-  rmSync(dataDir, { recursive: true, force: true });
-});
-
 afterEach(() => vi.unstubAllGlobals());
 
 describePg('isolated PostgreSQL cancellation', () => {
+  beforeAll(async () => {
+    if (pgUrl) return;
+    dataDir = mkdtempSync(join(tmpdir(), 'nox-pg-cancel-'));
+    execFileSync('initdb', ['-D', dataDir, '-A', 'trust', '-U', 'postgres', '--no-locale', '-E', 'UTF8', '--no-sync'], {
+      stdio: 'ignore'
+    });
+    const port = await freePort();
+    execFileSync(
+      'pg_ctl',
+      ['-D', dataDir, '-o', `-p ${port} -h 127.0.0.1 -k ${dataDir}`, '-l', join(dataDir, 'pg.log'), '-w', 'start'],
+      { stdio: 'ignore' }
+    );
+    pgUrl = `postgres://postgres@127.0.0.1:${port}/postgres`;
+  }, 60_000);
+
+  afterAll(() => {
+    if (!dataDir) return;
+    try {
+      execFileSync('pg_ctl', ['-D', dataDir, '-m', 'immediate', '-w', 'stop'], { stdio: 'ignore' });
+    } catch {
+      // already stopped
+    }
+    rmSync(dataDir, { recursive: true, force: true });
+  });
   it('cancels pg_sleep and frees the single session slot', async () => {
     const env = { HYPERDRIVE: { connectionString: pgUrl } };
     await withYugabyteReadSession(
