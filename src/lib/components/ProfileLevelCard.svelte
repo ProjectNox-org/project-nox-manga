@@ -62,8 +62,10 @@
   <div class="level-details-col">
     <div class="level-top-row">
       <div class="level-identity">
-        <span class="level-milestone-pill">
+        <span class="level-milestone-pill" title="Marco de progressão de nível">
           <Crown size={12} />
+          <span class="milestone-kicker">Marco</span>
+          <span class="milestone-sep" aria-hidden="true">·</span>
           <span>{progress.currentAchievementTitle?.name || 'Primeiro Desperto'}</span>
         </span>
         <span class="season-xp-chip">
@@ -223,16 +225,28 @@
   .level-milestone-pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.32rem;
-    padding: 0.2rem 0.62rem;
+    gap: 0.3rem;
+    padding: 0.18rem 0.58rem;
     border-radius: 999px;
-    background: rgba(139, 92, 246, 0.2);
-    border: 1px solid rgba(167, 139, 250, 0.38);
-    color: #ede9fe;
-    font-size: 0.75rem;
-    font-weight: 750;
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.3);
+    color: #e2e8f0;
+    font-size: 0.74rem;
+    font-weight: 650;
     max-width: 100%;
     overflow-wrap: anywhere;
+  }
+
+  .milestone-kicker {
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #c4b5fd;
+  }
+
+  .milestone-sep {
+    color: rgba(196, 181, 253, 0.65);
   }
 
   .season-xp-chip {
@@ -320,8 +334,11 @@
   }
 
   .shop-balance-note {
-    color: #cbd5e1;
-    opacity: 0.82;
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.71rem;
+    color: #94a3b8;
+    opacity: 0.9;
   }
 
   .max-mastery-tag {
@@ -334,32 +351,49 @@
 
   @media (max-width: 640px) {
     .astral-level-card {
-      gap: 0.85rem;
-      padding: 0.85rem 0.95rem;
-      margin-bottom: 1.15rem;
+      gap: 0.8rem;
+      padding: 0.78rem 0.9rem;
+      margin-bottom: 0.95rem;
       border-radius: 14px;
     }
 
     .orb-ring-box {
-      width: 56px;
-      height: 56px;
+      width: 54px;
+      height: 54px;
     }
 
     .orb-level-num {
       font-size: 1.08rem;
     }
 
+    .level-top-row {
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
+
+    .level-identity {
+      gap: 0.32rem 0.5rem;
+    }
+
     .level-milestone-pill {
-      font-size: 0.71rem;
-      padding: 0.16rem 0.52rem;
+      font-size: 0.7rem;
+      padding: 0.16rem 0.5rem;
     }
 
     .season-xp-chip {
-      font-size: 0.78rem;
+      font-size: 0.79rem;
+    }
+
+    .level-pct-badge {
+      font-size: 0.76rem;
+      padding: 0.2rem 0.52rem;
+      color: #f8fafc;
     }
 
     .level-bottom-row {
+      gap: 0.28rem 0.65rem;
       font-size: 0.73rem;
+      line-height: 1.35;
     }
   }
 
