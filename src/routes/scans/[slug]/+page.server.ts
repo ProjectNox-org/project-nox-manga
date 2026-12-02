@@ -1,4 +1,5 @@
 import { error, fail, redirect } from "@sveltejs/kit";
+import { createNotification } from "$lib/server/notifications";
 import { createScanNotification } from "$lib/server/scan-notifications";
 import { executeYugabyteSql, withYugabyteReadSession } from "$lib/server/yugabyte";
 import { getOrFetchScanProfile, invalidateScansDirectoryCache } from "$lib/server/scans-directory-cache";
@@ -424,7 +425,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
 };
 
 export const actions: Actions = {
-  apply: async ({ request, locals, platform }) => {
+  apply: async ({ request, locals, params, platform }) => {
     if (!locals.user) {
       return fail(401, { message: "Você precisa estar conectado para se candidatar." });
     }
@@ -480,6 +481,8 @@ export const actions: Actions = {
     }
 
     const applicationId = data.application_id as string;
+    const scanName = String(data.scan_name || 'Scan');
+    const roleLabel = String(data.position_name || data.opening_title || 'Vaga');
 
     // Notify Scan Leaders
     try {
@@ -491,9 +494,15 @@ export const actions: Actions = {
               actorUserId: locals.user.id,
               type: 'APPLICATION',
               title: `Nova candidatura: ${data.opening_title || data.position_name || 'Vaga'}`,
-              body: `Um membro enviou candidatura para a vaga de ${data.opening_title || data.position_name || 'vaga'} na Scan ${data.scan_name || ''}.`,
+              body: `Um membro enviou candidatura para a vaga de ${roleLabel} na Scan ${scanName}.`,
               deepLink: `/scan?id=${data.scan_id}&tab=inbox`,
               scanId: data.scan_id,
+              context: scanName,
+              meta: {
+                Scan: scanName,
+                'Função / Vaga': roleLabel,
+                Status: 'Aguardando avaliação'
+              },
               priority: 'NORMAL',
               dedupeKey: `app:${applicationId}:${leaderId}`,
               platform
@@ -502,6 +511,30 @@ export const actions: Actions = {
       }
     } catch (e) {
       console.error('Error in apply notification:', e);
+    }
+
+    // Confirmation e-mail + in-app notification for the applicant
+    try {
+      await createNotification({
+        recipientUserId: locals.user.id,
+        actorUserId: null,
+        type: 'APPLICATION_RECEIVED',
+        title: `Inscrição recebida na ${scanName}`,
+        body: `Recebemos e registramos sua inscrição para a função ${roleLabel} na scan ${scanName}. Sua candidatura está aguardando avaliação pela equipe responsável. Você será avisado(a) assim que houver uma decisão.`,
+        deepLink: params?.slug ? `/scans/${params.slug}` : `/scans`,
+        scanId: data.scan_id,
+        context: scanName,
+        meta: {
+          Scan: scanName,
+          'Função / Vaga': roleLabel,
+          Status: 'Aguardando avaliação'
+        },
+        priority: 'NORMAL',
+        dedupeKey: `app_received:${applicationId}:${locals.user.id}`,
+        platform
+      });
+    } catch (e) {
+      console.error('Error notifying applicant receipt:', e);
     }
 
     return { success: true, applicationSent: true, data };
@@ -558,6 +591,7 @@ export const actions: Actions = {
             scanId,
             priority: "NORMAL",
             dedupeKey: `scan_comm_reply:${parentId}:${locals.user.id}:${Date.now()}`,
+            skipEmail: true,
             platform
           }).catch(e => console.error("Error notifying comment reply:", e));
         }

@@ -2155,27 +2155,60 @@ export const actions: Actions = {
 
     try {
       if (data.applicant_id && data.applicant_id !== locals.user.id) {
-        const scanName = data.scan_name || 'Scan';
-        const opTitle = data.opening_title || 'Vaga';
-        const actionTitle = action === 'APPROVE' ? 'Candidatura Aprovada!' : action === 'REJECT' ? 'Atualização sobre sua candidatura' : 'Candidatura em análise';
-        const actionBody = action === 'APPROVE'
-          ? `Parabéns! Sua candidatura para ${opTitle} na scan ${scanName} foi aprovada.`
-          : action === 'REJECT'
-          ? `Agradecemos seu interesse na vaga de ${opTitle} na scan ${scanName}. No momento optamos por outro perfil.`
-          : `Sua candidatura para ${opTitle} na scan ${scanName} foi colocada sob análise pela liderança.`;
+        const scanName = String(data.scan_name || 'Scan');
+        const posRes = await executeYugabyteSql<{ position_name: string | null }>(
+          `SELECT p.name AS position_name
+           FROM public.scan_applications a
+           JOIN public.scan_positions p ON p.id = a.position_id
+           WHERE a.id = $1
+           LIMIT 1`,
+          [applicationId],
+          platform?.env
+        ).catch(() => ({ rows: [] as Array<{ position_name: string | null }> }));
+        const roleLabel = String(posRes.rows[0]?.position_name || data.opening_title || 'Membro da equipe');
 
-        await createScanNotification({
-          recipientUserId: data.applicant_id,
-          actorUserId: locals.user.id,
-          type: 'APPLICATION_UPDATE',
-          title: actionTitle,
-          body: notes ? `${actionBody} Observações: ${notes}` : actionBody,
-          deepLink: `/me`,
-          scanId: data.scan_id,
-          priority: 'NORMAL',
-          dedupeKey: `app_review:${applicationId}:${action}:${Date.now()}`,
-          platform
-        }).catch(err => console.error('Error notifying applicant:', err));
+        if (action === 'APPROVE' && data.status === 'APPROVED') {
+          const welcomeBody = `Parabéns! Sua inscrição para a função ${roleLabel} na scan ${scanName} foi aprovada. Seja muito bem-vindo(a) à equipe! Acesse o painel da scan para começar a colaborar.`;
+          await createScanNotification({
+            recipientUserId: data.applicant_id,
+            actorUserId: locals.user.id,
+            type: 'APPLICATION_APPROVED',
+            title: `Inscrição aprovada na ${scanName}!`,
+            body: notes ? `${welcomeBody}\n\nObservações da equipe: ${notes}` : welcomeBody,
+            deepLink: `/scan?id=${data.scan_id}`,
+            scanId: data.scan_id,
+            context: scanName,
+            meta: {
+              Scan: scanName,
+              'Função aprovada': roleLabel,
+              Status: 'Aprovada'
+            },
+            priority: 'HIGH',
+            dedupeKey: `app_approved:${applicationId}`,
+            platform
+          }).catch(err => console.error('Error notifying approved applicant:', err));
+        } else {
+          const opTitle = String(data.opening_title || roleLabel || 'Vaga');
+          const actionTitle = action === 'REJECT' ? 'Atualização sobre sua candidatura' : 'Candidatura em análise';
+          const actionBody = action === 'REJECT'
+            ? `Agradecemos seu interesse na vaga de ${opTitle} na scan ${scanName}. No momento optamos por outro perfil.`
+            : `Sua candidatura para ${opTitle} na scan ${scanName} foi colocada sob análise pela liderança.`;
+
+          await createScanNotification({
+            recipientUserId: data.applicant_id,
+            actorUserId: locals.user.id,
+            type: 'APPLICATION_UPDATE',
+            title: actionTitle,
+            body: notes ? `${actionBody} Observações: ${notes}` : actionBody,
+            deepLink: `/me`,
+            scanId: data.scan_id,
+            context: scanName,
+            priority: 'NORMAL',
+            dedupeKey: `app_review:${applicationId}:${action}`,
+            skipEmail: action === 'UNDER_REVIEW',
+            platform
+          }).catch(err => console.error('Error notifying applicant:', err));
+        }
       }
     } catch (e) {
       console.error('Error in reviewApplication notification:', e);
@@ -2780,7 +2813,16 @@ export const actions: Actions = {
     const msg = messageResult.rows[0];
     if (!msg) return fail(503, { message: 'Não foi possível publicar a mensagem agora.' });
 
-    // Reply Notification Dispatch
+    const scanInfoRes = await executeYugabyteSql<{ name: string | null }>(
+      'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
+      [ch.scan_id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+    const scanName = String(scanInfoRes.rows[0]?.name || 'Scan');
+    const channelName = String(ch.name || 'canal');
+
+    // Reply Notification Dispatch (direct reply in internal scan chat)
+    let repliedUserId: string | null = null;
     if (replyToId) {
       try {
         const originalResult = await executeYugabyteSql<{ user_id: string; content: string }>(
@@ -2790,27 +2832,41 @@ export const actions: Actions = {
         const origMsg = originalResult.rows[0] || null;
 
         if (origMsg && origMsg.user_id && origMsg.user_id !== locals.user.id) {
-          const preview = origMsg.content ? `"${origMsg.content.slice(0, 50)}..."` : 'sua mensagem';
-          await createScanNotification({
-            recipientUserId: origMsg.user_id,
-            actorUserId: locals.user.id,
-            type: 'REPLY_CHAT',
-            title: `Respondeu ${preview} em #${ch.name || 'canal'}`,
-            body: content,
-            deepLink: `/scan?id=${ch.scan_id}&tab=chat&channelId=${channelId}#msg-${msg.id}`,
-            context: `#${ch.name || 'chat'}`,
-            scanId: ch.scan_id,
-            priority: 'NORMAL',
-            dedupeKey: `reply:${replyToId}:${msg.id}`,
-            platform
-          });
+          const activeTarget = await executeYugabyteSql<{ user_id: string }>(
+            `SELECT user_id FROM public.scan_members
+             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+             LIMIT 1`,
+            [ch.scan_id, origMsg.user_id],
+            platform?.env
+          );
+          if (activeTarget.rows[0]) {
+            repliedUserId = origMsg.user_id;
+            const preview = origMsg.content ? `"${origMsg.content.slice(0, 50)}..."` : 'sua mensagem';
+            await createScanNotification({
+              recipientUserId: origMsg.user_id,
+              actorUserId: locals.user.id,
+              type: 'REPLY_CHAT',
+              title: `Respondeu ${preview} em #${channelName}`,
+              body: content,
+              deepLink: `/scan?id=${ch.scan_id}&tab=chat&channelId=${channelId}#msg-${msg.id}`,
+              context: `${scanName} • #${channelName}`,
+              meta: {
+                Scan: scanName,
+                Canal: `#${channelName}`
+              },
+              scanId: ch.scan_id,
+              priority: 'NORMAL',
+              dedupeKey: `reply:${replyToId}:${msg.id}`,
+              platform
+            });
+          }
         }
       } catch (err) {
         console.error('Error dispatching reply notification:', err);
       }
     }
 
-    // Centralized Mention Dispatch (In-App notification + Scan Email Outbox)
+    // Centralized Mention Dispatch (In-App notification + Scan Email Outbox; excludes repliedUserId to avoid duplicate email)
     let mentionsData = null;
     try {
       const rawMentions = formData.get('mentionsData');
@@ -2826,12 +2882,15 @@ export const actions: Actions = {
       text: content,
       messageId: msg.id,
       scanId: ch.scan_id,
+      scanName,
       channelId,
+      channelName,
       authorId: locals.user.id,
-      title: `Nova menção em #${ch.name || 'canal'}`,
+      title: `Nova menção em #${channelName}`,
       deepLink: `/scan?id=${ch.scan_id}&tab=chat&channelId=${channelId}#msg-${msg.id}`,
       contextType: 'CHAT',
       mentionsData,
+      excludeUserIds: repliedUserId ? [repliedUserId] : [],
       platform
     }).catch(err => console.error('Error dispatching chat mentions:', err));
 
@@ -2919,43 +2978,76 @@ export const actions: Actions = {
     const parent = parentResult.rows[0] || null;
     if (!parent) return fail(404, { message: 'Mensagem original não encontrada' });
 
-    const threadResult = await executeYugabyteSql(
+    const threadResult = await executeYugabyteSql<{ id: string }>(
       `INSERT INTO public.scan_message_threads (scan_id, parent_message_id, user_id, content)
        SELECT $1,$2,$3,$4 WHERE EXISTS (
          SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $3
-       )`,
+       )
+       RETURNING id`,
       [parent.scan_id, parentMessageId, locals.user.id, content], platform?.env
     );
     if (threadResult.rowCount === 0) return fail(403, { message: 'Você não pertence a esta Scan.' });
+    const threadReplyId = threadResult.rows[0]?.id ? String(threadResult.rows[0].id) : '';
 
-    // Notify parent author
+    const metaRes = await executeYugabyteSql<{ scan_name: string | null; channel_name: string | null }>(
+      `SELECT s.name AS scan_name, c.name AS channel_name
+       FROM public.scans s
+       LEFT JOIN public.scan_channels c ON c.id = $2
+       WHERE s.id = $1
+       LIMIT 1`,
+      [parent.scan_id, parent.channel_id || null],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ scan_name: string | null; channel_name: string | null }> }));
+    const scanName = String(metaRes.rows[0]?.scan_name || 'Scan');
+    const channelName = String(metaRes.rows[0]?.channel_name || 'chat');
+
+    // Notify parent author (direct thread reply in internal scan chat)
+    let repliedUserId: string | null = null;
     if (parent.user_id && parent.user_id !== locals.user.id) {
-      const preview = parent.content ? `"${parent.content.slice(0, 50)}..."` : 'sua mensagem';
-      await createScanNotification({
-        recipientUserId: parent.user_id,
-        actorUserId: locals.user.id,
-        type: 'REPLY_CHAT',
-        title: `Nova resposta na sua thread (${preview})`,
-        body: content,
-        deepLink: `/scan?id=${parent.scan_id}&tab=chat&channelId=${parent.channel_id || ''}#msg-${parentMessageId}`,
-        context: 'Thread',
-        scanId: parent.scan_id,
-        priority: 'NORMAL',
-        dedupeKey: `thread_reply:${parentMessageId}:${locals.user.id}:${Date.now()}`,
-        platform
-      }).catch(err => console.error('Error dispatching thread reply notification:', err));
+      const activeTarget = await executeYugabyteSql<{ user_id: string }>(
+        `SELECT user_id FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+         LIMIT 1`,
+        [parent.scan_id, parent.user_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ user_id: string }> }));
+      if (activeTarget.rows[0]) {
+        repliedUserId = parent.user_id;
+        const preview = parent.content ? `"${parent.content.slice(0, 50)}..."` : 'sua mensagem';
+        await createScanNotification({
+          recipientUserId: parent.user_id,
+          actorUserId: locals.user.id,
+          type: 'REPLY_CHAT',
+          title: `Nova resposta na sua thread (${preview})`,
+          body: content,
+          deepLink: `/scan?id=${parent.scan_id}&tab=chat&channelId=${parent.channel_id || ''}#msg-${parentMessageId}`,
+          context: `${scanName} • #${channelName}`,
+          meta: {
+            Scan: scanName,
+            Canal: `#${channelName} (Thread)`
+          },
+          scanId: parent.scan_id,
+          priority: 'NORMAL',
+          dedupeKey: `thread_reply:${parentMessageId}:${threadReplyId || locals.user.id}`,
+          platform
+        }).catch(err => console.error('Error dispatching thread reply notification:', err));
+      }
     }
 
-    // Dispatch mentions in thread reply
+    // Dispatch mentions in thread reply (excludes repliedUserId to avoid duplicate e-mail)
     await dispatchScanMentions({
       locals,
       text: content,
       scanId: parent.scan_id,
+      scanName,
       channelId: parent.channel_id,
+      channelName,
       authorId: locals.user.id,
       title: 'Nova menção em resposta de thread',
       deepLink: `/scan?id=${parent.scan_id}&tab=chat&channelId=${parent.channel_id || ''}#msg-${parentMessageId}`,
       contextType: 'CHAT',
+      excludeUserIds: repliedUserId ? [repliedUserId] : [],
+      dedupeId: threadReplyId ? `thread:${threadReplyId}` : undefined,
       platform
     }).catch(err => console.error('Error dispatching thread mentions:', err));
 

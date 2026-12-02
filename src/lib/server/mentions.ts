@@ -387,7 +387,8 @@ export async function dispatchMentions({
       scanId,
       priority: 'NORMAL',
       dedupeKey,
-      skipEmail: contextType !== 'COMMENT',
+      // Notificações de leitores (menções em comentários) e menções sociais não consomem cota de e-mail; ficam na central do site.
+      skipEmail: true,
       platform
     });
 

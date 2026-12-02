@@ -126,5 +126,44 @@ describe('Phase 2-3 Security, Email & Notification Hardening', () => {
     const sqlCalls = queryMock.mock.calls.map((c) => String(c[0]));
     expect(sqlCalls.some((sql) => sql.includes('DELETE FROM public.comment_mentions'))).toBe(true);
     expect(sqlCalls.some((sql) => sql.includes('INSERT INTO public.comment_mentions'))).toBe(true);
+    expect(sqlCalls.some((sql) => sql.includes('scan_email_outbox_ysql'))).toBe(false);
+    expect(sendBrevoEmailMock).not.toHaveBeenCalled();
+  });
+
+  it('delivers reader notifications in-app even when email_* legacy flags are true without queueing emails', async () => {
+    queryMock.mockImplementation(async (sql: string) => {
+      const text = String(sql);
+      if (text.includes('FROM public.member_notification_preferences')) {
+        return {
+          rows: [{
+            email_new_chapters: true,
+            inapp_new_chapters: true,
+            email_mentions: true,
+            inapp_mentions: true,
+            email_replies: true,
+            inapp_replies: true,
+            email_activity: true,
+            inapp_activity: true
+          }]
+        };
+      }
+      if (text.includes('INSERT INTO public.notifications')) {
+        return { rows: [{ id: 'notif-chap-1' }] };
+      }
+      return { rows: [] };
+    });
+
+    const chapRes = await createNotification({
+      recipientUserId: 'u1',
+      type: 'NEW_CHAPTER',
+      title: 'Novo capítulo publicado',
+      body: 'Cap 11 disponível.',
+      deepLink: '/ler/cap-11'
+    });
+
+    expect(chapRes).toEqual({ notificationId: 'notif-chap-1', emailQueued: false, outboxId: undefined });
+    const sqlCalls = queryMock.mock.calls.map((c) => String(c[0]));
+    expect(sqlCalls.some((sql) => sql.includes('scan_email_outbox_ysql'))).toBe(false);
+    expect(sendBrevoEmailMock).not.toHaveBeenCalled();
   });
 });

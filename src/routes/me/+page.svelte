@@ -1365,7 +1365,7 @@
               <div class="prefs-card-head">
                 <div>
                   <h3 id="notif-prefs-heading">Preferências de notificações</h3>
-                  <p>Escolha o que deseja receber por e-mail e dentro da central do site.</p>
+                  <p>Escolha o que deseja receber na central interna do Project Nox.</p>
                 </div>
                 <span class="prefs-security-note">
                   <Lock size={14} />
@@ -1378,26 +1378,6 @@
 
               <form method="POST" action="?/updateNotificationPreferences" use:enhance={submitNotifPrefs} class="notif-prefs-form">
                 <div class="prefs-columns">
-                  <fieldset class="prefs-fieldset">
-                    <legend>Por E-mail</legend>
-                    <label class="pref-toggle-row">
-                      <span><strong>Novos capítulos</strong><small>Capítulos recém-publicados de obras favoritadas.</small></span>
-                      <input type="checkbox" name="email_new_chapters" bind:checked={notifPrefs.email_new_chapters} />
-                    </label>
-                    <label class="pref-toggle-row">
-                      <span><strong>Menções @usuário</strong><small>Quando alguém citar você em comentários.</small></span>
-                      <input type="checkbox" name="email_mentions" bind:checked={notifPrefs.email_mentions} />
-                    </label>
-                    <label class="pref-toggle-row">
-                      <span><strong>Respostas</strong><small>Respostas diretas aos seus comentários.</small></span>
-                      <input type="checkbox" name="email_replies" bind:checked={notifPrefs.email_replies} />
-                    </label>
-                    <label class="pref-toggle-row">
-                      <span><strong>Conquistas e novidades</strong><small>Marcos de leitura, recompensas e avisos.</small></span>
-                      <input type="checkbox" name="email_activity" bind:checked={notifPrefs.email_activity} />
-                    </label>
-                  </fieldset>
-
                   <fieldset class="prefs-fieldset">
                     <legend>No Site</legend>
                     <label class="pref-toggle-row">
@@ -1417,6 +1397,16 @@
                       <input type="checkbox" name="inapp_activity" bind:checked={notifPrefs.inapp_activity} />
                     </label>
                   </fieldset>
+
+                  <div class="prefs-fieldset prefs-email-info">
+                    <span class="prefs-info-title">Por E-mail</span>
+                    <p class="prefs-info-copy">
+                      Notificações de leitura e comunidade (novos capítulos, menções, respostas e conquistas) ficam concentradas aqui na central do site.
+                    </p>
+                    <p class="prefs-info-copy">
+                      O envio por e-mail permanece ativo para confirmação de conta, recuperação de senha, alterações de e-mail, alertas de segurança e fluxos de produção das scans.
+                    </p>
+                  </div>
                 </div>
 
                 <div class="prefs-actions-row">
@@ -3568,6 +3558,26 @@
     letter-spacing: 0.07em;
     text-transform: uppercase;
     color: #c4b5fd;
+  }
+
+  .prefs-email-info {
+    align-content: start;
+    gap: 0.55rem;
+  }
+
+  .prefs-info-title {
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: #c4b5fd;
+  }
+
+  .prefs-info-copy {
+    margin: 0;
+    font-size: 0.84rem;
+    line-height: 1.5;
+    color: #cbd5e1;
   }
 
   .pref-toggle-row {

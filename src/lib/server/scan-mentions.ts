@@ -14,12 +14,16 @@ export interface DispatchScanMentionsParams {
   text: string;
   messageId?: string | null;
   scanId: string;
+  scanName?: string | null;
   channelId?: string | null;
+  channelName?: string | null;
   authorId: string;
   title?: string;
   deepLink: string;
   contextType: 'CHAT' | 'MURAL' | 'COMMENT';
   mentionsData?: StructuredScanMention[] | null;
+  excludeUserIds?: string[];
+  dedupeId?: string;
   platform?: any;
 }
 
@@ -95,20 +99,52 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     }
   }
 
+  if (targets.size) {
+    // Segurança: apenas membros ativos e não ocultos da Scan podem receber menções ou conteúdo do chat privado.
+    const activeMembers = await executeYugabyteSql<{ user_id: string }>(
+      `SELECT user_id FROM public.scan_members
+       WHERE scan_id = $1 AND user_id = ANY($2::uuid[]) AND COALESCE(hidden_by_admin, false) = false`,
+      [params.scanId, Array.from(targets.keys())],
+      platformEnv
+    );
+    const activeIds = new Set(activeMembers.rows.map((row: { user_id: string }) => row.user_id));
+    for (const userId of targets.keys()) {
+      if (!activeIds.has(userId)) targets.delete(userId);
+    }
+  }
+
+  let resolvedChannelName = params.channelName?.trim() || null;
   if (params.channelId && targets.size) {
-    const channel = await executeYugabyteSql<{ is_private: boolean }>(
-      'SELECT is_private FROM public.scan_channels WHERE id=$1 AND scan_id=$2 LIMIT 1',
+    const channel = await executeYugabyteSql<{ is_private: boolean; name?: string | null }>(
+      'SELECT is_private, name FROM public.scan_channels WHERE id=$1 AND scan_id=$2 LIMIT 1',
       [params.channelId, params.scanId],
       platformEnv
     );
+    if (!resolvedChannelName && channel.rows[0]?.name) {
+      resolvedChannelName = String(channel.rows[0].name).trim() || null;
+    }
     if (channel.rows[0]?.is_private) {
       const allowed = await executeYugabyteSql<{ user_id: string }>(
-        'SELECT user_id FROM public.scan_members WHERE scan_id=$1 AND user_id = ANY($2::uuid[])',
+        'SELECT user_id FROM public.scan_members WHERE scan_id=$1 AND user_id = ANY($2::uuid[]) AND COALESCE(hidden_by_admin,false)=false',
         [params.scanId, Array.from(targets.keys())],
         platformEnv
       );
       const allowedIds = new Set(allowed.rows.map((row: { user_id: string }) => row.user_id));
       for (const userId of targets.keys()) if (!allowedIds.has(userId)) targets.delete(userId);
+    }
+  }
+
+  let resolvedScanName = params.scanName?.trim() || null;
+  if (!resolvedScanName && targets.size && params.contextType === 'CHAT') {
+    try {
+      const scanRes = await executeYugabyteSql<{ name: string | null }>(
+        'SELECT name FROM public.scans WHERE id=$1 LIMIT 1',
+        [params.scanId],
+        platformEnv
+      );
+      resolvedScanName = scanRes.rows[0]?.name?.trim() || null;
+    } catch {
+      resolvedScanName = null;
     }
   }
 
@@ -124,16 +160,20 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     await executeYugabyteSql('UPDATE public.scan_messages SET mentions=$2::jsonb, updated_at=now() WHERE id=$1 AND scan_id=$3', [params.messageId, JSON.stringify(mentions), params.scanId], platformEnv);
   }
 
+  const excluded = new Set(params.excludeUserIds || []);
   const snippet = params.text.length > 200 ? `${params.text.slice(0, 200)}...` : params.text;
+  const chatContext = [resolvedScanName || 'Scan', resolvedChannelName ? `#${resolvedChannelName}` : null].filter(Boolean).join(' • ');
   const notifiedUserIds: string[] = [];
   for (const [userId, target] of targets) {
-    // Não notificar o autor quando ele menciona a si próprio
-    if (userId === params.authorId) continue;
+    // Não notificar o autor nem duplicar para quem já recebeu resposta direta na mesma mensagem.
+    if (userId === params.authorId || excluded.has(userId)) continue;
 
     const type = target.mentionType === 'ROLE' ? 'ROLE_MENTION' : 'MENTION';
     const title = target.mentionType === 'ROLE'
       ? `Você foi mencionado pelo cargo @${target.username}`
       : (params.title || `${authorName} mencionou você no ${params.contextType === 'MURAL' ? 'Mural' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
+    // E-mail habilitado exclusivamente para menção direta (@usuário) no chat interno da scan.
+    const shouldSendEmail = params.contextType === 'CHAT' && target.mentionType === 'USER';
     const result = await createScanNotification({
       recipientUserId: userId,
       actorUserId: params.authorId,
@@ -142,9 +182,17 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       body: snippet,
       deepLink: params.deepLink,
       scanId: params.scanId,
+      context: params.contextType === 'CHAT' ? chatContext : undefined,
+      meta: params.contextType === 'CHAT'
+        ? {
+            Scan: resolvedScanName || 'Equipe da Scan',
+            Canal: resolvedChannelName ? `#${resolvedChannelName}` : 'Chat interno',
+            'Mencionado por': authorName
+          }
+        : undefined,
       priority: 'NORMAL',
-      dedupeKey: `mention:${userId}:${params.messageId || params.deepLink}`,
-      skipEmail: true,
+      dedupeKey: `mention:${userId}:${params.dedupeId || params.messageId || params.deepLink}`,
+      skipEmail: !shouldSendEmail,
       platform: params.platform
     });
     if (result.notificationId) notifiedUserIds.push(userId);
