@@ -272,7 +272,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
         }
       });
     }
-    if (!['STAFF_SITE', 'ADMIN', 'EDITOR', 'GERENTE'].includes(event.locals.role || '')) {
+    if (!['STAFF_SITE', 'MODERATOR', 'ADMIN', 'EDITOR', 'GERENTE'].includes(event.locals.role || '')) {
       return new Response(JSON.stringify({ message: 'Esta área é exclusiva da equipe editorial.' }), {
         status: 403,
         headers: {
@@ -284,7 +284,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       });
     }
     if (event.url.pathname.startsWith('/admin/gestao') && event.locals.role !== 'ADMIN') {
-      return new Response(JSON.stringify({ message: 'Esta área é exclusiva dos administradores.' }), {
+      return new Response(JSON.stringify({ message: 'Esta área é exclusiva da liderança do site.' }), {
         status: 403,
         headers: {
           'Content-Type': 'application/json',

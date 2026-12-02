@@ -19,18 +19,19 @@ export const load = async ({ locals, platform }: any) => {
     async () => {
       const [metricsRes, contendersRes, inventoryRes] = await Promise.all([
         executeYugabyteSql(
-          `SELECT count(*)::int AS active_count, coalesce(sum(xp), 0)::bigint AS total_xp
+          `SELECT count(*)::int AS active_count, coalesce(sum(GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0))), 0)::bigint AS total_xp
            FROM members
-           WHERE xp > 0 AND (is_test IS NULL OR is_test = false);`,
+           WHERE GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) > 0 AND (is_test IS NULL OR is_test = false);`,
           [],
           platform?.env
         ).catch(() => ({ rows: [{ active_count: 0, total_xp: 0 }] })),
 
         executeYugabyteSql(
-          `SELECT id, username, display_name, xp AS season_xp, xp AS lifetime_xp, avatar_id, avatar_crop, avatar_frame_id, name_color, equipped_title_id
+          `SELECT id, username, display_name, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+                  COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop, avatar_frame_id, name_color, equipped_title_id
            FROM members
-           WHERE xp > 0 AND (is_test IS NULL OR is_test = false)
-           ORDER BY xp DESC
+           WHERE GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) > 0 AND (is_test IS NULL OR is_test = false)
+           ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC
            LIMIT 5;`,
           [],
           platform?.env

@@ -67,11 +67,12 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   let rawMembers: any[];
   {
     const pageRes = await executeYugabyteSql(`
-      SELECT id, username, display_name, xp, xp AS lifetime_xp, xp AS season_xp, avatar_id, avatar_crop,
+      SELECT id, username, display_name, xp, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+             COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
       FROM members
       WHERE is_test = false
-      ORDER BY xp DESC, created_at ASC, id ASC
+      ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC
       LIMIT $1 OFFSET $2;
     `, [PAGE_SIZE, offset], platform?.env).catch(() => ({ rows: [] }));
     rawMembers = pageRes.rows || [];
@@ -98,11 +99,12 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     top3 = members.slice(0, 3);
   } else {
     const top3Res = await executeYugabyteSql(`
-      SELECT id, username, display_name, xp, xp AS lifetime_xp, xp AS season_xp, avatar_id, avatar_crop,
+      SELECT id, username, display_name, xp, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+             COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
       FROM members
       WHERE is_test = false
-      ORDER BY xp DESC, created_at ASC, id ASC
+      ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC
       LIMIT 3;
     `, [], platform?.env).catch(() => ({ rows: [] }));
 
@@ -130,9 +132,10 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   if (locals.user?.id) {
     const userRes = await executeYugabyteSql(`
       WITH ranked AS (
-        SELECT id, username, display_name, xp, xp AS lifetime_xp, xp AS season_xp, avatar_id, avatar_crop,
+        SELECT id, username, display_name, xp, COALESCE(lifetime_xp, xp) AS lifetime_xp,
+               GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp, avatar_id, avatar_crop,
                avatar_frame_id, name_color, created_at, equipped_badge_id, equipped_title_id,
-               ROW_NUMBER() OVER (ORDER BY xp DESC, created_at ASC, id ASC) AS rank
+               ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC) AS rank
         FROM members
         WHERE is_test = false
       )
@@ -155,9 +158,10 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     const cleanQ = searchQuery.startsWith('@') ? searchQuery.slice(1) : searchQuery;
     const searchRes = await executeYugabyteSql(`
       WITH ranked AS (
-        SELECT id, username, display_name, xp, xp AS season_xp, xp AS lifetime_xp, avatar_id, avatar_crop,
+        SELECT id, username, display_name, xp, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+               COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
                avatar_frame_id, name_color, created_at, equipped_badge_id,
-               ROW_NUMBER() OVER (ORDER BY xp DESC, created_at ASC, id ASC) AS rank
+               ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC) AS rank
         FROM members
         WHERE is_test = false
       )

@@ -26,10 +26,7 @@
 
   onMount(() => {
     unsub = rewardToastQueue.subscribe((snap) => {
-      toast =
-        snap.phase === 'xp_purple' || snap.phase === 'achievement_purple'
-          ? snap.activeXp
-          : null;
+      toast = snap.phase === 'xp_purple' ? snap.activeXp : null;
     });
 
     if (typeof window !== 'undefined') {
@@ -59,8 +56,8 @@
       aria-atomic="true"
       data-testid="xp-progression-toast"
     >
-      <div class="xp-toast-card">
-        <div class="xp-glow-backdrop"></div>
+      <div class="xp-toast-card" role="status">
+        <div class="xp-glow-backdrop" aria-hidden="true"></div>
         <div class="xp-toast-content">
           <div class="xp-badge-wrap">
             <span class="xp-sparkle" aria-hidden="true">✦</span>
@@ -77,86 +74,91 @@
 <style>
   .xp-toast-container {
     position: fixed;
-    top: clamp(160px, 38vh, 46vh);
-    right: 28px;
-    z-index: 99999999;
+    top: calc(86px + env(safe-area-inset-top));
+    right: 20px;
+    left: auto;
+    bottom: auto;
+    z-index: 9999;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     pointer-events: none;
     user-select: none;
-    max-width: 90vw;
+    max-width: min(400px, calc(100vw - 32px));
   }
 
   .xp-toast-card {
     position: relative;
     display: inline-flex;
     align-items: center;
-    background: linear-gradient(135deg, rgba(20, 10, 36, 0.96), rgba(42, 14, 72, 0.98));
-    border: 1px solid rgba(168, 85, 247, 0.65);
+    background: linear-gradient(135deg, #1b0e38 0%, #371369 100%);
+    border: 1px solid rgba(168, 85, 247, 0.85);
     border-radius: 9999px;
-    padding: 8px 18px 8px 14px;
+    padding: 9px 16px 9px 11px;
     box-shadow:
-      0 8px 24px rgba(0, 0, 0, 0.7),
-      0 0 20px rgba(168, 85, 247, 0.4),
-      inset 0 0 12px rgba(245, 158, 11, 0.2);
+      0 14px 34px rgba(0, 0, 0, 0.78),
+      0 0 26px rgba(139, 92, 246, 0.42),
+      inset 0 1px 0 rgba(216, 180, 254, 0.28);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
-    animation: xpNaturalFloatFade 4.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: xpNaturalFloatFade 3.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    max-width: 100%;
   }
 
   .xp-glow-backdrop {
     position: absolute;
     inset: -2px;
     border-radius: 9999px;
-    background: radial-gradient(circle at center, rgba(168, 85, 247, 0.35) 0%, transparent 75%);
+    background: radial-gradient(circle at center, rgba(168, 85, 247, 0.32) 0%, transparent 75%);
     z-index: -1;
     pointer-events: none;
-    animation: xpGlowPulse 1.8s ease-in-out infinite alternate;
   }
 
   .xp-toast-content {
     display: flex;
     align-items: center;
     gap: 10px;
-    white-space: nowrap;
+    min-width: 0;
   }
 
   .xp-badge-wrap {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 9999px;
+    background: rgba(168, 85, 247, 0.24);
+    border: 1px solid rgba(192, 132, 252, 0.48);
+    flex-shrink: 0;
   }
 
   .xp-sparkle {
-    color: #fbbf24;
-    font-size: 14px;
-    filter: drop-shadow(0 0 6px #f59e0b);
-    animation: xpSparkleSpin 1.4s ease-in-out infinite;
+    color: #d8b4fe;
+    font-size: 12px;
+    line-height: 1;
   }
 
   .xp-amount {
-    font-size: 14px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-    color: #fbbf24;
-    text-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
-    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 850;
+    letter-spacing: 0.3px;
+    color: #f3e8ff;
+    white-space: nowrap;
   }
 
   .xp-divider {
     width: 1px;
     height: 14px;
-    background: rgba(255, 255, 255, 0.22);
+    background: rgba(216, 180, 254, 0.28);
+    flex-shrink: 0;
   }
 
   .xp-toast-desc {
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 700;
     color: #f8fafc;
-    letter-spacing: 0.25px;
-    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.85);
-    max-width: min(360px, 60vw);
+    letter-spacing: 0.15px;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -164,61 +166,30 @@
   @keyframes xpNaturalFloatFade {
     0% {
       opacity: 0;
-      transform: translate3d(24px, 12px, 0) scale(0.92);
-      filter: drop-shadow(0 0 4px rgba(168, 85, 247, 0.2));
+      transform: translate3d(0, -10px, 0) scale(0.95);
     }
-    10% {
+    6% {
       opacity: 1;
       transform: translate3d(0, 0, 0) scale(1);
-      filter: drop-shadow(0 0 16px rgba(168, 85, 247, 0.6));
     }
-    82% {
+    86% {
       opacity: 1;
-      transform: translate3d(0, -6px, 0) scale(1);
-      filter: drop-shadow(0 0 14px rgba(168, 85, 247, 0.45));
+      transform: translate3d(0, 0, 0) scale(1);
     }
     100% {
       opacity: 0;
-      transform: translate3d(8px, -18px, 0) scale(0.96);
-      filter: drop-shadow(0 0 0 rgba(168, 85, 247, 0));
-    }
-  }
-
-  @keyframes xpGlowPulse {
-    0% {
-      opacity: 0.7;
-      transform: scale(0.98);
-    }
-    100% {
-      opacity: 1;
-      transform: scale(1.03);
-    }
-  }
-
-  @keyframes xpSparkleSpin {
-    0%, 100% {
-      transform: scale(1);
-      opacity: 0.95;
-    }
-    50% {
-      transform: scale(1.25);
-      opacity: 1;
-      filter: drop-shadow(0 0 10px #f59e0b);
+      transform: translate3d(0, -8px, 0) scale(0.97);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .xp-toast-card {
-      animation: xpFadeOnly 2.5s ease forwards;
-    }
-    .xp-sparkle,
-    .xp-glow-backdrop {
-      animation: none;
+      animation: xpFadeOnly 2.2s ease forwards;
     }
     @keyframes xpFadeOnly {
       0% { opacity: 0; }
       15% { opacity: 1; }
-      75% { opacity: 1; }
+      80% { opacity: 1; }
       100% { opacity: 0; }
     }
   }
@@ -226,24 +197,24 @@
   @media (max-width: 1024px) {
     .xp-toast-container {
       top: auto;
+      bottom: calc(82px + env(safe-area-inset-bottom));
       right: 12px;
-      bottom: calc(84px + env(safe-area-inset-bottom));
       left: 12px;
-      width: auto;
+      align-items: center;
       max-width: none;
-      z-index: 8;
     }
+
     .xp-toast-card {
-      padding: 7px 15px 7px 12px;
+      max-width: min(420px, 100%);
+      padding: 8px 14px 8px 10px;
     }
+
     .xp-amount {
-      font-size: 13.5px;
+      font-size: 13px;
     }
+
     .xp-toast-desc {
       font-size: 12.5px;
-      max-width: 200px;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
   }
 </style>

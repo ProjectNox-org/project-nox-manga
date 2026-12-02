@@ -46,7 +46,7 @@
   let rank = $derived(profile ? memberRank(profile.xp) : null);
   let dropColorInfo = $derived(getNameColorInfo(profile?.name_color));
   const isStaffAdmin = $derived(
-    data.role === 'ADMIN' || data.role === 'STAFF_SITE' || data.role === 'EDITOR'
+    data.role === 'ADMIN' || data.role === 'MODERATOR' || data.role === 'STAFF_SITE' || data.role === 'EDITOR'
   );
   const hasScans = $derived(Boolean(data.userScans && data.userScans.length > 0));
   const hasScanPanelAccess = $derived(hasScans || data.role === 'ADMIN');

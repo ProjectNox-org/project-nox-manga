@@ -32,10 +32,11 @@
 
   let { data } = $props();
 
+  let effectiveLevelXp = $derived(Math.max(Number(data.member.season_xp ?? 0), Number(data.member.xp ?? 0)));
   let rank = $derived(
-    memberRank(data.member.xp, data.member.equipped_title_id, data.member.equipped_badge_id)
+    memberRank(effectiveLevelXp, data.member.equipped_title_id, data.member.equipped_badge_id)
   );
-  let progress = $derived(getLevelProgress(data.member.xp));
+  let progress = $derived(getLevelProgress(effectiveLevelXp));
   let memberColorInfo = $derived(getNameColorInfo(data.member.name_color));
 
   let isFollowing = $state(data.isFollowing ?? false);
@@ -130,16 +131,25 @@
 
   function isItemEquipped(item: any): boolean {
     if (!item) return false;
-    if (item.kind === 'AVATAR_FRAME' && data.member.avatar_frame_id === item.id) return true;
-    if (
-      item.kind === 'TITLE' &&
-      (data.member.equipped_title_id === item.id || data.member.equipped_title_id === item.name)
-    )
-      return true;
-    if (item.kind === 'PROFILE_BANNER' && data.member.equipped_banner_id === item.id) return true;
+    if (item.kind === 'AVATAR_FRAME') {
+      const f = data.member.avatar_frame_id;
+      return Boolean(f && (f === item.id || f.startsWith(`${item.id}:`)));
+    }
+    if (item.kind === 'TITLE') {
+      if (item.title_category === 'SITE' || item.equip_slot === 'SITE_TITLE') {
+        return data.member.equipped_site_title_id === item.id;
+      }
+      if (item.title_category === 'SCAN' || item.equip_slot === 'SCAN_TITLE') {
+        return data.member.equipped_scan_title_id === item.id;
+      }
+      return data.member.equipped_title_id === item.id || data.member.equipped_title_id === item.name;
+    }
+    if (item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER') {
+      return data.member.equipped_banner_id === item.id || data.member.equipped_comment_banner_id === item.id;
+    }
     if (item.kind === 'NAME_COLOR') {
       const colorVal = item.style_data?.color || item.style_data?.backgroundImage || item.id;
-      return data.member.name_color === colorVal;
+      return data.member.name_color === item.id || data.member.name_color === colorVal;
     }
     return false;
   }
@@ -147,6 +157,9 @@
   let filteredCosmetics = $derived.by(() => {
     const list = data.cosmetics || [];
     if (cosmeticFilter === 'ALL') return list;
+    if (cosmeticFilter === 'PROFILE_BANNER') {
+      return list.filter((c: any) => c.kind === 'PROFILE_BANNER' || c.kind === 'COMMENT_BANNER');
+    }
     return list.filter((c: any) => c.kind === cosmeticFilter);
   });
 
@@ -156,7 +169,7 @@
       all: list.length,
       frames: list.filter((c: any) => c.kind === 'AVATAR_FRAME').length,
       titles: list.filter((c: any) => c.kind === 'TITLE').length,
-      banners: list.filter((c: any) => c.kind === 'PROFILE_BANNER').length,
+      banners: list.filter((c: any) => c.kind === 'PROFILE_BANNER' || c.kind === 'COMMENT_BANNER').length,
       colors: list.filter((c: any) => c.kind === 'NAME_COLOR').length
     };
   });
@@ -181,13 +194,26 @@
   function getOriginLabel(origin: string = 'SHOP'): { label: string; bg: string; text: string } {
     switch (origin.toUpperCase()) {
       case 'SHOP':
-        return { label: 'Loja', bg: 'rgba(234, 179, 8, 0.12)', text: '#fde047' };
+        return { label: 'Comprado', bg: 'rgba(234, 179, 8, 0.12)', text: '#fde047' };
+      case 'DEFAULT':
+        return { label: 'Padrão', bg: 'rgba(148, 163, 184, 0.14)', text: '#e2e8f0' };
+      case 'FREE':
+        return { label: 'Gratuito', bg: 'rgba(16, 185, 129, 0.14)', text: '#6ee7b7' };
+      case 'RANKING':
+        return { label: 'Ranking', bg: 'rgba(139, 92, 246, 0.16)', text: '#ddd6fe' };
+      case 'HALL_OF_FAME':
+        return { label: 'Hall da Fama', bg: 'rgba(251, 191, 36, 0.18)', text: '#fde68a' };
+      case 'SITE':
+        return { label: 'Site', bg: 'rgba(244, 63, 94, 0.14)', text: '#fda4af' };
+      case 'SCAN':
+        return { label: 'Scan', bg: 'rgba(56, 189, 248, 0.14)', text: '#7dd3fc' };
       case 'ACHIEVEMENT':
         return { label: 'Conquista', bg: 'rgba(168, 85, 247, 0.12)', text: '#d8b4fe' };
       case 'EVENT':
         return { label: 'Evento', bg: 'rgba(236, 72, 153, 0.12)', text: '#f472b6' };
       case 'ADMIN_SPECIAL':
-        return { label: 'Especial', bg: 'rgba(59, 130, 246, 0.12)', text: '#93c5fd' };
+      case 'ADMIN_GRANT':
+        return { label: 'Concedido', bg: 'rgba(59, 130, 246, 0.12)', text: '#93c5fd' };
       case 'LEGACY':
         return { label: 'Legado', bg: 'rgba(148, 163, 184, 0.12)', text: '#cbd5e1' };
       default:
@@ -279,25 +305,44 @@
               {data.member.display_name}
             </h1>
 
-            {#if data.member.equipped_title_id}
+            {#if data.activeTitles && data.activeTitles.length > 0}
+              {#each data.activeTitles as t (`${t.category}:${t.id}`)}
+                {#if t.category === 'SITE'}
+                  <span
+                    class="staff-role-badge"
+                    class:admin={t.id === 'site_leader'}
+                    class:moderator={t.id === 'site_moderator'}
+                    class:editor={t.id === 'site_staff'}
+                    title="Título institucional do Site"
+                  >
+                    <ShieldCheck size={13} />
+                    <span>{t.name}</span>
+                  </span>
+                {:else if t.category === 'SCAN'}
+                  <a
+                    href={t.href || '#equipes'}
+                    class="scan-staff-badge"
+                    class:owner={t.tier === 'OWNER'}
+                    class:admin={t.tier === 'ADMIN'}
+                    title="Título de equipe de Scan"
+                  >
+                    <Users size={13} />
+                    <span>{t.name}</span>
+                  </a>
+                {:else}
+                  <span class="cosmetic-title-pill" title="Título de Loja / Ranking">
+                    <Crown size={13} />
+                    <span>{t.name}</span>
+                  </span>
+                {/if}
+              {/each}
+            {:else if data.equipped_title_name}
               <span class="cosmetic-title-pill">
                 <Crown size={13} />
-                <span>{data.member.equipped_title_id}</span>
+                <span>{data.equipped_title_name}</span>
               </span>
             {:else if rank.title}
               <span class="rank-title-pill">{rank.title}</span>
-            {/if}
-
-            {#if data.staffRole === 'ADMIN'}
-              <span class="staff-role-badge admin">
-                <ShieldCheck size={13} />
-                <span>Administrador</span>
-              </span>
-            {:else if data.staffRole === 'STAFF_SITE' || data.staffRole === 'EDITOR'}
-              <span class="staff-role-badge editor">
-                <ShieldCheck size={13} />
-                <span>Staff Nox</span>
-              </span>
             {/if}
           </div>
 
@@ -310,7 +355,7 @@
             </span>
           </div>
 
-          {#if data.scanRoles && data.scanRoles.length > 0}
+          {#if data.scanRoles && data.scanRoles.length > 0 && !data.activeTitles?.some((t) => t.category === 'SCAN') && data.member.equipped_scan_title_id === undefined}
             <div class="scan-badges-row">
               {#each data.scanRoles as sr (sr.scan.id)}
                 <a
@@ -889,11 +934,21 @@
                             </div>
                           </div>
                         {:else if item.kind === 'TITLE'}
-                          <div class="preview-title-tag">
-                            <Crown size={14} />
+                          <div
+                            class="preview-title-tag"
+                            class:is-site={item.title_category === 'SITE'}
+                            class:is-scan={item.title_category === 'SCAN'}
+                          >
+                            {#if item.title_category === 'SITE'}
+                              <ShieldCheck size={14} />
+                            {:else if item.title_category === 'SCAN'}
+                              <Users size={14} />
+                            {:else}
+                              <Crown size={14} />
+                            {/if}
                             <span>{item.name}</span>
                           </div>
-                        {:else if item.kind === 'PROFILE_BANNER'}
+                        {:else if item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER'}
                           <div
                             class="preview-banner-strip"
                             style="background: {item.style_data?.background || 'linear-gradient(135deg, #1e1b4b, #0d101a)'};"
@@ -1264,6 +1319,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
+    max-width: 100%;
     padding: 0.25rem 0.65rem;
     background: rgba(223, 194, 141, 0.15);
     border: 1px solid rgba(223, 194, 141, 0.4);
@@ -1271,6 +1327,8 @@
     color: #dfc28d;
     font-size: 0.78rem;
     font-weight: 700;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
   }
 
   .rank-title-pill {
@@ -1300,6 +1358,13 @@
     border: 1px solid rgba(139, 92, 246, 0.45);
     color: #c4b5fd;
     box-shadow: 0 0 12px rgba(139, 92, 246, 0.2);
+  }
+
+  .staff-role-badge.moderator {
+    background: rgba(59, 130, 246, 0.16);
+    border: 1px solid rgba(96, 165, 250, 0.45);
+    color: #93c5fd;
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.18);
   }
 
   .staff-role-badge.editor {
@@ -2253,6 +2318,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
+    max-width: 100%;
     padding: 0.25rem 0.65rem;
     background: rgba(139, 92, 246, 0.12);
     border: 1px solid rgba(139, 92, 246, 0.3);
@@ -2260,6 +2326,9 @@
     font-size: 0.76rem;
     color: #e2e8f0;
     text-decoration: none;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
     transition: all 0.2s ease;
   }
 

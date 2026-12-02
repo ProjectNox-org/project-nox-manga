@@ -3,6 +3,9 @@ export interface AchievementQueueInput {
   achievementId: string;
   title: string;
   xp: number;
+  description?: string | null;
+  rarity?: string | null;
+  icon?: string | null;
   createdAt?: string;
   onAck?: (eventId: number) => Promise<boolean>;
 }
@@ -12,6 +15,9 @@ export interface ActiveAchievementToast {
   achievementId: string;
   title: string;
   xp: number;
+  description?: string | null;
+  rarity?: string | null;
+  icon?: string | null;
 }
 
 export interface ActiveXpToast {
@@ -22,7 +28,7 @@ export interface ActiveXpToast {
   created: number;
 }
 
-export type QueuePhase = 'idle' | 'achievement_gold' | 'achievement_purple' | 'xp_purple';
+export type QueuePhase = 'idle' | 'achievement_gold' | 'xp_purple';
 
 export interface RewardToastSnapshot {
   phase: QueuePhase;
@@ -47,10 +53,10 @@ export interface RewardQueueTiming {
 }
 
 const DEFAULT_TIMING: RewardQueueTiming = {
-  goldMs: 2600,
-  purpleMs: 4500,
-  goldReducedMs: 1800,
-  purpleReducedMs: 2500,
+  goldMs: 3600,
+  purpleMs: 3800,
+  goldReducedMs: 2200,
+  purpleReducedMs: 2200,
   gapMs: 180,
   xpDedupeMs: 1500
 };
@@ -106,11 +112,11 @@ export class RewardToastQueue {
 
   private emit() {
     const snap = this.getSnapshot();
-    for (const l of this.listeners) {
+    for (const listener of this.listeners) {
       try {
-        l(snap);
+        listener(snap);
       } catch {
-        // Ignore subscriber error so queue never stalls
+        // Non-blocking UI subscriber error
       }
     }
   }
@@ -129,7 +135,8 @@ export class RewardToastQueue {
     }
     this.knownEventIds.add(input.eventId);
     this.items.push({ kind: 'achievement', payload: input });
-    if (this.phase === 'idle') {
+
+    if (this.phase === 'idle' && !this.timer) {
       this.advance();
     } else {
       this.emit();
@@ -140,11 +147,9 @@ export class RewardToastQueue {
   enqueueXp(amount: number, title: string): boolean {
     const numericAmount = Number(amount) || 0;
     if (numericAmount <= 0) return false;
-    const cleanTitle = String(title || 'XP recebido')
-      .replace(/^✦\s*\+\d+\s*XP\s*—\s*/, '')
-      .trim();
+    const cleanTitle = (title || 'Experiência recebida').trim();
     const now = Date.now();
-    const key = `${numericAmount}|${cleanTitle}`;
+    const key = `${numericAmount}:${cleanTitle}`;
     if (key === this.lastXpKey && now - this.lastXpAt < this.timing.xpDedupeMs) {
       return false;
     }
@@ -152,7 +157,7 @@ export class RewardToastQueue {
     this.lastXpAt = now;
 
     this.items.push({ kind: 'xp', amount: numericAmount, title: cleanTitle });
-    if (this.phase === 'idle') {
+    if (this.phase === 'idle' && !this.timer) {
       this.advance();
     } else {
       this.emit();
@@ -194,7 +199,7 @@ export class RewardToastQueue {
       return;
     }
 
-    // Achievement sequence: FIRST gold popup, THEN original purple XP toast, THEN ACK
+    // Single authoritative gold popup per achievement (already includes XP reward pill when > 0)
     const ach = next.payload;
     this.currentAchievementItem = ach;
     this.activeXp = null;
@@ -203,66 +208,23 @@ export class RewardToastQueue {
       eventId: ach.eventId,
       achievementId: ach.achievementId,
       title: ach.title,
-      xp: Number(ach.xp) || 0
+      xp: Number(ach.xp) || 0,
+      description: ach.description || null,
+      rarity: ach.rarity || null,
+      icon: ach.icon || null
     };
     this.emit();
 
     const goldDuration = reduced ? this.timing.goldReducedMs : this.timing.goldMs;
     this.timer = setTimeout(() => {
-      this.transitionGoldToPurple();
+      this.finishCurrentGold();
     }, goldDuration);
   }
 
-  private transitionGoldToPurple() {
+  private finishCurrentGold() {
     this.clearTimer();
     const ach = this.currentAchievementItem;
     this.activeAchievement = null;
-
-    if (!ach) {
-      this.phase = 'idle';
-      this.emit();
-      this.advance();
-      return;
-    }
-
-    if ((Number(ach.xp) || 0) <= 0) {
-      // Zero-XP achievement: ACK immediately after gold phase and move on
-      this.ackAchievement(ach);
-      this.currentAchievementItem = null;
-      this.phase = 'idle';
-      this.emit();
-      this.timer = setTimeout(() => this.advance(), this.timing.gapMs);
-      return;
-    }
-
-    this.phase = 'idle';
-    this.emit();
-
-    // Small non-overlapping gap before the purple XP popup enters the same screen region
-    this.timer = setTimeout(() => {
-      const reduced = this.isReducedMotion();
-      const now = Date.now();
-      this.phase = 'achievement_purple';
-      this.activeXp = {
-        id: `ach_xp_${ach.eventId}_${now}`,
-        amount: Number(ach.xp) || 0,
-        title: `Você ganhou XP! · Conquista: ${ach.title}`,
-        badge: `✦ +${Number(ach.xp) || 0} XP`,
-        created: now
-      };
-      this.emit();
-
-      const purpleDuration = reduced ? this.timing.purpleReducedMs : this.timing.purpleMs;
-      this.timer = setTimeout(() => {
-        this.finishCurrentPurple();
-      }, purpleDuration);
-    }, this.timing.gapMs);
-  }
-
-  private finishCurrentPurple() {
-    this.clearTimer();
-    const ach = this.currentAchievementItem;
-    this.activeXp = null;
     this.currentAchievementItem = null;
     this.phase = 'idle';
     this.emit();
@@ -270,6 +232,18 @@ export class RewardToastQueue {
     if (ach) {
       this.ackAchievement(ach);
     }
+
+    this.timer = setTimeout(() => {
+      this.advance();
+    }, this.timing.gapMs);
+  }
+
+  private finishCurrentPurple() {
+    this.clearTimer();
+    this.activeXp = null;
+    this.currentAchievementItem = null;
+    this.phase = 'idle';
+    this.emit();
 
     this.timer = setTimeout(() => {
       this.advance();

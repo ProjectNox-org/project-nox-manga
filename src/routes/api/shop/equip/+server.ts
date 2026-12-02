@@ -2,11 +2,20 @@ import { json, error } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
+import {
+  getLevelFromXp,
+  NOX_HALL_OF_FAME_TITLES,
+  NOX_SEASON_ACHIEVEMENT_TITLES
+} from '$lib/levels';
+import { isSiteTitleEligible } from '$lib/role-labels';
 
-const KIND_TO_COLUMN: Record<string, string> = {
+const SLOT_TO_COLUMN: Record<string, string> = {
   AVATAR_FRAME: 'avatar_frame_id',
   FRAME: 'avatar_frame_id',
   TITLE: 'equipped_title_id',
+  SITE_TITLE: 'equipped_site_title_id',
+  SCAN_TITLE: 'equipped_scan_title_id',
   BADGE: 'equipped_badge_id',
   PROFILE_BANNER: 'equipped_banner_id',
   BANNER: 'equipped_banner_id',
@@ -24,68 +33,147 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   const body = await request.json().catch(() => ({}));
   let kind = String(body.kind || '').trim().toUpperCase();
+  const requestedSlot = String(body.slot || '').trim().toUpperCase();
   const itemId = String(body.itemId || '').trim();
   const userId = locals.user.id;
 
-  // Infer kind from item if not provided
-  if (!kind && itemId) {
-    const baseItemId = itemId.includes(':') ? itemId.split(':')[0] : itemId;
-    const itemRes = await executeYugabyteSql<{ kind: string }>(
-      `SELECT kind FROM shop_items WHERE id = $1 LIMIT 1;`,
-      [baseItemId],
-      platform?.env
-    );
-    if (itemRes.rows[0]?.kind) {
-      kind = itemRes.rows[0].kind.toUpperCase();
-    }
+  // Determine exact target slot (SITE_TITLE, SCAN_TITLE, or primary kind)
+  let effectiveSlot = requestedSlot || kind;
+  if ((!effectiveSlot || effectiveSlot === 'TITLE') && itemId.startsWith('site_')) {
+    effectiveSlot = 'SITE_TITLE';
+  } else if ((!effectiveSlot || effectiveSlot === 'TITLE') && itemId.startsWith('scan:')) {
+    effectiveSlot = 'SCAN_TITLE';
   }
 
-  if (!kind || !KIND_TO_COLUMN[kind]) {
-    error(400, 'Tipo de cosmético inválido ou não suportado.');
-  }
-
-  const targetColumn = KIND_TO_COLUMN[kind];
-
-  // If itemId is empty or 'default', user is unequipping
-  const isUnequip = !itemId || itemId === 'default' || itemId === 'none';
-
-  if (!isUnequip) {
+  // Infer kind/slot from item when omitted
+  if (!effectiveSlot && itemId) {
     const baseItemId = itemId.includes(':') ? itemId.split(':')[0] : itemId;
-
-    // Check ownership in member_inventory or if it is a free default item (price_xp = 0)
-    const invRes = await executeYugabyteSql(
-      `SELECT item_id FROM member_inventory WHERE user_id = $1 AND item_id = $2 LIMIT 1;`,
-      [userId, baseItemId],
-      platform?.env
-    );
-
-    if (invRes.rows.length === 0) {
-      // Check if it's a default 0-cost item
-      const freeItemRes = await executeYugabyteSql<{ price_xp: number }>(
-        `SELECT price_xp FROM shop_items WHERE id = $1 LIMIT 1;`,
+    const curated = CURATED_COSMETIC_ITEMS.find((entry) => entry.id === baseItemId);
+    if (curated) {
+      effectiveSlot = curated.kind.toUpperCase();
+      kind = curated.kind.toUpperCase();
+    } else {
+      const itemRes = await executeYugabyteSql<{ kind: string }>(
+        `SELECT kind FROM public.shop_items WHERE id = $1 LIMIT 1;`,
         [baseItemId],
         platform?.env
       );
-      const isFree = freeItemRes.rows[0] && Number(freeItemRes.rows[0].price_xp) === 0;
-      if (!isFree) {
+      if (itemRes.rows[0]?.kind) {
+        effectiveSlot = itemRes.rows[0].kind.toUpperCase();
+        kind = effectiveSlot;
+      }
+    }
+  }
+
+  if (!effectiveSlot || !SLOT_TO_COLUMN[effectiveSlot]) {
+    error(400, 'Tipo de cosmético inválido ou não suportado.');
+  }
+
+  const targetColumn = SLOT_TO_COLUMN[effectiveSlot];
+  const isUnequip = !itemId || itemId === 'default' || itemId === 'none';
+  const finalValue = isUnequip ? null : itemId;
+
+  if (!isUnequip) {
+    if (effectiveSlot === 'SITE_TITLE') {
+      const roleRes = await executeYugabyteSql<{ role: string; suspended: boolean }>(
+        `SELECT role, suspended FROM public.access_roles WHERE user_id = $1 LIMIT 1;`,
+        [userId],
+        platform?.env
+      );
+      const roleRow = roleRes.rows?.[0];
+      if (!isSiteTitleEligible(roleRow?.role, Boolean(roleRow?.suspended), itemId)) {
+        error(403, 'Você não possui permissão ativa para equipar este título institucional.');
+      }
+    } else if (effectiveSlot === 'SCAN_TITLE') {
+      const scanId = itemId.startsWith('scan:') ? itemId.slice(5) : itemId;
+      const scanRes = await executeYugabyteSql<{ scan_id: string }>(
+        `SELECT sm.scan_id
+         FROM public.scan_members sm
+         JOIN public.scans s ON s.id = sm.scan_id
+         WHERE sm.user_id = $1::uuid
+           AND sm.scan_id::text = $2::text
+           AND s.status = 'ACTIVE'
+           AND COALESCE(sm.hidden_by_admin, false) = false
+         LIMIT 1;`,
+        [userId, scanId],
+        platform?.env
+      );
+      if (!scanRes.rows?.[0]?.scan_id) {
+        error(403, 'Você não faz parte desta scan ativa para equipar este título.');
+      }
+    } else {
+      const baseItemId = itemId.includes(':') ? itemId.split(':')[0] : itemId;
+      const invRes = await executeYugabyteSql(
+        `SELECT item_id FROM public.member_inventory WHERE user_id = $1 AND item_id = $2 LIMIT 1;`,
+        [userId, baseItemId],
+        platform?.env
+      );
+
+      let allowed = invRes.rows.length > 0;
+
+      if (!allowed) {
+        // Check free / progression shop_items (price_xp = 0) respecting min_level
+        const [freeRes, memberXpRes] = await Promise.all([
+          executeYugabyteSql<{ price_xp: number; min_level: number }>(
+            `SELECT price_xp, COALESCE(min_level, 1) AS min_level FROM public.shop_items WHERE id = $1 LIMIT 1;`,
+            [baseItemId],
+            platform?.env
+          ),
+          executeYugabyteSql<{ xp: number; season_xp: number }>(
+            `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp
+             FROM public.members WHERE id = $1 LIMIT 1;`,
+            [userId],
+            platform?.env
+          )
+        ]);
+
+        const xpRow = memberXpRes.rows?.[0];
+        const userLevel = getLevelFromXp(Math.max(Number(xpRow?.season_xp || 0), Number(xpRow?.xp || 0)));
+
+        const freeItem = freeRes.rows?.[0];
+        if (freeItem && Number(freeItem.price_xp) === 0 && userLevel >= Number(freeItem.min_level || 1)) {
+          allowed = true;
+        }
+
+        // Check level-unlocked seasonal ranking titles
+        if (!allowed && effectiveSlot === 'TITLE') {
+          const seasonTitle = NOX_SEASON_ACHIEVEMENT_TITLES.find((t) => t.id === baseItemId);
+          if (seasonTitle && userLevel >= seasonTitle.minLevel) {
+            allowed = true;
+          }
+        }
+
+        // Check Hall of Fame winner titles
+        if (!allowed && effectiveSlot === 'TITLE') {
+          const hofTitle = NOX_HALL_OF_FAME_TITLES.find((t) => t.id === baseItemId);
+          if (hofTitle) {
+            const rankNum = hofTitle.id.endsWith('campeao') ? 1 : hofTitle.id.endsWith('vice') ? 2 : 3;
+            const hofRes = await executeYugabyteSql(
+              `SELECT 1 FROM public.hall_of_fame WHERE user_id = $1 AND rank = $2 LIMIT 1;`,
+              [userId, rankNum],
+              platform?.env
+            );
+            allowed = hofRes.rows.length > 0;
+          }
+        }
+      }
+
+      if (!allowed) {
         error(403, 'Você não possui este cosmético no seu inventário.');
       }
     }
   }
 
-  const finalValue = isUnequip ? null : itemId;
-
-  // Update primary column
   await executeYugabyteSql(
-    `UPDATE members SET ${targetColumn} = $1 WHERE id = $2;`,
+    `UPDATE public.members SET ${targetColumn} = $1 WHERE id = $2;`,
     [finalValue, userId],
     platform?.env
   );
 
   // Synchronize comment banner if equipping profile banner or comment banner
-  if (kind === 'PROFILE_BANNER' || kind === 'COMMENT_BANNER') {
+  if (effectiveSlot === 'PROFILE_BANNER' || effectiveSlot === 'COMMENT_BANNER') {
     await executeYugabyteSql(
-      `UPDATE members SET equipped_comment_banner_id = $1, equipped_banner_id = $1 WHERE id = $2;`,
+      `UPDATE public.members SET equipped_comment_banner_id = $1, equipped_banner_id = $1 WHERE id = $2;`,
       [finalValue, userId],
       platform?.env
     );
@@ -95,7 +183,8 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   return json({
     ok: true,
-    kind,
+    kind: kind || effectiveSlot,
+    slot: effectiveSlot,
     equipped: !isUnequip,
     item_id: finalValue
   });

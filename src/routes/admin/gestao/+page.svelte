@@ -3,18 +3,13 @@
   import { invalidateAll } from '$app/navigation';
   import {
     Users,
-    Shield,
     Mail,
-    UserCheck,
     Search,
     X,
     MessageSquare,
-    CheckCircle2,
-    AlertCircle,
     UserPlus,
     Building2,
     RefreshCw,
-    ShieldAlert,
     Trash2,
     RotateCcw
   } from '@lucide/svelte';
@@ -35,6 +30,9 @@
 
   let adminCount = $derived(
     (data.members || []).filter((m) => m.access_roles?.role === 'ADMIN').length
+  );
+  let modCount = $derived(
+    (data.members || []).filter((m) => m.access_roles?.role === 'MODERATOR').length
   );
   let editorCount = $derived(
     (data.members || []).filter((m) => m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR').length
@@ -153,7 +151,7 @@
         <span class="stat-label">Usuários</span>
       </div>
       <div class="stat-item">
-        <span class="stat-num">{editorCount + adminCount}</span>
+        <span class="stat-num">{editorCount + modCount + adminCount}</span>
         <span class="stat-label">Equipe</span>
       </div>
       <div class="stat-item">
@@ -227,19 +225,24 @@
                 </div>
               </td>
               <td>
-                <select
-                  class="role-select"
-                  class:role-admin={m.access_roles?.role === 'ADMIN'}
-                  class:role-editor={m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR'}
-                  value={m.access_roles?.role || 'USER'}
-                  aria-label="Cargo de {m.display_name}"
-                  disabled={busy}
-                  onchange={(e) => update('role', { id: m.id, role: e.currentTarget.value })}
-                >
-                  <option value="USER">Leitor</option>
-                  <option value="STAFF_SITE">Staff (STAFF_SITE)</option>
-                  <option value="ADMIN">Administrador</option>
-                </select>
+                {#if m.access_roles?.role === 'ADMIN'}
+                  <span class="role-select role-admin" style="display: inline-flex; align-items: center; cursor: default;">
+                    Líder
+                  </span>
+                {:else}
+                  <select
+                    class="role-select"
+                    class:role-editor={m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR'}
+                    value={m.access_roles?.role || 'USER'}
+                    aria-label="Cargo de {m.display_name}"
+                    disabled={busy}
+                    onchange={(e) => update('role', { id: m.id, role: e.currentTarget.value })}
+                  >
+                    <option value="USER">Leitor</option>
+                    <option value="STAFF_SITE">Staff do Site</option>
+                    <option value="MODERATOR">Moderador</option>
+                  </select>
+                {/if}
               </td>
               <td>
                 {#if m.access_roles?.suspended}
@@ -255,14 +258,18 @@
                 {/if}
               </td>
               <td class="actions-cell">
-                <button
-                  class="button secondary compact"
-                  class:danger-btn={!m.access_roles?.suspended}
-                  disabled={busy}
-                  onclick={() => update('suspend', { id: m.id, suspended: !m.access_roles?.suspended })}
-                >
-                  {m.access_roles?.suspended ? 'Reativar' : 'Suspender'}
-                </button>
+                {#if m.access_roles?.role !== 'ADMIN'}
+                  <button
+                    class="button secondary compact"
+                    class:danger-btn={!m.access_roles?.suspended}
+                    disabled={busy}
+                    onclick={() => update('suspend', { id: m.id, suspended: !m.access_roles?.suspended })}
+                  >
+                    {m.access_roles?.suspended ? 'Reativar' : 'Suspender'}
+                  </button>
+                {:else}
+                  <span class="status-pill active">Protegido</span>
+                {/if}
               </td>
             </tr>
           {/each}
@@ -297,29 +304,38 @@
           <div class="card-controls">
             <label class="mobile-role-label">
               <span>Cargo:</span>
-              <select
-                class="role-select"
-                class:role-admin={m.access_roles?.role === 'ADMIN'}
-                class:role-editor={m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR'}
-                value={m.access_roles?.role || 'USER'}
-                aria-label="Cargo de {m.display_name}"
-                disabled={busy}
-                onchange={(e) => update('role', { id: m.id, role: e.currentTarget.value })}
-              >
-                <option value="USER">Leitor</option>
-                <option value="STAFF_SITE">Staff (STAFF_SITE)</option>
-                <option value="ADMIN">Administrador</option>
-              </select>
+              {#if m.access_roles?.role === 'ADMIN'}
+                <span class="role-select role-admin" style="display: inline-flex; align-items: center; cursor: default;">
+                  Líder
+                </span>
+              {:else}
+                <select
+                  class="role-select"
+                  class:role-editor={m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR'}
+                  value={m.access_roles?.role || 'USER'}
+                  aria-label="Cargo de {m.display_name}"
+                  disabled={busy}
+                  onchange={(e) => update('role', { id: m.id, role: e.currentTarget.value })}
+                >
+                  <option value="USER">Leitor</option>
+                  <option value="STAFF_SITE">Staff do Site</option>
+                  <option value="MODERATOR">Moderador</option>
+                </select>
+              {/if}
             </label>
 
-            <button
-              class="button secondary compact"
-              class:danger-btn={!m.access_roles?.suspended}
-              disabled={busy}
-              onclick={() => update('suspend', { id: m.id, suspended: !m.access_roles?.suspended })}
-            >
-              {m.access_roles?.suspended ? 'Reativar' : 'Suspender'}
-            </button>
+            {#if m.access_roles?.role !== 'ADMIN'}
+              <button
+                class="button secondary compact"
+                class:danger-btn={!m.access_roles?.suspended}
+                disabled={busy}
+                onclick={() => update('suspend', { id: m.id, suspended: !m.access_roles?.suspended })}
+              >
+                {m.access_roles?.suspended ? 'Reativar' : 'Suspender'}
+              </button>
+            {:else}
+              <span class="status-pill active">Protegido</span>
+            {/if}
           </div>
         </div>
       {/each}
@@ -336,7 +352,7 @@
           <h2>Convidar Editor por E-mail</h2>
         </div>
         <p class="small muted">
-          A pessoa receberá a permissão de EDITOR ao fazer login com o e-mail informado. Não concede privilégios de Administrador.
+          A pessoa receberá a permissão de Staff do Site ao fazer login com o e-mail informado. Não concede privilégios de Moderador ou Líder.
         </p>
       </div>
 

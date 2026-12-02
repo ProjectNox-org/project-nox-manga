@@ -1,9 +1,10 @@
 import { json, error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { getSiteRoleLabel, normalizeSiteRole } from '$lib/role-labels';
 
 export const GET = async ({ url, locals, platform }: any) => {
-  if (!locals.user || locals.role !== 'ADMIN') {
-    throw error(403, 'Acesso restrito a administradores.');
+  if (!locals.user || !['ADMIN', 'MODERATOR'].includes(locals.role || '')) {
+    throw error(403, 'Acesso restrito a Líderes e Moderadores.');
   }
 
   const rawQuery = (url.searchParams.get('q') || '').trim();
@@ -26,7 +27,8 @@ export const GET = async ({ url, locals, platform }: any) => {
   });
 
   const users = (res.rows || []).map((m: any) => {
-    const role = m.role || 'USER';
+    const rawRole = m.role || 'USER';
+    const role = normalizeSiteRole(rawRole);
     return {
       id: m.id,
       username: m.username,
@@ -34,7 +36,8 @@ export const GET = async ({ url, locals, platform }: any) => {
       avatar_id: m.avatar_id,
       xp: m.xp || 0,
       role,
-      isStaff: role === 'ADMIN' || role === 'STAFF_SITE' || role === 'EDITOR',
+      roleLabel: getSiteRoleLabel(role),
+      isStaff: role !== 'USER',
       suspended: Boolean(m.suspended)
     };
   });

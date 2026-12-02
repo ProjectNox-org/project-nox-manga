@@ -96,12 +96,13 @@
   const canModerate = $derived(
     Boolean(
       role === 'ADMIN' ||
+      role === 'MODERATOR' ||
       role === 'STAFF_SITE' ||
       role === 'EDITOR' ||
       (profile as any)?.role === 'ADMIN' ||
+      (profile as any)?.role === 'MODERATOR' ||
       (profile as any)?.role === 'STAFF_SITE' ||
-      (profile as any)?.role === 'EDITOR' ||
-      (profile?.id && (profile.id === '732fbe87-5040-41fb-9983-0aedb2af44c8' || profile.id === '8400eba9-5b92-486f-a6cb-9e69958cf5cb'))
+      (profile as any)?.role === 'EDITOR'
     )
   );
 
@@ -705,7 +706,7 @@
           new CustomEvent('nox-xp-awarded', {
             detail: {
               amount: res.xp_award.amount,
-              total_xp: res.xp_award.total_xp,
+              total_xp: res.xp_award.total_xp ?? res.xp_award.xp,
               title,
               kind: parentId ? 'REPLY' : 'COMMENT'
             }
@@ -758,6 +759,7 @@
           new CustomEvent('nox-xp-awarded', {
             detail: {
               amount: res.xp_award.amount,
+              total_xp: res.xp_award.total_xp ?? res.xp_award.xp,
               title: 'Curtida registrada',
               kind: 'COMMENT_LIKE'
             }

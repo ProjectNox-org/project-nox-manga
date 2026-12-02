@@ -20,7 +20,8 @@
   let { data } = $props();
 
   let operatorName = $derived(
-    data.profile?.display_name || (data.role === 'ADMIN' ? 'Administrador' : 'Editor Nox')
+    data.profile?.display_name ||
+      (data.role === 'ADMIN' ? 'Líder' : data.role === 'MODERATOR' ? 'Moderador' : 'Staff do Site')
   );
   let firstName = $derived(operatorName.split(' ')[0]);
 

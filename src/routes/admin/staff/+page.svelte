@@ -11,15 +11,15 @@
     Crown,
     UserCheck,
     UserX,
-    Clock,
-    ArrowRight
+    Clock
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { relativeTime } from '$lib/types';
+  import { getSiteRoleLabel } from '$lib/role-labels';
 
   let { data, form } = $props();
 
-  let filterRole = $state<'ALL' | 'ADMIN' | 'STAFF_SITE'>('ALL');
+  let filterRole = $state<'ALL' | 'ADMIN' | 'MODERATOR' | 'STAFF_SITE'>('ALL');
   let searchQuery = $state('');
 
   // Modals state
@@ -33,12 +33,22 @@
   let userSearchLoading = $state(false);
   let userSearchError = $state('');
   let selectedUser = $state<any | null>(null);
-  let selectedNewRole = $state<'STAFF_SITE' | 'ADMIN'>('STAFF_SITE');
+  let selectedNewRole = $state<'STAFF_SITE' | 'MODERATOR' | 'ADMIN'>('STAFF_SITE');
   let searchDebounceTimeout: any = null;
+
+  function canManageStaffMember(member: any): boolean {
+    if (!member || member.userId === data.currentUserId) return false;
+    if (data.isAdmin) return true;
+    if (data.isModerator) {
+      return member.role === 'STAFF_SITE' || member.role === 'EDITOR';
+    }
+    return false;
+  }
 
   let filteredStaff = $derived(
     (data.staff || []).filter((member: any) => {
       if (filterRole === 'ADMIN' && member.role !== 'ADMIN') return false;
+      if (filterRole === 'MODERATOR' && member.role !== 'MODERATOR') return false;
       if (filterRole === 'STAFF_SITE' && member.role !== 'STAFF_SITE' && member.role !== 'EDITOR') return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -107,13 +117,13 @@
         <span class="eyebrow-sep">·</span>
         <span class="eyebrow-date">GESTÃO DA STAFF</span>
       </div>
-      <h1 class="heading">Equipe Editorial & Administradores</h1>
+      <h1 class="heading">Equipe, Moderação &amp; Liderança</h1>
       <p class="subheading">
-        Gerencie permissões da equipe, atribua cargos de Editor ou Administrador e controle o acesso operacional ao Project Nox.
+        Gerencie cargos operacionais com hierarquia estrita: Líder, Moderador e Staff do Site.
       </p>
     </div>
 
-    {#if data.isAdmin}
+    {#if data.canManageTeam}
       <div class="header-actions">
         <button type="button" class="btn-primary-add" onclick={openAddStaffModal}>
           <Plus size={16} />
@@ -132,7 +142,7 @@
   {:else if form?.success}
     <div class="feedback-banner success">
       <CheckCircle2 size={16} />
-      <span>Operação realizada com sucesso na equipe.</span>
+      <span>Operação realizada com sucesso e registrada no histórico de auditoria.</span>
     </div>
   {/if}
 
@@ -153,8 +163,18 @@
         <Crown size={16} />
       </div>
       <div class="stat-pill-info">
-        <span class="stat-pill-label">Administradores:</span>
+        <span class="stat-pill-label">Líderes:</span>
         <strong class="stat-pill-value">{data.counts.admins}</strong>
+      </div>
+    </div>
+
+    <div class="stat-pill">
+      <div class="stat-icon-circle blue">
+        <Shield size={16} />
+      </div>
+      <div class="stat-pill-info">
+        <span class="stat-pill-label">Moderadores:</span>
+        <strong class="stat-pill-value">{data.counts.moderators ?? 0}</strong>
       </div>
     </div>
 
@@ -163,7 +183,7 @@
         <FileEdit size={16} />
       </div>
       <div class="stat-pill-info">
-        <span class="stat-pill-label">Editores:</span>
+        <span class="stat-pill-label">Staff do Site:</span>
         <strong class="stat-pill-value">{data.counts.editors}</strong>
       </div>
     </div>
@@ -188,8 +208,18 @@
         class:active={filterRole === 'ADMIN'}
         onclick={() => (filterRole = 'ADMIN')}
       >
-        <span>Administradores</span>
+        <span>Líderes</span>
         <span class="tab-badge">{data.counts.admins}</span>
+      </button>
+
+      <button
+        type="button"
+        class="filter-tab"
+        class:active={filterRole === 'MODERATOR'}
+        onclick={() => (filterRole = 'MODERATOR')}
+      >
+        <span>Moderadores</span>
+        <span class="tab-badge">{data.counts.moderators ?? 0}</span>
       </button>
 
       <button
@@ -198,7 +228,7 @@
         class:active={filterRole === 'STAFF_SITE'}
         onclick={() => (filterRole = 'STAFF_SITE')}
       >
-        <span>Staff Site</span>
+        <span>Staff do Site</span>
         <span class="tab-badge">{data.counts.editors}</span>
       </button>
     </div>
@@ -246,13 +276,21 @@
               <span class="member-handle">@{member.username}</span>
             </div>
 
-            <div class="role-badge" class:gold={member.role === 'ADMIN'} class:purple={member.role === 'STAFF_SITE' || member.role === 'EDITOR'}>
+            <div
+              class="role-badge"
+              class:gold={member.role === 'ADMIN'}
+              class:blue={member.role === 'MODERATOR'}
+              class:purple={member.role === 'STAFF_SITE' || member.role === 'EDITOR'}
+            >
               {#if member.role === 'ADMIN'}
                 <Crown size={12} />
-                <span>Administrador</span>
+                <span>Líder</span>
+              {:else if member.role === 'MODERATOR'}
+                <Shield size={12} />
+                <span>Moderador</span>
               {:else}
                 <FileEdit size={12} />
-                <span>Staff Site</span>
+                <span>Staff do Site</span>
               {/if}
             </div>
           </div>
@@ -260,11 +298,15 @@
           <div class="capabilities-box">
             {#if member.role === 'ADMIN'}
               <p class="cap-text">
-                <strong>Acesso Total:</strong> Configurações globais, banco de dados, gestão da equipe e auditoria do sistema.
+                <strong>Liderança Total:</strong> Governança global, gestão de Moderadores e Staff do Site, auditoria e sistema.
+              </p>
+            {:else if member.role === 'MODERATOR'}
+              <p class="cap-text">
+                <strong>Moderação:</strong> Moderação de comentários e denúncias, gestão limitada de Staff do Site e catálogo.
               </p>
             {:else}
               <p class="cap-text">
-                <strong>Editorial:</strong> Criação e edição de obras, envio de capítulos, upload e moderação de denúncias.
+                <strong>Editorial:</strong> Criação e edição de obras, envio de capítulos, upload e tratamento de relatórios.
               </p>
             {/if}
           </div>
@@ -275,15 +317,17 @@
               <span>Na equipe {relativeTime(member.updatedAt)}</span>
             </div>
 
-            {#if data.isAdmin && !isSelf}
+            {#if canManageStaffMember(member)}
               <div class="card-actions">
-                <button
-                  type="button"
-                  class="btn-card-action edit"
-                  onclick={() => (showRoleModal = member)}
-                >
-                  <span>Alterar Cargo</span>
-                </button>
+                {#if data.isAdmin}
+                  <button
+                    type="button"
+                    class="btn-card-action edit"
+                    onclick={() => (showRoleModal = member)}
+                  >
+                    <span>Alterar Cargo</span>
+                  </button>
+                {/if}
 
                 <button
                   type="button"
@@ -308,13 +352,45 @@
       </p>
     </div>
   {/if}
+
+  {#if data.canManageTeam && data.auditLogs && data.auditLogs.length > 0}
+    <section class="audit-section" aria-label="Registro de Auditoria da Equipe">
+      <div class="audit-header">
+        <h2>Histórico de Auditoria</h2>
+        <span>Últimas movimentações de cargos e moderação</span>
+      </div>
+      <div class="audit-list">
+        {#each data.auditLogs as entry (entry.id)}
+          <div class="audit-row">
+            <div class="audit-main">
+              <strong>@{entry.actor_username || 'sistema'}</strong>
+              <span>
+                {#if entry.action === 'staff_role_revoked'}
+                  removeu cargo de
+                {:else if entry.action === 'member_suspended'}
+                  suspendeu
+                {:else if entry.action === 'member_reactivated'}
+                  reativou
+                {:else}
+                  alterou cargo de
+                {/if}
+              </span>
+              <strong>@{entry.target_username || 'usuário'}</strong>
+              {#if entry.metadata?.new_role}
+                <span class="audit-role-chip">{getSiteRoleLabel(entry.metadata.new_role)}</span>
+              {/if}
+            </div>
+            <time class="audit-time">{relativeTime(entry.created_at)}</time>
+          </div>
+        {/each}
+      </div>
+    </section>
+  {/if}
 </div>
 
 <!-- MODAL 1: Adicionar Membro com User Picker -->
 {#if showAddModal}
-  <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
     <div class="modal-box" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <div class="modal-header-info">
@@ -354,7 +430,7 @@
         <!-- Search Results Dropdown/List -->
         {#if userSearchResults.length > 0 && !selectedUser}
           <div class="user-picker-results">
-            {#each userSearchResults as user}
+            {#each userSearchResults as user (user.id)}
               <button
                 type="button"
                 class="user-result-row"
@@ -377,7 +453,7 @@
                   <span class="user-result-handle">@{user.username}</span>
                 </div>
                 {#if user.isStaff}
-                  <span class="already-staff-tag">Já é {user.role}</span>
+                  <span class="already-staff-tag">Já é {user.roleLabel || getSiteRoleLabel(user.role)}</span>
                 {:else}
                   <span class="btn-select-user">Selecionar</span>
                 {/if}
@@ -438,34 +514,36 @@
                   <div class="role-choice-content">
                     <div class="role-choice-header">
                       <span class="role-choice-icon purple"><FileEdit size={16} /></span>
-                      <strong>Staff Site (STAFF_SITE)</strong>
+                      <strong>Staff do Site</strong>
                       <span class="role-choice-tag">Recomendado</span>
                     </div>
                     <p class="role-choice-desc">
-                      Pode criar e editar obras, enviar capítulos, revisar mesa de edição e moderar denúncias de conteúdo.
+                      Cria e edita obras, envia capítulos e trata relatórios de conteúdo. Não altera cargos.
                     </p>
                   </div>
                 </label>
 
-                <label class="role-choice-card" class:active={selectedNewRole === 'ADMIN'}>
-                  <input
-                    type="radio"
-                    name="roleOption"
-                    value="ADMIN"
-                    checked={selectedNewRole === 'ADMIN'}
-                    onchange={() => (selectedNewRole = 'ADMIN')}
-                    class="role-radio-native"
-                  />
-                  <div class="role-choice-content">
-                    <div class="role-choice-header">
-                      <span class="role-choice-icon gold"><Crown size={16} /></span>
-                      <strong>Administrador</strong>
+                {#if data.isAdmin}
+                  <label class="role-choice-card" class:active={selectedNewRole === 'MODERATOR'}>
+                    <input
+                      type="radio"
+                      name="roleOption"
+                      value="MODERATOR"
+                      checked={selectedNewRole === 'MODERATOR'}
+                      onchange={() => (selectedNewRole = 'MODERATOR')}
+                      class="role-radio-native"
+                    />
+                    <div class="role-choice-content">
+                      <div class="role-choice-header">
+                        <span class="role-choice-icon blue"><Shield size={16} /></span>
+                        <strong>Moderador</strong>
+                      </div>
+                      <p class="role-choice-desc">
+                        Modera denúncias e comentários e pode atribuir/revogar apenas Staff do Site. Sem poderes de Líder.
+                      </p>
                     </div>
-                    <p class="role-choice-desc">
-                      Acesso irrestrito a configurações sensíveis, gestão da equipe, suspensão de usuários e auditoria.
-                    </p>
-                  </div>
-                </label>
+                  </label>
+                {/if}
               </div>
             </div>
 
@@ -488,8 +566,6 @@
 <!-- MODAL 2: Alterar Cargo de Membro Existente -->
 {#if showRoleModal}
   <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="modal-box small" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <h3 class="modal-title">Alterar Cargo de {showRoleModal.displayName}</h3>
@@ -514,18 +590,20 @@
             <label class="switch-option-label" class:selected={showRoleModal.role === 'STAFF_SITE' || showRoleModal.role === 'EDITOR'}>
               <input type="radio" name="role" value="STAFF_SITE" checked={showRoleModal.role === 'STAFF_SITE' || showRoleModal.role === 'EDITOR'} />
               <div>
-                <strong>Staff Site</strong>
+                <strong>Staff do Site</strong>
                 <span>Criação, edição e publicação de capítulos</span>
               </div>
             </label>
 
-            <label class="switch-option-label" class:selected={showRoleModal.role === 'ADMIN'}>
-              <input type="radio" name="role" value="ADMIN" checked={showRoleModal.role === 'ADMIN'} />
-              <div>
-                <strong>Administrador</strong>
-                <span>Acesso administrativo global ao painel</span>
-              </div>
-            </label>
+            {#if data.isAdmin}
+              <label class="switch-option-label" class:selected={showRoleModal.role === 'MODERATOR'}>
+                <input type="radio" name="role" value="MODERATOR" checked={showRoleModal.role === 'MODERATOR'} />
+                <div>
+                  <strong>Moderador</strong>
+                  <span>Moderação comunitária e gestão limitada de Staff do Site</span>
+                </div>
+              </label>
+            {/if}
           </div>
         </div>
 
@@ -545,8 +623,6 @@
 <!-- MODAL 3: Remover Membro da Staff -->
 {#if showRemoveModal}
   <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="modal-box small" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <div class="remove-header-cluster">
@@ -954,6 +1030,12 @@
     background: rgba(223, 194, 141, 0.14);
     color: #dfc28d;
     border: 1px solid rgba(223, 194, 141, 0.3);
+  }
+
+  .role-badge.blue {
+    background: rgba(59, 130, 246, 0.14);
+    color: #93c5fd;
+    border: 1px solid rgba(59, 130, 246, 0.32);
   }
 
   .role-badge.purple {
@@ -1588,6 +1670,83 @@
 
   .btn-primary-modal:hover {
     opacity: 0.92;
+  }
+
+  .role-choice-icon.blue {
+    background: rgba(59, 130, 246, 0.16);
+    color: #93c5fd;
+  }
+
+  .audit-section {
+    background: rgba(14, 17, 29, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 14px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .audit-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .audit-header h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 800;
+    color: #f8fafc;
+  }
+
+  .audit-header span {
+    font-size: 0.78rem;
+    color: #94a3b8;
+  }
+
+  .audit-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .audit-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    font-size: 0.82rem;
+    color: #cbd5e1;
+  }
+
+  .audit-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .audit-role-chip {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(139, 92, 246, 0.16);
+    border: 1px solid rgba(167, 139, 250, 0.35);
+    color: #ddd6fe;
+    font-size: 0.72rem;
+    font-weight: 750;
+  }
+
+  .audit-time {
+    font-size: 0.74rem;
+    color: #64748b;
   }
 
   @media (max-width: 680px) {

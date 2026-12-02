@@ -1,11 +1,15 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { invalidateUserSession } from '$lib/server/session-cache';
-import { adminStaffCache, adminStaffFlights, invalidateAdminStaffCache, withSingleFlightCache } from '$lib/server/admin-cache';
+import { adminStaffCache, adminStaffFlights, withSingleFlightCache } from '$lib/server/admin-cache';
+import {
+  canManageTeamRoles,
+  loadRecentRoleAuditLogs,
+  setMemberSiteRoleAndAudit
+} from '$lib/server/admin-rbac';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = async ({ locals, platform }: any) => {
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin/staff');
   }
 
@@ -16,15 +20,19 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
                 m.username, m.display_name, m.avatar_id, m.xp, m.created_at
          FROM public.access_roles ar
          LEFT JOIN public.members m ON m.id = ar.user_id
-         WHERE ar.role IN ('ADMIN', 'STAFF_SITE', 'EDITOR')
-         ORDER BY ar.role ASC;`,
+         WHERE ar.role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR')
+         ORDER BY CASE ar.role
+           WHEN 'ADMIN' THEN 1
+           WHEN 'MODERATOR' THEN 2
+           ELSE 3
+         END, m.created_at ASC;`,
         [],
         platform?.env
       );
 
       return (res.rows || []).map((sr: any) => ({
         userId: sr.user_id,
-        role: sr.role as 'ADMIN' | 'STAFF_SITE' | 'EDITOR',
+        role: sr.role as 'ADMIN' | 'MODERATOR' | 'STAFF_SITE' | 'EDITOR',
         suspended: Boolean(sr.suspended),
         updatedAt: sr.created_at || null,
         username: sr.username || 'desconhecido',
@@ -39,9 +47,15 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     }
   });
 
+  const isAdmin = locals.role === 'ADMIN';
+  const isModerator = locals.role === 'MODERATOR';
+  const canManageTeam = canManageTeamRoles(locals.role);
+  const auditLogs = canManageTeam ? await loadRecentRoleAuditLogs(15, platform?.env) : [];
+
   const counts = {
     total: staffList.length,
     admins: staffList.filter((s) => s.role === 'ADMIN').length,
+    moderators: staffList.filter((s) => s.role === 'MODERATOR').length,
     editors: staffList.filter((s) => s.role === 'STAFF_SITE' || s.role === 'EDITOR').length,
     suspended: staffList.filter((s) => s.suspended).length
   };
@@ -49,84 +63,73 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
   return {
     staff: staffList,
     counts,
-    isAdmin: locals.role === 'ADMIN',
+    isAdmin,
+    isModerator,
+    canManageTeam,
+    auditLogs,
     currentUserId: locals.user.id
   };
 };
 
 export const actions: Actions = {
   updateRole: async ({ request, locals, platform }: any) => {
-    if (!locals.user || locals.role !== 'ADMIN') {
-      return fail(403, { error: 'Apenas administradores podem gerenciar cargos da equipe.' });
+    if (!locals.user || !canManageTeamRoles(locals.role)) {
+      return fail(403, { error: 'Apenas Líderes e Moderadores podem gerenciar cargos da equipe.' });
     }
 
     const formData = await request.formData();
-    const userId = (formData.get('userId') as string || '').trim();
-    const role = (formData.get('role') as string || '').trim();
+    const userId = String(formData.get('userId') || '').trim();
+    const role = String(formData.get('role') || '').trim();
 
-    if (!userId || !['ADMIN', 'STAFF_SITE', 'EDITOR', 'USER'].includes(role)) {
+    if (!userId || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'USER'].includes(role)) {
       return fail(400, { error: 'Parâmetros inválidos para alteração de cargo.' });
     }
 
-    try {
-      if (role === 'USER') {
-        await executeYugabyteSql(
-          `DELETE FROM public.access_roles WHERE user_id = $1;`,
-          [userId],
-          platform?.env
-        );
-      } else {
-        await executeYugabyteSql(
-          `INSERT INTO public.access_roles (user_id, role, suspended)
-           VALUES ($1, $2, false)
-           ON CONFLICT (user_id, role) DO UPDATE SET suspended = false;`,
-          [userId, role],
-          platform?.env
-        );
-      }
-    } catch (err: any) {
-      return fail(400, { error: err?.message || 'Falha ao atualizar cargo do usuário.' });
-    }
+    const res = await setMemberSiteRoleAndAudit({
+      actorId: locals.user.id,
+      actorRole: locals.role,
+      targetUserId: userId,
+      requestedRole: role,
+      platformEnv: platform?.env
+    });
 
-    invalidateUserSession(userId);
-    invalidateAdminStaffCache();
+    if (!res.ok) {
+      return fail(res.status, { error: res.error });
+    }
 
     return {
       success: true,
-      action: role === 'USER' ? 'removed' : 'updated',
+      action: res.role === 'USER' ? 'removed' : 'updated',
       userId,
-      role
+      role: res.role
     };
   },
 
   promoteUser: async ({ request, locals, platform }: any) => {
-    if (!locals.user || locals.role !== 'ADMIN') {
-      return fail(403, { error: 'Apenas administradores podem promover novos membros.' });
+    if (!locals.user || !canManageTeamRoles(locals.role)) {
+      return fail(403, { error: 'Apenas Líderes e Moderadores podem promover membros para a equipe.' });
     }
 
     const formData = await request.formData();
-    const userId = (formData.get('userId') as string || '').trim();
-    const role = (formData.get('role') as string || '').trim();
+    const userId = String(formData.get('userId') || '').trim();
+    const role = String(formData.get('role') || '').trim();
 
-    if (!userId || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(role)) {
-      return fail(400, { error: 'Selecione um usuário e um cargo válido (Staff ou Administrador).' });
+    if (!userId || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(role)) {
+      return fail(400, { error: 'Selecione um usuário e um cargo válido.' });
     }
 
-    try {
-      await executeYugabyteSql(
-        `INSERT INTO public.access_roles (user_id, role, suspended)
-         VALUES ($1, $2, false)
-         ON CONFLICT (user_id, role) DO UPDATE SET suspended = false;`,
-        [userId, role],
-        platform?.env
-      );
-    } catch (err: any) {
-      return fail(400, { error: err?.message || 'Falha ao promover usuário.' });
+    const res = await setMemberSiteRoleAndAudit({
+      actorId: locals.user.id,
+      actorRole: locals.role,
+      targetUserId: userId,
+      requestedRole: role,
+      platformEnv: platform?.env
+    });
+
+    if (!res.ok) {
+      return fail(res.status, { error: res.error });
     }
 
-    invalidateUserSession(userId);
-    invalidateAdminStaffCache();
-
-    return { success: true, action: 'promoted', userId, role };
+    return { success: true, action: 'promoted', userId, role: res.role };
   }
 };

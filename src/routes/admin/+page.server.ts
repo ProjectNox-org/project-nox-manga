@@ -74,8 +74,8 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
           ['NOVO', 'EM_ANALISE'],
         ),
         safeSql(
-          `SELECT COUNT(*)::int AS cnt FROM public.access_roles WHERE role IN ($1, $2, $3) AND suspended = false`,
-          ['ADMIN', 'STAFF_SITE', 'EDITOR'],
+          `SELECT COUNT(*)::int AS cnt FROM public.access_roles WHERE role IN ($1, $2, $3, $4) AND suspended = false`,
+          ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'],
         ),
       ]);
 
@@ -143,7 +143,7 @@ export const load = async ({
   locals: App.Locals;
   platform?: App.Platform;
 }) => {
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
     throw error(403, 'Acesso restrito à equipe');
   }
 

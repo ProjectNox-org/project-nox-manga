@@ -312,7 +312,8 @@
 
   // Level computation
   let currentXp = $derived(data.member.xp || 0);
-  let userLevel = $derived(Math.floor(Math.sqrt(1 + currentXp / 50)));
+  let levelXp = $derived(Math.max(Number(data.member.season_xp ?? 0), currentXp));
+  let userLevel = $derived(Math.min(100, Math.max(1, Math.floor(Math.sqrt(1 + levelXp / 50)))));
   let meColorInfo = $derived(getNameColorInfo(data.member.name_color));
 
   // Media is staged locally until the profile form is submitted. This keeps
@@ -532,7 +533,18 @@
             <Crown size={13} />
             <span>Nível {userLevel}</span>
           </span>
-          {#if data.equipped_title_name}
+          {#if data.activeTitles && data.activeTitles.length > 0}
+            {#each data.activeTitles as t (`${t.category}:${t.id}`)}
+              <span
+                class="cosmetic-title"
+                class:is-site={t.category === 'SITE'}
+                class:is-scan={t.category === 'SCAN'}
+                title={t.categoryLabel}
+              >
+                {t.name}
+              </span>
+            {/each}
+          {:else if data.equipped_title_name}
             <span class="cosmetic-title">{data.equipped_title_name}</span>
           {/if}
         </div>
@@ -1866,6 +1878,18 @@
     color: #f3d9a4;
   }
 
+  .cosmetic-title.is-site {
+    background: rgba(168, 85, 247, 0.18);
+    border-color: rgba(192, 132, 252, 0.45);
+    color: #e9d5ff;
+  }
+
+  .cosmetic-title.is-scan {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #bae6fd;
+  }
+
   .meta-row {
     display: flex;
     align-items: center;
@@ -3042,12 +3066,18 @@
       overflow-wrap: anywhere;
     }
 
-    .level-pill,
+    .level-pill {
+      max-width: 100%;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
     .cosmetic-title {
       max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.25;
+      text-align: left;
     }
 
     .meta-row {

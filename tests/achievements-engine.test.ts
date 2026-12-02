@@ -13,10 +13,10 @@ describe('RewardToastQueue coordination', () => {
     vi.useRealTimers();
   });
 
-  it('shows gold achievement toast first, then original purple XP toast, and only ACKs after both finish', async () => {
+  it('shows gold achievement toast once with XP integrated without duplicate purple toast, and ACKs cleanly', async () => {
     const acked: number[] = [];
     const queue = new RewardToastQueue(
-      { goldMs: 2600, purpleMs: 4500, gapMs: 180 },
+      { goldMs: 2600, purpleMs: 3800, gapMs: 180 },
       () => false
     );
 
@@ -28,40 +28,30 @@ describe('RewardToastQueue coordination', () => {
       achievementId: 'first_avatar',
       title: 'Rosto no Abismo',
       xp: 100,
+      description: 'Suba seu primeiro avatar personalizado.',
       onAck: async (id) => {
         acked.push(id);
         return true;
       }
     });
 
-    // Immediately enters gold phase, not yet acked
+    // Enters single gold phase carrying integrated XP reward, never a duplicate purple toast
     expect(queue.getSnapshot().phase).toBe('achievement_gold');
     expect(queue.getSnapshot().activeAchievement?.title).toBe('Rosto no Abismo');
+    expect(queue.getSnapshot().activeAchievement?.xp).toBe(100);
     expect(queue.getSnapshot().activeXp).toBeNull();
     expect(acked).toEqual([]);
 
-    // Gold completes -> enters brief gap with neither overlapping
     await vi.advanceTimersByTimeAsync(2600);
+    expect(queue.getSnapshot().phase).toBe('idle');
     expect(queue.getSnapshot().activeAchievement).toBeNull();
     expect(queue.getSnapshot().activeXp).toBeNull();
-    expect(acked).toEqual([]);
-
-    // Gap completes -> purple XP toast appears, still not acked until purple ends
-    await vi.advanceTimersByTimeAsync(180);
-    expect(queue.getSnapshot().phase).toBe('achievement_purple');
-    expect(queue.getSnapshot().activeXp?.amount).toBe(100);
-    expect(queue.getSnapshot().activeXp?.title).toContain('Rosto no Abismo');
-    expect(acked).toEqual([]);
-
-    // Purple completes -> ACK is sent now
-    await vi.advanceTimersByTimeAsync(4500);
-    expect(queue.getSnapshot().phase).toBe('idle');
     expect(acked).toEqual([101]);
     expect(phases).toContain('achievement_gold');
-    expect(phases).toContain('achievement_purple');
+    expect(phases).not.toContain('xp_purple');
   });
 
-  it('queues multiple simultaneous achievements without overlap or drops', async () => {
+  it('queues simultaneous achievements and independent XP without overlap or drops', async () => {
     const acked: number[] = [];
     const seenOrder: string[] = [];
     const queue = new RewardToastQueue(
@@ -72,8 +62,8 @@ describe('RewardToastQueue coordination', () => {
     queue.subscribe((snap) => {
       const label =
         snap.phase === 'achievement_gold' && snap.activeAchievement
-          ? `gold:${snap.activeAchievement.achievementId}`
-          : (snap.phase === 'achievement_purple' || snap.phase === 'xp_purple') && snap.activeXp
+          ? `gold:${snap.activeAchievement.achievementId}:${snap.activeAchievement.xp}`
+          : snap.phase === 'xp_purple' && snap.activeXp
             ? `purple:${snap.activeXp.amount}`
             : null;
       if (label && seenOrder[seenOrder.length - 1] !== label) {
@@ -96,10 +86,8 @@ describe('RewardToastQueue coordination', () => {
 
     expect(acked).toEqual([1, 2]);
     expect(seenOrder).toEqual([
-      'gold:a1',
-      'purple:50',
-      'gold:a2',
-      'purple:75',
+      'gold:a1:50',
+      'gold:a2:75',
       'purple:150'
     ]);
     expect(queue.getSnapshot().phase).toBe('idle');

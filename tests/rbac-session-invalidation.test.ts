@@ -14,34 +14,50 @@ let sqlQueryCount = 0;
 
 vi.mock('$lib/server/yugabyte', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+  const mockSql = vi.fn(async (sql: string, params: any[] = []) => {
+    sqlQueryCount++;
+    if (sql.includes('FROM public.members m') && sql.includes('LEFT JOIN public.access_roles')) {
+      const targetUserId = params[0];
+      const existing = userRoles.get(targetUserId) || { role: 'USER', suspended: false };
+      return { rowCount: 1, rows: [{ id: targetUserId, current_role: existing.role, suspended: existing.suspended }] };
+    }
+    if (sql.includes('INSERT INTO public.access_roles') && sql.includes('DO UPDATE SET suspended')) {
+      const targetUserId = params[0];
+      const role = params[1];
+      const suspended = params[2];
+      userRoles.set(targetUserId, { role, suspended });
+      return { rowCount: 1, rows: [] };
+    }
+    if (sql.includes('UPDATE public.access_roles SET suspended')) {
+      const suspended = params[0];
+      const targetUserId = params[1];
+      const existing = userRoles.get(targetUserId) || { role: 'USER', suspended: false };
+      userRoles.set(targetUserId, { ...existing, suspended });
+      return { rowCount: 1, rows: [] };
+    }
+    if (sql.includes('FROM public.member_sessions') && sql.includes('AS active')) {
+      return { rows: [{ active: true }] };
+    }
+    if (sql.includes('FROM members WHERE id = $1')) {
+      const userId = params[0];
+      const r = userRoles.get(userId) || { role: 'USER', suspended: false };
+      return {
+        rows: [{
+          profile: { id: userId, username: userId, display_name: userId },
+          role: { role: r.role, suspended: r.suspended },
+          scans: [],
+          unread_count: 0,
+          session_active: true
+        }]
+      };
+    }
+    return { rowCount: 0, rows: [] };
+  });
   return {
     ...actual,
-    executeYugabyteSql: vi.fn(async (sql: string, params: any[]) => {
-      sqlQueryCount++;
-      if (sql.includes('UPDATE public.access_roles SET suspended')) {
-        const suspended = params[0];
-        const targetUserId = params[1];
-        const existing = userRoles.get(targetUserId) || { role: 'USER', suspended: false };
-        userRoles.set(targetUserId, { ...existing, suspended });
-        return { rowCount: 1, rows: [] };
-      }
-      if (sql.includes('FROM public.member_sessions') && sql.includes('AS active')) {
-        return { rows: [{ active: true }] };
-      }
-      if (sql.includes('FROM members WHERE id = $1')) {
-        const userId = params[0];
-        const r = userRoles.get(userId) || { role: 'USER', suspended: false };
-        return {
-          rows: [{
-            profile: { id: userId, username: userId, display_name: userId },
-            role: { role: r.role, suspended: r.suspended },
-            scans: [],
-            unread_count: 0,
-            session_active: true
-          }]
-        };
-      }
-      return { rowCount: 0, rows: [] };
+    executeYugabyteSql: mockSql,
+    withYugabyteTransaction: vi.fn(async (_env: any, fn: (client: any) => Promise<any>) => {
+      return fn({ query: (s: string, p?: any[]) => mockSql(s, p) });
     })
   };
 });

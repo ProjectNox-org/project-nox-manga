@@ -493,7 +493,9 @@
             <span class="tab-badge gold">{(data.partnerStatusCounts?.PENDING ?? 0)}</span>
           {/if}
         </a>
+      {/if}
 
+      {#if data.canModerate ?? data.isAdmin}
         <a
           href="/admin/tickets?tab=moderacao"
           class="tab-btn"
@@ -1387,8 +1389,8 @@
     </section>
   {/if}
 
-  <!-- TAB 3: MODERAÇÃO (ADMIN ONLY) -->
-  {#if activeTab === 'moderacao' && data.isAdmin}
+  <!-- TAB 3: MODERAÇÃO (LÍDER E MODERADOR) -->
+  {#if activeTab === 'moderacao' && (data.canModerate ?? data.isAdmin)}
     <section class="tab-panel" aria-label="Moderação da Comunidade">
       <!-- Status Filters -->
       <div class="toolbar-bar">
@@ -1918,7 +1920,7 @@
                       <span class="strip-label">Vínculos existentes:</span>
                       {#if req.existing_work_scans && req.existing_work_scans.length > 0}
                         <div class="existing-scans-pills">
-                          {#each req.existing_work_scans as ws}
+                          {#each req.existing_work_scans as ws (ws.id ?? ws.name)}
                             <span class="existing-scan-pill" class:is-primary={ws.is_primary}>
                               {ws.name} {ws.is_primary ? '(Principal)' : '(Colaboradora)'}
                             </span>
