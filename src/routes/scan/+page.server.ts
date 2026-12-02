@@ -1,4 +1,4 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { dispatchScanMentions } from '$lib/server/scan-mentions';
 import { createScanNotification } from '$lib/server/scan-notifications';
 import { createNotification } from '$lib/server/notifications';
@@ -6,7 +6,34 @@ import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
 import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
+import { buildScanWorkspaceUrl, isUuidString, normalizeScanSlug, RESERVED_SCAN_SLUGS } from '$lib/scan-url';
+import {
+  recordScanSlugHistory,
+  resolveScanBySlugOrHistory,
+  resolveScanSlugById,
+  resolveUniqueScanSlug
+} from '$lib/server/scan-slugs';
 import type { PageServerLoad, Actions } from './$types';
+
+async function resolveActionScanId(
+  params: Record<string, string | undefined> | undefined,
+  url: URL,
+  formData: FormData | null,
+  platformEnv: any
+): Promise<string | null> {
+  const fromForm = formData?.get('scan_id');
+  if (typeof fromForm === 'string' && fromForm.trim()) return fromForm.trim();
+  if (params?.slug) {
+    const resolved = await resolveScanBySlugOrHistory(params.slug, platformEnv);
+    if (resolved?.id) return resolved.id;
+  }
+  const fromQuery = url.searchParams.get('id');
+  if (fromQuery && isUuidString(fromQuery)) {
+    const scanRef = await resolveScanSlugById(fromQuery, platformEnv);
+    if (scanRef?.id) return scanRef.id;
+  }
+  return fromQuery || null;
+}
 
 type YsqlCollection<T = any> = { data: T[]; error: null };
 
@@ -32,8 +59,31 @@ const ysqlCollection = async <T = any>(
   return { data: result.rows, error: null };
 };
 
-export const load: PageServerLoad = async ({ locals, url, platform, depends }: any) => {
+export const load: PageServerLoad = async ({ locals, url, params, platform, depends }: any) => {
   if (depends) depends('scan:workspace');
+
+  let targetBySlug: { id: string; slug: string } | null = null;
+  if (params?.slug) {
+    const resolved = await resolveScanBySlugOrHistory(params.slug, platform?.env);
+    if (!resolved) {
+      throw error(404, 'Scan não encontrada');
+    }
+    if (resolved.redirectedFromHistory) {
+      throw redirect(308, buildScanWorkspaceUrl(resolved.slug, Object.fromEntries(url.searchParams.entries())));
+    }
+    targetBySlug = { id: resolved.id, slug: resolved.slug };
+  } else {
+    const queryId = url.searchParams.get('id');
+    if (isUuidString(queryId)) {
+      const scanById = await resolveScanSlugById(queryId, platform?.env);
+      if (scanById?.slug) {
+        const preserved = new URLSearchParams(url.searchParams);
+        preserved.delete('id');
+        throw redirect(308, buildScanWorkspaceUrl(scanById.slug, Object.fromEntries(preserved.entries())));
+      }
+    }
+  }
+
   if (!locals.user) {
     return {
       authenticated: false,
@@ -191,6 +241,9 @@ export const load: PageServerLoad = async ({ locals, url, platform, depends }: a
 
   // STATE 1: Authenticated user who genuinely does not belong to any scan
   if (memberRows.length === 0) {
+    if (targetBySlug) {
+      throw error(403, 'Você não tem permissão para acessar o painel desta Scan.');
+    }
     const [partnerRequestsRes, incomingTransferRes] = await Promise.all([
       ysqlCollection<any>(
         `SELECT request.* FROM public.scan_partner_requests request
@@ -259,8 +312,12 @@ export const load: PageServerLoad = async ({ locals, url, platform, depends }: a
     ...r.scans
   }));
 
-  const activeScanId = url.searchParams.get('id') || myScans[0].id;
-  const currentScan = myScans.find((s: any) => s.id === activeScanId) || myScans[0];
+  const activeScanId = targetBySlug?.id || url.searchParams.get('id') || myScans[0].id;
+  const matchedScan = myScans.find((s: any) => s.id === activeScanId);
+  if (targetBySlug && !matchedScan) {
+    throw error(403, 'Você não tem permissão para acessar o painel desta Scan.');
+  }
+  const currentScan = matchedScan || myScans[0];
   const isScanLeader = ['OWNER', 'ADMIN'].includes(currentScan.role);
   const isGlobalEditor = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
@@ -2651,19 +2708,39 @@ export const actions: Actions = {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const scanId = formData.get('scan_id') as string;
-    const newSlug = (formData.get('new_slug') as string)?.trim().toLowerCase();
+    const rawSlug = (formData.get('new_slug') as string)?.trim();
 
-    if (!scanId || !newSlug) return fail(400, { message: 'Novo slug obrigatório.' });
+    if (!scanId || !rawSlug) return fail(400, { message: 'Novo slug obrigatório.' });
+
+    const normalized = normalizeScanSlug(rawSlug);
+    if (RESERVED_SCAN_SLUGS.has(normalized)) {
+      return fail(400, { message: 'Este slug é reservado pelo sistema.' });
+    }
+
+    const currentRes = await executeYugabyteSql<{ slug: string }>(
+      `SELECT slug FROM public.scans WHERE id = $1 LIMIT 1`,
+      [scanId], platform?.env
+    );
+    const oldSlug = currentRes.rows[0]?.slug || null;
+    if (!oldSlug) return fail(404, { message: 'Scan não encontrada.' });
+    if (oldSlug === normalized) return { success: true, slugChanged: false, slug: normalized };
+
+    const uniqueSlug = await resolveUniqueScanSlug(normalized, scanId, platform?.env);
+    if (uniqueSlug !== normalized) {
+      return fail(409, { message: `Este slug já está em uso. Sugestão disponível: ${uniqueSlug}` });
+    }
 
     const result = await executeYugabyteSql(
       `UPDATE public.scans SET slug = $2, updated_at = now()
        WHERE id = $1 AND ($3::text = 'ADMIN' OR EXISTS (
          SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $4 AND role = 'OWNER'
        ))`,
-      [scanId, newSlug, locals.role, locals.user.id], platform?.env
+      [scanId, uniqueSlug, locals.role, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Apenas o Dono ou ADMIN pode alterar o slug.' });
-    return { success: true, slugChanged: true };
+    await recordScanSlugHistory(scanId, oldSlug, platform?.env);
+    invalidateScansDirectoryCache();
+    return { success: true, slugChanged: true, slug: uniqueSlug };
   },
 
   saveIntegration: async ({ request, locals, platform }) => {
@@ -3184,14 +3261,14 @@ export const actions: Actions = {
     return { success: true, channelMarkedRead: true, data };
   },
 
-  createChannel: async ({ request, locals, url, platform }) => {
+  createChannel: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const name = String(formData.get('name') || '').trim();
     const category = String(formData.get('category') || 'GERAL');
     const type = String(formData.get('type') || 'CHAT');
     const description = String(formData.get('description') || '').trim();
-    const scanId = url.searchParams.get('id');
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !name) return fail(400, { message: 'Nome obrigatório' });
 
     const slug = slugify(name);
@@ -3206,7 +3283,7 @@ export const actions: Actions = {
     return { success: true, channelCreated: true };
   },
 
-  createQcIssue: async ({ request, locals, url, platform }) => {
+  createQcIssue: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const chapterId = String(formData.get('chapterId') || '');
@@ -3218,7 +3295,7 @@ export const actions: Actions = {
       description = `[${region}] ${description}`;
     }
     const assignedTo = formData.get('assignedTo') ? String(formData.get('assignedTo')) : null;
-    const scanId = url.searchParams.get('id');
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !chapterId || !description) return fail(400, { message: 'Dados incompletos' });
 
     const result = await executeYugabyteSql(
@@ -3462,7 +3539,7 @@ export const actions: Actions = {
     return { success: true, qcStatusUpdated: true };
   },
 
-  saveAcademyTutorial: async ({ request, locals, url, platform }) => {
+  saveAcademyTutorial: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const tutorialId = formData.get('tutorialId') ? String(formData.get('tutorialId')) : null;
@@ -3472,7 +3549,7 @@ export const actions: Actions = {
     const status = String(formData.get('status') || 'PUBLISHED');
     const targetPositionId = formData.get('target_position_id') ? String(formData.get('target_position_id')) : null;
     const isPublished = status === 'PUBLISHED';
-    const scanId = url.searchParams.get('id') || (formData.get('scan_id') as string);
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !title || !content) return fail(400, { message: 'Título e conteúdo são obrigatórios' });
 
     const slug = slugify(title) || 'tutorial';
@@ -3527,12 +3604,12 @@ export const actions: Actions = {
     return { success: true, tutorialDeleted: true };
   },
 
-  advanceStage: async ({ request, locals, url, platform }) => {
+  advanceStage: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const chapterId = String(formData.get('chapterId') || '');
     const stageSlug = String(formData.get('stageSlug') || '');
-    const scanId = url.searchParams.get('id');
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !chapterId || !stageSlug) return fail(400, { message: 'Dados incompletos' });
 
     const result = await executeYugabyteSql(

@@ -157,7 +157,7 @@
 
     {#if data.canAccessScanPanel}
       <a
-        href="/scan?id={data.scan.id}"
+        href={data.scan.slug ? `/scan/${encodeURIComponent(data.scan.slug)}` : `/scan?id=${data.scan.id}`}
         class="btn-staff-cockpit"
         title="Gerenciar esta scan no painel administrativo"
       >
@@ -230,7 +230,7 @@
         <!-- Social Links Cluster -->
         <div class="profile-social-dock">
           {#if data.canAccessScanPanel}
-            <a href="/scan?id={data.scan.id}" class="social-dock-btn manage-scan" title="Gerenciar esta scan no painel administrativo">
+            <a href={data.scan.slug ? `/scan/${encodeURIComponent(data.scan.slug)}` : `/scan?id=${data.scan.id}`} class="social-dock-btn manage-scan" title="Gerenciar esta scan no painel administrativo">
               <LayoutDashboard size={14} />
               <span>Gerenciar Scan</span>
             </a>

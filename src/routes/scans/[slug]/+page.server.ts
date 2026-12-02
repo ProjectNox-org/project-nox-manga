@@ -495,7 +495,7 @@ export const actions: Actions = {
               type: 'APPLICATION',
               title: `Nova candidatura: ${data.opening_title || data.position_name || 'Vaga'}`,
               body: `Um membro enviou candidatura para a vaga de ${roleLabel} na Scan ${scanName}.`,
-              deepLink: `/scan?id=${data.scan_id}&tab=inbox`,
+              deepLink: `/scan/${encodeURIComponent(params.slug)}?tab=inbox`,
               scanId: data.scan_id,
               context: scanName,
               meta: {
