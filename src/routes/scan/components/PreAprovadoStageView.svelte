@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { enhance } from '$app/forms';
   import {
     AlertCircle,
@@ -8,20 +9,16 @@
     Check,
     CheckCircle2,
     ChevronDown,
-    ExternalLink,
     FileArchive,
     Filter,
     Globe,
-    Layers,
     Lock,
     Package,
     RefreshCw,
     Search,
     ShieldAlert,
     ShieldCheck,
-    UploadCloud,
-    X,
-    Zap
+    X
   } from '@lucide/svelte';
 
   interface Props {
@@ -63,6 +60,16 @@
     onOpenChapter = () => {},
     onOpenQcReader = () => {}
   }: Props = $props();
+  $effect(() => {
+    void stages;
+    void tasks;
+    void qcIssues;
+    void currentUserId;
+    void userPositions;
+    void seenStages;
+    void scanId;
+    void onOpenChapter;
+  });
 
   // Role authorization: Only Owner and Admin/Gerente can publish
   let canPublish = $derived(
@@ -152,7 +159,9 @@
           }
         }
         confirmedConferences = next;
-      } catch {}
+      } catch {
+        // ignore localStorage read errors
+      }
     }
   }
 
@@ -192,7 +201,9 @@
     if (stagesScrollContainer) {
       const activePill = stagesScrollContainer.querySelector('.stage-tab-btn.is-active') as HTMLElement | null;
       if (activePill) {
-        activePill.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        const reducedMotion =
+          typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        activePill.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest', inline: 'center' });
       }
     }
   });
@@ -233,6 +244,23 @@
       return matchesWork && (title.includes(q) || num.includes(q) || label.includes(q));
     })
   );
+
+  let groupedByWork = $derived.by(() => {
+    const groups: Array<{ key: string; title: string; items: any[] }> = [];
+    const byKey = new SvelteMap<string, { key: string; title: string; items: any[] }>();
+    for (const item of filteredItems) {
+      const key = String(item.work?.id || item.work?.title || 'sem-obra');
+      const title = String(item.work?.title || 'Obra sem título');
+      let existing = byKey.get(key);
+      if (!existing) {
+        existing = { key, title, items: [] };
+        byKey.set(key, existing);
+        groups.push(existing);
+      }
+      existing.items.push(item);
+    }
+    return groups;
+  });
 
   // Stage counts for navigation bar
   let canonicalCounts = $derived.by(() => {
@@ -537,7 +565,15 @@
       </div>
     {:else}
       <div class="cards-stack">
-        {#each filteredItems as item (item.cs.id)}
+        {#each groupedByWork as workGroup (workGroup.key)}
+          <div class="work-group-block">
+            <header class="work-group-header">
+              <h3 class="work-group-title">{workGroup.title}</h3>
+              <span class="work-group-count">
+                {workGroup.items.length} {workGroup.items.length === 1 ? 'capítulo' : 'capítulos'}
+              </span>
+            </header>
+            {#each workGroup.items as item (item.cs.id)}
           {@const isOpen = Boolean(expandedCards[item.cs.id])}
           {@const primaryPkg = getPrimaryPackage(item.ch.id)}
           {@const isIncomplete = isItemIncomplete(item)}
@@ -789,6 +825,8 @@
               </div>
             {/if}
           </article>
+            {/each}
+          </div>
         {/each}
       </div>
     {/if}
@@ -813,7 +851,7 @@
             <div>
               <h3 id="modal-publish-title" class="modal-title">Publicar no Catálogo Oficial</h3>
               <p class="modal-subtitle">
-                Revise os dados antes de liberar este capítulo para todos os leitores do site.
+                Revise os dados antes de liberar este capítulo. Na publicação real, as páginas são convertidas automaticamente para WebP verificado para o leitor oficial.
               </p>
             </div>
           </div>
@@ -1107,9 +1145,9 @@
           <div class="modal-footer">
             <div class="cta-summary-note">
               {#if isSimulationMode}
-                <span>Modo seguro ativo: Você está prestes a <strong>simular a liberação</strong> de <strong>{works.find((w: any) => w.id === publishTargetWorkId)?.title || 'Céu Distante'}</strong> — <strong>Capítulo #{publishChapterNumber}</strong> sem impacto no catálogo oficial.</span>
+                <span>Modo seguro ativo: Você está prestes a <strong>simular a liberação</strong> de <strong>{works.find((w: any) => w.id === publishTargetWorkId)?.title || publishingItem?.work?.title || 'Obra selecionada'}</strong> — <strong>Capítulo #{publishChapterNumber}</strong> sem impacto no catálogo oficial.</span>
               {:else}
-                <span>Você está prestes a publicar <strong>{works.find((w: any) => w.id === publishTargetWorkId)?.title || 'Céu Distante'}</strong> — <strong>Capítulo #{publishChapterNumber}</strong> no catálogo oficial.</span>
+                <span>Você está prestes a publicar <strong>{works.find((w: any) => w.id === publishTargetWorkId)?.title || publishingItem?.work?.title || 'Obra selecionada'}</strong> — <strong>Capítulo #{publishChapterNumber}</strong> no catálogo oficial (conversão automática para WebP verificado).</span>
               {/if}
             </div>
 
@@ -1265,7 +1303,7 @@
   :global(.search-ico) {
     position: absolute;
     left: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
   }
   .compact-search-input {
@@ -1302,7 +1340,7 @@
   :global(.filter-ico) {
     position: absolute;
     left: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
   }
   .compact-work-select {
@@ -1527,7 +1565,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.75rem;
     font-weight: 700;
   }
@@ -1755,7 +1793,7 @@
     justify-content: space-between;
     gap: 0.5rem;
   }
-  .kv-row dt { color: #64748b; }
+  .kv-row dt { color: var(--scan-text-muted, #94a3b8); }
   .kv-row dd { color: #e2e8f0; margin: 0; }
 
   .inline-stage-tag {
@@ -1831,12 +1869,12 @@
   }
   .deliverables-count-strip {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     margin-top: 0.2rem;
   }
   .no-files-notice {
     font-size: 0.8rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     margin: 0;
   }
 
@@ -2020,7 +2058,7 @@
   .required-star { color: #f43f5e; }
   .field-hint {
     font-size: 0.72rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
   .field-input, .field-select {
     background: #111420;
@@ -2052,7 +2090,7 @@
     justify-content: space-between;
     font-size: 0.78rem;
   }
-  .summary-key { color: #64748b; }
+  .summary-key { color: var(--scan-text-muted, #94a3b8); }
   .summary-val { color: #e2e8f0; }
 
   /* Security Alert Boxes */
@@ -2392,5 +2430,37 @@
       font-size: 0.75rem;
       padding: 0.45rem 0.5rem;
     }
+  }
+
+  .work-group-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .work-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.35rem 0.25rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-wrap: wrap;
+  }
+
+  .work-group-title {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .work-group-count {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--scan-text-muted, #94a3b8);
+    background: rgba(255, 255, 255, 0.05);
+    padding: 2px 8px;
+    border-radius: 999px;
   }
 </style>

@@ -9,20 +9,43 @@
     replaceFileId?: string;
     status: QueueState;
     progress: number;
+    phaseLabel?: string;
     error?: string;
     version?: number;
   };
   type UploadRequestError = Error & { status?: number };
 
+  const CHUNK_THRESHOLD = 4 * 1024 * 1024;
+  const CHUNK_SIZE = 2 * 1024 * 1024;
+
   let {
     scanId,
     productionChapterId,
     stageId,
+    stageSlug = '',
     currentFiles = [],
     disabled = false,
     onFilesChanged = async () => {},
     onUploadStateChange = (_hasOpenUploads: boolean) => {}
   } = $props();
+
+  let normalizedStageSlug = $derived((stageSlug || '').toLowerCase().trim());
+  let isArchiveStage = $derived(['raw', 'clean_redraw', 'clean', 'typeset'].includes(normalizedStageSlug));
+  let isTranslationStage = $derived(normalizedStageSlug === 'traducao');
+  let acceptAttr = $derived(
+    isArchiveStage
+      ? '.zip,.cbz,.rar,.cbr,.7z'
+      : isTranslationStage
+        ? '.txt,.md,.markdown,.docx,.odt,.rtf'
+        : undefined
+  );
+  let formatHint = $derived(
+    isArchiveStage
+      ? 'Envie pacote compactado (.zip, .cbz, .rar ou .7z). Imagens avulsas não são aceitas.'
+      : isTranslationStage
+        ? 'Envie um ou vários documentos de tradução (.txt, .md, .docx, .odt ou .rtf).'
+        : 'Selecione ou arraste um ou vários arquivos. Cada item mantém sua própria versão.'
+  );
 
   const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
   let queue = $state<UploadItem[]>([]);
@@ -69,7 +92,8 @@
         file,
         replaceFileId,
         status: 'queued' as QueueState,
-        progress: 0
+        progress: 0,
+        phaseLabel: 'Na fila'
       }))
     ];
     void drainQueue();
@@ -104,7 +128,7 @@
     }
   }
 
-  function uploadWithProgress(item: UploadItem): Promise<any> {
+  function uploadDirectWithProgress(item: UploadItem): Promise<any> {
     return new Promise((resolve, reject) => {
       const data = new FormData();
       data.set('scan_id', scanId);
@@ -118,8 +142,10 @@
       request.open('POST', '/api/scan/production/upload');
       request.responseType = 'json';
       request.upload.onprogress = (event) => {
-        if (!event.lengthComputable) return;
-        item.progress = Math.max(1, Math.round((event.loaded / event.total) * 100));
+        if (!event.lengthComputable || event.total <= 0) return;
+        const rawPct = Math.round((event.loaded / event.total) * 92);
+        item.progress = Math.min(92, Math.max(0, rawPct));
+        item.phaseLabel = event.loaded >= event.total ? 'Validando pacote no servidor...' : `Enviando ${item.progress}%`;
         queue = [...queue];
       };
       request.onerror = () => reject(new Error('Falha de rede durante o envio.'));
@@ -139,19 +165,110 @@
     });
   }
 
+  async function uploadChunked(item: UploadItem): Promise<any> {
+    const totalChunks = Math.ceil(item.file.size / CHUNK_SIZE);
+    item.phaseLabel = 'Preparando envio...';
+    item.progress = 0;
+    queue = [...queue];
+
+    const initRes = await fetch('/api/scan/production/upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'init',
+        scan_id: scanId,
+        production_chapter_id: productionChapterId,
+        stage_id: stageId,
+        upload_id: item.uploadId,
+        file_name: item.file.name,
+        byte_size: item.file.size,
+        mime_type: item.file.type || 'application/octet-stream',
+        total_chunks: totalChunks,
+        replace_file_id: item.replaceFileId || null
+      })
+    });
+    const initBody = await initRes.json().catch(() => ({}));
+    if (!initRes.ok || initBody?.error) {
+      const error = new Error(initBody?.error || `Falha ao iniciar upload (${initRes.status})`) as UploadRequestError;
+      error.status = initRes.status;
+      throw error;
+    }
+    if (initBody?.idempotent && initBody?.file) {
+      return initBody;
+    }
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * CHUNK_SIZE;
+      const end = Math.min(item.file.size, start + CHUNK_SIZE);
+      const fd = new FormData();
+      fd.set('action', 'chunk');
+      fd.set('upload_id', item.uploadId);
+      fd.set('chunk_index', String(chunkIndex));
+      fd.set('total_chunks', String(totalChunks));
+      fd.set('file', item.file.slice(start, end), `${item.file.name}.part${chunkIndex}`);
+
+      const partRes = await fetch('/api/scan/production/upload', {
+        method: 'POST',
+        body: fd
+      });
+      const partBody = await partRes.json().catch(() => ({}));
+      if (!partRes.ok || partBody?.error) {
+        const error = new Error(partBody?.error || `Falha no bloco ${chunkIndex + 1}/${totalChunks}`) as UploadRequestError;
+        error.status = partRes.status;
+        throw error;
+      }
+
+      item.progress = Math.min(90, Math.round(((chunkIndex + 1) / totalChunks) * 90));
+      item.phaseLabel = `Enviando ${item.progress}% (${chunkIndex + 1}/${totalChunks})`;
+      queue = [...queue];
+    }
+
+    item.phaseLabel = 'Validando pacote no servidor...';
+    queue = [...queue];
+
+    const completeRes = await fetch('/api/scan/production/upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'complete',
+        upload_id: item.uploadId,
+        total_chunks: totalChunks,
+        scan_id: scanId,
+        production_chapter_id: productionChapterId,
+        stage_id: stageId,
+        file_name: item.file.name,
+        mime_type: item.file.type || 'application/octet-stream',
+        replace_file_id: item.replaceFileId || null
+      })
+    });
+    const completeBody = await completeRes.json().catch(() => ({}));
+    if (!completeRes.ok || completeBody?.error) {
+      const error = new Error(completeBody?.error || `Falha ao validar pacote (${completeRes.status})`) as UploadRequestError;
+      error.status = completeRes.status;
+      throw error;
+    }
+    return completeBody;
+  }
+
   async function uploadItem(item: UploadItem) {
     item.status = 'uploading';
     item.error = undefined;
-    item.progress = Math.max(item.progress, 1);
+    item.progress = 0;
+    item.phaseLabel = 'Preparando...';
     queue = [...queue];
     try {
-      const result = await uploadWithProgress(item);
+      const result = item.file.size > CHUNK_THRESHOLD
+        ? await uploadChunked(item)
+        : await uploadDirectWithProgress(item);
       item.status = 'success';
       item.version = result.version;
       item.progress = 100;
+      item.phaseLabel = `enviado${result.version ? ` · v${result.version}` : ''}`;
       scheduleRefresh();
     } catch (error) {
       item.status = 'error';
+      item.progress = 0;
+      item.phaseLabel = 'Falha';
       item.error = error instanceof Error ? error.message : 'Falha no upload.';
       // A stale replacement or a stage claimed/completed by someone else is a
       // normal multi-user race. Refresh the canonical list immediately instead
@@ -238,7 +355,12 @@
           <FileText size={17} class="file-icon" aria-hidden="true" />
           <div class="file-copy">
             <strong title={file.file_name}>{file.file_name}</strong>
-            <span>v{file.version} · {formatBytes(file.byte_size)}</span>
+            <span>
+              v{file.version} · {formatBytes(file.byte_size)}
+              {#if file.is_stale}
+                · <em class="stale-pill" title={file.stale_reason || 'Arquivo desatualizado por retrabalho a montante'}>Desatualizado</em>
+              {/if}
+            </span>
           </div>
           <div class="file-actions">
             <a href="/api/scan/production/files/{file.id}?download=1" download={file.file_name} class="icon-action" title="Baixar {file.file_name}" aria-label="Baixar {file.file_name}">
@@ -256,8 +378,8 @@
     </div>
   {/if}
 
-  <input bind:this={fileInput} class="sr-only" type="file" multiple onchange={handleSelection} disabled={disabled} />
-  <input bind:this={replaceInput} class="sr-only" type="file" onchange={(event) => handleSelection(event, replaceTarget)} disabled={disabled} />
+  <input bind:this={fileInput} class="sr-only" type="file" multiple accept={acceptAttr} onchange={handleSelection} disabled={disabled} />
+  <input bind:this={replaceInput} class="sr-only" type="file" accept={acceptAttr} onchange={(event) => handleSelection(event, replaceTarget)} disabled={disabled} />
 
   <div
     class:dragging
@@ -274,7 +396,7 @@
     <Upload size={21} aria-hidden="true" />
     <div>
       <strong>{sortedCurrentFiles.length ? 'Adicionar arquivos à entrega' : 'Selecionar arquivos finais da etapa'}</strong>
-      <span>Selecione ou arraste um ou vários arquivos. Cada item mantém sua própria versão.</span>
+      <span>{formatHint}</span>
     </div>
   </div>
 
@@ -285,7 +407,7 @@
           <FileText size={16} aria-hidden="true" />
           <div class="upload-copy">
             <strong title={item.file.name}>{item.file.name}</strong>
-            <span>{formatBytes(item.file.size)} · {item.status === 'success' ? `enviado${item.version ? ` · v${item.version}` : ''}` : item.status === 'error' ? item.error : item.status === 'queued' ? 'na fila' : `${item.progress}%`}</span>
+            <span>{formatBytes(item.file.size)} · {item.status === 'success' ? (item.phaseLabel || `enviado${item.version ? ` · v${item.version}` : ''}`) : item.status === 'error' ? item.error : item.status === 'queued' ? 'na fila' : (item.phaseLabel || `${item.progress}%`)}</span>
             {#if item.status === 'uploading'}
               <div class="progress-track"><span style="width: {item.progress}%"></span></div>
             {/if}
@@ -329,6 +451,7 @@
   .progress-track span { display: block; height: 100%; background: linear-gradient(90deg, #8b5cf6, #22d3ee); transition: width .15s linear; }
   .status-error { border-color: rgba(248, 113, 113, .45); }
   .success-icon { color: #34d399; flex: 0 0 auto; }
+  .stale-pill { font-style: normal; font-weight: 700; color: #fde68a; }
   @media (max-width: 520px) {
     .delivery-file-row, .upload-row { align-items: flex-start; flex-wrap: wrap; }
     .file-actions, .queue-actions { width: 100%; padding-left: 1.55rem; }

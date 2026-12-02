@@ -45,6 +45,7 @@
     chapters = [],
     catalogChapters = [],
     works = [],
+    workReferences = [],
     productionFiles = [],
     tasks = [],
     qcIssues = [],
@@ -631,6 +632,7 @@
     {chapterStages}
     {chapters}
     {works}
+    {workReferences}
     {productionFiles}
     {tasks}
     {qcIssues}

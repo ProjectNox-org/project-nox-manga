@@ -12,25 +12,25 @@
     Eye,
     EyeOff,
     FileArchive,
-    FileCheck,
     FileText,
-    Filter,
     FolderKanban,
-    HelpCircle,
     Layers,
     Lock,
-    Package,
     Plus,
-    RefreshCw,
     RotateCcw,
     Search,
-    Sparkles,
     Trash2,
     Upload,
     X,
     Zap
   } from '@lucide/svelte';
-  import { evaluateStageClaim, normalizePositionName } from '$lib/scan-roles';
+  import { evaluateStageClaim } from '$lib/scan-roles';
+  import {
+    canExtendStageDeadline,
+    formatBrtShortDeadline,
+    getClaimDeadlineOptions,
+    isStageDueOverdue
+  } from '$lib/scan-deadlines';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
 
   interface Props {
@@ -76,6 +76,13 @@
   }: Props = $props();
 
   let isOwnerOrAdmin = $derived(isOwnerOrAdminProp || userRole === 'OWNER' || userRole === 'ADMIN');
+  $effect(() => {
+    void stages;
+    void tasks;
+    void seenStages;
+    void onSelectStage;
+    void isOwnerOrAdmin;
+  });
 
   // Helper to match stage slugs robustly
   function matchesStageSlug(candidate: any, target: string): boolean {
@@ -154,7 +161,7 @@
       emptyMineTitle: 'Nenhum capítulo em andamento',
       emptyMineDesc: 'Quando você assumir uma tradução, ela aparecerá aqui.',
       uploadTitle: 'Minha tradução',
-      uploadFormatHint: 'Formatos aceitos: .docx, .doc, .txt ou arquivo de script',
+      uploadFormatHint: 'Formatos aceitos: .txt, .md, .docx, .odt ou .rtf',
       uploadStepHint: '1º Envie sua tradução abaixo • 2º Clique em "Concluir Tradução" ao final'
     },
     clean_redraw: {
@@ -176,7 +183,7 @@
       emptyMineTitle: 'Nenhum capítulo em andamento',
       emptyMineDesc: 'Quando você assumir um Clean/Redraw, ele aparecerá aqui.',
       uploadTitle: 'Minhas páginas limpas',
-      uploadFormatHint: 'Formatos aceitos: .zip, .cbz ou páginas limpas sequenciais',
+      uploadFormatHint: 'Formatos aceitos: .zip, .cbz, .rar ou .7z',
       uploadStepHint: '1º Envie as páginas limpas abaixo • 2º Clique em "Concluir Clean/Redraw" ao final'
     },
     typeset: {
@@ -198,7 +205,7 @@
       emptyMineTitle: 'Nenhum capítulo em andamento',
       emptyMineDesc: 'Quando você assumir um Typeset, ele aparecerá aqui.',
       uploadTitle: 'Minha entrega finalizada',
-      uploadFormatHint: 'Formatos aceitos: .zip, .cbz ou páginas diagramadas finalizadas',
+      uploadFormatHint: 'Formatos aceitos: .zip, .cbz, .rar ou .7z',
       uploadStepHint: '1º Baixe Tradução e Clean • 2º Envie as páginas diagramadas • 3º Conclua o Typeset'
     },
     revisor_qc: {
@@ -251,6 +258,8 @@
   let isClaimingStageId = $state<string | null>(null);
   let isCompletingStageId = $state<string | null>(null);
   let isReleasingStageId = $state<string | null>(null);
+  let isExtendingStageId = $state<string | null>(null);
+  let claimDeadlineOptions = $derived(getClaimDeadlineOptions());
   let claimFeedback = $state<{ stageId: string; type: 'error' | 'success'; text: string } | null>(null);
   let completeFeedback = $state<{ stageId: string; type: 'error' | 'success'; text: string } | null>(null);
 
@@ -758,6 +767,16 @@
                 {#if item.ch.chapter_label}
                   <span class="chapter-label-text" title={item.ch.chapter_label}>{item.ch.chapter_label}</span>
                 {/if}
+                {#if item.cs.due_at}
+                  {@const shortDue = formatBrtShortDeadline(item.cs.due_at)}
+                  {@const overdue = isStageDueOverdue(item.cs.due_at)}
+                  {#if shortDue}
+                    <span class="stage-deadline-pill" class:is-overdue={overdue} title={`Prazo (BRT): ${shortDue}`}>
+                      <Clock size={11} />
+                      <span>{overdue ? `Atrasado (${shortDue})` : `Prazo ${shortDue}`}</span>
+                    </span>
+                  {/if}
+                {/if}
               </div>
 
               <!-- Upstream Inputs Availability Indicator -->
@@ -829,6 +848,23 @@
               class="claim-form-full"
             >
               <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
+              {#if canClaimStrict}
+                <div class="claim-deadline-row">
+                  <label class="claim-deadline-label" for={`ed-due-${item.cs.id}`}>Prazo (BRT):</label>
+                  <select
+                    id={`ed-due-${item.cs.id}`}
+                    name="due_at"
+                    class="claim-deadline-select"
+                    aria-label="Escolher prazo em BRT"
+                  >
+                    {#each claimDeadlineOptions as opt (opt.offset)}
+                      <option value={opt.dueIso} selected={opt.offset === 2}>
+                        {opt.label} · {opt.shortDate}
+                      </option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
               <button
                 type="submit"
                 class="btn-editorial-claim"
@@ -990,6 +1026,16 @@
                 <span class="chapter-number-badge">Cap. #{item.ch.chapter_number}</span>
                 {#if item.ch.chapter_label}
                   <span class="chapter-label-text" title={item.ch.chapter_label}>{item.ch.chapter_label}</span>
+                {/if}
+                {#if item.cs.due_at}
+                  {@const shortDue = formatBrtShortDeadline(item.cs.due_at)}
+                  {@const overdue = isStageDueOverdue(item.cs.due_at)}
+                  {#if shortDue}
+                    <span class="stage-deadline-pill" class:is-overdue={overdue} title={`Prazo (BRT): ${shortDue}`}>
+                      <Clock size={11} />
+                      <span>{overdue ? `Atrasado (${shortDue})` : `Prazo ${shortDue}`}</span>
+                    </span>
+                  {/if}
                 {/if}
               </div>
 
@@ -1622,6 +1668,7 @@
                           scanId={scanId}
                           productionChapterId={item.ch.id}
                           stageId={item.cs.stage_id}
+                          stageSlug={canonicalSlug}
                           currentFiles={deliverables}
                         />
                       </div>
@@ -1663,6 +1710,49 @@
                       <span>Devolver à fila</span>
                     </button>
                   </form>
+
+                  {#if item.cs.status === 'IN_PROGRESS' && item.cs.due_at}
+                    <form
+                      method="POST"
+                      action="?/extendStageDeadline"
+                      use:enhance={() => {
+                        isExtendingStageId = item.cs.id;
+                        completeFeedback = null;
+                        return async ({ result, update }) => {
+                          isExtendingStageId = null;
+                          if (result.type === 'failure') {
+                            completeFeedback = {
+                              stageId: item.cs.id,
+                              type: 'error',
+                              text: String((result.data as any)?.message || 'Não foi possível prorrogar este prazo.')
+                            };
+                          } else {
+                            completeFeedback = {
+                              stageId: item.cs.id,
+                              type: 'success',
+                              text: 'Prazo prorrogado em +1 dia (BRT).'
+                            };
+                            await update();
+                          }
+                        };
+                      }}
+                    >
+                      <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
+                      <button
+                        type="submit"
+                        class="btn-extend-deadline"
+                        disabled={!canExtendStageDeadline(item.cs) || isExtendingStageId === item.cs.id}
+                        title={canExtendStageDeadline(item.cs)
+                          ? `Prorrogar prazo em +1 dia (${Number(item.cs.extension_count) || 0}/2)`
+                          : isStageDueOverdue(item.cs.due_at)
+                            ? 'Prazo já expirado'
+                            : 'Limite máximo de D+3 dias atingido'}
+                      >
+                        <Clock size={13} />
+                        <span>{isExtendingStageId === item.cs.id ? 'Prorrogando...' : 'Prorrogar (+1 dia)'}</span>
+                      </button>
+                    </form>
+                  {/if}
                 </div>
 
                 <div class="footer-actions-right">
@@ -2084,7 +2174,7 @@
               </div>
 
               <div class="issue-rows-list">
-                {#each reworkIssues.traducao as issueRow, idx}
+                {#each reworkIssues.traducao as issueRow, idx (idx)}
                   <div class="issue-input-row">
                     <div class="issue-field-page">
                       <label for="trad_page_{idx}" class="field-label-mini">Página</label>
@@ -2156,7 +2246,7 @@
               </div>
 
               <div class="issue-rows-list">
-                {#each reworkIssues.clean_redraw as issueRow, idx}
+                {#each reworkIssues.clean_redraw as issueRow, idx (idx)}
                   <div class="issue-input-row">
                     <div class="issue-field-page">
                       <label for="clean_page_{idx}" class="field-label-mini">Página</label>
@@ -2228,7 +2318,7 @@
               </div>
 
               <div class="issue-rows-list">
-                {#each reworkIssues.typeset as issueRow, idx}
+                {#each reworkIssues.typeset as issueRow, idx (idx)}
                   <div class="issue-input-row">
                     <div class="issue-field-page">
                       <label for="type_page_{idx}" class="field-label-mini">Página</label>
@@ -2746,7 +2836,7 @@
   }
 
   .stat-divider {
-    color: #475569;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .stat-count-mine {
@@ -2886,7 +2976,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
     z-index: 2;
     line-height: 0;
@@ -2918,7 +3008,7 @@
   }
 
   .mini-search-input::placeholder {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .btn-clear-search-mini {
@@ -3274,7 +3364,7 @@
   .btn-editorial-claim:disabled {
     background: rgba(255, 255, 255, 0.05);
     border-color: rgba(255, 255, 255, 0.08);
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: not-allowed;
     box-shadow: none;
     transform: none;
@@ -3328,7 +3418,7 @@
   .btn-action-complete-prominent:disabled {
     background: rgba(255, 255, 255, 0.05);
     border-color: rgba(255, 255, 255, 0.08);
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: not-allowed;
     box-shadow: none;
   }
@@ -3763,7 +3853,7 @@
   .btn-concluir-workspace:disabled {
     background: rgba(255, 255, 255, 0.05);
     border-color: rgba(255, 255, 255, 0.08);
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: not-allowed;
     box-shadow: none;
   }
@@ -4144,10 +4234,96 @@
     }
 
     .btn-release-queue,
+    .btn-extend-deadline,
     .btn-concluir-workspace {
       width: 100%;
       justify-content: center;
       min-height: 44px;
+    }
+  }
+
+  .claim-deadline-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    flex-wrap: wrap;
+  }
+
+  .claim-deadline-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--scan-text-muted, #94a3b8);
+  }
+
+  .claim-deadline-select {
+    flex: 1;
+    min-width: 0;
+    background: #090c15;
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+    min-height: 34px;
+  }
+
+  .stage-deadline-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.28);
+    border-radius: 6px;
+    padding: 2px 7px;
+  }
+
+  .stage-deadline-pill.is-overdue {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  .footer-actions-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .btn-extend-deadline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    color: #93c5fd;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-extend-deadline:hover:not(:disabled) {
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #ffffff;
+  }
+
+  .btn-extend-deadline:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 640px) {
+    .claim-deadline-select {
+      min-height: 44px;
+      width: 100%;
     }
   }
 
@@ -4508,7 +4684,7 @@
   .btn-delete-issue {
     background: transparent;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     padding: 4px;
     cursor: pointer;
     border-radius: 4px;
@@ -4929,7 +5105,7 @@
   .btn-remove-row {
     background: transparent;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     padding: 7px;
     cursor: pointer;
     border-radius: 6px;

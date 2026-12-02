@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import { enhance } from '$app/forms';
   import {
     BookOpen,
     ExternalLink,
@@ -9,11 +11,9 @@
     Filter,
     Calendar,
     User,
-    Clock,
     ArrowUpDown,
     CheckCircle2,
     Layers,
-    Globe,
     X,
     ChevronLeft,
     ChevronRight,
@@ -66,6 +66,17 @@
     onSelectStage = () => {},
     onOpenChapter = () => {}
   }: Props = $props();
+  $effect(() => {
+    void stages;
+    void productionFiles;
+    void tasks;
+    void qcIssues;
+    void currentUserId;
+    void userPositions;
+    void seenStages;
+    void scanId;
+    void onOpenChapter;
+  });
 
   // Canonical stages in editorial pipeline order
   const CANONICAL_STAGES = [
@@ -470,7 +481,7 @@
   // Compile real published chapters from database props
   let realPublishedItems = $derived.by(() => {
     const list: any[] = [];
-    const seenTargetIds = new Set<string>();
+    const seenTargetIds = new SvelteSet<string>();
 
     // 1. From scan_production_chapters with status = 'PUBLISHED'
     for (const ch of chapters) {
@@ -606,7 +617,7 @@
 
   // Work options for filter dropdown
   let distinctWorks = $derived.by(() => {
-    const map = new Map<string, string>();
+    const map = new SvelteMap<string, string>();
     for (const w of works) {
       if (w?.id && w?.title) map.set(w.id, w.title);
     }
@@ -655,18 +666,20 @@
 
   // --- Despublicar / Excluir capitulo publicado (somente gestores) ---
   let pubActionItem: any = $state(null);
-  let pubActionKind: 'unpublish' | 'delete' | null = $state(null);
+  let pubActionKind: 'unpublish' | 'delete' | 'delete_production' | null = $state(null);
   let pubReason = $state('');
+  let pubConfirmText = $state('');
   let pubBusy = $state(false);
   let pubError = $state('');
   const canManagePublished = $derived(
     Boolean(isOwnerOrAdmin) || ['ADMIN', 'STAFF_SITE'].includes(String(userRole || ''))
   );
 
-  function openPubAction(item: any, kind: 'unpublish' | 'delete') {
+  function openPubAction(item: any, kind: 'unpublish' | 'delete' | 'delete_production') {
     pubActionItem = item;
     pubActionKind = kind;
     pubReason = '';
+    pubConfirmText = '';
     pubError = '';
   }
 
@@ -674,6 +687,7 @@
     if (pubBusy) return;
     pubActionItem = null;
     pubActionKind = null;
+    pubConfirmText = '';
     pubError = '';
   }
 
@@ -1034,14 +1048,25 @@
                 >
                   Despublicar
                 </button>
+                {#if item.productionChapterId}
+                  <button
+                    type="button"
+                    class="btn-read-chapter pub-manage-btn"
+                    style="background:rgba(148,163,184,.12);color:#cbd5e1;border:1px solid rgba(148,163,184,.35)"
+                    onclick={() => openPubAction(item, 'delete_production')}
+                    title="Remove apenas o registro da pipeline interna, mantendo o capítulo publicado no site"
+                  >
+                    Remover da Pipeline
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="btn-read-chapter pub-manage-btn"
                   style="background:rgba(248,113,113,.12);color:#fca5a5;border:1px solid rgba(248,113,113,.4)"
                   onclick={() => openPubAction(item, 'delete')}
-                  title="Remover do catálogo e da produção ativa"
+                  title="Remover do catálogo público e do leitor do site"
                 >
-                  Excluir
+                  Excluir do Site
                 </button>
               {/if}
 
@@ -1315,7 +1340,7 @@
             </button>
 
             <div class="page-number-strip">
-              {#each Array.from({ length: totalPages }, (_, i) => i + 1) as p}
+              {#each Array.from({ length: totalPages }, (_, i) => i + 1) as p (p)}
                 {#if p === 1 || p === totalPages || (p >= currentPage - 1 && p <= currentPage + 1)}
                   <button
                     type="button"
@@ -1376,46 +1401,112 @@
   <div
     role="dialog"
     aria-modal="true"
-    aria-label={pubActionKind === 'delete' ? 'Excluir capítulo' : 'Despublicar capítulo'}
+    aria-label={pubActionKind === 'delete'
+      ? 'Excluir capítulo do site'
+      : pubActionKind === 'delete_production'
+        ? 'Remover da Pipeline Interna (mantém no site)'
+        : 'Despublicar capítulo'}
     style="position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(5,3,12,.78);padding:16px"
     onclick={(e) => { if (e.target === e.currentTarget) closePubAction(); }}
   >
     <div style="width:min(520px,100%);background:#17111f;border:1px solid rgba(223,194,141,.28);border-radius:14px;padding:20px;color:#e5e7eb;box-shadow:0 24px 60px rgba(0,0,0,.55)">
       <h3 style="margin:0 0 6px;font-size:1.05rem;color:#f8fafc">
-        {pubActionKind === 'delete' ? 'Excluir capítulo' : 'Despublicar capítulo'}
+        {pubActionKind === 'delete'
+          ? 'Excluir capítulo do site'
+          : pubActionKind === 'delete_production'
+            ? 'Remover da Pipeline Interna (mantém no site)'
+            : 'Despublicar capítulo'}
       </h3>
       <p style="margin:0 0 12px;font-size:.86rem;color:#a1a1aa">
         <strong style="color:#e5e7eb">{pubActionItem.workTitle || 'Obra'}</strong>
-        {' · '}Capítulo {pubActionItem.chapterNumber ?? pubActionItem.chapterLabel ?? '—'}
-        {#if scanName}{' · '}{scanName}{/if}
+        &middot; Capítulo {pubActionItem.chapterNumber ?? pubActionItem.chapterLabel ?? '—'}{#if scanName}&nbsp;&middot; {scanName}{/if}
       </p>
-      <p style="margin:0 0 14px;font-size:.82rem;line-height:1.5;color:{pubActionKind === 'delete' ? '#fca5a5' : '#fcd34d'}">
-        {#if pubActionKind === 'delete'}
-          O capítulo sai do catálogo, do leitor e da produção ativa. Esta ação é registrada na auditoria e não retorna automaticamente para Pré-aprovado.
-        {:else}
-          O capítulo sai do catálogo e do leitor e volta para <strong>Pré-aprovado</strong>, preservando páginas, arquivos e histórico para correção e republicação.
+      {#if pubActionKind === 'delete_production'}
+        <p style="margin:0 0 14px;font-size:.82rem;line-height:1.5;color:#cbd5e1">
+          Remove apenas o registro interno desta produção na Scan. O capítulo publicado em <strong style="color:#f8fafc">public.chapters</strong> no site oficial <strong>não é alterado nem removido</strong>.
+        </p>
+        <form
+          method="POST"
+          action="?/deleteProductionChapter"
+          use:enhance={() => {
+            pubBusy = true;
+            pubError = '';
+            return async ({ result, update }) => {
+              pubBusy = false;
+              if (result.type === 'failure') {
+                pubError = String((result.data as any)?.message || 'Não foi possível remover da pipeline.');
+                return;
+              }
+              closePubAction();
+              await update();
+            };
+          }}
+        >
+          <input type="hidden" name="production_chapter_id" value={pubActionItem.productionChapterId} />
+          <label for="pub-prod-confirm" style="display:block;font-size:.78rem;color:#cbd5e1;margin-bottom:6px">
+            Confirmação obrigatória (digite <strong>{pubActionItem.chapterNumber ?? 'CONFIRMAR'}</strong> ou <strong>CONFIRMAR</strong>)
+          </label>
+          <input
+            id="pub-prod-confirm"
+            name="confirmation"
+            type="text"
+            bind:value={pubConfirmText}
+            required
+            placeholder={String(pubActionItem.chapterNumber ?? 'CONFIRMAR')}
+            style="width:100%;box-sizing:border-box;background:#0f0b17;border:1px solid rgba(255,255,255,.18);border-radius:8px;color:#e5e7eb;padding:8px 10px;font-size:.84rem;margin-bottom:10px"
+          />
+          <label for="pub-prod-reason" style="display:block;font-size:.78rem;color:#a1a1aa;margin-bottom:6px">Motivo (opcional)</label>
+          <textarea
+            id="pub-prod-reason"
+            name="reason"
+            bind:value={pubReason}
+            rows="2"
+            placeholder="Descreva o motivo desta limpeza na pipeline"
+            style="width:100%;box-sizing:border-box;background:#0f0b17;border:1px solid rgba(255,255,255,.14);border-radius:8px;color:#e5e7eb;padding:8px 10px;font-size:.84rem"
+          ></textarea>
+          {#if pubError}
+            <p role="alert" style="margin:10px 0 0;font-size:.8rem;color:#fca5a5">{pubError}</p>
+          {/if}
+          <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+            <button type="button" onclick={closePubAction} disabled={pubBusy}
+              style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#d4d4d8;font-weight:600;cursor:pointer">
+              Cancelar
+            </button>
+            <button type="submit" disabled={pubBusy || !pubConfirmText.trim()}
+              style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(148,163,184,.5);background:rgba(148,163,184,.18);color:#f8fafc;font-weight:700;cursor:pointer">
+              {pubBusy ? 'Removendo…' : 'Remover da Pipeline'}
+            </button>
+          </div>
+        </form>
+      {:else}
+        <p style="margin:0 0 14px;font-size:.82rem;line-height:1.5;color:{pubActionKind === 'delete' ? '#fca5a5' : '#fcd34d'}">
+          {#if pubActionKind === 'delete'}
+            O capítulo sai do catálogo, do leitor e da produção ativa. Esta ação é registrada na auditoria e não retorna automaticamente para Pré-aprovado.
+          {:else}
+            O capítulo sai do catálogo e do leitor e volta para <strong>Pré-aprovado</strong>, preservando páginas, arquivos e histórico para correção e republicação.
+          {/if}
+        </p>
+        <label style="display:block;font-size:.78rem;color:#a1a1aa;margin-bottom:6px">Motivo (opcional)</label>
+        <textarea
+          bind:value={pubReason}
+          rows="3"
+          placeholder="Descreva o motivo desta ação"
+          style="width:100%;box-sizing:border-box;background:#0f0b17;border:1px solid rgba(255,255,255,.14);border-radius:8px;color:#e5e7eb;padding:8px 10px;font-size:.84rem"
+        ></textarea>
+        {#if pubError}
+          <p role="alert" style="margin:10px 0 0;font-size:.8rem;color:#fca5a5">{pubError}</p>
         {/if}
-      </p>
-      <label style="display:block;font-size:.78rem;color:#a1a1aa;margin-bottom:6px">Motivo (opcional)</label>
-      <textarea
-        bind:value={pubReason}
-        rows="3"
-        placeholder="Descreva o motivo desta ação"
-        style="width:100%;box-sizing:border-box;background:#0f0b17;border:1px solid rgba(255,255,255,.14);border-radius:8px;color:#e5e7eb;padding:8px 10px;font-size:.84rem"
-      ></textarea>
-      {#if pubError}
-        <p role="alert" style="margin:10px 0 0;font-size:.8rem;color:#fca5a5">{pubError}</p>
+        <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+          <button type="button" onclick={closePubAction} disabled={pubBusy}
+            style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#d4d4d8;font-weight:600;cursor:pointer">
+            Cancelar
+          </button>
+          <button type="button" onclick={submitPubAction} disabled={pubBusy}
+            style="padding:.5rem .9rem;border-radius:8px;border:1px solid {pubActionKind === 'delete' ? 'rgba(248,113,113,.5)' : 'rgba(223,194,141,.5)'};background:{pubActionKind === 'delete' ? 'rgba(248,113,113,.18)' : 'rgba(223,194,141,.18)'};color:{pubActionKind === 'delete' ? '#fecaca' : '#fde68a'};font-weight:700;cursor:pointer">
+            {pubBusy ? 'Processando…' : pubActionKind === 'delete' ? 'Confirmar exclusão do site' : 'Confirmar despublicação'}
+          </button>
+        </div>
       {/if}
-      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
-        <button type="button" onclick={closePubAction} disabled={pubBusy}
-          style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#d4d4d8;font-weight:600;cursor:pointer">
-          Cancelar
-        </button>
-        <button type="button" onclick={submitPubAction} disabled={pubBusy}
-          style="padding:.5rem .9rem;border-radius:8px;border:1px solid {pubActionKind === 'delete' ? 'rgba(248,113,113,.5)' : 'rgba(223,194,141,.5)'};background:{pubActionKind === 'delete' ? 'rgba(248,113,113,.18)' : 'rgba(223,194,141,.18)'};color:{pubActionKind === 'delete' ? '#fecaca' : '#fde68a'};font-weight:700;cursor:pointer">
-          {pubBusy ? 'Processando…' : pubActionKind === 'delete' ? 'Confirmar exclusão' : 'Confirmar despublicação'}
-        </button>
-      </div>
     </div>
   </div>
 {/if}
@@ -1710,7 +1801,7 @@
   .sort-ico {
     position: absolute;
     left: 0.65rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
   }
 
@@ -2000,7 +2091,7 @@
   }
 
   .cover-thumb-fallback {
-    color: #475569;
+    color: var(--scan-text-muted, #94a3b8);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2086,7 +2177,7 @@
 
   .cap-sep {
     margin: 0 0.35rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .cap-label-text {
@@ -2110,11 +2201,11 @@
   }
 
   .meta-rel-time {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .meta-sep {
-    color: #475569;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .meta-origin-badge {
@@ -2254,7 +2345,7 @@
 
   .info-kv-label {
     font-size: 0.72rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.03em;
@@ -2366,7 +2457,7 @@
 
   .toggle-sub {
     font-size: 0.72rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .toggle-btn-right {
@@ -2410,7 +2501,7 @@
   }
 
   .tech-kv-label {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-weight: 500;
     flex-shrink: 0;
   }
@@ -2519,7 +2610,7 @@
   }
 
   .pagination-range {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     margin-left: 0.35rem;
   }
 
@@ -2588,7 +2679,7 @@
   }
 
   .page-ellipsis {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     padding: 0 0.2rem;
     font-size: 0.8rem;
   }
