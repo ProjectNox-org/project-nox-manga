@@ -85,9 +85,14 @@ export const POST = async ({ request, locals, platform }: any) => {
         error(403, 'Você não possui permissão ativa para equipar este título institucional.');
       }
     } else if (effectiveSlot === 'SCAN_TITLE') {
-      const scanId = itemId.startsWith('scan:') ? itemId.slice(5) : itemId;
-      const scanRes = await executeYugabyteSql<{ scan_id: string }>(
-        `SELECT sm.scan_id
+      const posMarkerIdx = itemId.indexOf(':pos:');
+      const scanId = itemId.startsWith('scan:')
+        ? (posMarkerIdx > 5 ? itemId.slice(5, posMarkerIdx) : itemId.slice(5))
+        : itemId;
+      const positionId = posMarkerIdx > 5 ? itemId.slice(posMarkerIdx + 5) : null;
+
+      const scanRes = await executeYugabyteSql<{ scan_id: string; role: string }>(
+        `SELECT sm.scan_id, sm.role
          FROM public.scan_members sm
          JOIN public.scans s ON s.id = sm.scan_id
          WHERE sm.user_id = $1::uuid
@@ -98,8 +103,30 @@ export const POST = async ({ request, locals, platform }: any) => {
         [userId, scanId],
         platform?.env
       );
-      if (!scanRes.rows?.[0]?.scan_id) {
+      const membership = scanRes.rows?.[0];
+      if (!membership?.scan_id) {
         error(403, 'Você não faz parte desta scan ativa para equipar este título.');
+      }
+
+      if (positionId) {
+        const posRes = await executeYugabyteSql<{ position_id: string }>(
+          `SELECT smp.position_id
+           FROM public.scan_member_positions smp
+           JOIN public.scan_positions sp ON sp.id = smp.position_id
+           WHERE smp.user_id = $1::uuid
+             AND smp.scan_id::text = $2::text
+             AND smp.position_id::text = $3::text
+             AND sp.is_active = true
+             AND COALESCE(smp.hidden_by_admin, false) = false
+           LIMIT 1;`,
+          [userId, scanId, positionId],
+          platform?.env
+        );
+        if (!posRes.rows?.[0]?.position_id) {
+          error(403, 'Você não possui este cargo editorial ativo nesta Scan para equipar este título.');
+        }
+      } else if (!['OWNER', 'ADMIN'].includes(membership.role)) {
+        error(403, 'Apenas Donos ou Gerentes podem equipar o título administrativo desta Scan.');
       }
     } else {
       const baseItemId = itemId.includes(':') ? itemId.split(':')[0] : itemId;

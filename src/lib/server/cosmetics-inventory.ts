@@ -199,10 +199,10 @@ export async function loadUnifiedCosmeticsAndTitles(
 
     executeYugabyteSql(
       `SELECT smp.scan_id, smp.is_primary, sp.id AS position_id, sp.name AS position_name,
-              sp.is_public, sp.hidden_by_admin
+              smp.is_public, smp.hidden_by_admin
        FROM public.scan_member_positions smp
        JOIN public.scan_positions sp ON sp.id = smp.position_id
-       WHERE smp.user_id = $1;`,
+       WHERE smp.user_id = $1 AND sp.is_active = true;`,
       [userId],
       platformEnv
     ).catch(() => ({ rows: [] as any[] })),
@@ -421,29 +421,64 @@ export async function loadUnifiedCosmeticsAndTitles(
 
     // Add to owner's inventory only if not hidden by moderation
     if (!snapshot.hiddenByAdmin) {
-      const itemId = `scan:${scanId}`;
-      itemsMap.set(itemId, {
-        id: itemId,
-        name: badgeText,
-        description: fullTitle,
-        kind: 'TITLE',
-        rarity: row.role === 'OWNER' ? 'LENDARIA' : row.role === 'ADMIN' ? 'EPICA' : 'RARA',
-        price_xp: 0,
-        min_level: 1,
-        is_animated: false,
-        order_index: 900,
-        asset_url: '',
-        style_data: { scanRole: row.role },
-        origin: 'SCAN',
-        origin_label: getOriginBadgeLabel('SCAN'),
-        acquired_at: row.created_at || null,
-        title_category: 'SCAN',
-        equip_slot: 'SCAN_TITLE',
-        scan_id: scanId,
-        scan_slug: String(row.s_slug),
-        scan_name: String(row.s_name),
-        role_label: primaryPos?.position_name || (row.role === 'OWNER' ? 'Dono' : row.role === 'ADMIN' ? 'Líder' : 'Membro')
-      });
+      // 1) Administrative title for OWNER / ADMIN
+      if (row.role === 'OWNER' || row.role === 'ADMIN') {
+        const adminRoleLabel = row.role === 'OWNER' ? 'Dono' : 'Gerente';
+        const adminItemId = `scan:${scanId}`;
+        const adminBadge = formatScanBadgeText(row.role, null, row.s_name);
+        const adminFullTitle = formatScanRoleTitle(row.role, null, row.s_name, prep);
+        itemsMap.set(adminItemId, {
+          id: adminItemId,
+          name: adminBadge,
+          description: adminFullTitle,
+          kind: 'TITLE',
+          rarity: row.role === 'OWNER' ? 'LENDARIA' : 'EPICA',
+          price_xp: 0,
+          min_level: 1,
+          is_animated: false,
+          order_index: 900,
+          asset_url: '',
+          style_data: { scanRole: row.role },
+          origin: 'SCAN',
+          origin_label: getOriginBadgeLabel('SCAN'),
+          acquired_at: row.created_at || null,
+          title_category: 'SCAN',
+          equip_slot: 'SCAN_TITLE',
+          scan_id: scanId,
+          scan_slug: String(row.s_slug),
+          scan_name: String(row.s_name),
+          role_label: adminRoleLabel
+        });
+      }
+
+      // 2) One title per active editorial position held in this Scan
+      for (const pos of userPositions) {
+        if (pos.hidden_by_admin) continue;
+        const posItemId = `scan:${scanId}:pos:${pos.position_id}`;
+        const posBadge = `${pos.position_name} · ${row.s_name}`;
+        itemsMap.set(posItemId, {
+          id: posItemId,
+          name: posBadge,
+          description: `${pos.position_name} ${prep} ${row.s_name}`,
+          kind: 'TITLE',
+          rarity: 'RARA',
+          price_xp: 0,
+          min_level: 1,
+          is_animated: false,
+          order_index: pos.is_primary ? 901 : 902,
+          asset_url: '',
+          style_data: { scanRole: row.role, positionId: pos.position_id, isPrimary: Boolean(pos.is_primary) },
+          origin: 'SCAN',
+          origin_label: getOriginBadgeLabel('SCAN'),
+          acquired_at: row.created_at || null,
+          title_category: 'SCAN',
+          equip_slot: 'SCAN_TITLE',
+          scan_id: scanId,
+          scan_slug: String(row.s_slug),
+          scan_name: String(row.s_name),
+          role_label: String(pos.position_name)
+        });
+      }
     }
   }
 
@@ -499,9 +534,12 @@ export async function loadUnifiedCosmeticsAndTitles(
       (memberRow.privacy_scan_mode ?? 'PRIMARY') !== 'NONE');
 
   if (memberRow.equipped_scan_title_id && allowPublicScanBadge) {
-    const equippedScanId = memberRow.equipped_scan_title_id.startsWith('scan:')
-      ? memberRow.equipped_scan_title_id.slice(5)
-      : memberRow.equipped_scan_title_id;
+    const rawEquipped = String(memberRow.equipped_scan_title_id);
+    const posMarkerIdx = rawEquipped.indexOf(':pos:');
+    const equippedScanId = rawEquipped.startsWith('scan:')
+      ? (posMarkerIdx > 5 ? rawEquipped.slice(5, posMarkerIdx) : rawEquipped.slice(5))
+      : rawEquipped;
+    const equippedPosId = posMarkerIdx > 5 ? rawEquipped.slice(posMarkerIdx + 5) : null;
 
     const validScan = scanMemberships.find(
       (sm) =>
@@ -511,15 +549,43 @@ export async function loadUnifiedCosmeticsAndTitles(
     );
 
     if (validScan) {
-      activeTitles.push({
-        category: 'SCAN',
-        categoryLabel: 'Scan',
-        id: `scan:${validScan.scanId}`,
-        name: validScan.badgeText,
-        slug: validScan.scanSlug,
-        href: `/scans/${validScan.scanSlug}`,
-        tier: validScan.role
-      });
+      let resolvedId = `scan:${validScan.scanId}`;
+      let resolvedName = validScan.badgeText;
+
+      if (equippedPosId) {
+        const matchedPos = allScanPositions.find(
+          (p: any) =>
+            String(p.scan_id) === validScan.scanId &&
+            String(p.position_id) === equippedPosId &&
+            !p.hidden_by_admin &&
+            (!respectPrivacy || p.is_public)
+        );
+        if (matchedPos) {
+          resolvedId = `scan:${validScan.scanId}:pos:${matchedPos.position_id}`;
+          resolvedName = `${matchedPos.position_name} · ${validScan.scanName}`;
+        } else {
+          // Position revoked or hidden: fall back only if user holds OWNER/ADMIN, else don't expose revoked position
+          if (!['OWNER', 'ADMIN'].includes(validScan.role)) {
+            resolvedName = '';
+          } else {
+            resolvedName = formatScanBadgeText(validScan.role, null, validScan.scanName);
+          }
+        }
+      } else if (['OWNER', 'ADMIN'].includes(validScan.role)) {
+        resolvedName = formatScanBadgeText(validScan.role, null, validScan.scanName);
+      }
+
+      if (resolvedName) {
+        activeTitles.push({
+          category: 'SCAN',
+          categoryLabel: 'Scan',
+          id: resolvedId,
+          name: resolvedName,
+          slug: validScan.scanSlug,
+          href: `/scans/${validScan.scanSlug}`,
+          tier: validScan.role
+        });
+      }
     }
   }
 

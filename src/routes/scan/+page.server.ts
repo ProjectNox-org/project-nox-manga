@@ -3988,12 +3988,18 @@ export const actions: Actions = {
     const formData = await request.formData();
     const stageId = String(formData.get('chapter_stage_id') || '');
     if (!stageId) return fail(400, { message: 'ID da etapa ausente.' });
+    const rawDueAt = formData.get('due_at');
+    const dueAt = typeof rawDueAt === 'string' && rawDueAt.trim()
+      ? rawDueAt.trim()
+      : new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    const rawNotes = formData.get('notes');
+    const notes = typeof rawNotes === 'string' && rawNotes.trim() ? rawNotes.trim() : null;
 
     let data: any;
     try {
       const result = await executeYugabyteSql<{ result: any }>(`
-        SELECT public.claim_scan_chapter_stage_ysql($1, $2, $3) AS result
-      `, [stageId, locals.user.id, locals.role === 'ADMIN'], platform?.env);
+        SELECT public.claim_scan_chapter_stage_ysql($1, $2, $3, $4::timestamptz, $5) AS result
+      `, [stageId, locals.user.id, locals.role === 'ADMIN', dueAt, notes], platform?.env);
       data = result.rows[0]?.result;
       if (!data?.success) throw new Error('YSQL_STAGE_CLAIM_EMPTY_RESULT');
     } catch (error: any) {
@@ -4004,12 +4010,12 @@ export const actions: Actions = {
         message: detail.slice(0, 240)
       });
       const conflict = /STAGE_ALREADY_CLAIMED/.test(detail);
-      const actionable = /CHAPTER_STAGE_NOT_FOUND|SCAN_MEMBERSHIP_REQUIRED|WORKFLOW_STAGE_NOT_FOUND|FINAL_STAGE_NOT_CLAIMABLE|LEADERSHIP_CLAIM_REQUIRED|STAGE_POSITION_REQUIRED/.test(detail);
+      const actionable = /CHAPTER_STAGE_NOT_FOUND|SCAN_MEMBERSHIP_REQUIRED|WORKFLOW_STAGE_NOT_FOUND|FINAL_STAGE_NOT_CLAIMABLE|LEADERSHIP_CLAIM_REQUIRED|STAGE_POSITION_REQUIRED|DEADLINE_SELECTION_REQUIRED|DEADLINE_CANNOT_BE_IN_PAST|DEADLINE_EXCEEDS_MAX_THREE_DAYS/.test(detail);
       return fail(conflict || actionable ? 409 : 503, {
         message: conflict
           ? 'Esta etapa acabou de ser assumida por outro membro. Atualize a página.'
           : actionable
-            ? 'A etapa foi alterada ou você não tem o cargo necessário para assumi-la.'
+            ? 'A etapa foi alterada, o prazo é inválido ou você não tem o cargo necessário para assumi-la.'
             : 'Não foi possível assumir a etapa com segurança agora. Nenhuma alteração foi aplicada.'
       });
     }
@@ -4681,10 +4687,23 @@ export const actions: Actions = {
     try {
       const result = await executeYugabyteSql<{ result: any }>(
         `SELECT public.delete_scan_production_chapter_ysql($1,$2,$3,$4,$5) AS result`,
-        [productionChapterId, confirmation, reason, locals.user.id, locals.role === 'ADMIN'], platform?.env
+        [productionChapterId, confirmation, reason, locals.user.id, false], platform?.env
       );
       data = result.rows[0]?.result;
-    } catch {
+    } catch (error: any) {
+      const detail = String(error?.message || '');
+      if (/DELETE_FORBIDDEN/.test(detail)) {
+        return fail(403, { message: 'Somente o Dono ou Gerente desta Scan pode excluir capítulos da produção.' });
+      }
+      if (/PUBLISHED_CHAPTER_DELETE_FORBIDDEN/.test(detail)) {
+        return fail(409, { message: 'Capítulos já publicados não podem ser excluídos da linha de produção.' });
+      }
+      if (/CONFIRMATION_INVALID/.test(detail)) {
+        return fail(400, { message: 'Confirmação inválida. Digite o número do capítulo ou CONFIRMAR.' });
+      }
+      if (/PRODUCTION_CHAPTER_NOT_FOUND/.test(detail)) {
+        return fail(404, { message: 'Capítulo de produção não encontrado.' });
+      }
       return fail(409, { message: 'O capítulo não pôde ser excluído: confirme os dados e sua permissão.' });
     }
     return { success: true, result: data };
