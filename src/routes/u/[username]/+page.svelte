@@ -1045,7 +1045,6 @@
                   >
                     <option value="PRIMARY">Apenas Equipe Principal</option>
                     <option value="ALL">Todas as Equipes</option>
-                    <option value="NONE">Ocultar Todas</option>
                   </select>
                 </form>
               </div>
