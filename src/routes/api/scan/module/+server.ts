@@ -147,13 +147,33 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'academy': {
-      const res = await executeYugabyteSql(
-        `SELECT tutorial.* FROM public.scan_academy_tutorials tutorial
-         WHERE tutorial.scan_id = $1 ORDER BY tutorial.display_order ASC`,
-        [scanId],
-        sessionEnv
-      );
-      return json({ tutorials: res.rows });
+      const [tutRes, attRes, posRes] = await Promise.all([
+        executeYugabyteSql(
+          `SELECT tutorial.* FROM public.scan_academy_tutorials tutorial
+           WHERE tutorial.scan_id = $1 ORDER BY tutorial.display_order ASC, tutorial.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql(
+          `SELECT attachment.* FROM public.scan_attachments attachment
+           WHERE attachment.scan_id = $1 AND attachment.context_type = 'TUTORIAL'
+           ORDER BY attachment.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql(
+          `SELECT position.* FROM public.scan_positions position
+           WHERE position.scan_id = $1 AND position.is_active = true
+           ORDER BY position.display_order ASC`,
+          [scanId],
+          sessionEnv
+        )
+      ]);
+      return json({
+        tutorials: tutRes.rows,
+        attachments: attRes.rows,
+        positions: posRes.rows
+      });
     }
 
     case 'activity': {
