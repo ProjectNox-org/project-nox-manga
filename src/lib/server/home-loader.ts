@@ -244,7 +244,7 @@ export async function loadHomePage(
       const incomplete = rows.find((r) => !r.completed_at);
       if (incomplete) {
         const ch = incomplete.chapters as any;
-        const destinationUrl = chapterReaderHref(ch?.id) || (work?.slug ? `/obra/${work.slug}` : '/catalogo');
+        const destinationUrl = chapterReaderHref(ch, '', work?.slug) || (work?.slug ? `/obra/${work.slug}` : '/catalogo');
         continueReading.push({
           workId: wid,
           workTitle: work.title,
@@ -292,7 +292,7 @@ export async function loadHomePage(
         const nextCh = currentIndex >= 0 ? ordered[currentIndex + 1] : null;
         const work = (rows[0].chapters as any).works;
         const mostRecent = rows[0];
-        const nextHref = chapterReaderHref(nextCh?.id);
+        const nextHref = chapterReaderHref(nextCh, '', work?.slug);
         if (nextCh && nextHref) {
           continueReading.push({
             workId: wid,

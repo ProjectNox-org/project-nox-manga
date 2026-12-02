@@ -12,9 +12,10 @@ vi.mock('$lib/server/reader-editorial', () => ({
   readerContent: vi.fn(async () => ({ data: { pages: editorial.pages, siblings: editorial.siblings } })),
   readerPreviewTarget: vi.fn(async () => ({ data: null })),
   readerPreviewWork: vi.fn(async () => ({ data: editorial.work })),
+  isChapterSlugDuplicateInWork: vi.fn(async () => false),
 }));
 
-import { load } from '../src/routes/ler/[id]/+page.server';
+import { load, _loadReaderByChapterId } from '../src/routes/ler/[id]/+page.server';
 
 type Result = { data: any; error?: any };
 
@@ -70,9 +71,12 @@ describe('Reader UUID routes with canonical chapter labels', () => {
     const shared = { url: new URL(`https://manga.example/ler/${one.id}`), cookies: { get: () => undefined }, setHeaders: vi.fn() };
 
     setEditorialReader(one, [one, ten]);
-    const first = await load({ ...shared, locals: { db: readerDb(one, [one, ten]), user: null }, params: { id: one.id } } as any);
+    await expect(
+      load({ ...shared, locals: { db: readerDb(one, [one, ten]), user: null }, params: { id: one.id } } as any)
+    ).rejects.toMatchObject({ status: 308, location: '/ler/teste/capitulo-12-1' });
+    const first = await _loadReaderByChapterId({ ...shared, locals: { db: readerDb(one, [one, ten]), user: null } } as any, one.id, true);
     setEditorialReader(ten, [one, ten]);
-    const second = await load({ ...shared, locals: { db: readerDb(ten, [one, ten]), user: null }, params: { id: ten.id } } as any);
+    const second = await _loadReaderByChapterId({ ...shared, locals: { db: readerDb(ten, [one, ten]), user: null } } as any, ten.id, true);
 
     expect(first.chapter.id).toBe(one.id);
     expect(first.chapter.display_number).toBe('12.1');
@@ -95,10 +99,16 @@ describe('Reader UUID routes with canonical chapter labels', () => {
       chapter_kind: 'chapter', edition: 'official', language: 'en', title: 'Official', published_at: '2026-10-11T00:01:00Z', works: work
     };
     setEditorialReader(special, [official, special]);
-    const data = await load({
-      locals: { db: readerDb(special, [official, special]), user: null }, params: { id: special.id },
-      url: new URL(`https://manga.example/ler/${special.id}`), cookies: { get: () => undefined }, setHeaders: vi.fn()
-    } as any);
+    await expect(
+      load({
+        locals: { db: readerDb(special, [official, special]), user: null }, params: { id: special.id },
+        url: new URL(`https://manga.example/ler/${special.id}`), cookies: { get: () => undefined }, setHeaders: vi.fn()
+      } as any)
+    ).rejects.toMatchObject({ status: 308, location: '/ler/teste-dois/prologo' });
+    const data = await _loadReaderByChapterId({
+      locals: { db: readerDb(special, [official, special]), user: null },
+      url: new URL('https://manga.example/ler/teste-dois/prologo'), cookies: { get: () => undefined }, setHeaders: vi.fn()
+    } as any, special.id, true);
     expect(data.chapter.display_number).toBe('Prólogo');
     expect(data.siblings.map((chapter: any) => chapter.canonical_chapter_key)).toEqual([
       official.canonical_chapter_key,

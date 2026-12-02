@@ -132,9 +132,100 @@ export function normalizeChapterRouteId(value: unknown): string | null {
   return trimmed;
 }
 
-/** Build a safe reader URL `/ler/<id>` or return null when the chapter identifier is invalid. */
-export function chapterReaderHref(value: unknown, suffix = ''): string | null {
-  const id = normalizeChapterRouteId(value);
+function slugifySegment(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Computes a deterministic, human-readable chapter slug segment, e.g.:
+ * - "10" -> "capitulo-10"
+ * - "10.5" -> "capitulo-10-5"
+ * - "0" -> "capitulo-0"
+ * - "Prólogo" / special -> "prologo" / "extra-1"
+ */
+export function chapterUrlSlug(
+  chapter: ChapterIdentityFields & { id?: string | null },
+  disambiguate = false
+): string {
+  const display = chapterDisplayNumber(chapter);
+  const titleNorm = slugifySegment(chapter.title || '');
+  const displayNorm = slugifySegment(display.replace(/\./g, '-'));
+  const kind = String(chapter.chapter_kind ?? '').trim().toLowerCase();
+
+  let base: string;
+  if (kind === 'special' || !display || display.toLowerCase() === 'especial') {
+    if (titleNorm && /^(prolog|prologue|epilog|epilogue|extra|one-shot|oneshot|especial|special|omake)/.test(titleNorm)) {
+      base = titleNorm;
+    } else if (displayNorm && displayNorm !== 'especial') {
+      base = `extra-${displayNorm}`;
+    } else if (titleNorm) {
+      base = titleNorm;
+    } else {
+      base = 'especial';
+    }
+  } else if (/^\d+(?:-\d+)?$/.test(displayNorm)) {
+    base = `capitulo-${displayNorm}`;
+  } else if (displayNorm) {
+    base = displayNorm.startsWith('capitulo-') ? displayNorm : `capitulo-${displayNorm}`;
+  } else {
+    base = titleNorm || 'capitulo';
+  }
+
+  const edition = slugifySegment(chapter.edition || '');
+  if (edition && !['default', 'standard'].includes(edition)) {
+    base = `${base}-${edition}`;
+  }
+  const lang = slugifySegment(chapter.language || '');
+  if (lang && !['default', 'und', 'pt', 'pt-br'].includes(lang)) {
+    base = `${base}-${lang}`;
+  }
+
+  if (disambiguate && chapter.id) {
+    const shortId = String(chapter.id).replace(/[^a-z0-9]/gi, '').slice(0, 6).toLowerCase();
+    if (shortId) base = `${base}--${shortId}`;
+  }
+
+  return base.slice(0, 96).replace(/-+$/g, '') || 'capitulo';
+}
+
+export type ReaderChapterRef = ChapterIdentityFields & {
+  id?: string | null;
+  chapterId?: string | null;
+  chapter_id?: string | null;
+  work_slug?: string | null;
+  workSlug?: string | null;
+  works?: { slug?: string | null } | null;
+  work?: { slug?: string | null } | null;
+};
+
+/** Build a safe reader URL `/ler/<workSlug>/<chapterSlug>` (or `/ler/<id>` fallback). */
+export function chapterReaderHref(
+  value: string | ReaderChapterRef | null | undefined,
+  suffix = '',
+  workSlugOverride?: string | null,
+  disambiguate = false
+): string | null {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const id = normalizeChapterRouteId(value);
+    return id ? `/ler/${encodeURIComponent(id)}${suffix}` : null;
+  }
+
+  const workSlug = String(
+    workSlugOverride ?? value.work_slug ?? value.workSlug ?? value.works?.slug ?? value.work?.slug ?? ''
+  ).trim();
+  const id = normalizeChapterRouteId(value.id ?? value.chapterId ?? value.chapter_id);
+
+  if (workSlug && !/[/?#\s]/.test(workSlug)) {
+    const chSlug = chapterUrlSlug({ ...value, id }, disambiguate);
+    return `/ler/${encodeURIComponent(workSlug)}/${encodeURIComponent(chSlug)}${suffix}`;
+  }
+
   return id ? `/ler/${encodeURIComponent(id)}${suffix}` : null;
 }
 

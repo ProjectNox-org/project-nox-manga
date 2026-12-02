@@ -405,7 +405,7 @@
   let availableChapterHrefs = $derived(
     new Map(
       (data.chapters || [])
-        .map((c: any) => [c?.id, chapterReaderHref(c?.id)] as const)
+        .map((c: any) => [c?.id, chapterReaderHref(c, '', data.work?.slug)] as const)
         .filter((entry): entry is readonly [string, string] => Boolean(entry[0] && entry[1]))
     )
   );
@@ -416,7 +416,7 @@
       .find((href: string | undefined): href is string => Boolean(href));
     if (progressMatch) return progressMatch;
     for (let i = (data.chapters?.length || 0) - 1; i >= 0; i--) {
-      const href = chapterReaderHref(data.chapters[i]?.id);
+      const href = chapterReaderHref(data.chapters[i], '', data.work?.slug);
       if (href) return href;
     }
     return null;
@@ -1054,7 +1054,7 @@
           {@const isDownloaded = downloadedChapterIds.has(chapter.id)}
           {@const downloadProgress = downloadingChapterIds[chapter.id]}
 
-          {@const chapterHref = chapterReaderHref(chapter?.id)}
+          {@const chapterHref = chapterReaderHref(chapter, '', data.work?.slug)}
 
           <div class="chapter-card" class:is-read={isRead}>
             {#if chapterHref}

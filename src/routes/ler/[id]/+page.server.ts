@@ -1,9 +1,21 @@
 import { error, redirect } from '@sveltejs/kit';
 import { safeDbQuery } from '$lib/server/resilience';
-import { readerChapter, readerContent, readerPreviewTarget, readerPreviewWork } from '$lib/server/reader-editorial';
+import {
+  isChapterSlugDuplicateInWork,
+  readerChapter,
+  readerContent,
+  readerPreviewTarget,
+  readerPreviewWork
+} from '$lib/server/reader-editorial';
 import { sanitizeComments } from '$lib/comments';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { isInvalidUuidSqlError, normalizeChapterUuid, resolveChapterRequestId } from '$lib/chapter-identity';
+import {
+  chapterReaderHref,
+  chapterUrlSlug,
+  isInvalidUuidSqlError,
+  normalizeChapterUuid,
+  resolveChapterRequestId
+} from '$lib/chapter-identity';
 
 function firstPagePreloadHeader(pages: Array<{ media_id?: string | null }>, mediaBaseUrl = ''): string | undefined {
   const prefix = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
@@ -28,11 +40,19 @@ type ReaderCacheEntry = {
 const readerCache = new Map<string, ReaderCacheEntry>();
 const READER_CACHE_TTL_MS = 60_000;
 
-export const load = async ({ locals, params, url, cookies, setHeaders, platform }) => {
+export const load = async ({ locals, params, url, cookies, setHeaders, platform }: any) => {
   const chapterId = resolveChapterRequestId(params.id);
   if (!chapterId) {
     error(404, 'Capítulo indisponível');
   }
+  return _loadReaderByChapterId({ locals, url, cookies, setHeaders, platform }, chapterId, false);
+};
+
+export async function _loadReaderByChapterId(
+  { locals, url, cookies, setHeaders, platform }: any,
+  chapterId: string,
+  isFriendlyRoute = false
+) {
 
   const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
   const isPreviewRequested = url.searchParams.get('preview') === '1' || url.searchParams.get('preview') === 'true';
@@ -45,6 +65,12 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
   if (!isPreviewRequested && readerCache.has(chapterId)) {
     const cached = readerCache.get(chapterId)!;
     if (Date.now() - cached.timestamp < READER_CACHE_TTL_MS) {
+      if (!isFriendlyRoute && cached.chapter.works?.slug) {
+        const base = chapterUrlSlug(cached.chapter, false);
+        const dup = (cached.siblings || []).filter((s: any) => chapterUrlSlug(s, false) === base).length > 1;
+        const friendly = chapterReaderHref(cached.chapter, url.search, cached.chapter.works.slug, dup);
+        if (friendly) redirect(308, friendly);
+      }
       let resolvedAgeStatus = userAgeStatus;
       if (!resolvedAgeStatus && locals.user) {
         try {
@@ -205,6 +231,12 @@ export const load = async ({ locals, params, url, cookies, setHeaders, platform 
   if (publicationBlock === 'DELETED_ADMIN') error(404, 'Capítulo indisponível');
   if (publicationBlock === 'UNPUBLISHED_FOR_REVISION' && !canAccessUnpublished) {
     error(404, 'Capítulo indisponível');
+  }
+
+  if (!isFriendlyRoute && chapter.works?.slug) {
+    const dup = await isChapterSlugDuplicateInWork(chapter.work_id, chapter, canAccessUnpublished, platform?.env).catch(() => false);
+    const friendly = chapterReaderHref(chapter, url.search, chapter.works.slug, dup);
+    if (friendly) redirect(308, friendly);
   }
 
   // Preview mode is active ONLY for unpublished chapters or when staff explicitly requests preview (?preview=1)

@@ -19,7 +19,8 @@ vi.mock('$lib/server/reader-editorial', () => ({
   readerChapter: mocks.readerChapter,
   readerContent: mocks.readerContent,
   readerPreviewTarget: mocks.readerPreviewTarget,
-  readerPreviewWork: mocks.readerPreviewWork
+  readerPreviewWork: mocks.readerPreviewWork,
+  isChapterSlugDuplicateInWork: vi.fn(async () => false)
 }));
 
 vi.mock('$lib/server/home-cache', () => ({
@@ -238,14 +239,14 @@ describe('/ler/[id] server load invalid and edge cases', () => {
       }
     });
 
-    const data = await loadReader({
+    const { _loadReaderByChapterId } = await import('../src/routes/ler/[id]/+page.server');
+    const data = await _loadReaderByChapterId({
       locals: { user: null, role: null, sessionCache: null },
-      params: { id: VALID_CH1_ID },
-      url: new URL(`https://projectnox.org/ler/${VALID_CH1_ID}`),
+      url: new URL('https://projectnox.org/ler/obra-unica/capitulo-1'),
       cookies: { get: () => undefined },
       setHeaders: vi.fn(),
       platform: { env: {} }
-    } as any);
+    } as any, VALID_CH1_ID, true);
 
     expect(data.chapter.id).toBe(VALID_CH1_ID);
     expect(data.previous).toBeNull();

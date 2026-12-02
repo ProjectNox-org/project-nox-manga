@@ -161,7 +161,7 @@
               {#each displayedChapters as ch, idx (ch.id)}
                 {@const chNum = chapterDisplayNumber(ch)}
                 {@const chTitle = ch.title ? decodeHtmlEntities(ch.title) : ''}
-                {@const chHref = chapterReaderHref(ch?.id)}
+                {@const chHref = chapterReaderHref(ch, '', rel.workSlug)}
                 {#if chHref}
                   <a
                     href={chHref}
