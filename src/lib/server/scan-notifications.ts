@@ -9,8 +9,13 @@ export type ScanNotificationType =
   | 'REPLY_COMMENT'
   | 'TASK_ASSIGNED'
   | 'STAGE_READY'
+  | 'PIPELINE_STAGE_AVAILABLE'
   | 'TASK_REMINDER_STALE'
   | 'STAGE_UNCLAIMED_REMINDER'
+  | 'DEADLINE_WARNING'
+  | 'DEADLINE_EXTENDED'
+  | 'STAGE_DEVOLVED'
+  | 'REWORK'
   | 'SCAN_INVITE'
   | 'SCAN_ROLE_UPDATED'
   | 'QC_ISSUE'
@@ -19,6 +24,8 @@ export type ScanNotificationType =
   | 'APPLICATION_APPROVED'
   | 'APPLICATION_UPDATE'
   | 'SYSTEM';
+
+export type ScanNotificationEventCategory = 'CHAT' | 'RECRUITMENT' | 'PIPELINE' | 'OPERATIONAL';
 
 export interface ScanNotificationParams {
   recipientUserId: string;
@@ -32,6 +39,7 @@ export interface ScanNotificationParams {
   meta?: Record<string, string>;
   priority?: 'URGENT' | 'NORMAL' | 'INFO';
   dedupeKey: string;
+  eventCategory?: ScanNotificationEventCategory;
   skipEmail?: boolean;
   platform?: any;
 }
@@ -75,7 +83,28 @@ export async function createScanNotification(params: ScanNotificationParams) {
   }
 
   const platformEnv = params.platform?.env;
-  const scanType = (['MENTION', 'ROLE_MENTION', 'TASK_ASSIGNED', 'STAGE_READY', 'TASK_REMINDER_STALE', 'STAGE_UNCLAIMED_REMINDER', 'SCAN_INVITE', 'SCAN_ROLE_UPDATED', 'QC_ISSUE', 'APPLICATION', 'SYSTEM'] as string[]).includes(params.type)
+  const scanType = ([
+    'MENTION',
+    'ROLE_MENTION',
+    'REPLY_CHAT',
+    'TASK_ASSIGNED',
+    'STAGE_READY',
+    'PIPELINE_STAGE_AVAILABLE',
+    'TASK_REMINDER_STALE',
+    'STAGE_UNCLAIMED_REMINDER',
+    'DEADLINE_WARNING',
+    'DEADLINE_EXTENDED',
+    'STAGE_DEVOLVED',
+    'REWORK',
+    'SCAN_INVITE',
+    'SCAN_ROLE_UPDATED',
+    'QC_ISSUE',
+    'APPLICATION',
+    'APPLICATION_RECEIVED',
+    'APPLICATION_APPROVED',
+    'APPLICATION_UPDATE',
+    'SYSTEM'
+  ] as string[]).includes(params.type)
     ? params.type
     : 'SYSTEM';
   const result = await executeYugabyteSql<{ result: any }>(
@@ -98,7 +127,10 @@ export async function createScanNotification(params: ScanNotificationParams) {
   let emailQueued = false;
   let outboxId: string | undefined;
   // Respostas em comentários públicos da página da Scan ficam apenas na central do site; pipeline/equipe/chat interno preservados.
-  const isChatEmail = params.type === 'MENTION' || params.type === 'REPLY_CHAT';
+  const isChatEmail =
+    params.eventCategory === 'CHAT' ||
+    params.type === 'REPLY_CHAT' ||
+    (params.type === 'MENTION' && !params.eventCategory && !params.skipEmail);
   let rateLimited = false;
   if (!params.skipEmail && isChatEmail) {
     try {
@@ -112,7 +144,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
              idempotency_key LIKE 'email:chat:%'
              OR subject ILIKE '%mencionou você no chat%'
              OR subject ILIKE '%respondeu sua mensagem%'
-             OR subject ILIKE '%chat%'
+             OR subject ILIKE '%nova resposta no chat%'
            )`,
         [params.scanId, params.recipientUserId],
         platformEnv
@@ -139,7 +171,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
         actorName: actor?.name,
         meta: params.meta
       });
-      const priority = ['MENTION', 'ROLE_MENTION', 'TASK_ASSIGNED', 'STAGE_READY', 'QC_ISSUE', 'APPLICATION_APPROVED'].includes(params.type)
+      const priority = ['MENTION', 'ROLE_MENTION', 'REPLY_CHAT', 'TASK_ASSIGNED', 'STAGE_READY', 'QC_ISSUE', 'APPLICATION_APPROVED'].includes(params.type)
         ? 'HIGH'
         : params.priority || 'NORMAL';
       const idempotencyKey = isChatEmail

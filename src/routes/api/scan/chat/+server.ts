@@ -12,6 +12,9 @@ function logChatFailure(operation: string, error: unknown) {
   });
 }
 
+const resolveAllowedRoles = (raw: unknown): string[] =>
+  Array.isArray(raw) && raw.length > 0 ? raw.map((r) => String(r)) : ['OWNER', 'ADMIN'];
+
 export const GET = async ({ locals, url, platform }) => {
   if (!locals.user) return json({ error: 'Não autenticado' }, { status: 401 });
   const scanId = url.searchParams.get('scan_id') || '';
@@ -19,12 +22,14 @@ export const GET = async ({ locals, url, platform }) => {
 
   try {
     return await withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+      let callerRole: string | null = null;
       if (locals.role !== 'ADMIN') {
-        const membership = await executeYugabyteSql(
-          'SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
+        const membership = await executeYugabyteSql<{ role: string | null }>(
+          'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
           [scanId, locals.user!.id], sessionEnv
         );
         if (!membership.rows[0]) return json({ error: 'Acesso não autorizado' }, { status: 403 });
+        callerRole = membership.rows[0]?.role ? String(membership.rows[0].role) : null;
       }
 
       const [channelsResult, messagesResult, readStatesResult] = await Promise.all([
@@ -67,7 +72,17 @@ export const GET = async ({ locals, url, platform }) => {
         `, [scanId, locals.user!.id], sessionEnv)
       ]);
 
-      return json({ channels: channelsResult.rows, messages: messagesResult.rows, channelReadStates: readStatesResult.rows }, {
+      const visibleChannels = locals.role === 'ADMIN'
+        ? channelsResult.rows
+        : channelsResult.rows.filter(
+            (ch: any) => !ch.is_private || resolveAllowedRoles(ch.allowed_roles).includes(String(callerRole || ''))
+          );
+      const allowedChannelIds = new Set(visibleChannels.map((c: any) => String(c.id)));
+      const visibleMessages = locals.role === 'ADMIN'
+        ? messagesResult.rows
+        : messagesResult.rows.filter((m: any) => allowedChannelIds.has(String(m.channel_id)));
+
+      return json({ channels: visibleChannels, messages: visibleMessages, channelReadStates: readStatesResult.rows }, {
         headers: { 'Cache-Control': 'private, no-store' }
       });
     }, 3);
