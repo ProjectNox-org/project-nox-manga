@@ -160,7 +160,7 @@
 <style>
   .ach-toast-layer {
     position: fixed;
-    top: calc(74px + env(safe-area-inset-top));
+    top: calc(86px + env(safe-area-inset-top));
     right: 20px;
     left: auto;
     bottom: auto;
@@ -276,10 +276,10 @@
 
   @media (max-width: 1024px) {
     .ach-toast-layer {
-      top: calc(68px + env(safe-area-inset-top));
+      top: auto;
+      bottom: calc(82px + env(safe-area-inset-bottom));
       right: 12px;
       left: 12px;
-      bottom: auto;
       justify-content: center;
     }
 

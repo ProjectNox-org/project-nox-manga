@@ -114,7 +114,11 @@
   {:else if category === 'TITLE'}
     <div class="title-subgroups">
       {#each titleGroups as group (group.category)}
-        <section class="title-group-section" aria-label={`Categoria de títulos: ${group.label}`}>
+        <section
+          class="title-group-section"
+          class:wide={group.category === 'LOJA_RANKING' || group.items.length > 2 || titleGroups.length === 1}
+          aria-label={`Categoria de títulos: ${group.label}`}
+        >
           <div class="title-group-header">
             <div class="title-group-heading">
               {#if group.category === 'SITE'}
@@ -201,14 +205,19 @@
   .inventory-toolbar button.active { border-color: #a78bfa; background: rgba(139,92,246,.22); color: #fff; }
   .inventory-toolbar span { opacity: .75; font-size: .82em; }
   .titles-cap-hint { margin: 0 0 1rem; padding: .65rem .85rem; border-radius: 10px; border: 1px solid rgba(167, 139, 250, 0.22); background: rgba(139, 92, 246, 0.08); color: #cbd5e1; font-size: .85rem; line-height: 1.45; }
-  .title-subgroups { display: flex; flex-direction: column; gap: 1.5rem; }
-  .title-group-section { display: flex; flex-direction: column; gap: .8rem; }
+  .title-subgroups { display: grid; grid-template-columns: 1fr; gap: 1rem; align-items: stretch; }
+  .title-group-section { display: flex; flex-direction: column; gap: .8rem; padding: .95rem 1rem 1rem; border-radius: 14px; border: 1px solid rgba(255,255,255,.08); background: rgba(10,13,24,.55); min-width: 0; }
+  .title-group-section.wide { grid-column: 1 / -1; }
   .title-group-header { display: flex; flex-direction: column; gap: .2rem; border-bottom: 1px solid rgba(255,255,255,.07); padding-bottom: .5rem; }
   .title-group-heading { display: flex; align-items: center; gap: .45rem; color: #f8fafc; }
   .title-group-heading h3 { margin: 0; font-size: .98rem; font-weight: 800; color: #f8fafc; }
   .group-count { font-size: .75rem; font-weight: 800; padding: .12rem .5rem; border-radius: 999px; background: rgba(255,255,255,.08); color: #cbd5e1; }
   .group-hint { margin: 0; color: #94a3b8; font-size: .8rem; }
   .cosmetics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 1rem; }
+  @media (min-width: 900px) {
+    .title-subgroups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .title-group-section:not(.wide) .cosmetics-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 280px)); }
+  }
   .cosmetic-card { overflow: hidden; padding: 0; border: 1px solid rgba(255,255,255,.1); border-radius: 12px; background: rgba(13,16,28,.72); transition: transform .2s ease, border-color .2s ease; display: flex; flex-direction: column; }
   .cosmetic-card:hover { transform: translateY(-2px); border-color: rgba(167,139,250,.65); }
   .cosmetic-card.equipped { border-color: rgba(223,194,141,.7); box-shadow: 0 0 20px -2px rgba(223,194,141,.25); }

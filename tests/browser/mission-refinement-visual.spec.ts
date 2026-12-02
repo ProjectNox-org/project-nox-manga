@@ -33,12 +33,19 @@ for (const vp of viewports) {
     await expect(page.locator('.title-group-section')).toHaveCount(3);
     await page.screenshot({ path: `${vp.outDir}/02-cosmeticos-titulos-categorias.png`, fullPage: true });
 
-    // 3. Profile headers with 1, 2, and 3 active simultaneous titles
+    // 3. Profile headers with 1, 2, 3 active simultaneous titles + long-title wrap stress
     await page.goto('/qa-mission?mode=titles', { waitUntil: 'networkidle' });
-    await expect(page.locator('[data-testid="profile-title-case"]')).toHaveCount(3);
+    await expect(page.locator('[data-testid="profile-title-case"]')).toHaveCount(4);
     const hasOverflowTitles = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     expect(hasOverflowTitles).toBe(false);
     await page.screenshot({ path: `${vp.outDir}/03-perfil-titulos-estados.png`, fullPage: true });
+
+    if (vp.name === 'Mobile') {
+      await page.setViewportSize({ width: 320, height: 740 });
+      const hasOverflow320 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      expect(hasOverflow320).toBe(false);
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+    }
 
     // 4. Staff panel (Líder, Moderador, Staff do Site + Audit log)
     await page.goto('/qa-mission?mode=staff', { waitUntil: 'networkidle' });
@@ -61,7 +68,11 @@ for (const vp of viewports) {
     expect(goldRect).not.toBeNull();
     expect(goldRect!.y).toBeGreaterThanOrEqual(58); // Clear below sticky topbar
     if (vp.name === 'Mobile') {
-      expect(goldRect!.y + goldRect!.height).toBeLessThan(vp.height - 70); // Never near mobile bottom nav
+      const h1Rect = await page.locator('.qa-h1').first().boundingBox();
+      if (h1Rect) {
+        expect(goldRect!.y).toBeGreaterThanOrEqual(h1Rect.y + h1Rect.height + 8);
+      }
+      expect(goldRect!.y + goldRect!.height).toBeLessThan(vp.height - 70); // Clear above mobile bottom nav
     }
     await page.screenshot({ path: `${vp.outDir}/05-popup-conquista-dourado.png`, fullPage: false });
 
@@ -77,6 +88,10 @@ for (const vp of viewports) {
     expect(purpleRect).not.toBeNull();
     expect(purpleRect!.y).toBeGreaterThanOrEqual(58);
     if (vp.name === 'Mobile') {
+      const h1Rect = await page.locator('.qa-h1').first().boundingBox();
+      if (h1Rect) {
+        expect(purpleRect!.y).toBeGreaterThanOrEqual(h1Rect.y + h1Rect.height + 8);
+      }
       expect(purpleRect!.y + purpleRect!.height).toBeLessThan(vp.height - 70);
     }
     await page.screenshot({ path: `${vp.outDir}/06-popup-xp-roxo.png`, fullPage: false });

@@ -1920,7 +1920,7 @@
                       <span class="strip-label">Vínculos existentes:</span>
                       {#if req.existing_work_scans && req.existing_work_scans.length > 0}
                         <div class="existing-scans-pills">
-                          {#each req.existing_work_scans as ws}
+                          {#each req.existing_work_scans as ws (ws.id ?? ws.name)}
                             <span class="existing-scan-pill" class:is-primary={ws.is_primary}>
                               {ws.name} {ws.is_primary ? '(Principal)' : '(Colaboradora)'}
                             </span>

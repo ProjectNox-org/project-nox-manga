@@ -166,14 +166,22 @@
               { cat: 'SITE', name: 'Líder' },
               { cat: 'SCAN', name: 'Dono · Project Nox' }
             ]
+          },
+          {
+            label: 'Títulos Longos em Tela Estreita (Stress Wrap)',
+            titles: [
+              { cat: 'LOJA_RANKING', name: 'Campeão da 1ª Temporada — Despertar Cósmico' },
+              { cat: 'SITE', name: 'Moderador' },
+              { cat: 'SCAN', name: 'Administrador · Scan Com Nome Extensamente Longo' }
+            ]
           }
-        ] as stateCase}
+        ] as stateCase (stateCase.label)}
           <section class="qa-profile-header-box" data-testid="profile-title-case">
             <span class="qa-case-label">{stateCase.label}</span>
             <div class="qa-title-row">
               <strong class="qa-display-name">Awerkori</strong>
               <span class="qa-level-pill"><Crown size={12} /> Nível 16</span>
-              {#each stateCase.titles as t}
+              {#each stateCase.titles as t (`${t.cat}-${t.name}`)}
                 {#if t.cat === 'SITE'}
                   <span class="qa-pill site"><ShieldCheck size={12} /> {t.name}</span>
                 {:else if t.cat === 'SCAN'}
@@ -270,9 +278,10 @@
   .qa-profiles-stack { display: flex; flex-direction: column; gap: 16px; }
   .qa-profile-header-box { background: rgba(16, 13, 27, 0.9); border: 1px solid rgba(255,255,255,0.09); border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
   .qa-case-label { font-size: .75rem; font-weight: 750; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em; }
-  .qa-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .qa-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
   .qa-display-name { font-size: 1.35rem; font-weight: 800; color: #c084fc; margin-right: 4px; }
-  .qa-level-pill, .qa-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: .76rem; font-weight: 750; white-space: nowrap; }
+  .qa-level-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: .76rem; font-weight: 750; white-space: nowrap; flex-shrink: 0; }
+  .qa-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; font-size: .76rem; font-weight: 750; max-width: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
   .qa-level-pill { background: rgba(139, 92, 246, .2); border: 1px solid rgba(167,139,250,.4); color: #ddd6fe; }
   .qa-pill.gold { background: rgba(223,194,141,.16); border: 1px solid rgba(223,194,141,.45); color: #f3d9a4; }
   .qa-pill.site { background: rgba(168,85,247,.18); border: 1px solid rgba(192,132,252,.45); color: #e9d5ff; }

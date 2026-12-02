@@ -5,7 +5,6 @@ import { invalidateUserSession } from '$lib/server/session-cache';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { claimHandleForChange, UsernameError } from '$lib/server/username-window';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
-import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import { decryptSecret, EMAIL_CHANGE_STATE_SQL, encryptSecret, generateRecoveryCodes, hashRecoveryCode, listActiveSessions, revokeAllSessions, revokeSession, signEmailChangeToken } from '$lib/server/account-security';
 import { clearAllAuthCookies } from '$lib/server/yugabyte-auth';
 import { createNotification } from '$lib/server/notifications';

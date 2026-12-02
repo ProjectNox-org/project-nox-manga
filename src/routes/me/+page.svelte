@@ -3066,12 +3066,18 @@
       overflow-wrap: anywhere;
     }
 
-    .level-pill,
+    .level-pill {
+      max-width: 100%;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
     .cosmetic-title {
       max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.25;
+      text-align: left;
     }
 
     .meta-row {

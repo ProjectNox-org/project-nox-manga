@@ -1319,6 +1319,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
+    max-width: 100%;
     padding: 0.25rem 0.65rem;
     background: rgba(223, 194, 141, 0.15);
     border: 1px solid rgba(223, 194, 141, 0.4);
@@ -1326,6 +1327,8 @@
     color: #dfc28d;
     font-size: 0.78rem;
     font-weight: 700;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
   }
 
   .rank-title-pill {
@@ -2315,6 +2318,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
+    max-width: 100%;
     padding: 0.25rem 0.65rem;
     background: rgba(139, 92, 246, 0.12);
     border: 1px solid rgba(139, 92, 246, 0.3);
@@ -2322,6 +2326,9 @@
     font-size: 0.76rem;
     color: #e2e8f0;
     text-decoration: none;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
     transition: all 0.2s ease;
   }
 

@@ -618,7 +618,7 @@ export const actions: Actions = {
           [rep.reporter_id, `Seu relatório sobre o item foi marcado como ${statusLabel} pela equipe editorial.`, `report:${reportId}:${newStatus}`],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
     }
 
     invalidateAdminTicketsCache();
@@ -703,7 +703,7 @@ export const actions: Actions = {
             );
           }
         }
-      } catch {}
+      } catch { /* best effort */ }
     }
 
     invalidateAdminTicketsCache();
@@ -809,7 +809,7 @@ export const actions: Actions = {
             deepLink: '/scan',
             scanId: createdScanId
           }, platform);
-        } catch {}
+        } catch { /* best effort */ }
       } else {
         await executeYugabyteSql(
           `UPDATE public.scan_partner_requests
@@ -827,7 +827,7 @@ export const actions: Actions = {
             body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
             deepLink: '/scans/cadastrar'
           }, platform);
-        } catch {}
+        } catch { /* best effort */ }
       }
     } catch (e: any) {
       return fail(500, { message: 'Erro ao avaliar parceria: ' + (e?.message || e) });
@@ -1017,7 +1017,7 @@ export const actions: Actions = {
           [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan' })],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
 
       invalidateAdminTicketsCache();
       return { success: true, action: 'claim', ticketId };
@@ -1056,7 +1056,7 @@ export const actions: Actions = {
           [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids })],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
 
       invalidateAdminTicketsCache();
       return { success: true, action: 'claim', ticketId };
@@ -1103,7 +1103,7 @@ export const actions: Actions = {
           [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan' })],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
 
       invalidateAdminTicketsCache();
       return { success: true, action: 'release', ticketId };
@@ -1142,7 +1142,7 @@ export const actions: Actions = {
           [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids })],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
 
       invalidateAdminTicketsCache();
       return { success: true, action: 'release', ticketId };
@@ -1184,7 +1184,7 @@ export const actions: Actions = {
           [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan', reason })],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
 
       invalidateAdminTicketsCache();
       return { success: true, action: 'delete', ticketId };
@@ -1206,7 +1206,7 @@ export const actions: Actions = {
           [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids, reason })],
           platform?.env
         );
-      } catch {}
+      } catch { /* best effort */ }
 
       invalidateAdminTicketsCache();
       return { success: true, action: 'delete', ticketId };
@@ -1305,7 +1305,7 @@ export const actions: Actions = {
             ],
             platform?.env
           );
-        } catch {}
+        } catch { /* best effort */ }
 
         // Send approval notification
         try {
@@ -1362,7 +1362,7 @@ export const actions: Actions = {
             ],
             platform?.env
           );
-        } catch {}
+        } catch { /* best effort */ }
 
         // Send rejection notification with reason
         try {

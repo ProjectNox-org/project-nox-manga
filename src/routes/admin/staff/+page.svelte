@@ -11,8 +11,7 @@
     Crown,
     UserCheck,
     UserX,
-    Clock,
-    ArrowRight
+    Clock
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { relativeTime } from '$lib/types';
@@ -391,9 +390,7 @@
 
 <!-- MODAL 1: Adicionar Membro com User Picker -->
 {#if showAddModal}
-  <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
     <div class="modal-box" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <div class="modal-header-info">
@@ -433,7 +430,7 @@
         <!-- Search Results Dropdown/List -->
         {#if userSearchResults.length > 0 && !selectedUser}
           <div class="user-picker-results">
-            {#each userSearchResults as user}
+            {#each userSearchResults as user (user.id)}
               <button
                 type="button"
                 class="user-result-row"
@@ -589,8 +586,6 @@
 <!-- MODAL 2: Alterar Cargo de Membro Existente -->
 {#if showRoleModal}
   <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="modal-box small" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <h3 class="modal-title">Alterar Cargo de {showRoleModal.displayName}</h3>
@@ -656,8 +651,6 @@
 <!-- MODAL 3: Remover Membro da Staff -->
 {#if showRemoveModal}
   <div class="modal-backdrop" onclick={closeAllModals} onkeydown={(e) => { if (e.key === 'Escape') closeAllModals(); }} role="presentation">
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="modal-box small" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <div class="remove-header-cluster">
