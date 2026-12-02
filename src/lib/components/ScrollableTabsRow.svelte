@@ -109,6 +109,12 @@
     const onWinResize = () => syncScrollState();
     window.addEventListener('resize', onWinResize, { passive: true });
     window.addEventListener('orientationchange', onWinResize, { passive: true });
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        syncScrollState();
+        ensureActiveTabVisible();
+      });
+    }
 
     return () => {
       ro?.disconnect();
