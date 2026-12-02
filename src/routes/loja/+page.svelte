@@ -5,6 +5,8 @@
     Check,
     Lock,
     Shield,
+    ShieldCheck,
+    Users,
     Palette,
     Image as ImageIcon,
     Tag,
@@ -76,13 +78,25 @@
   }
 
   let currentXp = $derived(data.profile?.xp ?? 0);
-  let userLevel = $derived(Math.floor(Math.sqrt(1 + currentXp / 50)));
+  let levelXp = $derived(Math.max(data.profile?.season_xp ?? 0, data.profile?.xp ?? 0));
+  let userLevel = $derived(Math.floor(Math.sqrt(1 + levelXp / 50)));
 
   let equippedFrame = $derived(data.profile?.avatar_frame_id ?? data.profile?.frame_id ?? null);
   let equippedColor = $derived(data.profile?.name_color ?? null);
   let heroColorInfo = $derived(getNameColorInfo(previewColor || equippedColor));
   let equippedColorInfo = $derived(getNameColorInfo(equippedColor));
   let equippedTitle = $derived(data.profile?.title_id ?? null);
+  let equippedTitleName = $derived(data.profile?.equipped_title_name ?? null);
+  let activeTitles = $derived(
+    Array.isArray(data.profile?.active_titles) ? data.profile.active_titles : []
+  );
+  let heroPreviewTitles = $derived.by(() => {
+    if (previewTitle) {
+      const rest = activeTitles.filter((t: any) => t.category !== 'LOJA_RANKING');
+      return [{ category: 'LOJA_RANKING', id: 'preview', name: previewTitle }, ...rest];
+    }
+    return activeTitles;
+  });
   let equippedBanner = $derived(data.profile?.equipped_banner_id ?? null);
 
   $effect(() => {
@@ -403,8 +417,26 @@
           >
             {data.profile?.display_name || data.profile?.username || 'Visitante Nox'}
           </span>
-          {#if previewTitle || equippedTitle}
-            <span class="preview-title-badge">{previewTitle || equippedTitle}</span>
+          {#if heroPreviewTitles.length > 0}
+            <div class="preview-titles-row" aria-label="Títulos equipados">
+              {#each heroPreviewTitles as t (`${t.category}-${t.id}`)}
+                <span
+                  class="preview-title-badge"
+                  class:is-site={t.category === 'SITE'}
+                  class:is-scan={t.category === 'SCAN'}
+                  title={t.category === 'SITE' ? 'Título institucional do Site' : t.category === 'SCAN' ? 'Título de Scan' : 'Título de Loja / Ranking'}
+                >
+                  {#if t.category === 'SITE'}
+                    <ShieldCheck size={11} />
+                  {:else if t.category === 'SCAN'}
+                    <Users size={11} />
+                  {:else}
+                    <Crown size={11} />
+                  {/if}
+                  <span>{t.name}</span>
+                </span>
+              {/each}
+            </div>
           {/if}
         </div>
 
@@ -970,8 +1002,8 @@
                     >
                       {data.profile?.display_name || data.profile?.username || 'Seu Nome'}
                     </span>
-                    {#if equippedTitle}
-                      <span class="stage-title-pill">{equippedTitle}</span>
+                    {#if equippedTitleName}
+                      <span class="stage-title-pill">{equippedTitleName}</span>
                     {/if}
                     <span class="stage-handle-sub">@{data.profile?.username || 'usuario'} · Nível {userLevel}</span>
                   </div>
@@ -1014,8 +1046,8 @@
                             >
                               {data.profile?.display_name || data.profile?.username || 'Seu Nome'}
                             </span>
-                            {#if equippedTitle}
-                              <span class="simulated-title-tag">{equippedTitle}</span>
+                            {#if equippedTitleName}
+                              <span class="simulated-title-tag">{equippedTitleName}</span>
                             {/if}
                             <span class="simulated-timestamp">há 5 minutos</span>
                           </div>
@@ -1061,8 +1093,8 @@
                         >
                           {data.profile?.display_name || data.profile?.username || 'Seu Nome'}
                         </span>
-                        {#if equippedTitle}
-                          <span class="mock-title-sub">{equippedTitle}</span>
+                        {#if equippedTitleName}
+                          <span class="mock-title-sub">{equippedTitleName}</span>
                         {/if}
                         <span class="mock-handle">@{data.profile?.username || 'usuario'} · Nível {userLevel}</span>
                       </div>
@@ -1475,23 +1507,56 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.35rem;
+    gap: 0.45rem;
+    width: 100%;
+    min-width: 0;
   }
 
   .preview-name {
     font-size: 1.05rem;
     font-weight: 800;
     color: #ffffff;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .preview-titles-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    min-width: 0;
   }
 
   .preview-title-badge {
-    padding: 0.2rem 0.6rem;
-    background: rgba(167, 139, 250, 0.15);
-    border: 1px solid rgba(167, 139, 250, 0.4);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    max-width: 100%;
+    padding: 0.2rem 0.55rem;
+    background: rgba(223, 194, 141, 0.14);
+    border: 1px solid rgba(223, 194, 141, 0.42);
     border-radius: 9999px;
-    color: #c4b5fd;
-    font-size: 0.72rem;
+    color: #f3d9a4;
+    font-size: 0.7rem;
     font-weight: 700;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .preview-title-badge.is-site {
+    background: rgba(167, 139, 250, 0.18);
+    border-color: rgba(167, 139, 250, 0.48);
+    color: #ddd6fe;
+  }
+
+  .preview-title-badge.is-scan {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #bae6fd;
   }
 
   .test-drive-indicator {
