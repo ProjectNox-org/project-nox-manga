@@ -78,6 +78,22 @@ END $do$;
 ALTER TABLE public.scan_email_outbox_ysql
   ADD COLUMN IF NOT EXISTS text_body text;
 
+-- 3b. Ensure fn_html_escape exists on PG18 hosts where 20260912030000 was not run
+
+CREATE OR REPLACE FUNCTION public.fn_html_escape(p_str text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT replace(replace(replace(replace(replace(COALESCE(p_str, ''), '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'), '''', '&#039;');
+$$;
+
+DO $do$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'notification_email_relay') THEN
+    EXECUTE 'GRANT EXECUTE ON FUNCTION public.fn_html_escape(text) TO notification_email_relay';
+  END IF;
+END $do$;
+
 -- 4. Modernize notification_email_payload (official logo + projectnox.org + text)
 
 CREATE OR REPLACE FUNCTION public.notification_email_payload(p public.notifications)
