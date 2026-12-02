@@ -234,7 +234,7 @@
     font-size: 0.74rem;
     font-weight: 650;
     max-width: 100%;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
   }
 
   .milestone-kicker {
@@ -243,10 +243,13 @@
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: #c4b5fd;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .milestone-sep {
     color: rgba(196, 181, 253, 0.65);
+    flex-shrink: 0;
   }
 
   .season-xp-chip {
