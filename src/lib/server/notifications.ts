@@ -35,6 +35,8 @@ export type NotificationType =
   | 'QC_ISSUE'
   | 'REWORK'
   | 'APPLICATION'
+  | 'APPLICATION_RECEIVED'
+  | 'APPLICATION_APPROVED'
   | 'APPLICATION_UPDATE'
   | 'MURAL_POST'
   | 'TICKET_SCAN_APPLICATION'
@@ -54,6 +56,7 @@ export interface CreateNotificationParams {
   body: string;
   deepLink: string;
   context?: string;
+  meta?: Record<string, string>;
   entityType?: string;
   entityId?: string;
   scanId?: string | null;
@@ -197,6 +200,8 @@ function isMandatoryOperationalType(type: string): boolean {
     type === 'QC_ISSUE' ||
     type === 'REWORK' ||
     type === 'APPLICATION' ||
+    type === 'APPLICATION_RECEIVED' ||
+    type === 'APPLICATION_APPROVED' ||
     type === 'APPLICATION_UPDATE' ||
     type === 'REPLY_CHAT' ||
     type === 'SYSTEM' ||
@@ -286,6 +291,7 @@ export async function createNotification(
     body,
     deepLink,
     context,
+    meta,
     entityType,
     entityId,
     scanId = null,
@@ -299,7 +305,11 @@ export async function createNotification(
 
   // 1. Auto-notificação permitida estritamente para eventos de progressão/sistema do próprio usuário.
   // Menções a si próprio (@seunome) ou ações originadas pelo próprio usuário NUNCA notificam o autor.
-  const isSelfAllowed = type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type.startsWith('SECURITY_');
+  const isSelfAllowed =
+    type === 'LEVEL_UP' ||
+    type === 'ACHIEVEMENT' ||
+    type === 'APPLICATION_RECEIVED' ||
+    type.startsWith('SECURITY_');
   if (!isSelfAllowed && actorUserId && actorUserId === recipientUserId) {
     return { notificationId: null, emailQueued: false, skippedSelf: true };
   }
@@ -399,7 +409,8 @@ export async function createNotification(
         deepLink,
         context,
         recipientName,
-        actorName
+        actorName,
+        meta
       });
 
       const outboxPriority = (
@@ -407,6 +418,7 @@ export async function createNotification(
         type === 'TASK_ASSIGNED' ||
         type === 'QC_ISSUE' ||
         type === 'REWORK' ||
+        type === 'APPLICATION_APPROVED' ||
         type === 'TICKET_SCAN_APPLICATION' ||
         type === 'TICKET_MODERATION' ||
         type === 'SECURITY_PASSWORD_CHANGED' ||

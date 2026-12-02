@@ -119,6 +119,46 @@ export function generateEmailHtml({
       headerNotice = 'Etapa liberada para reivindicação no pipeline';
       break;
 
+    case 'PIPELINE_STAGE_AVAILABLE':
+      badgeColor = '#6366f1'; // Indigo
+      badgeBg = 'rgba(99, 102, 241, 0.14)';
+      badgeBorder = 'rgba(99, 102, 241, 0.4)';
+      badgeText = 'FILA DE PRODUÇÃO';
+      defaultSubject = `[Scan] Nova Etapa na Fila: ${context ? context + ' — ' : ''}${title}`;
+      defaultCtaLabel = 'Abrir Fila de Produção';
+      headerNotice = 'Nova etapa editorial aguardando um responsável na equipe';
+      break;
+
+    case 'DEADLINE_WARNING':
+      badgeColor = '#f59e0b'; // Amber
+      badgeBg = 'rgba(245, 158, 11, 0.14)';
+      badgeBorder = 'rgba(245, 158, 11, 0.4)';
+      badgeText = 'PRAZO PRÓXIMO';
+      defaultSubject = `[Scan] Lembrete de Prazo: ${context ? context + ' — ' : ''}${title}`;
+      defaultCtaLabel = 'Ver Calendário de Entregas';
+      headerNotice = 'Atenção ao prazo da sua etapa de produção na scan';
+      break;
+
+    case 'DEADLINE_EXTENDED':
+      badgeColor = '#38bdf8'; // Sky
+      badgeBg = 'rgba(56, 189, 248, 0.14)';
+      badgeBorder = 'rgba(56, 189, 248, 0.4)';
+      badgeText = 'PRAZO PRORROGADO';
+      defaultSubject = `[Scan] Prazo Prorrogado: ${context ? context + ' — ' : ''}${title}`;
+      defaultCtaLabel = 'Acompanhar Etapa no Painel';
+      headerNotice = 'Atualização de cronograma na produção do capítulo';
+      break;
+
+    case 'STAGE_DEVOLVED':
+      badgeColor = '#f97316'; // Orange
+      badgeBg = 'rgba(249, 115, 22, 0.14)';
+      badgeBorder = 'rgba(249, 115, 22, 0.4)';
+      badgeText = 'ETAPA DEVOLVIDA';
+      defaultSubject = `[Scan] Etapa Devolvida à Fila: ${context ? context + ' — ' : ''}${title}`;
+      defaultCtaLabel = 'Ver Pipeline da Scan';
+      headerNotice = 'Uma etapa retornou à fila por expiração ou devolução';
+      break;
+
     case 'TASK_REMINDER_STALE':
       badgeColor = '#f59e0b'; // Amber
       badgeBg = 'rgba(245, 158, 11, 0.14)';
@@ -189,6 +229,26 @@ export function generateEmailHtml({
       headerNotice = 'Nova inscrição de membro recebida para a equipe';
       break;
 
+    case 'APPLICATION_RECEIVED':
+      badgeColor = '#818cf8'; // Indigo
+      badgeBg = 'rgba(129, 140, 248, 0.14)';
+      badgeBorder = 'rgba(129, 140, 248, 0.4)';
+      badgeText = 'INSCRIÇÃO RECEBIDA';
+      defaultSubject = `[Project Nox] Inscrição recebida${context ? ` — ${context}` : ''}`;
+      defaultCtaLabel = 'Acompanhar na Página da Scan';
+      headerNotice = 'Sua candidatura foi registrada e aguarda avaliação pela equipe';
+      break;
+
+    case 'APPLICATION_APPROVED':
+      badgeColor = '#10b981'; // Emerald
+      badgeBg = 'rgba(16, 185, 129, 0.14)';
+      badgeBorder = 'rgba(16, 185, 129, 0.4)';
+      badgeText = 'INSCRIÇÃO APROVADA';
+      defaultSubject = `[Project Nox] Parabéns! Sua inscrição foi aprovada${context ? ` — ${context}` : ''}`;
+      defaultCtaLabel = 'Acessar Painel da Equipe';
+      headerNotice = 'Bem-vindo(a) à equipe de produção no Project Nox';
+      break;
+
     case 'APPLICATION_UPDATE':
       badgeColor = '#10b981'; // Emerald
       badgeBg = 'rgba(16, 185, 129, 0.14)';
@@ -216,12 +276,12 @@ export function generateEmailHtml({
       badgeColor = '#06b6d4'; // Cyan
       badgeBg = 'rgba(6, 182, 212, 0.14)';
       badgeBorder = 'rgba(6, 182, 212, 0.4)';
-      badgeText = 'MENÇÃO DIRETA';
+      badgeText = 'MENÇÃO NO CHAT';
       defaultSubject = actorName
-        ? `${actorName} mencionou você no Project Nox`
-        : `Você recebeu uma menção no Project Nox`;
-      defaultCtaLabel = 'Ver Mensagem na Plataforma';
-      headerNotice = 'Você foi citado diretamente em uma conversa';
+        ? `${actorName} mencionou você no chat${context ? ` (${context})` : ''} — Project Nox`
+        : `Você recebeu uma menção no chat${context ? ` (${context})` : ''} — Project Nox`;
+      defaultCtaLabel = 'Abrir Mensagem no Chat';
+      headerNotice = 'Você foi citado(a) diretamente no chat interno da equipe';
       break;
 
     case 'ROLE_MENTION':
@@ -242,10 +302,10 @@ export function generateEmailHtml({
       badgeBorder = 'rgba(56, 189, 248, 0.4)';
       badgeText = 'RESPOSTA NO CHAT';
       defaultSubject = actorName
-        ? `${actorName} respondeu sua mensagem no Project Nox`
-        : `Nova resposta para você no chat do Project Nox`;
+        ? `${actorName} respondeu sua mensagem no chat${context ? ` (${context})` : ''} — Project Nox`
+        : `Nova resposta para você no chat${context ? ` (${context})` : ''} — Project Nox`;
       defaultCtaLabel = 'Abrir Mensagem no Chat';
-      headerNotice = 'Nova resposta enviada para você no chat da produção';
+      headerNotice = 'Nova resposta direta para você no chat interno da produção';
       break;
 
     case 'REPLY_COMMENT':
@@ -422,19 +482,21 @@ export function generateEmailHtml({
   if (meta && Object.keys(meta).length > 0) {
     const rows = Object.entries(meta).map(([key, value]) => `
       <tr>
-        <td style="padding: 9px 12px; font-size: 11px; font-weight: 700; color: #8e8a9c; text-transform: uppercase; letter-spacing: 0.06em; width: 35%; border-bottom: 1px solid #1f2334; vertical-align: top;">
+        <td class="meta-key" style="padding: 9px 12px; font-size: 11px; font-weight: 700; color: #8e8a9c; text-transform: uppercase; letter-spacing: 0.06em; width: 35%; border-bottom: 1px solid #1f2334; vertical-align: top;">
           ${escapeHtml(key)}
         </td>
-        <td style="padding: 9px 12px; font-size: 13.5px; font-weight: 600; color: #f4f1f8; border-bottom: 1px solid #1f2334; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">
+        <td class="meta-val" style="padding: 9px 12px; font-size: 13.5px; font-weight: 600; color: #f4f1f8; border-bottom: 1px solid #1f2334; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">
           ${escapeHtml(value)}
         </td>
       </tr>
     `).join('');
 
     metaHtml = `
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin: 0 0 20px 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;">
-        ${rows}
-      </table>
+      <div style="margin: 0 0 18px 0;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin: 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;">
+          ${rows}
+        </table>
+      </div>
     `;
   }
 
@@ -442,6 +504,7 @@ export function generateEmailHtml({
   const cleanBaseUrl = baseUrl.replace(/\/$/, '');
   const logoUrl = `${cleanBaseUrl}/brand/nox-logo-email.png`;
   const isMandatorySecurity = type.startsWith('AUTH_') || type.startsWith('SECURITY_');
+  const isLegacyReaderDigest = type === 'NEW_CHAPTER' || type === 'CHAPTER_PUBLISHED' || type === 'BULK_CHAPTERS';
   const preheaderSource = `${badgeText} — ${title}. ${body}`.replace(/\s+/g, ' ').trim();
   const preheaderText = preheaderSource.length > 140 ? `${preheaderSource.slice(0, 137)}...` : preheaderSource;
   const prefsUrl = `${cleanBaseUrl}/me?tab=notifications#preferencias`;
@@ -578,7 +641,7 @@ export function generateEmailHtml({
               ` : ''}
 
               <!-- Key Metadata Rows (If provided) -->
-              ${metaHtml.replace('style="margin: 0 0 20px 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;"', 'class="meta-table" style="margin: 0 0 20px 0; background: #0d101c; border: 1px solid #262b42; border-radius: 8px; overflow: hidden;"').replaceAll('color: #8e8a9c;', 'color: #94a3b8;').replaceAll('color: #f4f1f8;', 'color: #f8fafc;')}
+              ${metaHtml.replace('style="margin: 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;"', 'class="meta-table" style="margin: 0; background: #0d101c; border: 1px solid #262b42; border-radius: 8px; overflow: hidden;"').replaceAll('color: #8e8a9c;', 'color: #94a3b8;').replaceAll('color: #f4f1f8;', 'color: #f8fafc;')}
 
               <!-- Highlighted Body Box -->
               <div class="body-box" style="background-color: #171b2e; border: 1px solid #29304a; border-left: 3px solid ${badgeColor}; border-radius: 8px; padding: 18px 20px; margin: 16px 0 24px 0; color: #e2e8f0; font-size: 14.5px; line-height: 1.65; overflow-wrap: anywhere; word-break: break-word;">
@@ -586,7 +649,8 @@ export function generateEmailHtml({
               </div>
 
               <!-- Primary Call To Action (Bulletproof CTA Button) -->
-              <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin: 26px auto 8px auto;">
+              <div style="margin: 24px 0 8px 0; text-align: center;">
+                <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin: 0 auto;">
                 <tr>
                   <td align="center" style="border-radius: 10px; background-color: #7c3aed;">
                     <!--[if mso]>
@@ -602,7 +666,8 @@ export function generateEmailHtml({
                     <!--<![endif]-->
                   </td>
                 </tr>
-              </table>
+                </table>
+              </div>
 
               <!-- Fallback Direct URL Box -->
               <div class="fallback-wrap" style="margin: 26px 0 0 0; padding-top: 20px; border-top: 1px solid #23283d;">
@@ -631,13 +696,15 @@ export function generateEmailHtml({
               <p style="margin: 0 0 6px 0;">
                 ${isMandatorySecurity
                   ? 'Aviso obrigatório de segurança e acesso da sua conta <strong>Project Nox</strong>.'
-                  : 'Você recebeu esta notificação conforme suas preferências no <strong>Project Nox</strong>.'}
+                  : isLegacyReaderDigest
+                    ? 'Você recebeu esta notificação conforme suas preferências no <strong>Project Nox</strong>.'
+                    : 'Comunicação operacional da equipe e plataforma <strong>Project Nox</strong>.'}
               </p>
-              ${isMandatorySecurity ? '' : `
+              ${isLegacyReaderDigest ? `
               <p style="margin: 0 0 10px 0; font-size: 11.5px;">
                 <a href="${escapeHtml(prefsUrl)}" class="footer-link" style="color: #b59af5; text-decoration: underline;">Gerenciar preferências de notificação</a>
               </p>
-              `}
+              ` : ''}
               <p class="footer-tagline" style="margin: 0 0 10px 0; color: #94a3b8;">
                 Histórias que nascem nas sombras e conquistam a noite.
               </p>
@@ -658,7 +725,7 @@ export function generateEmailHtml({
     ? `${Object.entries(meta).map(([key, value]) => `${key}: ${value}`).join('\n')}\n\n`
     : '';
   const securityText = securityNotice ? `${securityNotice}\n\n` : '';
-  const prefsText = isMandatorySecurity ? '' : `Gerenciar preferências: ${prefsUrl}\n\n`;
+  const prefsText = isLegacyReaderDigest ? `Gerenciar preferências: ${prefsUrl}\n\n` : '';
   const text = `${badgeText} — PROJECT NOX\n\nOlá, ${recipientName},\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${metaText}${body}\n\nAcessar: ${fullUrl}\n\n${securityText}${prefsText}Project Nox — projectnox.org`;
 
   return { subject, html, text };

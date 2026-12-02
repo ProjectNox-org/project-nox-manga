@@ -15,6 +15,8 @@ export type ScanNotificationType =
   | 'SCAN_ROLE_UPDATED'
   | 'QC_ISSUE'
   | 'APPLICATION'
+  | 'APPLICATION_RECEIVED'
+  | 'APPLICATION_APPROVED'
   | 'APPLICATION_UPDATE'
   | 'SYSTEM';
 
@@ -27,6 +29,7 @@ export interface ScanNotificationParams {
   deepLink: string;
   scanId: string;
   context?: string;
+  meta?: Record<string, string>;
   priority?: 'URGENT' | 'NORMAL' | 'INFO';
   dedupeKey: string;
   skipEmail?: boolean;
@@ -94,33 +97,80 @@ export async function createScanNotification(params: ScanNotificationParams) {
 
   let emailQueued = false;
   let outboxId: string | undefined;
-  // Respostas em comentários públicos da página da Scan ficam apenas na central do site; pipeline/equipe preservados.
-  const effectiveSkipEmail = Boolean(params.skipEmail) || params.type === 'REPLY_COMMENT';
+  // Respostas em comentários públicos da página da Scan ficam apenas na central do site; pipeline/equipe/chat interno preservados.
+  const isChatEmail = params.type === 'MENTION' || params.type === 'REPLY_CHAT';
+  let rateLimited = false;
+  if (!params.skipEmail && isChatEmail) {
+    try {
+      const burst = await executeYugabyteSql<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt
+         FROM public.scan_email_outbox_ysql
+         WHERE scan_id = $1
+           AND recipient_user_id = $2
+           AND created_at > now() - interval '5 minutes'
+           AND (
+             idempotency_key LIKE 'email:chat:%'
+             OR subject ILIKE '%mencionou você no chat%'
+             OR subject ILIKE '%respondeu sua mensagem%'
+             OR subject ILIKE '%chat%'
+           )`,
+        [params.scanId, params.recipientUserId],
+        platformEnv
+      );
+      if (Number(burst.rows[0]?.cnt ?? 0) >= 3) {
+        rateLimited = true;
+      }
+    } catch {
+      // Fail open for legitimate team chat notifications if count query errors in isolated mocks.
+    }
+  }
+  const effectiveSkipEmail = Boolean(params.skipEmail) || params.type === 'REPLY_COMMENT' || rateLimited;
   if (!effectiveSkipEmail) {
     const recipient = await resolveContact(params.recipientUserId, platformEnv);
     if (recipient.email) {
       const actor = params.actorUserId ? await resolveContact(params.actorUserId, platformEnv) : null;
-      const { subject, html } = generateEmailHtml({
+      const { subject, html, text } = generateEmailHtml({
         type: params.type,
         title: params.title,
         body: params.body,
         deepLink: params.deepLink,
         context: params.context || null,
         recipientName: recipient.name,
-        actorName: actor?.name
+        actorName: actor?.name,
+        meta: params.meta
       });
-      const priority = ['MENTION', 'ROLE_MENTION', 'TASK_ASSIGNED', 'STAGE_READY', 'QC_ISSUE'].includes(params.type)
+      const priority = ['MENTION', 'ROLE_MENTION', 'TASK_ASSIGNED', 'STAGE_READY', 'QC_ISSUE', 'APPLICATION_APPROVED'].includes(params.type)
         ? 'HIGH'
         : params.priority || 'NORMAL';
-      const queued = await executeYugabyteSql<{ id: string }>(
-        `INSERT INTO public.scan_email_outbox_ysql
-          (scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (idempotency_key) DO NOTHING
-         RETURNING id`,
-        [params.scanId, params.recipientUserId, recipient.email, subject, html, priority, `email:${notification.notification_id}`],
-        platformEnv
-      );
+      const idempotencyKey = isChatEmail
+        ? `email:chat:${notification.notification_id}`
+        : `email:${notification.notification_id}`;
+      let queued: { rows: Array<{ id: string }> };
+      try {
+        queued = await executeYugabyteSql<{ id: string }>(
+          `INSERT INTO public.scan_email_outbox_ysql
+            (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING id`,
+          [params.scanId, params.recipientUserId, recipient.email, subject, html, text || null, priority, idempotencyKey],
+          platformEnv
+        );
+      } catch (colErr: any) {
+        if (colErr?.code === '42703') {
+          queued = await executeYugabyteSql<{ id: string }>(
+            `INSERT INTO public.scan_email_outbox_ysql
+              (scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (idempotency_key) DO NOTHING
+             RETURNING id`,
+            [params.scanId, params.recipientUserId, recipient.email, subject, html, priority, idempotencyKey],
+            platformEnv
+          );
+        } else {
+          throw colErr;
+        }
+      }
       outboxId = queued.rows[0]?.id;
       emailQueued = !!outboxId;
       if (emailQueued && !params.platform) {
