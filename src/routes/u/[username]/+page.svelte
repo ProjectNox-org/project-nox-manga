@@ -22,13 +22,16 @@
     Heart,
     Clock,
     ShieldCheck,
-    AlertTriangle
+    AlertTriangle,
+    ChevronRight
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import AchievementIcon from '$lib/components/AchievementIcon.svelte';
   import WorkCard from '$lib/components/WorkCard.svelte';
+  import FollowConnectionsSheet from '$lib/components/FollowConnectionsSheet.svelte';
+  import ProfileLevelCard from '$lib/components/ProfileLevelCard.svelte';
 
   let { data } = $props();
 
@@ -38,19 +41,31 @@
   );
   let progress = $derived(getLevelProgress(effectiveLevelXp));
   let memberColorInfo = $derived(getNameColorInfo(data.member.name_color));
+  let rarityCounts = $derived(
+    data.rarityCounts ?? { MITICA: 0, LENDARIA: 0, EPICA: 0, RARA: 0, INCOMUM: 0, COMUM: 0 }
+  );
 
   let isFollowing = $state(data.isFollowing ?? false);
   let followersCount = $state(data.followersCount ?? 0);
+  let followingCount = $state(data.followingCount ?? 0);
   let followBusy = $state(false);
+  let connectionsOpen = $state(false);
+  let connectionsTab = $state<'followers' | 'following'>('followers');
 
-  // Active public profile tab
+  // Active public profile tab (Favoritos is always the default landing tab)
   let activeTab = $state<'favorites' | 'reading' | 'achievements' | 'cosmetics' | 'teams'>('favorites');
   let cosmeticFilter = $state<string>('ALL');
 
   $effect(() => {
-    isFollowing = data.isFollowing;
-    followersCount = data.followersCount;
+    isFollowing = data.isFollowing ?? false;
+    followersCount = data.followersCount ?? 0;
+    followingCount = data.followingCount ?? 0;
   });
+
+  function openConnections(tab: 'followers' | 'following') {
+    connectionsTab = tab;
+    connectionsOpen = true;
+  }
 
   onMount(() => {
     // Check URL query param or hash to preset tab
@@ -93,13 +108,21 @@
       const res = await fetch('/api/social/follow', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetUserId: data.member.id })
+        body: JSON.stringify({
+          targetUserId: data.member.id,
+          action: willFollow ? 'follow' : 'unfollow'
+        })
       });
       if (!res.ok) {
         // Revert on error
         isFollowing = !willFollow;
         followersCount += willFollow ? -1 : 1;
       } else {
+        const result = await res.json().catch(() => null);
+        if (result && typeof result.followersCount === 'number') {
+          followersCount = result.followersCount;
+          isFollowing = Boolean(result.following);
+        }
         await invalidateAll();
         if (willFollow && typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('nox:achievement-check'));
@@ -251,6 +274,7 @@
         {:else}
           <div class="profile-banner-fallback"></div>
         {/if}
+        <div class="banner-scrim" aria-hidden="true"></div>
       </div>
 
       <!-- Profile Header Body -->
@@ -263,7 +287,7 @@
               frameId={data.member.frame_id}
               crop={data.member.avatar_crop as any}
               displayName={data.member.display_name}
-              size={96}
+              size={104}
               loading="eager"
             />
           </div>
@@ -273,7 +297,7 @@
             {#if data.isSelf}
               <a href="/me" class="btn-profile-action self edit-profile-btn" title="Editar foto, banner, bio e configurações da sua conta">
                 <Settings size={16} />
-                <span>Editar Meu Perfil</span>
+                <span>Editar Perfil</span>
               </a>
             {:else}
               <button
@@ -295,65 +319,68 @@
           </div>
         </div>
 
-        <!-- Name & Details -->
+        <!-- Name, Titles, Handle & Interactive Connections -->
         <div class="info-block">
-          <div class="name-line">
+          <div class="name-identity-block">
             <h1
               class="display-name {memberColorInfo.className}"
               style={memberColorInfo.style}
             >
               {data.member.display_name}
             </h1>
-
-            {#if data.activeTitles && data.activeTitles.length > 0}
-              {#each data.activeTitles as t (`${t.category}:${t.id}`)}
-                {#if t.category === 'SITE'}
-                  <span
-                    class="staff-role-badge"
-                    class:admin={t.id === 'site_leader'}
-                    class:moderator={t.id === 'site_moderator'}
-                    class:editor={t.id === 'site_staff'}
-                    title="Título institucional do Site"
-                  >
-                    <ShieldCheck size={13} />
-                    <span>{t.name}</span>
-                  </span>
-                {:else if t.category === 'SCAN'}
-                  <a
-                    href={t.href || '#equipes'}
-                    class="scan-staff-badge"
-                    class:owner={t.tier === 'OWNER'}
-                    class:admin={t.tier === 'ADMIN'}
-                    title="Título de equipe de Scan"
-                  >
-                    <Users size={13} />
-                    <span>{t.name}</span>
-                  </a>
-                {:else}
-                  <span class="cosmetic-title-pill" title="Título de Loja / Ranking">
-                    <Crown size={13} />
-                    <span>{t.name}</span>
-                  </span>
-                {/if}
-              {/each}
-            {:else if data.equipped_title_name}
-              <span class="cosmetic-title-pill">
-                <Crown size={13} />
-                <span>{data.equipped_title_name}</span>
+            <div class="meta-line">
+              <span class="username-tag">@{data.member.username}</span>
+              <span class="meta-dot">·</span>
+              <span class="join-date">
+                <Calendar size={12} />
+                <span>Desde {date(data.member.created_at)}</span>
               </span>
-            {:else if rank.title}
-              <span class="rank-title-pill">{rank.title}</span>
-            {/if}
+            </div>
           </div>
 
-          <div class="meta-line">
-            <span class="username-tag">@{data.member.username}</span>
-            <span class="meta-dot">·</span>
-            <span class="join-date">
-              <Calendar size={13} />
-              <span>Na Nox desde {date(data.member.created_at)}</span>
-            </span>
-          </div>
+          {#if (data.activeTitles && data.activeTitles.length > 0) || data.equipped_title_name || rank.title}
+            <div class="titles-showcase-row" aria-label="Títulos equipados">
+              {#if data.activeTitles && data.activeTitles.length > 0}
+                {#each data.activeTitles as t (`${t.category}:${t.id}`)}
+                  {#if t.category === 'SITE'}
+                    <span
+                      class="staff-role-badge"
+                      class:admin={t.id === 'site_leader'}
+                      class:moderator={t.id === 'site_moderator'}
+                      class:editor={t.id === 'site_staff'}
+                      title="Título institucional do Site"
+                    >
+                      <ShieldCheck size={13} />
+                      <span>{t.name}</span>
+                    </span>
+                  {:else if t.category === 'SCAN'}
+                    <a
+                      href={t.href || '#equipes'}
+                      class="scan-staff-badge"
+                      class:owner={t.tier === 'OWNER'}
+                      class:admin={t.tier === 'ADMIN'}
+                      title="Título de equipe de Scan"
+                    >
+                      <Users size={13} />
+                      <span>{t.name}</span>
+                    </a>
+                  {:else}
+                    <span class="cosmetic-title-pill" title="Título de Loja / Ranking">
+                      <Crown size={13} />
+                      <span>{t.name}</span>
+                    </span>
+                  {/if}
+                {/each}
+              {:else if data.equipped_title_name}
+                <span class="cosmetic-title-pill">
+                  <Crown size={13} />
+                  <span>{data.equipped_title_name}</span>
+                </span>
+              {:else if rank.title}
+                <span class="rank-title-pill">{rank.title}</span>
+              {/if}
+            </div>
+          {/if}
 
           {#if data.scanRoles && data.scanRoles.length > 0 && !data.activeTitles?.some((t) => t.category === 'SCAN') && data.member.equipped_scan_title_id === undefined}
             <div class="scan-badges-row">
@@ -383,181 +410,71 @@
             </div>
           {/if}
 
-          <!-- Social Counts -->
-          <div class="social-counts-row">
-            <div class="social-count-item">
-              <strong>{followersCount}</strong>
-              <span>{followersCount === 1 ? 'Seguidor' : 'Seguidores'}</span>
-            </div>
-            <div class="social-count-item">
-              <strong>{data.followingCount}</strong>
-              <span>Seguindo</span>
-            </div>
-          </div>
-
           {#if data.member.bio}
             <p class="bio-text">{data.member.bio}</p>
           {/if}
-        </div>
 
-        <!-- Level & XP Progression Strip -->
-        <div class="xp-strip">
-          <div class="xp-header-row">
-            <div class="xp-rank-badge">
-              <span class="xp-rank-level">Nível {rank.level}</span>
-              <span class="xp-rank-dot">·</span>
-              <span class="xp-rank-xp">{data.member.xp.toLocaleString('pt-BR')} XP</span>
-            </div>
-            <div class="xp-status-text">
-              {#if progress.isMaxLevel}
-                <strong>✦ Maestria Máxima</strong>
-              {:else}
-                Faltam <strong>{progress.xpNeededForNext.toLocaleString('pt-BR')} XP</strong> para o Nível {progress.nextLevel}
-              {/if}
-            </div>
-          </div>
-          <div class="xp-bar-track">
-            <div class="xp-bar-fill" style="width: {progress.progressPercent}%"></div>
-          </div>
-        </div>
+          <!-- Unified Interactive Social & Reading Metrics (replaces duplicate stat-cards) -->
+          <div class="social-counts-row">
+            <button
+              type="button"
+              class="social-pill-btn"
+              data-testid="followers-trigger"
+              onclick={() => openConnections('followers')}
+            >
+              <strong>{followersCount.toLocaleString('pt-BR')}</strong>
+              <span>{followersCount === 1 ? 'Seguidor' : 'Seguidores'}</span>
+              <ChevronRight size={14} class="pill-chevron" />
+            </button>
 
-        <!-- High-Impact Profile Stats Grid -->
-        <div class="stats-grid" id="stats-summary">
-          <!-- 1. Capítulos Lidos (Últimas Leituras) -->
-          <button
-            type="button"
-            class="stat-card stat-card-interactive"
-            class:active-card={activeTab === 'reading'}
-            onclick={() => switchTab('reading')}
-            title="Clique para ver o histórico recente de leituras"
-          >
-            <div class="stat-card-icon">
-              <BookOpen size={20} />
-            </div>
-            <div class="stat-card-data">
+            <button
+              type="button"
+              class="social-pill-btn"
+              data-testid="following-trigger"
+              onclick={() => openConnections('following')}
+            >
+              <strong>{followingCount.toLocaleString('pt-BR')}</strong>
+              <span>Seguindo</span>
+              <ChevronRight size={14} class="pill-chevron" />
+            </button>
+
+            <button
+              type="button"
+              class="social-pill-btn activity-pill"
+              class:is-active={activeTab === 'reading'}
+              onclick={() => switchTab('reading')}
+              title="Ver histórico de leituras"
+            >
               {#if !data.canViewReadingHistory}
-                <div class="stat-private-row">
-                  <Lock size={14} />
-                  <span class="stat-private-txt">Privado</span>
-                </div>
+                <Lock size={13} />
+                <span>Leituras Privadas</span>
               {:else}
-                <span class="stat-card-num">{data.stats.chapters_read.toLocaleString('pt-BR')}</span>
+                <BookOpen size={13} />
+                <strong>{(data.stats?.chapters_read ?? 0).toLocaleString('pt-BR')}</strong>
+                <span>Cap. Lidos</span>
               {/if}
-              <div class="stat-label-wrap">
-                <span class="stat-card-label">Capítulos Lidos</span>
-                <span class="stat-click-hint">Ver</span>
-              </div>
-            </div>
-          </button>
-
-          <!-- 2. Favoritos -->
-          <button
-            type="button"
-            class="stat-card stat-card-interactive"
-            class:active-card={activeTab === 'favorites'}
-            onclick={() => switchTab('favorites')}
-            title="Clique para ver as obras favoritas do leitor"
-          >
-            <div class="stat-card-icon heart-icon">
-              <Heart size={20} />
-            </div>
-            <div class="stat-card-data">
-              {#if !data.canViewFavorites}
-                <div class="stat-private-row">
-                  <Lock size={14} />
-                  <span class="stat-private-txt">Privado</span>
-                </div>
-              {:else}
-                <span class="stat-card-num">{data.favorites.length || data.stats.favorites || 0}</span>
-              {/if}
-              <div class="stat-label-wrap">
-                <span class="stat-card-label">Favoritos</span>
-                <span class="stat-click-hint">Ver</span>
-              </div>
-            </div>
-          </button>
-
-          <!-- 3. Conquistas (Desbloqueadas / Total) -->
-          <button
-            type="button"
-            class="stat-card stat-card-interactive"
-            class:active-card={activeTab === 'achievements'}
-            onclick={() => switchTab('achievements')}
-            title="Clique para ver a estante pública de conquistas"
-          >
-            <div class="stat-card-icon trophy-icon">
-              <Trophy size={20} />
-            </div>
-            <div class="stat-card-data">
-              {#if !data.canViewAchievements}
-                <div class="stat-private-row">
-                  <Lock size={14} />
-                  <span class="stat-private-txt">Privado</span>
-                </div>
-              {:else}
-                <div class="stat-card-num stat-num-achievement">
-                  <span class="stat-unlocked">{data.stats.achievements_unlocked}</span>
-                  <span class="stat-sep">/</span>
-                  <span class="stat-total">{data.stats.achievements_total}</span>
-                </div>
-              {/if}
-              <div class="stat-label-wrap">
-                <span class="stat-card-label">Conquistas</span>
-                <span class="stat-click-hint">Ver</span>
-              </div>
-            </div>
-          </button>
-
-          <!-- 4. Cosméticos -->
-          <button
-            type="button"
-            class="stat-card stat-card-interactive"
-            class:active-card={activeTab === 'cosmetics'}
-            onclick={() => switchTab('cosmetics')}
-            title="Clique para ver a coleção de cosméticos e molduras"
-          >
-            <div class="stat-card-icon sparkles-icon">
-              <Sparkles size={20} />
-            </div>
-            <div class="stat-card-data">
-              {#if !data.canViewCosmetics}
-                <div class="stat-private-row">
-                  <Lock size={14} />
-                  <span class="stat-private-txt">Privado</span>
-                </div>
-              {:else}
-                <span class="stat-card-num">{data.stats.cosmetics_count}</span>
-              {/if}
-              <div class="stat-label-wrap">
-                <span class="stat-card-label">Cosméticos</span>
-                <span class="stat-click-hint">Ver</span>
-              </div>
-            </div>
-          </button>
-
-          <!-- 5. Seguidores -->
-          <div class="stat-card" title="Leitores que acompanham o perfil">
-            <div class="stat-card-icon">
-              <Users size={20} />
-            </div>
-            <div class="stat-card-data">
-              <span class="stat-card-num">{followersCount.toLocaleString('pt-BR')}</span>
-              <span class="stat-card-label">{followersCount === 1 ? 'Seguidor' : 'Seguidores'}</span>
-            </div>
+            </button>
           </div>
         </div>
+
+        <!-- Redesigned Cosmic Level & XP Progression Card -->
+        <ProfileLevelCard
+          {progress}
+          spendableXp={Number(data.member.xp ?? 0)}
+          isSelf={Boolean(data.isSelf)}
+        />
 
         <div id="profile-content-anchor"></div>
 
-        <!-- Section Navigation Tabs -->
-        <div class="profile-tabs-header">
+        <!-- Section Navigation Tabs (Favorites default) -->
+        <nav class="profile-tabs-header" aria-label="Seções do perfil">
           <button
             type="button"
             class="profile-tab-btn"
             class:active={activeTab === 'favorites'}
             onclick={() => switchTab('favorites')}
           >
-            <Heart size={17} />
+            <Heart size={16} />
             <span>Favoritos</span>
             <span class="tab-count-pill">
               {#if !data.canViewFavorites}
@@ -574,13 +491,14 @@
             class:active={activeTab === 'reading'}
             onclick={() => switchTab('reading')}
           >
-            <Clock size={17} />
-            <span>Últimas Leituras</span>
+            <Clock size={16} />
+            <span class="tab-label-full">Últimas Leituras</span>
+            <span class="tab-label-short">Leituras</span>
             <span class="tab-count-pill">
               {#if !data.canViewReadingHistory}
                 <Lock size={11} />
               {:else}
-                {data.recentReadings.length}
+                {data.recentReadings?.length ?? 0}
               {/if}
             </span>
           </button>
@@ -591,13 +509,13 @@
             class:active={activeTab === 'achievements'}
             onclick={() => switchTab('achievements')}
           >
-            <Trophy size={17} />
+            <Trophy size={16} />
             <span>Conquistas</span>
             <span class="tab-count-pill">
               {#if !data.canViewAchievements}
                 <Lock size={11} />
               {:else}
-                {data.stats.achievements_unlocked} / {data.stats.achievements_total}
+                {data.stats?.achievements_unlocked ?? 0}/{data.stats?.achievements_total ?? 0}
               {/if}
             </span>
           </button>
@@ -608,13 +526,14 @@
             class:active={activeTab === 'cosmetics'}
             onclick={() => switchTab('cosmetics')}
           >
-            <Sparkles size={17} />
-            <span>Coleção Cosmética</span>
+            <Sparkles size={16} />
+            <span class="tab-label-full">Cosméticos</span>
+            <span class="tab-label-short">Cosméticos</span>
             <span class="tab-count-pill">
               {#if !data.canViewCosmetics}
                 <Lock size={11} />
               {:else}
-                {data.stats.cosmetics_count}
+                {data.cosmetics?.length ?? data.stats?.cosmetics_count ?? 0}
               {/if}
             </span>
           </button>
@@ -626,12 +545,12 @@
               class:active={activeTab === 'teams'}
               onclick={() => switchTab('teams')}
             >
-              <ShieldCheck size={17} />
+              <ShieldCheck size={16} />
               <span>Equipes</span>
               <span class="tab-count-pill">{data.scanRoles.length}</span>
             </button>
           {/if}
-        </div>
+        </nav>
 
         <!-- TAB: FAVORITOS -->
         {#if activeTab === 'favorites'}
@@ -654,8 +573,8 @@
 
               {#if data.favorites.length > 0}
                 <div class="works-cards-grid">
-                  {#each data.favorites as work (work.id)}
-                    <WorkCard {work} />
+                  {#each data.favorites as work, idx (work.id)}
+                    <WorkCard {work} index={idx} eager={idx < 8} />
                   {/each}
                 </div>
               {:else}
@@ -761,34 +680,34 @@
                   <span>Raridades Desbloqueadas:</span>
                 </div>
                 <div class="rarity-chips-wrap">
-                  {#if data.rarityCounts.MITICA > 0}
+                  {#if rarityCounts.MITICA > 0}
                     <span class="rarity-chip mitica">
-                      <strong>{data.rarityCounts.MITICA}</strong> Mítica{data.rarityCounts.MITICA > 1 ? 's' : ''}
+                      <strong>{rarityCounts.MITICA}</strong> Mítica{rarityCounts.MITICA > 1 ? 's' : ''}
                     </span>
                   {/if}
-                  {#if data.rarityCounts.LENDARIA > 0}
+                  {#if rarityCounts.LENDARIA > 0}
                     <span class="rarity-chip lendaria">
-                      <strong>{data.rarityCounts.LENDARIA}</strong> Lendária{data.rarityCounts.LENDARIA > 1 ? 's' : ''}
+                      <strong>{rarityCounts.LENDARIA}</strong> Lendária{rarityCounts.LENDARIA > 1 ? 's' : ''}
                     </span>
                   {/if}
-                  {#if data.rarityCounts.EPICA > 0}
+                  {#if rarityCounts.EPICA > 0}
                     <span class="rarity-chip epica">
-                      <strong>{data.rarityCounts.EPICA}</strong> Épica{data.rarityCounts.EPICA > 1 ? 's' : ''}
+                      <strong>{rarityCounts.EPICA}</strong> Épica{rarityCounts.EPICA > 1 ? 's' : ''}
                     </span>
                   {/if}
-                  {#if data.rarityCounts.RARA > 0}
+                  {#if rarityCounts.RARA > 0}
                     <span class="rarity-chip rara">
-                      <strong>{data.rarityCounts.RARA}</strong> Rara{data.rarityCounts.RARA > 1 ? 's' : ''}
+                      <strong>{rarityCounts.RARA}</strong> Rara{rarityCounts.RARA > 1 ? 's' : ''}
                     </span>
                   {/if}
-                  {#if data.rarityCounts.INCOMUM > 0}
+                  {#if rarityCounts.INCOMUM > 0}
                     <span class="rarity-chip incomum">
-                      <strong>{data.rarityCounts.INCOMUM}</strong> Incomum{data.rarityCounts.INCOMUM > 1 ? 'ns' : ''}
+                      <strong>{rarityCounts.INCOMUM}</strong> Incomum{rarityCounts.INCOMUM > 1 ? 'ns' : ''}
                     </span>
                   {/if}
-                  {#if data.rarityCounts.COMUM > 0}
+                  {#if rarityCounts.COMUM > 0}
                     <span class="rarity-chip comum">
-                      <strong>{data.rarityCounts.COMUM}</strong> Comum{data.rarityCounts.COMUM > 1 ? 'ns' : ''}
+                      <strong>{rarityCounts.COMUM}</strong> Comum{rarityCounts.COMUM > 1 ? 'ns' : ''}
                     </span>
                   {/if}
                   {#if data.achievements.length === 0}
@@ -1155,10 +1074,27 @@
   </div>
 </div>
 
+<FollowConnectionsSheet
+  open={connectionsOpen}
+  initialTab={connectionsTab}
+  targetUserId={data.member.id}
+  targetDisplayName={data.member.display_name}
+  {followersCount}
+  {followingCount}
+  viewerAuthenticated={Boolean(data.viewerAuthenticated)}
+  viewerUserId={data.isSelf ? data.member.id : null}
+  onClose={() => (connectionsOpen = false)}
+  onCountsChange={(counts) => {
+    if (typeof counts.followersCount === 'number') followersCount = counts.followersCount;
+    if (typeof counts.followingCount === 'number') followingCount = counts.followingCount;
+    if (typeof counts.targetFollowed === 'boolean') isFollowing = counts.targetFollowed;
+  }}
+/>
+
 <style>
   .profile-page {
     min-height: 100vh;
-    padding: 2rem 1.5rem 5rem;
+    padding: 1.15rem 1.5rem 5rem;
     color: #e2e8f0;
     max-width: 100%;
     overflow-x: hidden;
@@ -1166,21 +1102,24 @@
   }
 
   .profile-container {
-    max-width: 900px;
+    max-width: 1040px;
     margin: 0 auto;
   }
 
   .profile-card {
-    background: #0e111d;
+    background:
+      radial-gradient(ellipse 60% 35% at 88% 0%, rgba(139, 92, 246, 0.08), transparent 65%),
+      #0c101b;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 20px;
+    border-radius: 22px;
     overflow: hidden;
-    box-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.7);
+    box-shadow: 0 24px 60px -16px rgba(0, 0, 0, 0.78);
   }
 
   /* Profile Banner */
   .profile-banner-wrap {
     aspect-ratio: 16 / 5;
+    max-height: 245px;
     width: 100%;
     position: relative;
     background: #141724;
@@ -1191,14 +1130,27 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    display: block;
+  }
+
+  .banner-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      180deg,
+      rgba(8, 10, 18, 0.05) 0%,
+      rgba(12, 16, 27, 0.28) 55%,
+      rgba(12, 16, 27, 0.92) 100%
+    );
   }
 
   .profile-banner-fallback {
     width: 100%;
     height: 100%;
     background:
-      radial-gradient(ellipse at 80% 20%, rgba(139, 92, 246, 0.28), transparent 60%),
-      radial-gradient(ellipse at 20% 80%, rgba(223, 194, 141, 0.18), transparent 50%),
+      radial-gradient(ellipse at 80% 20%, rgba(139, 92, 246, 0.34), transparent 60%),
+      radial-gradient(ellipse at 20% 80%, rgba(223, 194, 141, 0.22), transparent 50%),
       linear-gradient(135deg, #181b2e 0%, #0c0e18 100%);
     position: relative;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
@@ -1219,7 +1171,7 @@
   }
 
   .profile-body {
-    padding: 0 2rem 2.5rem;
+    padding: 0 2.25rem 2.5rem;
   }
 
   /* Identity Header */
@@ -1227,8 +1179,10 @@
     display: flex;
     align-items: flex-end;
     justify-content: space-between;
-    margin-top: -50px;
-    margin-bottom: 1.25rem;
+    margin-top: -54px;
+    margin-bottom: 1.1rem;
+    position: relative;
+    z-index: 3;
   }
 
   .avatar-holder {
@@ -1236,19 +1190,24 @@
     z-index: 2;
   }
 
+  .avatar-holder :global(.user-avatar-root) {
+    filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.55));
+  }
+
   .action-buttons {
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    padding-bottom: 0.2rem;
   }
 
   .btn-profile-action {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.65rem 1.4rem;
+    padding: 0.62rem 1.35rem;
     border-radius: 12px;
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     font-weight: 700;
     cursor: pointer;
     text-decoration: none;
@@ -1271,47 +1230,67 @@
   }
 
   .btn-profile-action.follow {
-    background: #8b5cf6;
-    border: none;
+    background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%);
+    border: 1px solid rgba(167, 139, 250, 0.35);
     color: #ffffff;
+    box-shadow: 0 6px 18px rgba(109, 40, 217, 0.35);
   }
 
-  .btn-profile-action.follow:hover {
-    background: #7c3aed;
-    box-shadow: 0 4px 16px rgba(139, 92, 246, 0.4);
+  .btn-profile-action.follow:hover:not(:disabled) {
+    background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);
+    box-shadow: 0 8px 22px rgba(139, 92, 246, 0.45);
+    transform: translateY(-1px);
   }
 
   .btn-profile-action.follow.following {
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #e2e8f0;
+    box-shadow: none;
   }
 
-  .btn-profile-action.follow.following:hover {
+  .btn-profile-action.follow.following:hover:not(:disabled) {
     background: rgba(239, 68, 68, 0.15);
-    border-color: rgba(239, 68, 68, 0.3);
+    border-color: rgba(239, 68, 68, 0.35);
     color: #fca5a5;
+  }
+
+  .btn-profile-action:disabled {
+    opacity: 0.65;
+    cursor: wait;
   }
 
   /* Info Block */
   .info-block {
-    margin-bottom: 1.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.72rem;
+    margin-bottom: 1.25rem;
   }
 
-  .name-line {
+  .name-identity-block {
     display: flex;
-    align-items: center;
-    gap: 0.85rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.35rem;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
   }
 
   .display-name {
     font-family: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 1.85rem;
+    font-size: clamp(1.65rem, 2.5vw, 2.05rem);
     font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.12;
     color: #ffffff;
     margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .titles-showcase-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
   }
 
   .cosmetic-title-pill {
@@ -1319,9 +1298,9 @@
     align-items: center;
     gap: 0.35rem;
     max-width: 100%;
-    padding: 0.25rem 0.65rem;
-    background: rgba(223, 194, 141, 0.15);
-    border: 1px solid rgba(223, 194, 141, 0.4);
+    padding: 0.28rem 0.7rem;
+    background: rgba(223, 194, 141, 0.14);
+    border: 1px solid rgba(223, 194, 141, 0.38);
     border-radius: 9999px;
     color: #dfc28d;
     font-size: 0.78rem;
@@ -1331,7 +1310,7 @@
   }
 
   .rank-title-pill {
-    padding: 0.25rem 0.65rem;
+    padding: 0.28rem 0.7rem;
     background: rgba(139, 92, 246, 0.15);
     border: 1px solid rgba(139, 92, 246, 0.3);
     border-radius: 9999px;
@@ -1344,9 +1323,9 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    padding: 0.25rem 0.65rem;
+    padding: 0.28rem 0.7rem;
     border-radius: 9999px;
-    font-size: 0.75rem;
+    font-size: 0.74rem;
     font-weight: 750;
     letter-spacing: 0.03em;
     text-transform: uppercase;
@@ -1376,10 +1355,10 @@
   .meta-line {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    flex-wrap: wrap;
+    gap: 0.55rem;
     font-size: 0.85rem;
     color: #64748b;
-    margin-bottom: 0.85rem;
   }
 
   .username-tag {
@@ -1396,246 +1375,73 @@
   .social-counts-row {
     display: flex;
     align-items: center;
-    gap: 1.25rem;
-    margin-bottom: 0.85rem;
-  }
-
-  .social-count-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    font-size: 0.88rem;
-    color: #94a3b8;
-  }
-
-  .social-count-item strong {
-    color: #ffffff;
-  }
-
-  .bio-text {
-    font-size: 0.95rem;
-    color: #cbd5e1;
-    line-height: 1.6;
-    margin: 0;
-    max-width: 680px;
-  }
-
-  /* XP Strip */
-  .xp-strip {
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 12px;
-    padding: 0.85rem 1.1rem;
-    margin-bottom: 1.5rem;
-  }
-
-  .xp-header-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 0.5rem;
     flex-wrap: wrap;
-    gap: 0.5rem;
+    gap: 0.6rem;
+    margin-top: 0.1rem;
   }
 
-  .xp-rank-badge {
+  .social-pill-btn {
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    font-size: 0.82rem;
-  }
-
-  .xp-rank-level {
-    font-weight: 800;
-    color: #dfc28d;
-    background: rgba(223, 194, 141, 0.12);
-    padding: 0.15rem 0.5rem;
-    border-radius: 6px;
-    border: 1px solid rgba(223, 194, 141, 0.25);
-  }
-
-  .xp-rank-dot {
-    color: #64748b;
-  }
-
-  .xp-rank-xp {
-    font-weight: 700;
+    min-height: 38px;
+    padding: 0.42rem 0.88rem;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     color: #cbd5e1;
-  }
-
-  .xp-status-text {
-    font-size: 0.78rem;
-    color: #94a3b8;
-  }
-
-  .xp-status-text strong {
-    color: #dfc28d;
-  }
-
-  .xp-bar-track {
-    height: 7px;
-    background: rgba(255, 255, 255, 0.06);
-    border-radius: 9999px;
-    overflow: hidden;
-  }
-
-  .xp-bar-fill {
-    height: 100%;
-    background: linear-gradient(90deg, #8b5cf6, #dfc28d);
-    border-radius: 9999px;
-    box-shadow: 0 0 10px rgba(139, 92, 246, 0.6);
-    transition: width 0.4s ease;
-  }
-
-  /* High-Impact Stats Grid */
-  .stats-grid {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 0.75rem;
-    margin-bottom: 1.75rem;
-  }
-
-  .stat-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 1rem 0.6rem;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 14px;
-    text-align: center;
-    gap: 0.45rem;
-    transition: all 0.2s ease;
-  }
-
-  .stat-card-interactive {
+    font-family: inherit;
+    font-size: 0.85rem;
+    font-weight: 500;
     cursor: pointer;
-    background: rgba(255, 255, 255, 0.035);
-    border-color: rgba(255, 255, 255, 0.1);
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
   }
 
-  .stat-card-interactive:hover {
-    background: rgba(255, 255, 255, 0.07);
-    border-color: rgba(223, 194, 141, 0.4);
-    transform: translateY(-2px);
+  .social-pill-btn:hover {
+    background: rgba(139, 92, 246, 0.12);
+    border-color: rgba(139, 92, 246, 0.38);
+    color: #f8fafc;
+    transform: translateY(-1px);
   }
 
-  .stat-card-interactive.active-card {
-    background: rgba(223, 194, 141, 0.08);
-    border-color: #dfc28d;
-    box-shadow: 0 4px 16px rgba(223, 194, 141, 0.15);
-  }
-
-  .stat-card-icon {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(255, 255, 255, 0.05);
-    color: #94a3b8;
-  }
-
-  .trophy-icon {
-    background: rgba(245, 158, 11, 0.12);
-    color: #fbbf24;
-  }
-
-  .sparkles-icon {
-    background: rgba(168, 85, 247, 0.12);
-    color: #c084fc;
-  }
-
-  .stat-card-data {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.15rem;
-    width: 100%;
-  }
-
-  .stat-card-num {
-    font-size: 1.3rem;
-    font-weight: 800;
+  .social-pill-btn strong {
     color: #ffffff;
-    line-height: 1.2;
-    white-space: nowrap;
+    font-weight: 800;
     font-variant-numeric: tabular-nums;
   }
 
-  .stat-num-achievement {
-    display: inline-flex;
-    align-items: baseline;
-    justify-content: center;
-    gap: 0.2rem;
-  }
-
-  .stat-unlocked {
-    color: #dfc28d;
-    font-size: 1.3rem;
-    font-weight: 800;
-  }
-
-  .stat-sep {
+  .social-pill-btn :global(.pill-chevron) {
     color: #64748b;
-    font-size: 0.95rem;
-    font-weight: 600;
-    margin: 0 0.05rem;
+    transition: transform 0.18s ease, color 0.18s ease;
   }
 
-  .stat-total {
-    color: #94a3b8;
-    font-size: 0.95rem;
-    font-weight: 700;
+  .social-pill-btn:hover :global(.pill-chevron) {
+    color: #c4b5fd;
+    transform: translateX(2px);
   }
 
-  .stat-card-label {
-    font-size: 0.72rem;
-    color: #94a3b8;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    line-height: 1.2;
+  .activity-pill.is-active {
+    background: rgba(223, 194, 141, 0.14);
+    border-color: rgba(223, 194, 141, 0.42);
+    color: #fde68a;
   }
 
-  .stat-label-wrap {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-  }
-
-  .stat-click-hint {
-    font-size: 0.65rem;
-    color: #dfc28d;
-    font-weight: 700;
-    text-transform: uppercase;
-    background: rgba(223, 194, 141, 0.15);
-    padding: 0.05rem 0.3rem;
-    border-radius: 4px;
-  }
-
-  .stat-private-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    color: #94a3b8;
-    font-size: 0.95rem;
-    font-weight: 700;
-  }
-
-  .stat-private-txt {
-    font-size: 0.85rem;
+  .bio-text {
+    font-size: 0.94rem;
+    color: #cbd5e1;
+    line-height: 1.58;
+    margin: 0;
+    max-width: 720px;
   }
 
   /* Tabs Header */
   .profile-tabs-header {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.35rem;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    margin-bottom: 1.5rem;
+    margin-top: 1.5rem;
+    margin-bottom: 1.4rem;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
@@ -1646,19 +1452,27 @@
     display: none;
   }
 
+  .tab-label-full {
+    display: inline;
+  }
+
+  .tab-label-short {
+    display: none;
+  }
+
   .profile-tab-btn {
     display: inline-flex;
     align-items: center;
-    gap: 0.55rem;
-    padding: 0.85rem 1.25rem;
+    gap: 0.5rem;
+    padding: 0.8rem 1.05rem;
     background: transparent;
     border: none;
     border-bottom: 2px solid transparent;
     color: #94a3b8;
-    font-size: 0.95rem;
+    font-size: 0.9rem;
     font-weight: 700;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
     margin-bottom: -1px;
     white-space: nowrap;
     flex-shrink: 0;
@@ -2147,163 +1961,6 @@
     color: #94a3b8;
     line-height: 1.35;
     margin: 0;
-  }
-
-  /* Responsive Media Queries */
-  @media (max-width: 860px) {
-    .stats-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-
-  @media (max-width: 640px) {
-    .profile-page {
-      padding: 0.75rem 0.6rem 3.5rem;
-    }
-
-    .profile-card {
-      border-radius: 16px;
-    }
-
-    .profile-body {
-      padding: 0 1.1rem 2rem;
-    }
-
-    .profile-banner-wrap {
-      aspect-ratio: 16 / 6;
-    }
-
-    .identity-row {
-      align-items: center;
-      margin-top: -42px;
-      margin-bottom: 1.15rem;
-      gap: 0.75rem;
-    }
-
-    .avatar-holder :global(.user-avatar-root) {
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42);
-    }
-
-    .action-buttons {
-      flex: 1;
-      justify-content: flex-end;
-      min-width: 0;
-    }
-
-    .btn-profile-action {
-      min-height: 42px;
-      justify-content: center;
-      padding: 0.6rem 0.85rem;
-      font-size: 0.82rem;
-      white-space: nowrap;
-    }
-
-    .profile-tabs-header {
-      gap: 0.25rem;
-      margin-inline: -0.25rem;
-      padding-inline: 0.25rem;
-      scroll-snap-type: x proximity;
-    }
-
-    .profile-tab-btn {
-      min-height: 44px;
-      padding: 0.7rem 0.85rem;
-      font-size: 0.86rem;
-      scroll-snap-align: start;
-    }
-
-    .info-block {
-      margin-bottom: 1.35rem;
-    }
-
-    .name-line {
-      align-items: flex-start;
-      gap: 0.5rem 0.6rem;
-      margin-bottom: 0.5rem;
-    }
-
-    .display-name {
-      width: 100%;
-      font-size: clamp(1.45rem, 7vw, 1.75rem);
-      line-height: 1.08;
-    }
-
-    .meta-line {
-      align-items: flex-start;
-      gap: 0.35rem 0.5rem;
-      flex-wrap: wrap;
-      line-height: 1.35;
-    }
-
-    .meta-dot {
-      display: none;
-    }
-
-    .social-counts-row {
-      gap: 0.55rem;
-      margin-top: 1rem;
-    }
-
-    .social-count-item {
-      flex: 1;
-      min-width: 0;
-      padding: 0.6rem 0.45rem;
-      text-align: center;
-      border-radius: 10px;
-      background: rgba(255, 255, 255, 0.035);
-    }
-
-    .scan-badges-row {
-      gap: 0.4rem;
-      margin-top: 0.75rem;
-    }
-
-    .scan-staff-badge {
-      max-width: 100%;
-      padding: 0.3rem 0.55rem;
-      font-size: 0.7rem;
-    }
-
-    .xp-strip {
-      margin-inline: -0.1rem;
-      padding: 0.9rem;
-    }
-
-    .stats-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.6rem;
-    }
-
-    /* Make the interactive Conquistas card span 2 cols on mobile for ample breathing room */
-    .stats-grid > button:nth-child(3) {
-      grid-column: span 2;
-    }
-
-    .stat-card {
-      padding: 0.85rem 0.5rem;
-    }
-
-    .stat-card-num {
-      font-size: 1.15rem;
-    }
-
-    .stat-unlocked {
-      font-size: 1.15rem;
-    }
-
-    .stat-sep,
-    .stat-total {
-      font-size: 0.85rem;
-    }
-
-    .cosmetics-catalog-grid {
-      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-      gap: 0.75rem;
-    }
-
-    .achievements-catalog-grid {
-      grid-template-columns: 1fr;
-    }
   }
 
   .scan-badges-row {
@@ -2838,5 +2495,237 @@
   .btn-admin-mod.restore:hover {
     background: #10b981;
     color: #fff;
+  }
+
+  /* Responsive Media Queries */
+  @media (max-width: 860px) {
+    .profile-page {
+      padding: 1rem 0.9rem 5rem;
+    }
+
+    .profile-body {
+      padding: 0 1.2rem 2.25rem;
+    }
+
+    .tab-label-full {
+      display: none;
+    }
+
+    .tab-label-short {
+      display: inline;
+    }
+
+    .profile-tabs-header {
+      gap: 0.15rem;
+    }
+
+    .profile-tab-btn {
+      padding: 0.68rem 0.45rem;
+      font-size: 0.78rem;
+      gap: 0.28rem;
+    }
+
+    .profile-tab-btn .tab-count-pill {
+      padding: 0.1rem 0.4rem;
+      font-size: 0.7rem;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .profile-page {
+      padding: 0.65rem 0.65rem calc(6.5rem + env(safe-area-inset-bottom));
+    }
+
+    .profile-card {
+      border-radius: 18px;
+    }
+
+    .profile-body {
+      padding: 0 1rem 1.85rem;
+    }
+
+    .profile-banner-wrap {
+      aspect-ratio: 16 / 6;
+      max-height: 145px;
+    }
+
+    .identity-row {
+      align-items: flex-end;
+      margin-top: -38px;
+      margin-bottom: 0.72rem;
+      gap: 0.75rem;
+    }
+
+    .avatar-holder :global(.user-avatar-root) {
+      width: 84px !important;
+      height: 84px !important;
+      filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.5));
+    }
+
+    .action-buttons {
+      flex: 1;
+      justify-content: flex-end;
+      min-width: 0;
+      padding-bottom: 0.1rem;
+    }
+
+    .btn-profile-action {
+      min-height: 40px;
+      justify-content: center;
+      padding: 0.55rem 0.9rem;
+      font-size: 0.82rem;
+      white-space: nowrap;
+    }
+
+    .info-block {
+      gap: 0.5rem;
+      margin-bottom: 0.85rem;
+    }
+
+    .display-name {
+      width: 100%;
+      font-size: clamp(1.38rem, 6.4vw, 1.65rem);
+      line-height: 1.1;
+    }
+
+    .meta-line {
+      align-items: center;
+      gap: 0.25rem 0.45rem;
+      flex-wrap: wrap;
+      font-size: 0.8rem;
+      line-height: 1.35;
+    }
+
+    .titles-showcase-row {
+      gap: 0.35rem;
+    }
+
+    .cosmetic-title-pill,
+    .staff-role-badge,
+    .rank-title-pill {
+      font-size: 0.72rem;
+      padding: 0.22rem 0.58rem;
+    }
+
+    .social-counts-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+      margin-top: 0.2rem;
+    }
+
+    .social-pill-btn {
+      justify-content: center;
+      min-height: 42px;
+      padding: 0.48rem 0.6rem;
+      font-size: 0.81rem;
+      width: 100%;
+    }
+
+    .activity-pill {
+      grid-column: span 2;
+    }
+
+    .scan-badges-row {
+      gap: 0.4rem;
+      margin-top: 0.4rem;
+    }
+
+    .scan-staff-badge {
+      max-width: 100%;
+      padding: 0.28rem 0.55rem;
+      font-size: 0.7rem;
+    }
+
+    .profile-tabs-header {
+      gap: 0.2rem;
+      margin-top: 0.9rem;
+      margin-bottom: 0.95rem;
+      margin-inline: -0.2rem;
+      padding-inline: 0.2rem;
+      scroll-snap-type: x proximity;
+    }
+
+    .tab-label-full {
+      display: none;
+    }
+
+    .tab-label-short {
+      display: inline;
+    }
+
+    .profile-tab-btn {
+      min-height: 42px;
+      padding: 0.58rem 0.62rem;
+      font-size: 0.8rem;
+      gap: 0.34rem;
+      scroll-snap-align: start;
+    }
+
+    .works-cards-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+
+    .works-cards-grid :global(.editorial-card) {
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      gap: 0;
+      border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .works-cards-grid :global(.editorial-card .card-media) {
+      width: 100%;
+      max-height: none;
+      aspect-ratio: 3 / 4;
+      border-radius: 0;
+    }
+
+    .works-cards-grid :global(.editorial-card .card-meta) {
+      padding: 0.58rem 0.62rem 0.7rem;
+      gap: 0.24rem;
+    }
+
+    .works-cards-grid :global(.editorial-card .card-title) {
+      font-size: 0.83rem;
+      line-height: 1.25;
+      line-clamp: 2;
+      -webkit-line-clamp: 2;
+    }
+
+    .cosmetics-catalog-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.7rem;
+    }
+
+    .achievements-catalog-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .profile-page {
+      padding: 0.5rem 0.45rem calc(6.5rem + env(safe-area-inset-bottom));
+    }
+
+    .profile-body {
+      padding: 0 0.82rem 1.65rem;
+    }
+
+    .social-pill-btn {
+      font-size: 0.76rem;
+      padding: 0.45rem 0.45rem;
+      gap: 0.3rem;
+    }
+
+    .works-cards-grid {
+      gap: 0.55rem;
+    }
+
+    .cosmetics-catalog-grid {
+      gap: 0.55rem;
+    }
   }
 </style>
