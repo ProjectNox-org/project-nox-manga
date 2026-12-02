@@ -41,13 +41,14 @@ export function generateEmailHtml({
   body,
   deepLink = '/',
   context,
-  recipientName = 'Membro',
+  recipientName,
   actorName,
   baseUrl = 'https://projectnox.org',
   meta,
   ctaLabel: customCtaLabel,
   securityNotice
 }: EmailTemplateParams): RenderedEmail {
+  const cleanRecipientName = typeof recipientName === 'string' ? recipientName.trim() : '';
   const safeLink = (deepLink || '/').trim() || '/';
   const fullUrl = safeLink.startsWith('http')
     ? safeLink
@@ -625,7 +626,9 @@ export function generateEmailHtml({
               
               <!-- Personalized Greeting -->
               <p class="greeting-text" style="margin: 0 0 14px 0; font-size: 15px; color: #cbd5e1; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word;">
-                Olá, <strong class="greeting-strong" style="color: #ffffff; font-weight: 700; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(recipientName)}</strong>,
+                ${cleanRecipientName
+                  ? `Olá, <strong class="greeting-strong" style="color: #ffffff; font-weight: 700; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(cleanRecipientName)}</strong>,`
+                  : 'Olá,'}
               </p>
 
               <!-- Main Title -->
@@ -726,7 +729,8 @@ export function generateEmailHtml({
     : '';
   const securityText = securityNotice ? `${securityNotice}\n\n` : '';
   const prefsText = isLegacyReaderDigest ? `Gerenciar preferências: ${prefsUrl}\n\n` : '';
-  const text = `${badgeText} — PROJECT NOX\n\nOlá, ${recipientName},\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${metaText}${body}\n\nAcessar: ${fullUrl}\n\n${securityText}${prefsText}Project Nox — projectnox.org`;
+  const greetingText = cleanRecipientName ? `Olá, ${cleanRecipientName},` : 'Olá,';
+  const text = `${badgeText} — PROJECT NOX\n\n${greetingText}\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${metaText}${body}\n\nAcessar: ${fullUrl}\n\n${securityText}${prefsText}Project Nox — projectnox.org`;
 
   return { subject, html, text };
 }

@@ -13,6 +13,7 @@ import { maskEmail } from '$lib/server/account-email-outbox';
 import { generateTotpSecret, totpUri, verifyTotp } from '$lib/server/totp';
 import { sendBrevoEmail } from '$lib/server/brevo';
 import { generateEmailHtml } from '$lib/server/email-templates';
+import { formatRecipientGreetingName, invalidateRecipientContactCache } from '$lib/server/recipient-identity';
 import * as authAbuse from '$lib/server/auth-abuse-limit';
 import { validateUsername } from '$lib/usernames';
 import QRCode from 'qrcode';
@@ -378,6 +379,7 @@ export const actions: Actions = {
       return fail(500, { action: 'username', error: 'Não foi possível alterar o @usuário agora. Tente novamente.' });
     }
     invalidateUserSession(locals.user.id);
+    invalidateRecipientContactCache(locals.user.id);
     return { success: true, action: 'username', username: validation.username };
   },
   changePassword: async ({ request, locals, platform, cookies, getClientAddress }: any) => {
@@ -450,21 +452,41 @@ export const actions: Actions = {
     // Fail closed: anything that is not an explicit 'allowed' (unavailable, or an
     // unexpected value) must never let the e-mail change through.
     if (abuse !== 'allowed') return fail(503, { action: 'email', error: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
-    const check = await executeYugabyteSql(`SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint, EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1)) AS exists, (u.encrypted_password IS NOT NULL AND u.encrypted_password=crypt($3, u.encrypted_password)) AS password_ok FROM auth.users u WHERE u.id=$2`, [email, locals.user.id, password], platform?.env);
+    const check = await executeYugabyteSql(
+      `SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint,
+              EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1)) AS exists,
+              (u.encrypted_password IS NOT NULL AND u.encrypted_password=crypt($3, u.encrypted_password)) AS password_ok,
+              NULLIF(BTRIM(m.display_name), '') AS display_name,
+              NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
+              NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
+              NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
+       FROM auth.users u
+       LEFT JOIN public.members m ON m.id = u.id
+       WHERE u.id=$2`,
+      [email, locals.user.id, password],
+      platform?.env
+    );
     const row = check.rows[0];
     if (!row || !row.password_ok || !row.current_email || !row.fingerprint) return fail(400, { action: 'email', error: 'E-mail indisponível ou senha atual incorreta.' });
     if (String(row.current_email).toLowerCase() === email) return fail(400, { action: 'email', error: 'Este já é o seu e-mail atual.' });
     if (row.exists) return fail(400, { action: 'email', error: 'E-mail indisponível ou senha atual incorreta.' });
     const token = await signEmailChangeToken({ userId: locals.user.id, newEmail: email, oldEmail: String(row.current_email), fingerprint: String(row.fingerprint) }, platform?.env);
+    const recipientName = formatRecipientGreetingName({
+      displayName: row.display_name,
+      username: row.username,
+      metaDisplayName: row.meta_display_name,
+      metaUsername: row.meta_username
+    });
     const { subject, html, text } = generateEmailHtml({
       type: 'AUTH_EMAIL_CHANGE',
       title: 'Confirme seu novo e-mail',
       body: 'Recebemos um pedido para alterar o e-mail da sua conta Project Nox para este endereço.',
       deepLink: `${authOrigin(url)}/auth/confirm-email?token=${encodeURIComponent(token)}`,
+      recipientName,
       ctaLabel: 'Confirmar Novo E-mail',
       securityNotice: 'Se você não solicitou esta alteração, ignore esta mensagem e mantenha seu e-mail atual.'
     });
-    const confirmation = await sendBrevoEmail({ toEmail: email, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
+    const confirmation = await sendBrevoEmail({ toEmail: email, toName: recipientName, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
     if (!confirmation.success) {
       // Provider status only: never the target address, the token or the provider message.
       console.error('[EMAIL_CHANGE_SEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
@@ -496,8 +518,15 @@ export const actions: Actions = {
     const newEmail = String(pending.rows?.[0]?.new_email || '').trim().toLowerCase();
     if (!newEmail) return fail(400, { action: 'email', error: 'Não há solicitação de troca de e-mail pendente.' });
     const check = await executeYugabyteSql(
-      `SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint, EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1) AND id <> $2) AS exists
-       FROM auth.users u WHERE u.id = $2`,
+      `SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint,
+              EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1) AND id <> $2) AS exists,
+              NULLIF(BTRIM(m.display_name), '') AS display_name,
+              NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
+              NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
+              NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
+       FROM auth.users u
+       LEFT JOIN public.members m ON m.id = u.id
+       WHERE u.id = $2`,
       [newEmail, locals.user.id],
       platform?.env
     );
@@ -506,15 +535,22 @@ export const actions: Actions = {
       return fail(400, { action: 'email', error: 'Não foi possível reenviar para este endereço. Solicite novamente.' });
     }
     const token = await signEmailChangeToken({ userId: locals.user.id, newEmail, oldEmail: String(row.current_email), fingerprint: String(row.fingerprint) }, platform?.env);
+    const recipientName = formatRecipientGreetingName({
+      displayName: row.display_name,
+      username: row.username,
+      metaDisplayName: row.meta_display_name,
+      metaUsername: row.meta_username
+    });
     const { subject, html, text } = generateEmailHtml({
       type: 'AUTH_EMAIL_CHANGE',
       title: 'Confirme seu novo e-mail',
       body: 'Você solicitou o reenvio do link para confirmar a troca de e-mail da sua conta Project Nox.',
       deepLink: `${authOrigin(url)}/auth/confirm-email?token=${encodeURIComponent(token)}`,
+      recipientName,
       ctaLabel: 'Confirmar Novo E-mail',
       securityNotice: 'Se você não solicitou esta alteração, cancele a solicitação pendente nas configurações da sua conta.'
     });
-    const confirmation = await sendBrevoEmail({ toEmail: newEmail, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
+    const confirmation = await sendBrevoEmail({ toEmail: newEmail, toName: recipientName, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
     if (!confirmation.success) {
       console.error('[EMAIL_CHANGE_RESEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
       return fail(confirmation.isRateLimit ? 429 : 503, { action: 'email', error: 'Não foi possível reenviar a confirmação agora. Tente novamente em instantes.' });
@@ -879,6 +915,7 @@ export const actions: Actions = {
     // SvelteKit invalidates the page so every mounted layout receives the
     // canonical media id immediately, without polling or a page reload.
     invalidateUserSession(locals.user.id);
+    invalidateRecipientContactCache(locals.user.id);
     return { success: true, action: 'profile', member: updatedMember };
   },
 
