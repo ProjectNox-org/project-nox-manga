@@ -21,10 +21,12 @@ vi.mock('$env/dynamic/private', () => ({
 
 import { generateEmailHtml } from '../src/lib/server/email-templates';
 import { buildAccountEmailNoticeHtml, buildAccountEmailNoticeText, maskEmail } from '../src/lib/server/account-email-outbox';
+import { isReaderActivityEmailDisabled } from '../src/lib/server/notifications';
 import { dispatchScanMentions } from '../src/lib/server/scan-mentions';
 import { createScanNotification } from '../src/lib/server/scan-notifications';
 import { actions as slugActions } from '../src/routes/scans/[slug]/+page.server';
 import { actions as scanActions } from '../src/routes/scan/+page.server';
+import { GET as getScanChat } from '../src/routes/api/scan/chat/+server';
 
 const SCAN_ID = '11111111-1111-4111-8111-111111111111';
 const OPENING_ID = '22222222-2222-4222-8222-222222222222';
@@ -225,7 +227,18 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('FROM public.scan_channels channel')) {
-        return { rows: [{ scan_id: SCAN_ID, name: 'typeset', type: 'TEXT' }] };
+        return {
+          rows: [
+            {
+              scan_id: SCAN_ID,
+              name: 'typeset',
+              type: 'TEXT',
+              is_private: false,
+              allowed_roles: ['OWNER', 'ADMIN', 'UPLOADER', 'MEMBER'],
+              member_role: 'MEMBER'
+            }
+          ]
+        };
       }
       if (q.includes('INSERT INTO public.scan_messages')) {
         return { rows: [{ id: MSG_REPLY_ID, scan_id: SCAN_ID, channel_id: CHANNEL_ID, user_id: TRANSLATOR_ID }] };
@@ -393,5 +406,248 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     });
     expect(op.html).toContain('Comunicação operacional da equipe e plataforma');
     expect(op.html).not.toContain('Gerenciar preferências de notificação');
+  });
+
+  it('enforces private channel allowed_roles on postMessage, mentions, REPLY_CHAT, and GET /api/scan/chat', async () => {
+    const outbox: any[] = [];
+    const scanNotifs: any[] = [];
+
+    // 1. MEMBER blocked from posting in private channel allowed only for OWNER/ADMIN
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+      const q = String(sql);
+      if (q.includes('FROM public.scan_channels channel')) {
+        return {
+          rows: [
+            {
+              scan_id: SCAN_ID,
+              name: 'staff-privado',
+              type: 'TEXT',
+              is_private: true,
+              allowed_roles: ['OWNER', 'ADMIN'],
+              member_role: 'MEMBER'
+            }
+          ]
+        };
+      }
+      return { rows: [] };
+    });
+
+    const denyFd = new FormData();
+    denyFd.set('channelId', CHANNEL_ID);
+    denyFd.set('content', 'Tentando postar em canal privado');
+    const denyRes: any = await scanActions.postMessage({
+      request: new Request('https://projectnox.org/scan', { method: 'POST', body: denyFd }),
+      locals: { user: { id: TYPER_ID }, role: 'USER', authState: 'authenticated' },
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    } as any);
+    expect(denyRes?.status).toBe(403);
+
+    // 2. ADMIN replies to a parent message authored by MEMBER (no longer allowed in private channel) and mentions both MEMBER and ADMIN -> only ADMIN notified/emailed
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+      const q = String(sql);
+      if (q.includes('FROM public.scan_channels channel')) {
+        return {
+          rows: [
+            {
+              scan_id: SCAN_ID,
+              name: 'staff-privado',
+              type: 'TEXT',
+              is_private: true,
+              allowed_roles: ['OWNER', 'ADMIN'],
+              member_role: 'ADMIN'
+            }
+          ]
+        };
+      }
+      if (q.includes('INSERT INTO public.scan_messages')) {
+        return { rows: [{ id: MSG_REPLY_ID, scan_id: SCAN_ID, channel_id: CHANNEL_ID, user_id: LEADER_ID }] };
+      }
+      if (q.includes('FROM public.scans WHERE id')) {
+        return { rows: [{ name: 'Obsidian Scan' }] };
+      }
+      if (q.includes('SELECT user_id, content FROM public.scan_messages')) {
+        return { rows: [{ user_id: TYPER_ID, content: 'Mensagem antiga antes do canal fechar' }] };
+      }
+      if (q.includes('SELECT user_id FROM public.scan_members') && q.includes('user_id = $2') && q.includes('ANY($3::text[])')) {
+        const uid = params[1];
+        const roles = params[2] as string[];
+        // TYPER_ID is MEMBER (not in OWNER/ADMIN); TRANSLATOR_ID is ADMIN
+        const userRole = uid === TYPER_ID ? 'MEMBER' : 'ADMIN';
+        return { rows: roles.includes(userRole) ? [{ user_id: uid }] : [] };
+      }
+      if (q.includes('SELECT user_id FROM public.scan_members') && q.includes('ANY($2::uuid[])') && q.includes('ANY($3::text[])')) {
+        const ids = params[1] as string[];
+        const roles = params[2] as string[];
+        return {
+          rows: ids
+            .filter((u) => {
+              const r = u === TYPER_ID ? 'MEMBER' : 'ADMIN';
+              return roles.includes(r);
+            })
+            .map((u) => ({ user_id: u }))
+        };
+      }
+      if (q.includes('SELECT user_id FROM public.scan_members') && q.includes('ANY($2::uuid[])')) {
+        return { rows: ((params[1] as string[]) || []).map((u) => ({ user_id: u })) };
+      }
+      if (q.includes('FROM public.scan_channels WHERE id=$1')) {
+        return { rows: [{ is_private: true, allowed_roles: ['OWNER', 'ADMIN'], name: 'staff-privado' }] };
+      }
+      if (q.includes('SELECT count(*)::int AS cnt') && q.includes('scan_email_outbox_ysql')) {
+        return { rows: [{ cnt: 0 }] };
+      }
+      if (q.includes('SELECT public.create_scan_notification_ysql')) {
+        const id = `sn-priv-${scanNotifs.length + 1}`;
+        scanNotifs.push({ id, recipient: params[1], type: params[3] });
+        return { rows: [{ result: { success: true, idempotent: false, notification_id: id } }] };
+      }
+      if (q.includes('FROM public.members WHERE id')) return { rows: [{ display_name: 'Admin', username: 'admin' }] };
+      if (q.includes('FROM auth.users WHERE id')) return { rows: [{ email: `${params[0]}@scan.test` }] };
+      if (q.includes('INSERT INTO public.scan_email_outbox_ysql')) {
+        outbox.push({ recipient: params[1], idempotencyKey: params[params.length - 1] });
+        return { rows: [{ id: `out-${outbox.length}` }] };
+      }
+      return { rows: [] };
+    });
+
+    const allowFd = new FormData();
+    allowFd.set('channelId', CHANNEL_ID);
+    allowFd.set('replyToId', MSG_PARENT_ID);
+    allowFd.set('content', 'Aviso restrito @tradutor @typer');
+    allowFd.set(
+      'mentionsData',
+      JSON.stringify([
+        { type: 'USER', id: TRANSLATOR_ID, label: '@tradutor' },
+        { type: 'USER', id: TYPER_ID, label: '@typer' }
+      ])
+    );
+
+    const allowRes: any = await scanActions.postMessage({
+      request: new Request('https://projectnox.org/scan', { method: 'POST', body: allowFd }),
+      locals: { user: { id: LEADER_ID }, role: 'USER', authState: 'authenticated' },
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    } as any);
+    expect(allowRes.success).toBe(true);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].recipient).toBe(TRANSLATOR_ID);
+    expect(scanNotifs.some((n) => n.recipient === TYPER_ID)).toBe(false);
+
+    // 3. GET /api/scan/chat hides private channels & their messages from MEMBER, exposes to OWNER
+    const publicChId = '10101010-1010-4101-8101-101010101010';
+    const privateChId = '20202020-2020-4202-8202-202020202020';
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+      const q = String(sql);
+      if (q.includes('SELECT role FROM public.scan_members')) {
+        return { rows: [{ role: params[1] === LEADER_ID ? 'OWNER' : 'MEMBER' }] };
+      }
+      if (q.includes('FROM public.scan_channels channel')) {
+        return {
+          rows: [
+            { id: publicChId, name: 'geral', is_private: false, allowed_roles: ['OWNER', 'ADMIN', 'UPLOADER', 'MEMBER'] },
+            { id: privateChId, name: 'admin-only', is_private: true, allowed_roles: ['OWNER', 'ADMIN'] }
+          ]
+        };
+      }
+      if (q.includes('WITH recent_messages AS')) {
+        return {
+          rows: [
+            { id: 'm1', channel_id: publicChId, content: 'Oi geral' },
+            { id: 'm2', channel_id: privateChId, content: 'Segredo admin' }
+          ]
+        };
+      }
+      if (q.includes('FROM public.scan_channel_read_states_ysql')) return { rows: [] };
+      return { rows: [] };
+    });
+
+    const memberResp = await getScanChat({
+      locals: { user: { id: TYPER_ID }, role: 'USER' },
+      url: new URL(`https://projectnox.org/api/scan/chat?scan_id=${SCAN_ID}`),
+      platform: { env: {} }
+    } as any);
+    const memberBody = await memberResp.json();
+    expect(memberBody.channels.map((c: any) => c.id)).toEqual([publicChId]);
+    expect(memberBody.messages.map((m: any) => m.id)).toEqual(['m1']);
+
+    const ownerResp = await getScanChat({
+      locals: { user: { id: LEADER_ID }, role: 'USER' },
+      url: new URL(`https://projectnox.org/api/scan/chat?scan_id=${SCAN_ID}`),
+      platform: { env: {} }
+    } as any);
+    const ownerBody = await ownerResp.json();
+    expect(ownerBody.channels.map((c: any) => c.id)).toEqual([publicChId, privateChId]);
+    expect(ownerBody.messages.map((m: any) => m.id)).toEqual(['m1', 'm2']);
+  });
+
+  it('preserves exact event types in scan_notifications and restricts chat classification/rate-limit rules', async () => {
+    const persistedTypes: string[] = [];
+    const seenQueries: string[] = [];
+    const outboxKeys: string[] = [];
+
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+      const q = String(sql);
+      seenQueries.push(q);
+      if (q.includes('SELECT count(*)::int AS cnt')) return { rows: [{ cnt: 0 }] };
+      if (q.includes('SELECT public.create_scan_notification_ysql')) {
+        persistedTypes.push(params[3]);
+        return { rows: [{ result: { success: true, idempotent: false, notification_id: `sn-${persistedTypes.length}` } }] };
+      }
+      if (q.includes('FROM public.members WHERE id')) return { rows: [{ display_name: 'Nox', username: 'nox' }] };
+      if (q.includes('FROM auth.users WHERE id')) return { rows: [{ email: 'nox@scan.test' }] };
+      if (q.includes('INSERT INTO public.scan_email_outbox_ysql')) {
+        outboxKeys.push(params[params.length - 1]);
+        return { rows: [{ id: `out-${outboxKeys.length}` }] };
+      }
+      return { rows: [] };
+    });
+
+    await createScanNotification({
+      recipientUserId: TYPER_ID,
+      actorUserId: TRANSLATOR_ID,
+      type: 'REPLY_CHAT',
+      eventCategory: 'CHAT',
+      title: 'Respondeu sua mensagem em #geral',
+      body: 'Tudo pronto!',
+      deepLink: `/scan?id=${SCAN_ID}&tab=chat`,
+      scanId: SCAN_ID,
+      dedupeKey: 'cls-reply-1',
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    });
+
+    await createScanNotification({
+      recipientUserId: TYPER_ID,
+      actorUserId: TRANSLATOR_ID,
+      type: 'APPLICATION_RECEIVED',
+      eventCategory: 'RECRUITMENT',
+      title: 'Candidatura recebida',
+      body: 'Recebida com sucesso.',
+      deepLink: '/scans/obsidian',
+      scanId: SCAN_ID,
+      dedupeKey: 'cls-app-rec-1',
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    });
+
+    await createScanNotification({
+      recipientUserId: TYPER_ID,
+      actorUserId: TRANSLATOR_ID,
+      type: 'APPLICATION_APPROVED',
+      eventCategory: 'RECRUITMENT',
+      title: 'Candidatura aprovada!',
+      body: 'Bem-vindo à equipe.',
+      deepLink: `/scan?id=${SCAN_ID}`,
+      scanId: SCAN_ID,
+      dedupeKey: 'cls-app-ok-1',
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    });
+
+    expect(persistedTypes).toEqual(['REPLY_CHAT', 'APPLICATION_RECEIVED', 'APPLICATION_APPROVED']);
+    expect(outboxKeys).toEqual(['email:chat:sn-1', 'email:sn-2', 'email:sn-3']);
+    const burstQueries = seenQueries.filter((q) => q.includes('SELECT count(*)::int AS cnt'));
+    expect(burstQueries).toHaveLength(1);
+    expect(burstQueries[0]).not.toContain("subject ILIKE '%chat%'");
+
+    expect(isReaderActivityEmailDisabled('REPLY_CHAT')).toBe(true);
+    expect(isReaderActivityEmailDisabled('REPLY_CHAT', { scanId: SCAN_ID })).toBe(false);
+    expect(isReaderActivityEmailDisabled('REPLY_CHAT', { scanId: SCAN_ID, entityType: 'COMMENT' })).toBe(true);
   });
 });

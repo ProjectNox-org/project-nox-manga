@@ -115,8 +115,8 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
 
   let resolvedChannelName = params.channelName?.trim() || null;
   if (params.channelId && targets.size) {
-    const channel = await executeYugabyteSql<{ is_private: boolean; name?: string | null }>(
-      'SELECT is_private, name FROM public.scan_channels WHERE id=$1 AND scan_id=$2 LIMIT 1',
+    const channel = await executeYugabyteSql<{ is_private: boolean; allowed_roles?: string[] | null; name?: string | null }>(
+      'SELECT is_private, allowed_roles, name FROM public.scan_channels WHERE id=$1 AND scan_id=$2 LIMIT 1',
       [params.channelId, params.scanId],
       platformEnv
     );
@@ -124,9 +124,14 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       resolvedChannelName = String(channel.rows[0].name).trim() || null;
     }
     if (channel.rows[0]?.is_private) {
+      const rawRoles = channel.rows[0]?.allowed_roles;
+      const allowedRoles = Array.isArray(rawRoles) && rawRoles.length > 0
+        ? rawRoles.map((r: unknown) => String(r))
+        : ['OWNER', 'ADMIN'];
       const allowed = await executeYugabyteSql<{ user_id: string }>(
-        'SELECT user_id FROM public.scan_members WHERE scan_id=$1 AND user_id = ANY($2::uuid[]) AND COALESCE(hidden_by_admin,false)=false',
-        [params.scanId, Array.from(targets.keys())],
+        `SELECT user_id FROM public.scan_members
+         WHERE scan_id=$1 AND user_id = ANY($2::uuid[]) AND COALESCE(hidden_by_admin,false)=false AND role = ANY($3::text[])`,
+        [params.scanId, Array.from(targets.keys()), allowedRoles],
         platformEnv
       );
       const allowedIds = new Set(allowed.rows.map((row: { user_id: string }) => row.user_id));
@@ -192,6 +197,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
         : undefined,
       priority: 'NORMAL',
       dedupeKey: `mention:${userId}:${params.dedupeId || params.messageId || params.deepLink}`,
+      eventCategory: params.contextType === 'CHAT' ? 'CHAT' : 'OPERATIONAL',
       skipEmail: !shouldSendEmail,
       platform: params.platform
     });

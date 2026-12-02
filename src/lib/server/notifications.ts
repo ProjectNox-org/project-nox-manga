@@ -181,13 +181,19 @@ export function isReaderActivityEmailDisabled(
   if (READER_ACTIVITY_EMAIL_DISABLED_TYPES.has(type)) {
     return true;
   }
-  if ((type === 'MENTION' || type === 'ROLE_MENTION') && (ctx?.entityType === 'COMMENT' || !ctx?.scanId)) {
+  if ((type === 'MENTION' || type === 'ROLE_MENTION' || type === 'REPLY_CHAT') && (ctx?.entityType === 'COMMENT' || !ctx?.scanId)) {
     return true;
   }
   return false;
 }
 
-function isMandatoryOperationalType(type: string): boolean {
+function isMandatoryOperationalType(
+  type: string,
+  ctx?: { scanId?: string | null; entityType?: string | null }
+): boolean {
+  if (type === 'REPLY_CHAT') {
+    return Boolean(ctx?.scanId) && ctx?.entityType !== 'COMMENT';
+  }
   return (
     type.startsWith('SECURITY_') ||
     type.startsWith('AUTH_') ||
@@ -203,7 +209,6 @@ function isMandatoryOperationalType(type: string): boolean {
     type === 'APPLICATION_RECEIVED' ||
     type === 'APPLICATION_APPROVED' ||
     type === 'APPLICATION_UPDATE' ||
-    type === 'REPLY_CHAT' ||
     type === 'SYSTEM' ||
     type === 'SYSTEM_ANNOUNCEMENT'
   );
@@ -216,7 +221,7 @@ async function resolveNotificationEligibility(
   ctx?: { scanId?: string | null; entityType?: string | null }
 ): Promise<{ inApp: boolean; email: boolean }> {
   // Mandatory security/auth/admin/pipeline alerts can never be suppressed by reader preferences.
-  if (isMandatoryOperationalType(type)) {
+  if (isMandatoryOperationalType(type, ctx)) {
     return { inApp: true, email: true };
   }
 

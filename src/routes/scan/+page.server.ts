@@ -2783,24 +2783,35 @@ export const actions: Actions = {
     const replyToId = String(formData.get('replyToId') || '').trim() || null;
     if (!channelId || !content) return fail(400, { message: 'Mensagem obrigatória' });
 
-    const channelResult = await executeYugabyteSql<{ scan_id: string; name: string; type: string }>(
-      `SELECT channel.scan_id, channel.name, channel.type
+    const resolvePrivateChannelRoles = (raw: unknown): string[] =>
+      Array.isArray(raw) && raw.length > 0 ? raw.map((r) => String(r)) : ['OWNER', 'ADMIN'];
+
+    const channelResult = await executeYugabyteSql<{
+      scan_id: string;
+      name: string;
+      type: string;
+      is_private?: boolean;
+      allowed_roles?: string[] | null;
+      member_role?: string | null;
+    }>(
+      `SELECT channel.scan_id, channel.name, channel.type, channel.is_private, channel.allowed_roles, member.role AS member_role
        FROM public.scan_channels channel
-       WHERE channel.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = channel.scan_id AND member.user_id = $2
-       )`,
+       JOIN public.scan_members member
+         ON member.scan_id = channel.scan_id
+        AND member.user_id = $2
+        AND COALESCE(member.hidden_by_admin, false) = false
+       WHERE channel.id = $1`,
       [channelId, locals.user.id], platform?.env
     );
     const ch = channelResult.rows[0] || null;
     if (!ch) return fail(404, { message: 'Canal não encontrado' });
 
+    if (ch.is_private && !resolvePrivateChannelRoles(ch.allowed_roles).includes(String(ch.member_role || ''))) {
+      return fail(403, { message: 'Você não tem permissão para postar neste canal privado.' });
+    }
+
     if (ch.type === 'ANNOUNCEMENT') {
-      const memberResult = await executeYugabyteSql<{ role: string }>(
-        'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
-        [ch.scan_id, locals.user.id], platform?.env
-      );
-      const mem = memberResult.rows[0] || null;
-      if (!mem || !['OWNER', 'ADMIN'].includes(mem.role)) {
+      if (!ch.member_role || !['OWNER', 'ADMIN'].includes(String(ch.member_role))) {
         return fail(403, { message: 'Apenas Administradores e Donos da Scan podem postar em canais de avisos.' });
       }
     }
@@ -2832,11 +2843,16 @@ export const actions: Actions = {
         const origMsg = originalResult.rows[0] || null;
 
         if (origMsg && origMsg.user_id && origMsg.user_id !== locals.user.id) {
+          const allowedPrivateRoles = ch.is_private ? resolvePrivateChannelRoles(ch.allowed_roles) : null;
           const activeTarget = await executeYugabyteSql<{ user_id: string }>(
-            `SELECT user_id FROM public.scan_members
-             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
-             LIMIT 1`,
-            [ch.scan_id, origMsg.user_id],
+            allowedPrivateRoles
+              ? `SELECT user_id FROM public.scan_members
+                 WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false AND role = ANY($3::text[])
+                 LIMIT 1`
+              : `SELECT user_id FROM public.scan_members
+                 WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+                 LIMIT 1`,
+            allowedPrivateRoles ? [ch.scan_id, origMsg.user_id, allowedPrivateRoles] : [ch.scan_id, origMsg.user_id],
             platform?.env
           );
           if (activeTarget.rows[0]) {
@@ -2857,6 +2873,7 @@ export const actions: Actions = {
               scanId: ch.scan_id,
               priority: 'NORMAL',
               dedupeKey: `reply:${replyToId}:${msg.id}`,
+              eventCategory: 'CHAT',
               platform
             });
           }
@@ -2978,37 +2995,64 @@ export const actions: Actions = {
     const parent = parentResult.rows[0] || null;
     if (!parent) return fail(404, { message: 'Mensagem original não encontrada' });
 
+    const resolvePrivateChannelRoles = (raw: unknown): string[] =>
+      Array.isArray(raw) && raw.length > 0 ? raw.map((r) => String(r)) : ['OWNER', 'ADMIN'];
+
+    const callerMemberRes = await executeYugabyteSql<{ role: string | null }>(
+      `SELECT role FROM public.scan_members
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+       LIMIT 1`,
+      [parent.scan_id, locals.user.id],
+      platform?.env
+    );
+    const callerMember = callerMemberRes.rows[0] || null;
+    if (!callerMember) return fail(403, { message: 'Você não pertence a esta Scan.' });
+
+    const metaRes = await executeYugabyteSql<{
+      scan_name: string | null;
+      channel_name: string | null;
+      is_private?: boolean;
+      allowed_roles?: string[] | null;
+    }>(
+      `SELECT s.name AS scan_name, c.name AS channel_name, c.is_private, c.allowed_roles
+       FROM public.scans s
+       LEFT JOIN public.scan_channels c ON c.id = $2 AND c.scan_id = $1
+       WHERE s.id = $1
+       LIMIT 1`,
+      [parent.scan_id, parent.channel_id || null],
+      platform?.env
+    );
+    const metaRow = metaRes.rows[0] || null;
+    const isPrivateChannel = Boolean(metaRow?.is_private);
+    const privateAllowedRoles = isPrivateChannel ? resolvePrivateChannelRoles(metaRow?.allowed_roles) : null;
+    if (privateAllowedRoles && !privateAllowedRoles.includes(String(callerMember.role || ''))) {
+      return fail(403, { message: 'Você não tem permissão para responder neste canal privado.' });
+    }
+
     const threadResult = await executeYugabyteSql<{ id: string }>(
       `INSERT INTO public.scan_message_threads (scan_id, parent_message_id, user_id, content)
-       SELECT $1,$2,$3,$4 WHERE EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $3
-       )
+       VALUES ($1,$2,$3,$4)
        RETURNING id`,
       [parent.scan_id, parentMessageId, locals.user.id, content], platform?.env
     );
     if (threadResult.rowCount === 0) return fail(403, { message: 'Você não pertence a esta Scan.' });
     const threadReplyId = threadResult.rows[0]?.id ? String(threadResult.rows[0].id) : '';
 
-    const metaRes = await executeYugabyteSql<{ scan_name: string | null; channel_name: string | null }>(
-      `SELECT s.name AS scan_name, c.name AS channel_name
-       FROM public.scans s
-       LEFT JOIN public.scan_channels c ON c.id = $2
-       WHERE s.id = $1
-       LIMIT 1`,
-      [parent.scan_id, parent.channel_id || null],
-      platform?.env
-    ).catch(() => ({ rows: [] as Array<{ scan_name: string | null; channel_name: string | null }> }));
-    const scanName = String(metaRes.rows[0]?.scan_name || 'Scan');
-    const channelName = String(metaRes.rows[0]?.channel_name || 'chat');
+    const scanName = String(metaRow?.scan_name || 'Scan');
+    const channelName = String(metaRow?.channel_name || 'chat');
 
     // Notify parent author (direct thread reply in internal scan chat)
     let repliedUserId: string | null = null;
     if (parent.user_id && parent.user_id !== locals.user.id) {
       const activeTarget = await executeYugabyteSql<{ user_id: string }>(
-        `SELECT user_id FROM public.scan_members
-         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
-         LIMIT 1`,
-        [parent.scan_id, parent.user_id],
+        privateAllowedRoles
+          ? `SELECT user_id FROM public.scan_members
+             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false AND role = ANY($3::text[])
+             LIMIT 1`
+          : `SELECT user_id FROM public.scan_members
+             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+             LIMIT 1`,
+        privateAllowedRoles ? [parent.scan_id, parent.user_id, privateAllowedRoles] : [parent.scan_id, parent.user_id],
         platform?.env
       ).catch(() => ({ rows: [] as Array<{ user_id: string }> }));
       if (activeTarget.rows[0]) {
@@ -3029,6 +3073,7 @@ export const actions: Actions = {
           scanId: parent.scan_id,
           priority: 'NORMAL',
           dedupeKey: `thread_reply:${parentMessageId}:${threadReplyId || locals.user.id}`,
+          eventCategory: 'CHAT',
           platform
         }).catch(err => console.error('Error dispatching thread reply notification:', err));
       }
