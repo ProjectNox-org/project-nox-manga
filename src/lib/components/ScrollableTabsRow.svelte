@@ -91,6 +91,8 @@
   onMount(() => {
     syncScrollState();
     ensureActiveTabVisible();
+    const rafId = requestAnimationFrame(syncScrollState);
+    const settleTimer = window.setTimeout(syncScrollState, 180);
 
     const ro =
       typeof ResizeObserver !== 'undefined'
@@ -117,6 +119,8 @@
     }
 
     return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(settleTimer);
       ro?.disconnect();
       window.removeEventListener('resize', onWinResize);
       window.removeEventListener('orientationchange', onWinResize);
