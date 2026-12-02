@@ -28,6 +28,7 @@ vi.mock('$lib/server/session-cache', () => ({
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import { POST as equipPost } from '../src/routes/api/shop/equip/+server';
 import { GET as pendingGet, POST as pendingPost } from '../src/routes/api/achievements/pending/+server';
+import { load as lojaLoad } from '../src/routes/loja/+page.server';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_ID = '22222222-2222-4222-8222-222222222222';
@@ -40,6 +41,9 @@ async function setupDb() {
       id uuid PRIMARY KEY,
       username text NOT NULL,
       display_name text NOT NULL,
+      avatar_id text,
+      avatar_crop jsonb,
+      banner_id text,
       xp integer NOT NULL DEFAULT 0,
       season_xp integer NOT NULL DEFAULT 0,
       lifetime_xp integer NOT NULL DEFAULT 0,
@@ -169,7 +173,7 @@ function makeRequest(body: Record<string, unknown>) {
 describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration', () => {
   beforeEach(async () => {
     await setupDb();
-  });
+  }, 20000);
 
   it('loads Loja/Ranking + Site (Líder) + Scan (Dono · Project Nox) from real DB provenance and equips all 3 slots simultaneously', async () => {
     const db = pgliteHolder.db!;
@@ -368,5 +372,44 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
       { isSelf: false, respectScanPrivacy: true }
     );
     expect(legacyNonePublic.activeTitles.map((t) => t.category)).toEqual(['LOJA_RANKING', 'SITE']);
+  });
+
+  it('resolves all 3 equipped titles in /loja load without leaking raw slug titulo-nv1-centelha-veu', async () => {
+    const db = pgliteHolder.db!;
+    await db.exec(`
+      UPDATE public.members
+      SET equipped_title_id = 'titulo-nv1-centelha-veu',
+          equipped_site_title_id = 'site_leader',
+          equipped_scan_title_id = 'scan:${SCAN_ID}'
+      WHERE id = '${USER_ID}';
+    `);
+
+    const lojaData = await lojaLoad({
+      locals: { user: { id: USER_ID } },
+      setHeaders: () => {},
+      platform: {}
+    });
+
+    expect(lojaData.profile).not.toBeNull();
+    expect(lojaData.profile.title_id).toBe('titulo-nv1-centelha-veu');
+    expect(lojaData.profile.equipped_title_name).toBe('Primeiro Desperto');
+    expect(lojaData.profile.equipped_title_name).not.toBe('titulo-nv1-centelha-veu');
+    expect(lojaData.profile.active_titles.map((t: any) => `${t.category}:${t.name}`)).toEqual([
+      'LOJA_RANKING:Primeiro Desperto',
+      'SITE:Líder',
+      'SCAN:👑 Dono · Project Nox'
+    ]);
+
+    // Hidden scan by admin must not appear in /loja preview either
+    await db.query(`UPDATE public.scan_members SET hidden_by_admin = true WHERE user_id = $1`, [USER_ID]);
+    const lojaAfterHidden = await lojaLoad({
+      locals: { user: { id: USER_ID } },
+      setHeaders: () => {},
+      platform: {}
+    });
+    expect(lojaAfterHidden.profile.active_titles.map((t: any) => t.category)).toEqual([
+      'LOJA_RANKING',
+      'SITE'
+    ]);
   });
 });

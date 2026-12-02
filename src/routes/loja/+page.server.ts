@@ -1,4 +1,5 @@
 import { CURATED_COSMETIC_ITEMS, LEGACY_UNREFURBISHED_IDS } from '$lib/cosmetics-catalog';
+import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 
 let cachedShopItems: { timestamp: number; data: any[] } | null = null;
@@ -99,7 +100,10 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
       const [invRes, memRes] = await Promise.all([
         executeYugabyteSql(`SELECT item_id FROM member_inventory WHERE user_id = $1;`, [locals.user.id], platform?.env),
         executeYugabyteSql(
-          `SELECT id, username, display_name, avatar_id, avatar_crop, banner_id, equipped_banner_id, xp, avatar_frame_id, name_color, equipped_title_id
+          `SELECT id, username, display_name, avatar_id, avatar_crop, banner_id, equipped_banner_id,
+                  xp, season_xp, avatar_frame_id, name_color,
+                  equipped_title_id, equipped_site_title_id, equipped_scan_title_id,
+                  privacy_show_scans, privacy_scan_mode, admin_hide_scan_badges, created_at
            FROM members WHERE id = $1 LIMIT 1;`,
           [locals.user.id],
           platform?.env
@@ -116,6 +120,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
       if (locals.sessionCache?.profile && typeof p.xp === 'number') {
         locals.sessionCache.profile.xp = p.xp;
       }
+      const titleContext = await loadUnifiedCosmeticsAndTitles(p, { isSelf: true }, platform?.env);
       userProfile = {
         id: p.id,
         username: p.username,
@@ -125,9 +130,15 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
         banner_id: p.banner_id,
         equipped_banner_id: p.equipped_banner_id,
         xp: p.xp,
+        season_xp: p.season_xp ?? p.xp ?? 0,
         frame_id: p.avatar_frame_id,
         name_color: p.name_color,
-        title_id: p.equipped_title_id
+        title_id: p.equipped_title_id,
+        equipped_title_id: p.equipped_title_id,
+        equipped_site_title_id: p.equipped_site_title_id ?? null,
+        equipped_scan_title_id: p.equipped_scan_title_id ?? null,
+        equipped_title_name: titleContext.equippedTitleName,
+        active_titles: titleContext.activeTitles
       };
     }
   } else {
