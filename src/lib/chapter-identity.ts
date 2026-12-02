@@ -177,7 +177,7 @@ export function chapterUrlSlug(
   }
 
   const edition = slugifySegment(chapter.edition || '');
-  if (edition && edition !== 'default') {
+  if (edition && !['default', 'standard'].includes(edition)) {
     base = `${base}-${edition}`;
   }
   const lang = slugifySegment(chapter.language || '');
