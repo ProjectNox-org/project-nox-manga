@@ -10,12 +10,21 @@ export type NotificationType =
   | 'COMMENT'
   | 'NEW_CHAPTER'
   | 'CHAPTER_PUBLISHED'
+  | 'BULK_CHAPTERS'
+  | 'NEW_WORK'
+  | 'WORK_UPDATED'
   | 'LEVEL_UP'
   | 'ACHIEVEMENT'
+  | 'LIKE'
+  | 'REACTION'
   | 'TASK_ASSIGNED'
   | 'STAGE_READY'
+  | 'PIPELINE_STAGE_AVAILABLE'
   | 'TASK_REMINDER_STALE'
   | 'STAGE_UNCLAIMED_REMINDER'
+  | 'DEADLINE_WARNING'
+  | 'DEADLINE_EXTENDED'
+  | 'STAGE_DEVOLVED'
   | 'SECURITY_PASSWORD_CHANGED'
   | 'SECURITY_EMAIL_CHANGED'
   | 'SECURITY_2FA_ENABLED'
@@ -31,6 +40,7 @@ export type NotificationType =
   | 'TICKET_SCAN_APPLICATION'
   | 'TICKET_REPORT'
   | 'TICKET_MODERATION'
+  | 'SYSTEM_ANNOUNCEMENT'
   | 'GENERIC'
   | 'SYSTEM';
 
@@ -145,18 +155,67 @@ interface MemberNotifPrefs {
   inapp_activity: boolean;
 }
 
+export const READER_ACTIVITY_EMAIL_DISABLED_TYPES = new Set<string>([
+  'NEW_CHAPTER',
+  'CHAPTER_PUBLISHED',
+  'BULK_CHAPTERS',
+  'NEW_WORK',
+  'WORK_UPDATED',
+  'REPLY_COMMENT',
+  'COMMENT',
+  'LEVEL_UP',
+  'ACHIEVEMENT',
+  'MURAL_POST',
+  'LIKE',
+  'REACTION',
+  'GENERIC'
+]);
+
+export function isReaderActivityEmailDisabled(
+  type: string,
+  ctx?: { scanId?: string | null; entityType?: string | null }
+): boolean {
+  if (READER_ACTIVITY_EMAIL_DISABLED_TYPES.has(type)) {
+    return true;
+  }
+  if ((type === 'MENTION' || type === 'ROLE_MENTION') && (ctx?.entityType === 'COMMENT' || !ctx?.scanId)) {
+    return true;
+  }
+  return false;
+}
+
+function isMandatoryOperationalType(type: string): boolean {
+  return (
+    type.startsWith('SECURITY_') ||
+    type.startsWith('AUTH_') ||
+    type.startsWith('TICKET_') ||
+    type.startsWith('TASK_') ||
+    type.startsWith('STAGE_') ||
+    type.startsWith('PIPELINE_') ||
+    type.startsWith('SCAN_') ||
+    type.startsWith('DEADLINE_') ||
+    type === 'QC_ISSUE' ||
+    type === 'REWORK' ||
+    type === 'APPLICATION' ||
+    type === 'APPLICATION_UPDATE' ||
+    type === 'REPLY_CHAT' ||
+    type === 'SYSTEM' ||
+    type === 'SYSTEM_ANNOUNCEMENT'
+  );
+}
+
 async function resolveNotificationEligibility(
   userId: string,
   type: NotificationType,
-  platformEnv?: any
+  platformEnv?: any,
+  ctx?: { scanId?: string | null; entityType?: string | null }
 ): Promise<{ inApp: boolean; email: boolean }> {
-  // Mandatory security/auth/admin alerts can never be suppressed by reader preferences.
-  if (
-    type.startsWith('SECURITY_') ||
-    type.startsWith('TICKET_')
-  ) {
+  // Mandatory security/auth/admin/pipeline alerts can never be suppressed by reader preferences.
+  if (isMandatoryOperationalType(type)) {
     return { inApp: true, email: true };
   }
+
+  const emailDisabled = isReaderActivityEmailDisabled(type, ctx);
 
   let prefs: MemberNotifPrefs | null;
   try {
@@ -172,36 +231,36 @@ async function resolveNotificationEligibility(
     prefs = res.rows[0] || null;
   } catch {
     // Graceful default when preferences table is absent in isolated unit fixtures.
-    return { inApp: true, email: true };
+    return { inApp: true, email: !emailDisabled };
   }
 
-  if (!prefs) return { inApp: true, email: true };
+  if (!prefs) return { inApp: true, email: !emailDisabled };
 
-  if (type === 'NEW_CHAPTER' || type === 'CHAPTER_PUBLISHED') {
+  if (type === 'NEW_CHAPTER' || type === 'CHAPTER_PUBLISHED' || type === 'BULK_CHAPTERS' || type === 'NEW_WORK' || type === 'WORK_UPDATED') {
     return {
       inApp: prefs.inapp_new_chapters !== false,
-      email: prefs.email_new_chapters !== false
+      email: false
     };
   }
   if (type === 'MENTION' || type === 'ROLE_MENTION') {
     return {
       inApp: prefs.inapp_mentions !== false,
-      email: prefs.email_mentions !== false
+      email: !emailDisabled && prefs.email_mentions !== false
     };
   }
-  if (type === 'REPLY_COMMENT' || type === 'REPLY_CHAT' || type === 'COMMENT') {
+  if (type === 'REPLY_COMMENT' || type === 'COMMENT') {
     return {
       inApp: prefs.inapp_replies !== false,
-      email: prefs.email_replies !== false
+      email: false
     };
   }
-  if (type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type === 'MURAL_POST' || type === 'GENERIC' || type === 'SYSTEM') {
+  if (type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type === 'MURAL_POST' || type === 'LIKE' || type === 'REACTION' || type === 'GENERIC') {
     return {
       inApp: prefs.inapp_activity !== false,
-      email: prefs.email_activity !== false
+      email: false
     };
   }
-  return { inApp: true, email: true };
+  return { inApp: true, email: !emailDisabled };
 }
 
 /**
@@ -245,7 +304,7 @@ export async function createNotification(
     return { notificationId: null, emailQueued: false, skippedSelf: true };
   }
 
-  const eligibility = await resolveNotificationEligibility(recipientUserId, type, platform?.env);
+  const eligibility = await resolveNotificationEligibility(recipientUserId, type, platform?.env, { scanId, entityType });
   if (!eligibility.inApp) {
     return { notificationId: null, emailQueued: false };
   }

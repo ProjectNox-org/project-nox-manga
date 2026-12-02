@@ -1000,6 +1000,7 @@ export const POST = async ({ request, locals, platform }: any) => {
             entityId: commentId || undefined,
             priority: 'NORMAL',
             dedupeKey: `comm_reply:${parentId}:${commentId || Date.now()}`,
+            skipEmail: true,
             platform
           });
         }

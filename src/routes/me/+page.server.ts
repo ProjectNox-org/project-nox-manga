@@ -26,10 +26,10 @@ function authOrigin(url: URL): string {
 }
 
 const DEFAULT_NOTIFICATION_PREFS = {
-  email_new_chapters: true,
-  email_mentions: true,
-  email_replies: true,
-  email_activity: true,
+  email_new_chapters: false,
+  email_mentions: false,
+  email_replies: false,
+  email_activity: false,
   inapp_new_chapters: true,
   inapp_mentions: true,
   inapp_replies: true,
@@ -224,10 +224,10 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     const prefsRow = prefsRes.rows?.[0];
     if (prefsRow) {
       notificationPreferences = {
-        email_new_chapters: prefsRow.email_new_chapters ?? true,
-        email_mentions: prefsRow.email_mentions ?? true,
-        email_replies: prefsRow.email_replies ?? true,
-        email_activity: prefsRow.email_activity ?? true,
+        email_new_chapters: false,
+        email_mentions: false,
+        email_replies: false,
+        email_activity: false,
         inapp_new_chapters: prefsRow.inapp_new_chapters ?? true,
         inapp_mentions: prefsRow.inapp_mentions ?? true,
         inapp_replies: prefsRow.inapp_replies ?? true,
@@ -736,10 +736,10 @@ export const actions: Actions = {
     if (!locals.user) return fail(401, { action: 'notif_prefs', error: 'Não autenticado.' });
     const formData = await request.formData();
     const prefs = {
-      email_new_chapters: formData.get('email_new_chapters') === 'on',
-      email_mentions: formData.get('email_mentions') === 'on',
-      email_replies: formData.get('email_replies') === 'on',
-      email_activity: formData.get('email_activity') === 'on',
+      email_new_chapters: false,
+      email_mentions: false,
+      email_replies: false,
+      email_activity: false,
       inapp_new_chapters: formData.get('inapp_new_chapters') === 'on',
       inapp_mentions: formData.get('inapp_mentions') === 'on',
       inapp_replies: formData.get('inapp_replies') === 'on',

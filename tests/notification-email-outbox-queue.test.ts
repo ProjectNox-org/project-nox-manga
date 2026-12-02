@@ -14,19 +14,20 @@ vi.mock('$lib/server/email-templates', () => ({
 import { createNotification, processPendingEmailOutbox } from '../src/lib/server/notifications';
 
 const recipientId = 'aaaaaaaa-0000-4000-8000-000000000001';
+const scanId = 'bbbbbbbb-0000-4000-8000-000000000002';
 
-describe('chapter notification email queue', () => {
+describe('notification email outbox routing', () => {
   beforeEach(() => {
     mocks.executeYugabyteSql.mockReset();
     mocks.sendBrevoEmail.mockReset();
   });
 
-  it('writes the email to the same YSQL outbox the processor claims', async () => {
+  it('writes preserved scan pipeline emails to the YSQL outbox and dispatches via Brevo', async () => {
     const queued: Record<string, any> = {};
 
     mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
-      if (sql.includes('FROM public."user"')) {
-        return { rows: [{ email: 'reader@example.test', name: 'Leitor' }] };
+      if (sql.includes('FROM auth.users') || sql.includes('FROM public."user"')) {
+        return { rows: [{ email: 'typer@example.test', name: 'Typer' }] };
       }
       if (sql.includes('INSERT INTO public.notifications')) {
         return { rows: [{ id: 'notification-1' }] };
@@ -55,10 +56,11 @@ describe('chapter notification email queue', () => {
     const created = await createNotification(
       {
         recipientUserId: recipientId,
-        type: 'NEW_CHAPTER',
-        title: 'Novo capítulo',
-        body: 'Capítulo 2 disponível.',
-        deepLink: '/ler/2'
+        type: 'STAGE_READY',
+        title: 'Etapa Pronta para Typeset',
+        body: 'Capítulo 2 disponível para typeset.',
+        deepLink: '/scan?tab=pipeline',
+        scanId
       },
       { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
     );
@@ -75,7 +77,32 @@ describe('chapter notification email queue', () => {
     expect(processed).toMatchObject({ processed: 1, sent: 1, failed: 0 });
     expect(mocks.sendBrevoEmail).toHaveBeenCalledOnce();
     expect(mocks.sendBrevoEmail).toHaveBeenCalledWith(
-      expect.objectContaining({ toEmail: 'reader@example.test', subject: 'Novo capítulo' })
+      expect.objectContaining({ toEmail: 'typer@example.test', subject: 'Novo capítulo' })
     );
+  });
+
+  it('keeps reader NEW_CHAPTER in-app only with zero outbox writes and zero Brevo calls', async () => {
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+      if (sql.includes('INSERT INTO public.notifications')) {
+        return { rows: [{ id: 'notification-reader-1' }] };
+      }
+      return { rows: [] };
+    });
+
+    const created = await createNotification(
+      {
+        recipientUserId: recipientId,
+        type: 'NEW_CHAPTER',
+        title: 'Novo capítulo',
+        body: 'Capítulo 2 disponível.',
+        deepLink: '/ler/2'
+      },
+      { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    );
+
+    expect(created).toEqual({ notificationId: 'notification-reader-1', emailQueued: false, outboxId: undefined });
+    const sqlCalls = mocks.executeYugabyteSql.mock.calls.map((c) => String(c[0]));
+    expect(sqlCalls.some((s) => s.includes('scan_email_outbox_ysql'))).toBe(false);
+    expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
   });
 });

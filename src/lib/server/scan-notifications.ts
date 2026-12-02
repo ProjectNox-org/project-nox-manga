@@ -94,7 +94,9 @@ export async function createScanNotification(params: ScanNotificationParams) {
 
   let emailQueued = false;
   let outboxId: string | undefined;
-  if (!params.skipEmail) {
+  // Respostas em comentários públicos da página da Scan ficam apenas na central do site; pipeline/equipe preservados.
+  const effectiveSkipEmail = Boolean(params.skipEmail) || params.type === 'REPLY_COMMENT';
+  if (!effectiveSkipEmail) {
     const recipient = await resolveContact(params.recipientUserId, platformEnv);
     if (recipient.email) {
       const actor = params.actorUserId ? await resolveContact(params.actorUserId, platformEnv) : null;

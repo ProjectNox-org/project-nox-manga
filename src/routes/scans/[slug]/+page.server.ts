@@ -558,6 +558,7 @@ export const actions: Actions = {
             scanId,
             priority: "NORMAL",
             dedupeKey: `scan_comm_reply:${parentId}:${locals.user.id}:${Date.now()}`,
+            skipEmail: true,
             platform
           }).catch(e => console.error("Error notifying comment reply:", e));
         }
