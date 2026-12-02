@@ -320,4 +320,53 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
     const afterAck = await (await pendingGet({ locals: { user: { id: USER_ID } }, platform: {} })).json();
     expect(afterAck.events).toHaveLength(0);
   });
+
+  it('preserves equipped scan title and eligibility while hiding from public profile when privacy_show_scans=false or legacy NONE, and emits at most 1 scan title with multiple scans', async () => {
+    const db = pgliteHolder.db!;
+    const SCAN_2_ID = '44444444-4444-4444-8444-444444444444';
+    await db.exec(`
+      INSERT INTO public.scans (id, name, slug, display_preposition, is_public)
+      VALUES ('${SCAN_2_ID}', 'Second Scan', 'second-scan', 'da', true);
+      INSERT INTO public.scan_members (scan_id, user_id, role, availability_status)
+      VALUES ('${SCAN_2_ID}', '${USER_ID}', 'ADMIN', 'ACTIVE');
+      UPDATE public.members
+      SET equipped_scan_title_id = 'scan:${SCAN_2_ID}',
+          privacy_show_scans = false,
+          privacy_scan_mode = 'ALL'
+      WHERE id = '${USER_ID}';
+    `);
+
+    const baseMember = {
+      id: USER_ID,
+      username: 'awerkori',
+      display_name: 'Awerkori',
+      xp: 25000,
+      season_xp: 25000,
+      equipped_title_id: 'iniciado-nox',
+      equipped_site_title_id: 'site_leader',
+      equipped_scan_title_id: `scan:${SCAN_2_ID}`,
+      privacy_show_scans: false,
+      privacy_scan_mode: 'ALL'
+    };
+
+    // Public viewer: scan title hidden, Loja/Ranking + Site still visible
+    const publicView = await loadUnifiedCosmeticsAndTitles(baseMember, {
+      isSelf: false,
+      respectScanPrivacy: true
+    });
+    expect(publicView.activeTitles.map((t) => t.category)).toEqual(['LOJA_RANKING', 'SITE']);
+
+    // Self viewer: both scans eligible in inventory, and ONLY the 1 equipped scan title appears
+    const selfView = await loadUnifiedCosmeticsAndTitles(baseMember, { isSelf: true });
+    expect(selfView.scanMemberships).toHaveLength(2);
+    expect(selfView.activeTitles.filter((t) => t.category === 'SCAN')).toHaveLength(1);
+    expect(selfView.activeTitles.find((t) => t.category === 'SCAN')?.id).toBe(`scan:${SCAN_2_ID}`);
+
+    // Legacy privacy_scan_mode='NONE' also stays hidden from public viewer
+    const legacyNonePublic = await loadUnifiedCosmeticsAndTitles(
+      { ...baseMember, privacy_show_scans: true, privacy_scan_mode: 'NONE' },
+      { isSelf: false, respectScanPrivacy: true }
+    );
+    expect(legacyNonePublic.activeTitles.map((t) => t.category)).toEqual(['LOJA_RANKING', 'SITE']);
+  });
 });

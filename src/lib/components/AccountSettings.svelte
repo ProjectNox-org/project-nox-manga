@@ -490,9 +490,9 @@
       <label class="toggle-row"><span><strong>Exibir cosméticos no Perfil Público</strong><small>Mostra sua vitrine de cosméticos no perfil público.</small></span><input type="checkbox" name="privacy_show_cosmetics" checked={member.privacy_show_cosmetics ?? true} /></label>
       <label class="toggle-row"><span><strong>Exibir favoritos no Perfil Público</strong><small>Mostra suas obras favoritas no perfil público.</small></span><input type="checkbox" name="privacy_show_favorites" checked={member.privacy_show_favorites ?? true} /></label>
       <label class="toggle-row"><span><strong>Exibir últimas leituras no Perfil Público</strong><small>Mostra seu histórico recente de capítulos lidos.</small></span><input type="checkbox" name="privacy_show_reading_history" checked={member.privacy_show_reading_history ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir Vínculos e Títulos de Scans no Perfil</strong><small>Mostra seus cargos editoriais e equipes parceiras.</small></span><input type="checkbox" name="privacy_show_scans" checked={member.privacy_show_scans ?? true} /></label>
-      <label for="scan-mode">Modo de Exibição das Scans</label>
-      <select id="scan-mode" name="privacy_scan_mode"><option value="PRIMARY" selected={(member.privacy_scan_mode ?? 'PRIMARY') === 'PRIMARY'}>Somente Cargo Principal</option><option value="ALL" selected={member.privacy_scan_mode === 'ALL'}>Todas as Equipes</option><option value="NONE" selected={member.privacy_scan_mode === 'NONE'}>Nenhuma (Ocultar)</option></select>
+      <label class="toggle-row"><span><strong>Exibir Vínculos e Títulos de Scans no Perfil</strong><small>Mostra no perfil público o seu título de Scan equipado e seus vínculos com equipes (não apaga seu título nem sua elegibilidade).</small></span><input type="checkbox" name="privacy_show_scans" checked={member.privacy_show_scans ?? true} /></label>
+      <label for="scan-mode">Lista de Equipes no Perfil Público</label>
+      <select id="scan-mode" name="privacy_scan_mode"><option value="PRIMARY" selected={(member.privacy_scan_mode ?? 'PRIMARY') === 'PRIMARY'}>Somente Equipe Principal</option><option value="ALL" selected={member.privacy_scan_mode === 'ALL'}>Todas as Equipes</option></select>
       <button class="button" type="submit" disabled={pendingAction === 'settings'}>{pendingAction === 'settings' ? 'Salvando…' : 'Salvar configurações'}</button>
     </form>
   </section>
