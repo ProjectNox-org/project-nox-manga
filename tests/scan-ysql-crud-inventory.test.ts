@@ -65,9 +65,10 @@ describe('Scan YSQL CRUD inventory', () => {
 
   it('documents the only non-database realtime/storage boundary', () => {
     const source = readFileSync(resolve('src/routes/api/scan/production/upload/+server.ts'), 'utf8');
-    // Artifact bytes may remain in the existing private storage provider; the
-    // authoritative file metadata and authorization are YSQL above it.
-    expect(source).toContain('scan-artifacts');
+    // Authoritative file bytes live in the private server vault (PRIVATE_VAULT) with
+    // metadata, chunk tracking, and authorization enforced in YSQL/PG18 above it.
+    expect(source).toContain('PRIVATE_VAULT');
+    expect(source).toContain('writeVaultBuffer');
     expect(source).toContain('executeYugabyteSql');
   });
 });

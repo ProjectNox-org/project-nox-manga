@@ -76,7 +76,7 @@ describe('scan pipeline multi-file delivery', () => {
   it('fails closed for artifact storage and compensates a failed finalization', () => {
     const endpoint = readFileSync(resolve('src/routes/api/scan/production/upload/+server.ts'), 'utf8');
     const helper = readFileSync(resolve('src/lib/server/scan-artifact-storage.ts'), 'utf8');
-    expect(endpoint).toContain('removeScanArtifact');
+    expect(endpoint).toContain('deleteVaultObject');
     expect(helper).toContain('SCAN_ARTIFACT_STORAGE_CONFIG_MISSING');
     expect(helper).toContain('SCAN_ARTIFACT_STORAGE_CONFIG_MISMATCH');
     expect(helper).toContain("payload.ref !== projectRef");
