@@ -8,7 +8,6 @@
     Users,
     Hash,
     Layers,
-    ArrowRight,
     X,
     CornerDownLeft
   } from '@lucide/svelte';
@@ -22,7 +21,7 @@
     wikiPages = [],
     channels = [],
     team = [],
-    onSelect = (type: string, id: string) => {},
+    onSelect = (_type: string, _id: string) => {},
     onClose = () => {}
   } = $props();
 
@@ -70,6 +69,13 @@
       }
     }
 
+    // Wiki Pages
+    for (const wp of wikiPages) {
+      if ((wp.title || '').toLowerCase().includes(q)) {
+        results.push({ type: 'wiki', id: wp.id, label: wp.title, icon: FileText, cat: 'Wiki' });
+      }
+    }
+
     // Channels
     for (const ch of channels) {
       if (ch.name.toLowerCase().includes(q)) {
@@ -79,7 +85,7 @@
 
     // Team
     for (const m of team) {
-      const name = m.member?.display_name || m.member?.username || '';
+      const name = m.display_name || m.username || m.member?.display_name || m.member?.username || '';
       if (name.toLowerCase().includes(q)) {
         results.push({ type: 'member', id: m.user_id, label: name, icon: Users, cat: 'Equipe' });
       }
@@ -92,9 +98,11 @@
     const list = searchResults();
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      if (!list.length) return;
       selectedIndex = (selectedIndex + 1) % list.length;
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      if (!list.length) return;
       selectedIndex = (selectedIndex - 1 + list.length) % list.length;
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -142,7 +150,7 @@
         {#if searchResults().length === 0}
           <p class="palette-empty-txt">Nenhum resultado encontrado para "{query}".</p>
         {:else}
-          {#each searchResults() as res, idx}
+          {#each searchResults() as res, idx (`${res.type}:${res.id}:${idx}`)}
             {@const IconComponent = res.icon}
             <button
               type="button"
@@ -221,16 +229,26 @@
     flex: 1;
     background: transparent;
     border: none;
-    outline: none;
-    color: #f4f4f5;
+    color: var(--scan-text-primary, #f4f4f5);
     font-size: 0.9375rem;
   }
 
   .btn-palette-close {
     background: transparent;
     border: none;
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
+    min-width: 36px;
+    min-height: 36px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+  }
+
+  .btn-palette-close:hover {
+    color: var(--scan-text-primary, #f8fafc);
+    background: rgba(148, 163, 184, 0.12);
   }
 
   .palette-results-list {
@@ -245,7 +263,7 @@
   .palette-empty-txt {
     padding: 2rem;
     text-align: center;
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.875rem;
   }
 
@@ -296,19 +314,19 @@
 
   .item-cat {
     font-size: 0.6875rem;
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     text-transform: uppercase;
     font-weight: 600;
   }
 
   .enter-icon {
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     opacity: 0;
   }
 
   .palette-item.selected .enter-icon {
     opacity: 1;
-    color: #a1a1aa;
+    color: var(--scan-text-secondary, #cbd5e1);
   }
 
   .palette-footer {
@@ -322,7 +340,7 @@
     align-items: center;
     gap: 0.4rem;
     font-size: 0.6875rem;
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .kbd-chip {

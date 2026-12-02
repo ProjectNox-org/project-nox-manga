@@ -47,6 +47,12 @@
   } = $props();
 
   let scanSelectorOpen = $state(false);
+  let logoLoadError = $state(false);
+
+  $effect(() => {
+    void currentScan?.logo_id;
+    logoLoadError = false;
+  });
 
   // 7 Canonical stages for editorial workflow in strict order
   const CANONICAL_STAGES = [
@@ -237,8 +243,13 @@
   <div class="sidebar-header">
     <div class="scan-brand-lockup">
       <div class="scan-avatar">
-        {#if currentScan?.logo_id}
-          <img src="/media/{currentScan.logo_id}" alt="" class="scan-logo-img" />
+        {#if currentScan?.logo_id && !logoLoadError}
+          <img
+            src="/media/{currentScan.logo_id}"
+            alt=""
+            class="scan-logo-img"
+            onerror={() => (logoLoadError = true)}
+          />
         {:else}
           <div class="scan-logo-fallback">
             {(currentScan?.name || 'S').slice(0, 2).toUpperCase()}
@@ -266,9 +277,7 @@
               <span>DONO</span>
             {:else if userRole === 'ADMIN'}
               <Crown size={10} />
-              <span>ADMIN</span>
-            {:else if userRole === 'UPLOADER'}
-              <span>UPLOADER</span>
+              <span>GERENTE</span>
             {:else}
               <span>MEMBRO</span>
             {/if}
@@ -294,7 +303,9 @@
             onclick={() => handleScanSwitch(s.id)}
           >
             <span class="scan-item-name">{s.name}</span>
-            <span class="scan-item-role">{s.role}</span>
+            <span class="scan-item-role">
+              {s.role === 'OWNER' ? 'Dono' : s.role === 'ADMIN' ? 'Gerente' : 'Membro'}
+            </span>
           </button>
         {/each}
       </div>
@@ -605,8 +616,8 @@
   .workspace-sidebar {
     width: 232px;
     min-width: 232px;
-    height: 100vh;
-    max-height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
     background: #08060f;
     border-right: 1px solid rgba(255, 255, 255, 0.07);
     display: flex;
@@ -753,7 +764,7 @@
   .dropdown-header {
     font-size: 10px;
     font-weight: 700;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     letter-spacing: 0.06em;
     padding: 4px 8px;
   }
@@ -796,15 +807,16 @@
 
   .command-palette-btn {
     all: unset;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     gap: 8px;
-    width: calc(100% - 16px);
+    width: 100%;
     padding: 6px 8px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 6px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 12px;
     cursor: pointer;
     transition: all 0.15s;
@@ -855,7 +867,7 @@
   .section-title {
     font-size: 11px;
     font-weight: 700;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     letter-spacing: 0.08em;
     padding: 6px 9px 3px;
     text-transform: uppercase;
@@ -1062,9 +1074,9 @@
     align-items: center;
     justify-content: space-between;
     font-size: 11.5px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     text-decoration: none;
-    padding: 4px 6px;
+    padding: 6px 8px;
     border-radius: 5px;
     transition: color 0.12s;
   }
@@ -1073,8 +1085,8 @@
     color: #dfc28d;
   }
 
-  /* Responsive Mobile */
-  @media (max-width: 900px) {
+  /* Responsive Mobile & 200% Zoom Collapse (matches workspace-mobile-topbar at 1024px) */
+  @media (max-width: 1024px) {
     .sidebar-header {
       padding-top: calc(14px + env(safe-area-inset-top, 0px));
       padding-bottom: 14px;
@@ -1109,10 +1121,10 @@
       display: flex;
       align-items: center;
       justify-content: center;
-      width: 36px;
-      height: 36px;
-      min-width: 36px;
-      min-height: 36px;
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
       border-radius: 8px;
       background: rgba(255, 255, 255, 0.06);
       border: 1px solid rgba(255, 255, 255, 0.1);
