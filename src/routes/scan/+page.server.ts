@@ -353,7 +353,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const needsSettings = ['settings', 'canais_config'].includes(requestedTab);
   const needsCatalogWorks = isWorks;
   const needsPipelineConfig = requestedTab === 'pipeline_config';
-  const needsMuralDetails = isMural;
+  const needsMuralDetails = isMural || needsAcademy;
   const needsInvites = isTeam;
   const needsProjectRequests = isWorks;
   const needsQcIssues = isQc || isPipeline || isHome || isCapitulo || isEditorialStage;
