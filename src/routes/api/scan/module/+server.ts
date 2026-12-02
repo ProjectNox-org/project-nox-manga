@@ -17,7 +17,8 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
   // 1. Verify membership and role in this scan
   const memberRes = await executeYugabyteSql<{ role: string }>(
-    `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
+    `SELECT role FROM public.scan_members
+     WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
     [scanId, locals.user.id],
     sessionEnv
   );
@@ -402,6 +403,69 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       return json({
         workOverrides: overridesRes.rows,
         creditSnapshots: creditsRes.rows
+      });
+    }
+
+    case 'pipeline_files': {
+      const [filesRes, notesRes, qcRes, unreadRes] = await Promise.all([
+        executeYugabyteSql(
+          `SELECT pf.*, ws.slug AS workflow_stage_slug, ws.name AS stage_name,
+                  jsonb_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name) AS uploader
+           FROM public.scan_production_files pf
+           LEFT JOIN public.scan_workflow_stages ws ON ws.id = pf.stage_id
+           LEFT JOIN public.members m ON m.id = pf.uploaded_by
+           WHERE pf.scan_id = $1
+           ORDER BY pf.created_at DESC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql(
+          `SELECT n.*,
+                  jsonb_build_object('id', a.id, 'username', a.username, 'display_name', a.display_name, 'avatar_id', a.avatar_id) AS author
+           FROM public.scan_chapter_notes n
+           LEFT JOIN public.members a ON a.id = n.author_id
+           WHERE n.scan_id = $1 AND n.deleted_at IS NULL
+           ORDER BY n.is_pinned DESC, n.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql(
+          `SELECT * FROM public.scan_chapter_qc_issues WHERE scan_id = $1 ORDER BY page_number ASC, created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM public.scan_notifications WHERE scan_id = $1 AND user_id = $2 AND is_read = false`,
+          [scanId, locals.user.id],
+          sessionEnv
+        )
+      ]);
+      return json({
+        productionFiles: filesRes.rows,
+        chapterNotes: notesRes.rows,
+        qcIssues: qcRes.rows,
+        unreadNotificationsCount: unreadRes.rows[0]?.cnt ?? 0
+      });
+    }
+
+    case 'inbox': {
+      const [notifRes, unreadRes] = await Promise.all([
+        executeYugabyteSql(
+          `SELECT * FROM public.scan_notifications
+           WHERE scan_id = $1 AND user_id = $2
+           ORDER BY created_at DESC LIMIT 100`,
+          [scanId, locals.user.id],
+          sessionEnv
+        ),
+        executeYugabyteSql<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM public.scan_notifications WHERE scan_id = $1 AND user_id = $2 AND is_read = false`,
+          [scanId, locals.user.id],
+          sessionEnv
+        )
+      ]);
+      return json({
+        notifications: notifRes.rows,
+        unreadNotificationsCount: unreadRes.rows[0]?.cnt ?? 0
       });
     }
 

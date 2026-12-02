@@ -20,7 +20,7 @@ export interface DispatchScanMentionsParams {
   authorId: string;
   title?: string;
   deepLink: string;
-  contextType: 'CHAT' | 'MURAL' | 'COMMENT';
+  contextType: 'CHAT' | 'CHAPTER_CHAT' | 'MURAL' | 'COMMENT';
   mentionsData?: StructuredScanMention[] | null;
   excludeUserIds?: string[];
   dedupeId?: string;
@@ -140,7 +140,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
   }
 
   let resolvedScanName = params.scanName?.trim() || null;
-  if (!resolvedScanName && targets.size && params.contextType === 'CHAT') {
+  if (!resolvedScanName && targets.size && (params.contextType === 'CHAT' || params.contextType === 'CHAPTER_CHAT')) {
     try {
       const scanRes = await executeYugabyteSql<{ name: string | null }>(
         'SELECT name FROM public.scans WHERE id=$1 LIMIT 1',
@@ -174,11 +174,12 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     if (userId === params.authorId || excluded.has(userId)) continue;
 
     const type = target.mentionType === 'ROLE' ? 'ROLE_MENTION' : 'MENTION';
+    const isInternalChat = params.contextType === 'CHAT' || params.contextType === 'CHAPTER_CHAT';
     const title = target.mentionType === 'ROLE'
       ? `Você foi mencionado pelo cargo @${target.username}`
-      : (params.title || `${authorName} mencionou você no ${params.contextType === 'MURAL' ? 'Mural' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
-    // E-mail habilitado exclusivamente para menção direta (@usuário) no chat interno da scan.
-    const shouldSendEmail = params.contextType === 'CHAT' && target.mentionType === 'USER';
+      : (params.title || `${authorName} mencionou você no ${params.contextType === 'MURAL' ? 'Mural' : params.contextType === 'CHAPTER_CHAT' ? 'chat do capítulo' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
+    // E-mail habilitado exclusivamente para menção direta (@usuário) nos chats INTERNOS da Scan (canais ou chat de capítulo).
+    const shouldSendEmail = isInternalChat && target.mentionType === 'USER';
     const result = await createScanNotification({
       recipientUserId: userId,
       actorUserId: params.authorId,
@@ -187,17 +188,17 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       body: snippet,
       deepLink: params.deepLink,
       scanId: params.scanId,
-      context: params.contextType === 'CHAT' ? chatContext : undefined,
-      meta: params.contextType === 'CHAT'
+      context: isInternalChat ? chatContext : undefined,
+      meta: isInternalChat
         ? {
             Scan: resolvedScanName || 'Equipe da Scan',
-            Canal: resolvedChannelName ? `#${resolvedChannelName}` : 'Chat interno',
+            Canal: params.contextType === 'CHAPTER_CHAT' ? 'Chat do Capítulo' : (resolvedChannelName ? `#${resolvedChannelName}` : 'Chat interno'),
             'Mencionado por': authorName
           }
         : undefined,
       priority: 'NORMAL',
       dedupeKey: `mention:${userId}:${params.dedupeId || params.messageId || params.deepLink}`,
-      eventCategory: params.contextType === 'CHAT' ? 'CHAT' : 'OPERATIONAL',
+      eventCategory: isInternalChat ? 'CHAT' : 'OPERATIONAL',
       skipEmail: !shouldSendEmail,
       platform: params.platform
     });

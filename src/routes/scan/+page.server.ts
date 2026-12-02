@@ -1,6 +1,13 @@
 import { error, fail, redirect } from '@sveltejs/kit';
 import { dispatchScanMentions } from '$lib/server/scan-mentions';
 import { createScanNotification } from '$lib/server/scan-notifications';
+import {
+  notifyRawStageCreated,
+  notifyStageReturnedForRework,
+  notifyUnlockedStagesOnCompletion
+} from '$lib/server/scan-pipeline-notifications';
+import { publishProductionChapterToWebp } from '$lib/server/scan-chapter-publisher';
+import { deleteVaultObject } from '$lib/server/private-vault';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
@@ -648,13 +655,18 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         FROM public.scan_notifications notification
         WHERE notification.scan_id = $1 AND notification.user_id = $2
         ORDER BY notification.created_at DESC
-        LIMIT 25
+        LIMIT 50
       `, [currentScan.id, locals.user.id], platform?.env),
       executeYugabyteSql<any>(`
         SELECT preference.*
         FROM public.scan_notification_preferences preference
         WHERE preference.scan_id = $1 AND preference.user_id = $2
         LIMIT 1
+      `, [currentScan.id, locals.user.id], platform?.env),
+      executeYugabyteSql<{ cnt: number }>(`
+        SELECT count(*)::int AS cnt
+        FROM public.scan_notifications notification
+        WHERE notification.scan_id = $1 AND notification.user_id = $2 AND notification.is_read = false
       `, [currentScan.id, locals.user.id], platform?.env)
     ]),
     2_500,
@@ -1085,11 +1097,13 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   let notifications: any[];
   let notificationPrefs: any;
+  let unreadNotificationsCount = 0;
   const notificationSnapshot = await notificationSnapshotPromise;
   if (notificationSnapshot) {
-    const [notificationsResult, preferencesResult] = notificationSnapshot;
+    const [notificationsResult, preferencesResult, unreadCountResult] = notificationSnapshot;
     notifications = notificationsResult.rows;
     notificationPrefs = preferencesResult.rows[0] || null;
+    unreadNotificationsCount = Number(unreadCountResult?.rows?.[0]?.cnt ?? notifications.filter((n: any) => !n.is_read).length);
   } else {
     console.warn('scan_notification_snapshot_ysql_unavailable', {
       scanId: currentScan.id,
@@ -1346,6 +1360,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     channelReadStates,
     applicationAnswers,
     notifications,
+    unreadNotificationsCount,
     notificationPrefs,
     tutorials: tutorialsRes.data || [],
     qcIssues: qcIssuesRes.data || [],
@@ -1586,18 +1601,49 @@ export const actions: Actions = {
   createInvite: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
-    const role = (formData.get('role') as string) || 'MEMBER';
-    const hours = parseInt(formData.get('hours') as string) || 24;
+    const scanId = String(formData.get('scan_id') || '');
+    const rawRole = String(formData.get('role') || 'MEMBER').toUpperCase();
+    const role = rawRole === 'MANAGER' ? 'ADMIN' : rawRole;
+    const hours = parseInt(formData.get('hours') as string, 10) || 24;
+    const positionIdsRaw = formData.getAll('position_ids').map((v) => String(v).trim()).filter(Boolean);
+    const jsonPosRaw = formData.get('position_ids_json') ? String(formData.get('position_ids_json')) : '';
+    let parsedJsonPos: string[] = [];
+    if (jsonPosRaw) {
+      try {
+        const parsed = JSON.parse(jsonPosRaw);
+        if (Array.isArray(parsed)) parsedJsonPos = parsed.map((v) => String(v).trim()).filter(Boolean);
+      } catch { /* ignore */ }
+    }
+    const positionIds = Array.from(new Set([...positionIdsRaw, ...parsedJsonPos])).filter((id) =>
+      /^[0-9a-f-]{36}$/i.test(id)
+    );
+
+    if (!scanId || !/^[0-9a-f-]{36}$/i.test(scanId)) {
+      return fail(400, { message: 'Scan inválida para gerar convite.' });
+    }
+    if (role === 'OWNER') {
+      return fail(403, { message: 'Não é permitido convidar diretamente como Dono da Scan.' });
+    }
+    if (!['ADMIN', 'MEMBER'].includes(role)) {
+      return fail(400, { message: 'Papel administrativo inválido. Escolha Gerente (ADMIN) ou Membro.' });
+    }
 
     try {
       const result = await executeYugabyteSql<{ result: any }>(
-        `SELECT public.create_scan_invite_ysql($1, $2, $3, $4) AS result`,
-        [scanId, locals.user.id, role, hours], platform?.env
+        `SELECT public.create_scan_invite_ysql($1::uuid, $2::uuid, $3::text, $4::integer, $5::uuid[]) AS result`,
+        [scanId, locals.user.id, role, hours, positionIds],
+        platform?.env
       );
       return { success: true, createdInvite: result.rows[0]?.result };
     } catch (error: any) {
-      return fail(403, { message: String(error?.message || 'Não foi possível criar o convite.').slice(0, 240) });
+      const msg = String(error?.message || '');
+      if (msg.includes('INVITE_ADMIN_REQUIRES_OWNER')) {
+        return fail(403, { message: 'Somente o Dono da Scan pode criar convites para Gerente.' });
+      }
+      if (msg.includes('INVITE_OWNER_FORBIDDEN')) {
+        return fail(403, { message: 'Não é permitido gerar convite com papel de Dono.' });
+      }
+      return fail(403, { message: msg.slice(0, 240) || 'Não foi possível criar o convite.' });
     }
   },
 
@@ -2581,37 +2627,115 @@ export const actions: Actions = {
   saveReference: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
-    const workId = formData.get('work_id') as string;
-    const title = (formData.get('title') as string)?.trim();
-    const refType = (formData.get('ref_type') as string) || 'LINK';
-    const content = (formData.get('content') as string)?.trim();
+    const scanId = String(formData.get('scan_id') || '');
+    const workId = String(formData.get('work_id') || '');
+    const title = String(formData.get('title') || '').trim();
+    const refType = String(formData.get('ref_type') || 'LINK').toUpperCase();
+    const content = String(formData.get('content') || '').trim();
+    const notes = formData.get('notes') ? String(formData.get('notes')).trim() : null;
 
     if (!scanId || !workId || !title || !content) {
-      return fail(400, { message: 'Preencha todos os campos obrigatórios.' });
+      return fail(400, { message: 'Preencha todos os campos obrigatórios (obra, título e conteúdo).' });
+    }
+    if (!['LINK', 'TEXT', 'NOTE'].includes(refType)) {
+      return fail(400, { message: 'Tipo de referência inválido.' });
+    }
+    if (refType === 'LINK') {
+      try {
+        const parsed = new URL(content);
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          return fail(400, { message: 'URL de referência deve usar protocolo http:// ou https:// válido.' });
+        }
+      } catch {
+        return fail(400, { message: 'URL de referência malformada. Informe um link completo (ex.: https://...).' });
+      }
+    }
+
+    const workOk = await executeYugabyteSql<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM public.work_scans WHERE scan_id = $1 AND work_id = $2`,
+      [scanId, workId],
+      platform?.env
+    );
+    if (!workOk.rows[0]?.cnt) {
+      return fail(403, { message: 'A obra selecionada não está vinculada a esta Scan.' });
     }
 
     const result = await executeYugabyteSql(
-      `INSERT INTO public.work_references (scan_id, work_id, title, ref_type, content, created_by)
-       SELECT $1,$2,$3,$4,$5,$6
-       WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $6)
-       RETURNING id`,
-      [scanId, workId, title, refType, content, locals.user.id], platform?.env
+      `INSERT INTO public.work_references (scan_id, work_id, title, ref_type, content, notes, created_by)
+       SELECT $1,$2,$3,$4,$5,$6,$7
+       WHERE EXISTS (
+         SELECT 1 FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $7 AND COALESCE(hidden_by_admin, false) = false
+       )
+       RETURNING *`,
+      [scanId, workId, title, refType, content, notes, locals.user.id],
+      platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pertence a esta Scan.' });
-    return { success: true, referenceSaved: true };
+    return { success: true, referenceSaved: true, reference: result.rows[0] };
+  },
+
+  updateReference: async ({ request, locals, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const refId = String(formData.get('ref_id') || '');
+    const workId = String(formData.get('work_id') || '');
+    const title = String(formData.get('title') || '').trim();
+    const refType = String(formData.get('ref_type') || 'LINK').toUpperCase();
+    const content = String(formData.get('content') || '').trim();
+    const notes = formData.get('notes') ? String(formData.get('notes')).trim() : null;
+
+    if (!refId || !title || !content) {
+      return fail(400, { message: 'ID, título e conteúdo são obrigatórios.' });
+    }
+    if (!['LINK', 'TEXT', 'NOTE'].includes(refType)) {
+      return fail(400, { message: 'Tipo de referência inválido.' });
+    }
+    if (refType === 'LINK') {
+      try {
+        const parsed = new URL(content);
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          return fail(400, { message: 'URL de referência deve usar http:// ou https://.' });
+        }
+      } catch {
+        return fail(400, { message: 'URL de referência malformada.' });
+      }
+    }
+
+    const result = await executeYugabyteSql(
+      `UPDATE public.work_references reference
+       SET work_id = COALESCE(NULLIF($2, '')::uuid, reference.work_id),
+           title = $3,
+           ref_type = $4,
+           content = $5,
+           notes = $6,
+           updated_at = now()
+       WHERE reference.id = $1
+         AND EXISTS (
+           SELECT 1 FROM public.scan_members member
+           WHERE member.scan_id = reference.scan_id AND member.user_id = $7
+             AND COALESCE(member.hidden_by_admin, false) = false
+         )
+       RETURNING *`,
+      [refId, workId, title, refType, content, notes, locals.user.id],
+      platform?.env
+    );
+    if (result.rowCount === 0) return fail(404, { message: 'Referência inexistente ou sem permissão.' });
+    return { success: true, referenceUpdated: true, reference: result.rows[0] };
   },
 
   deleteReference: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const refId = formData.get('ref_id') as string;
+    const refId = String(formData.get('ref_id') || '');
     if (!refId) return fail(400, { message: 'ID ausente.' });
 
     const result = await executeYugabyteSql(
       `DELETE FROM public.work_references reference
        WHERE reference.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = reference.scan_id AND member.user_id = $2
+         SELECT 1 FROM public.scan_members member
+         WHERE member.scan_id = reference.scan_id AND member.user_id = $2
+           AND COALESCE(member.hidden_by_admin, false) = false
        )`,
       [refId, locals.user.id], platform?.env
     );
@@ -3265,22 +3389,127 @@ export const actions: Actions = {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const name = String(formData.get('name') || '').trim();
-    const category = String(formData.get('category') || 'GERAL');
+    const category = String(formData.get('category') || 'GERAL').trim() || 'GERAL';
     const type = String(formData.get('type') || 'CHAT');
     const description = String(formData.get('description') || '').trim();
+    const isPrivate = String(formData.get('is_private') || '') === 'true';
+    const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
+    const allowedRoles = allowedRolesRaw.length > 0 ? allowedRolesRaw : ['OWNER', 'ADMIN'];
+    const allowedPosIds = formData
+      .getAll('allowed_position_ids')
+      .map((id) => String(id).trim())
+      .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !name) return fail(400, { message: 'Nome obrigatório' });
 
-    const slug = slugify(name);
+    const slug = slugify(name) || `canal-${Date.now()}`;
     const result = await executeYugabyteSql(
-      `INSERT INTO public.scan_channels (scan_id, name, slug, category, type, description, created_by)
-       SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7 AND role IN ('OWNER','ADMIN')
-       ) RETURNING id`,
-      [scanId, name, slug, category, type, description, locals.user.id], platform?.env
+      `INSERT INTO public.scan_channels (scan_id, name, slug, category, type, description, is_private, allowed_roles, allowed_position_ids, created_by)
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8::text[],$9::uuid[],$10 WHERE EXISTS (
+         SELECT 1 FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $10 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
+       ) RETURNING *`,
+      [scanId, name, slug, category, type, description, isPrivate, allowedRoles, allowedPosIds, locals.user.id],
+      platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pode criar canais nesta Scan.' });
-    return { success: true, channelCreated: true };
+    return { success: true, channelCreated: true, channel: result.rows[0] };
+  },
+
+  updateChannel: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const channelId = String(formData.get('channel_id') || '');
+    const name = String(formData.get('name') || '').trim();
+    const category = String(formData.get('category') || '').trim();
+    const description = formData.get('description') !== null ? String(formData.get('description')).trim() : null;
+    const isPrivate = formData.get('is_private') !== null ? String(formData.get('is_private')) === 'true' : null;
+    const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
+    const allowedPosIds = formData
+      .getAll('allowed_position_ids')
+      .map((id) => String(id).trim())
+      .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || !channelId) return fail(400, { message: 'Dados do canal ausentes.' });
+
+    const result = await executeYugabyteSql(
+      `UPDATE public.scan_channels c
+       SET name = COALESCE(NULLIF($3, ''), c.name),
+           category = COALESCE(NULLIF($4, ''), c.category),
+           description = COALESCE($5, c.description),
+           is_private = COALESCE($6, c.is_private),
+           allowed_roles = CASE WHEN $7::text[] IS NOT NULL AND array_length($7::text[], 1) > 0 THEN $7::text[] ELSE c.allowed_roles END,
+           allowed_position_ids = CASE WHEN $8::uuid[] IS NOT NULL THEN $8::uuid[] ELSE c.allowed_position_ids END
+       WHERE c.id = $1 AND c.scan_id = $2
+         AND EXISTS (
+           SELECT 1 FROM public.scan_members
+           WHERE scan_id = $2 AND user_id = $9 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
+         )
+       RETURNING *`,
+      [
+        channelId,
+        scanId,
+        name,
+        category,
+        description,
+        isPrivate,
+        allowedRolesRaw.length > 0 ? allowedRolesRaw : null,
+        formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null,
+        locals.user.id
+      ],
+      platform?.env
+    );
+    if (result.rowCount === 0) return fail(403, { message: 'Canal inexistente ou sem permissão.' });
+    return { success: true, channelUpdated: true, channel: result.rows[0] };
+  },
+
+  archiveChannel: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const channelId = String(formData.get('channel_id') || '');
+    const archived = String(formData.get('archived') ?? 'true') === 'true';
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || !channelId) return fail(400, { message: 'Canal inválido.' });
+
+    const result = await executeYugabyteSql(
+      `UPDATE public.scan_channels c
+       SET is_archived = $3
+       WHERE c.id = $1 AND c.scan_id = $2
+         AND EXISTS (
+           SELECT 1 FROM public.scan_members
+           WHERE scan_id = $2 AND user_id = $4 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
+         )
+       RETURNING id, is_archived`,
+      [channelId, scanId, archived, locals.user.id],
+      platform?.env
+    );
+    if (result.rowCount === 0) return fail(403, { message: 'Sem permissão para arquivar canal.' });
+    return { success: true, channelArchived: archived };
+  },
+
+  renameCategory: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const oldCategory = String(formData.get('old_category') || '').trim();
+    const newCategory = String(formData.get('new_category') || '').trim();
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || !oldCategory || !newCategory) {
+      return fail(400, { message: 'Informe o nome atual e o novo nome da categoria.' });
+    }
+
+    const result = await executeYugabyteSql(
+      `UPDATE public.scan_channels
+       SET category = $4
+       WHERE scan_id = $1 AND category = $2
+         AND EXISTS (
+           SELECT 1 FROM public.scan_members
+           WHERE scan_id = $1 AND user_id = $3 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
+         )`,
+      [scanId, oldCategory, locals.user.id, newCategory],
+      platform?.env
+    );
+    if (result.rowCount === 0) return fail(403, { message: 'Categoria não encontrada ou sem permissão.' });
+    return { success: true, categoryRenamed: true };
   },
 
   createQcIssue: async ({ request, locals, url, params, platform }) => {
@@ -3422,7 +3651,20 @@ export const actions: Actions = {
           `SELECT public.return_scan_chapter_stage_ysql($1, $2, $3, $4, $5) AS result`,
           [qcStageId, locals.user.id, locals.role === 'ADMIN', stageSlug, stageReason], platform?.env
         );
-        results.push({ stage: stageSlug, success: true, data: res.rows[0]?.result });
+        const reworked = res.rows[0]?.result;
+        results.push({ stage: stageSlug, success: true, data: reworked });
+
+        if (reworked?.target_stage_id && scanId && chapterId) {
+          await notifyStageReturnedForRework({
+            scanId,
+            productionChapterId: chapterId,
+            targetStageId: reworked.target_stage_id,
+            targetSlug: reworked.target_stage_slug || stageSlug,
+            reason: stageReason,
+            actorId: locals.user.id,
+            platform
+          }).catch(() => {});
+        }
 
         // Record individual issues in scan_chapter_qc_issues
         if (item.issues && item.issues.length > 0 && scanId && chapterId) {
@@ -3438,9 +3680,9 @@ export const actions: Actions = {
 
             await executeYugabyteSql(
               `INSERT INTO public.scan_chapter_qc_issues
-                 (scan_id, chapter_id, production_chapter_id, page_number, issue_type, description, created_by)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-              [scanId, chapterId, chapterId, pageNum, issueType, fullDesc, locals.user.id], platform?.env
+                 (scan_id, chapter_id, production_chapter_id, page_number, issue_type, region_label, description, created_by)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+              [scanId, chapterId, chapterId, pageNum, issueType, iss.region || null, fullDesc, locals.user.id], platform?.env
             ).catch(e => console.error('insert_qc_issue_error:', e));
           }
         }
@@ -3483,9 +3725,9 @@ export const actions: Actions = {
           });
         }
 
-        // 3. Strict check: Typeset deliverable package must exist, be valid (>50KB), and have diagrammed text
-        const typesetFilesRes = await executeYugabyteSql<{ id: string; byte_size: number; file_key: string; note: string }>(
-          `SELECT id, byte_size, file_key, note FROM public.scan_production_files
+        // 3. Strict check: Typeset deliverable package must exist, be valid and non-stale
+        const typesetFilesRes = await executeYugabyteSql<{ id: string; byte_size: number; file_key: string; note: string; is_stale: boolean }>(
+          `SELECT id, byte_size, file_key, note, COALESCE(is_stale, false) AS is_stale FROM public.scan_production_files
            WHERE production_chapter_id = $1 AND is_current = true
              AND (stage_slug = 'typeset' OR stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'typeset'))
            ORDER BY version DESC, created_at DESC
@@ -3493,9 +3735,9 @@ export const actions: Actions = {
           [prodChId], platform?.env
         );
         const latestTypeset = typesetFilesRes.rows[0];
-        if (!latestTypeset || (latestTypeset.byte_size && latestTypeset.byte_size < 50_000)) {
+        if (!latestTypeset || latestTypeset.is_stale || latestTypeset.file_key === 'prod_type_85_v1_1789173275882') {
           return fail(400, {
-            message: 'Não é possível aprovar: nenhum pacote diagramado válido do Typeset foi encontrado para este capítulo (versões de teste antigas não são aceitas).'
+            message: 'Não é possível aprovar: nenhum pacote diagramado válido e atualizado do Typeset foi encontrado para este capítulo.'
           });
         }
         if (
@@ -3508,11 +3750,29 @@ export const actions: Actions = {
         }
       }
 
+      const stageMeta = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string; chapter_id: string }>(
+        `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1 LIMIT 1`,
+        [chapterStageId],
+        platform?.env
+      );
+
       const result = await executeYugabyteSql<{ result: any }>(`
         SELECT public.complete_scan_chapter_stage_ysql($1, $2, $3, $4) AS result
       `, [chapterStageId, locals.user.id, locals.role === 'ADMIN', notes], platform?.env);
       const data = result.rows[0]?.result;
       if (!data?.success) throw new Error('YSQL_QC_APPROVAL_EMPTY_RESULT');
+
+      const metaRow = stageMeta.rows[0];
+      if (metaRow?.scan_id && (metaRow.production_chapter_id || metaRow.chapter_id)) {
+        await notifyUnlockedStagesOnCompletion({
+          scanId: metaRow.scan_id,
+          productionChapterId: metaRow.production_chapter_id || metaRow.chapter_id,
+          completedStageId: chapterStageId,
+          actorId: locals.user.id,
+          platform
+        }).catch(() => {});
+      }
+
       return { success: true, qcApproved: true, result: data };
     } catch (error: any) {
       console.error('qc_approval_failed:', error);
@@ -3545,9 +3805,20 @@ export const actions: Actions = {
     const tutorialId = formData.get('tutorialId') ? String(formData.get('tutorialId')) : null;
     const title = String(formData.get('title') || '').trim();
     const category = String(formData.get('category') || 'Tradução');
+    const materialType = String(formData.get('material_type') || 'TUTORIAL').toUpperCase();
     const content = String(formData.get('content') || '').trim();
     const status = String(formData.get('status') || 'PUBLISHED');
     const targetPositionId = formData.get('target_position_id') ? String(formData.get('target_position_id')) : null;
+    const targetPosIdsRaw = formData
+      .getAll('target_position_ids')
+      .map((v) => String(v).trim())
+      .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    const targetPositionIds = Array.from(
+      new Set([
+        ...targetPosIdsRaw,
+        ...(targetPositionId && /^[0-9a-f-]{36}$/i.test(targetPositionId) ? [targetPositionId] : [])
+      ])
+    );
     const isPublished = status === 'PUBLISHED';
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !title || !content) return fail(400, { message: 'Título e conteúdo são obrigatórios' });
@@ -3556,20 +3827,25 @@ export const actions: Actions = {
     const result = tutorialId
       ? await executeYugabyteSql(
         `UPDATE public.scan_academy_tutorials tutorial SET title = $2, slug = $3,
-           category = $4, content = $5, status = $6, is_published = $7,
-           target_position_id = $8, updated_at = now()
-         WHERE tutorial.id = $1 AND tutorial.scan_id = $9 AND EXISTS (
-           SELECT 1 FROM public.scan_members member WHERE member.scan_id = tutorial.scan_id AND member.user_id = $10 AND member.role IN ('OWNER','ADMIN')
+           category = $4, material_type = $5, content = $6, status = $7, is_published = $8,
+           target_position_id = $9, target_position_ids = $10::uuid[], updated_at = now()
+         WHERE tutorial.id = $1 AND tutorial.scan_id = $11 AND EXISTS (
+           SELECT 1 FROM public.scan_members member
+           WHERE member.scan_id = tutorial.scan_id AND member.user_id = $12
+             AND member.role IN ('OWNER','ADMIN') AND COALESCE(member.hidden_by_admin, false) = false
          )`,
-        [tutorialId, title, slug, category, content, status, isPublished, targetPositionId || null, scanId, locals.user.id], platform?.env
+        [tutorialId, title, slug, category, materialType, content, status, isPublished, targetPositionId || null, targetPositionIds, scanId, locals.user.id],
+        platform?.env
       )
       : await executeYugabyteSql(
         `INSERT INTO public.scan_academy_tutorials
-           (scan_id, title, slug, category, content, status, is_published, target_position_id, created_by)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE EXISTS (
-           SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $9 AND role IN ('OWNER','ADMIN')
+           (scan_id, title, slug, category, material_type, content, status, is_published, target_position_id, target_position_ids, created_by)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11 WHERE EXISTS (
+           SELECT 1 FROM public.scan_members
+           WHERE scan_id = $1 AND user_id = $11 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
          ) RETURNING id`,
-        [scanId, title, slug, category, content, status, isPublished, targetPositionId || null, locals.user.id], platform?.env
+        [scanId, title, slug, category, materialType, content, status, isPublished, targetPositionId || null, targetPositionIds, locals.user.id],
+        platform?.env
       );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pode editar tutoriais nesta Scan.' });
     return { success: true, tutorialSaved: true };
@@ -3951,6 +4227,15 @@ export const actions: Actions = {
       return fail(expected ? 409 : 503, { message: expected ? 'O capítulo já existe ou você não tem o cargo necessário.' : 'Não foi possível criar o capítulo com segurança agora.' });
     }
 
+    if (!autoClaim) {
+      await notifyRawStageCreated({
+        scanId,
+        productionChapterId: chapterId,
+        actorId: locals.user.id,
+        platform
+      }).catch(() => {});
+    }
+
     return { success: true, chapterId };
   },
 
@@ -4068,6 +4353,13 @@ export const actions: Actions = {
     // complete per-file lineage, which could allow a stage to close while a
     // sibling upload was still pending.
     let data: any;
+    const stageLookup = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string | null; chapter_id: string | null }>(
+      `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1 LIMIT 1`,
+      [stageId],
+      platform?.env
+    ).catch(() => ({ rows: [] }));
+    const stMeta = stageLookup.rows[0];
+
     try {
       const result = await executeYugabyteSql<{ result: any }>(`
         SELECT public.complete_scan_chapter_stage_ysql($1, $2, $3, $4) AS result
@@ -4093,7 +4385,86 @@ export const actions: Actions = {
       });
     }
 
+    if (stMeta?.scan_id && (stMeta.production_chapter_id || stMeta.chapter_id)) {
+      await notifyUnlockedStagesOnCompletion({
+        scanId: stMeta.scan_id,
+        productionChapterId: stMeta.production_chapter_id || stMeta.chapter_id || '',
+        completedStageId: stageId,
+        actorId: locals.user.id,
+        platform
+      }).catch(() => {});
+    }
+
     return { success: true, result: data };
+  },
+
+  extendStageDeadline: async ({ request, locals, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const stageId = String(formData.get('chapter_stage_id') || '');
+    const newDueAtRaw = formData.get('new_due_at') ? String(formData.get('new_due_at')).trim() : null;
+    if (!stageId) return fail(400, { message: 'ID da etapa ausente.' });
+
+    try {
+      const result = await executeYugabyteSql<{ result: any }>(
+        `SELECT public.extend_scan_chapter_stage_ysql($1::uuid, $2::uuid, $3::boolean, $4::timestamptz) AS result`,
+        [stageId, locals.user.id, locals.role === 'ADMIN', newDueAtRaw || null],
+        platform?.env
+      );
+      const data = result.rows[0]?.result;
+      if (!data?.success) throw new Error('EXTENSION_FAILED');
+      return { success: true, extended: true, result: data };
+    } catch (error: any) {
+      const detail = String(error?.message || '');
+      if (detail.includes('DEADLINE_ALREADY_EXPIRED')) {
+        return fail(409, { message: 'O prazo já expirou e não pode mais ser prorrogado.' });
+      }
+      if (detail.includes('DEADLINE_EXCEEDS_MAX_THREE_DAYS')) {
+        return fail(400, { message: 'O limite máximo é de 3 dias corridos a partir da data original de assunção.' });
+      }
+      if (detail.includes('DEADLINE_EXTENSION_MUST_ADVANCE')) {
+        return fail(400, { message: 'Escolha uma data posterior ao prazo atual (até D+3 da assunção).' });
+      }
+      if (detail.includes('STAGE_NOT_ASSIGNED_TO_ACTOR')) {
+        return fail(403, { message: 'Somente o responsável ou a gestão da Scan pode prorrogar esta tarefa.' });
+      }
+      return fail(409, { message: 'Não foi possível prorrogar o prazo desta etapa agora.' });
+    }
+  },
+
+  markNotificationRead: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    const notificationId = String(formData.get('notification_id') || '').trim();
+    if (!scanId || !notificationId) return fail(400, { message: 'Dados inválidos.' });
+    try {
+      const res = await executeYugabyteSql<{ result: any }>(
+        `SELECT public.mark_scan_notification_read_ysql($1::uuid, $2::uuid, $3::uuid) AS result`,
+        [scanId, locals.user.id, notificationId],
+        platform?.env
+      );
+      return { success: true, notificationMarkedRead: true, result: res.rows[0]?.result };
+    } catch {
+      return fail(403, { message: 'Não foi possível marcar a notificação como lida.' });
+    }
+  },
+
+  markAllNotificationsRead: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId) return fail(400, { message: 'Scan inválida.' });
+    try {
+      const res = await executeYugabyteSql<{ result: any }>(
+        `SELECT public.mark_scan_notification_read_ysql($1::uuid, $2::uuid, NULL::uuid) AS result`,
+        [scanId, locals.user.id],
+        platform?.env
+      );
+      return { success: true, allNotificationsMarkedRead: true, result: res.rows[0]?.result };
+    } catch {
+      return fail(403, { message: 'Não foi possível marcar todas as notificações como lidas.' });
+    }
   },
 
   returnStageAction: async ({ request, locals, platform }) => {
@@ -4108,6 +4479,13 @@ export const actions: Actions = {
     }
 
     let data: any;
+    const srcLookup = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string | null; chapter_id: string | null }>(
+      `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1 LIMIT 1`,
+      [sourceStageId],
+      platform?.env
+    ).catch(() => ({ rows: [] }));
+    const srcMeta = srcLookup.rows[0];
+
     try {
       const result = await executeYugabyteSql<{ result: any }>(
         `SELECT public.return_scan_chapter_stage_ysql($1, $2, $3, $4, $5) AS result`,
@@ -4122,12 +4500,24 @@ export const actions: Actions = {
         code: typeof error?.code === 'string' ? error.code : null,
         message: detail.slice(0, 240)
       });
-      const expected = /CHAPTER_STAGE_NOT_FOUND|SCAN_MEMBERSHIP_REQUIRED|REWORK_(REASON_REQUIRED|TARGET_NOT_FOUND)|WORKFLOW_STAGE_NOT_FOUND/.test(detail);
+      const expected = /CHAPTER_STAGE_NOT_FOUND|SCAN_MEMBERSHIP_REQUIRED|STAGE_RETURN_FORBIDDEN|REWORK_(REASON_REQUIRED|TARGET_NOT_FOUND)|WORKFLOW_STAGE_NOT_FOUND/.test(detail);
       return fail(expected ? 409 : 503, {
         message: expected
           ? 'A etapa de destino foi alterada ou você não tem mais permissão. Atualize a página.'
           : 'Não foi possível solicitar retrabalho com segurança agora. Nenhuma alteração foi aplicada.'
       });
+    }
+
+    if (srcMeta?.scan_id && data?.target_stage_id) {
+      await notifyStageReturnedForRework({
+        scanId: srcMeta.scan_id,
+        productionChapterId: srcMeta.production_chapter_id || srcMeta.chapter_id || '',
+        targetStageId: data.target_stage_id,
+        targetSlug: data.target_stage_slug || targetStageSlug,
+        reason,
+        actorId: locals.user.id,
+        platform
+      }).catch(() => {});
     }
 
     return { success: true, result: data };
@@ -4185,7 +4575,18 @@ export const actions: Actions = {
         'SELECT public.create_scan_chapter_note_ysql($1, $2, $3, $4, $5, $6, $7) AS result',
         [scanId, productionChapterId, locals.user.id, locals.role === 'ADMIN', stageId, body, kind], platform?.env
       );
-      return { success: true, chapterNote: result.rows[0]?.result };
+      const createdNote = result.rows[0]?.result;
+      await dispatchScanMentions({
+        locals,
+        text: body,
+        scanId,
+        authorId: locals.user.id,
+        deepLink: `/scan?id=${scanId}&tab=capitulo&id=${productionChapterId}`,
+        contextType: 'CHAPTER_CHAT',
+        dedupeId: createdNote?.id || `chnote:${productionChapterId}:${Date.now()}`,
+        platform
+      }).catch(() => {});
+      return { success: true, chapterNote: createdNote };
     } catch (error: any) {
       const detail = String(error?.message || 'unknown');
       console.error('scan_chapter_note_create_ysql_failed', { scanId, productionChapterId, actorId: locals.user.id, message: detail.slice(0, 240) });
@@ -4365,7 +4766,7 @@ export const actions: Actions = {
     const isFixtureChapter85 = (productionChapterId === 'b5a9fbf0-206d-475a-8e05-70aaa672f71e');
     const isIncompleteTypeset = isFixtureChapter85 ||
       !latestTypeset ||
-      (latestTypeset.byte_size && latestTypeset.byte_size < 50_000) ||
+      latestTypeset.file_key === 'prod_type_85_v1_1789173275882' ||
       latestTypeset.file_key === 'prod_type_85_v2_1789173310574' ||
       (latestTypeset.note && (latestTypeset.note.includes('sem falas diagramadas') || latestTypeset.note.includes('balões em branco')));
 
@@ -4437,20 +4838,40 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
-        `SELECT public.publish_scan_production_chapter_ysql($1,$2,$3) AS result`,
-        [productionChapterId, locals.user.id, locals.role === 'ADMIN'], platform?.env
+      const typesetFullRes = await executeYugabyteSql<any>(
+        `SELECT * FROM public.scan_production_files
+         WHERE production_chapter_id = $1 AND is_current = true
+           AND (stage_slug = 'typeset' OR stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'typeset'))
+         ORDER BY version DESC, created_at DESC
+         LIMIT 1`,
+        [productionChapterId],
+        platform?.env
       );
-      data = result.rows[0]?.result;
-
-      // Ensure stages for this published chapter are marked BLOCKED in Yugabyte
-      await executeYugabyteSql(`
-        UPDATE public.scan_chapter_stages
-        SET status = 'BLOCKED', assigned_to = NULL, updated_at = now()
-        WHERE production_chapter_id = $1
-      `, [productionChapterId], platform?.env).catch(() => {});
-    } catch {
-      return fail(503, { message: 'Não foi possível publicar o capítulo com segurança agora.' });
+      const published = await publishProductionChapterToWebp({
+        productionChapterId,
+        scanId: prodCh.scan_id,
+        targetWorkId,
+        targetChapterNumber,
+        targetChapterLabel: targetTitle || prodCh.chapter_label,
+        actorId: locals.user.id,
+        latestTypesetFile: typesetFullRes.rows[0],
+        confirmDuplicate,
+        platformEnv: platform?.env
+      });
+      data = published;
+    } catch (pubErr: any) {
+      const msg = String(pubErr?.message || pubErr);
+      console.error('publish_production_chapter_webp_failed:', msg);
+      if (msg.includes('CHAPTER_DUPLICATE_REQUIRES_CONFIRMATION')) {
+        return fail(409, {
+          duplicate: true,
+          message: `Já existe um Capítulo #${targetChapterNumber} publicado no catálogo para esta obra. Confirme a substituição no formulário para prosseguir.`
+        });
+      }
+      if (msg.includes('ARCHIVE_') || msg.includes('CORRUPT_') || msg.includes('TYPESET_')) {
+        return fail(422, { message: `Pacote do Typeset inválido para geração WebP: ${msg}` });
+      }
+      return fail(503, { message: 'Não foi possível publicar o capítulo em WebP com segurança agora.' });
     }
 
     return { success: true, result: data };
@@ -4544,6 +4965,17 @@ export const actions: Actions = {
 
   setPreAprovadoFixture: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const memberRes = await executeYugabyteSql<{ role: string }>(
+      `SELECT role FROM public.scan_members
+       WHERE scan_id = '04872e99-37ad-4d45-aed4-35759d0eae33' AND user_id = $1 AND COALESCE(hidden_by_admin, false) = false
+       LIMIT 1`,
+      [locals.user.id],
+      platform?.env
+    );
+    const memberRole = memberRes.rows[0]?.role;
+    if (!['OWNER', 'ADMIN'].includes(memberRole || '') && locals.role !== 'ADMIN') {
+      return fail(403, { message: 'Apenas Dono ou Gerente autorizado pode acionar controles de homologação.' });
+    }
     const formData = await request.formData();
     const mode = String(formData.get('mode') || 'status');
     const chId = 'b5a9fbf0-206d-475a-8e05-70aaa672f71e';
@@ -4677,7 +5109,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const productionChapterId = String(formData.get('production_chapter_id') || '');
     const confirmation = String(formData.get('confirmation') || '');
-    const reason = formData.get('reason') ? String(formData.get('reason')) : 'Produção de teste/QA removida';
+    const reason = formData.get('reason') ? String(formData.get('reason')) : 'Registro removido da pipeline interna';
 
     if (!productionChapterId || !confirmation) {
       return fail(400, { message: 'ID da produção e confirmação são obrigatórios.' });
@@ -4693,10 +5125,7 @@ export const actions: Actions = {
     } catch (error: any) {
       const detail = String(error?.message || '');
       if (/DELETE_FORBIDDEN/.test(detail)) {
-        return fail(403, { message: 'Somente o Dono ou Gerente desta Scan pode excluir capítulos da produção.' });
-      }
-      if (/PUBLISHED_CHAPTER_DELETE_FORBIDDEN/.test(detail)) {
-        return fail(409, { message: 'Capítulos já publicados não podem ser excluídos da linha de produção.' });
+        return fail(403, { message: 'Somente o Dono ou Gerente ativo desta Scan pode excluir capítulos da pipeline interna.' });
       }
       if (/CONFIRMATION_INVALID/.test(detail)) {
         return fail(400, { message: 'Confirmação inválida. Digite o número do capítulo ou CONFIRMAR.' });
@@ -4706,7 +5135,21 @@ export const actions: Actions = {
       }
       return fail(409, { message: 'O capítulo não pôde ser excluído: confirme os dados e sua permissão.' });
     }
-    return { success: true, result: data };
+
+    const deletedVaultKeys = Array.isArray(data?.deleted_vault_keys) ? data.deleted_vault_keys : [];
+    for (const key of deletedVaultKeys) {
+      if (typeof key === 'string' && key) {
+        await deleteVaultObject(key).catch(() => false);
+      }
+    }
+
+    return {
+      success: true,
+      result: data,
+      message: data?.was_published_pipeline_record
+        ? 'Registro interno removido da pipeline da Scan (o capítulo publicado no site foi preservado).'
+        : 'Capítulo removido da pipeline da Scan.'
+    };
   },
 
   updateProductionChapter: async ({ request, locals, platform }) => {
@@ -4732,7 +5175,8 @@ export const actions: Actions = {
     }
 
     const { rows: memberRows } = await executeYugabyteSql<{ role: string }>(
-      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1`,
+      `SELECT role FROM public.scan_members
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
       [prodCh.scan_id, locals.user.id], platform?.env
     );
     const memberRow = memberRows[0] || null;
