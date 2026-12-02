@@ -367,7 +367,7 @@
               </a>
               {#if data.userScans && data.userScans.length > 0}
                 <a
-                  href="/scan?id={data.userScans[0].id}"
+                  href={data.userScans[0].slug ? `/scan/${encodeURIComponent(data.userScans[0].slug)}` : `/scan?id=${data.userScans[0].id}`}
                   class="nav-link"
                   class:active={isActive('/scan')}
                   onclick={closeMobile}

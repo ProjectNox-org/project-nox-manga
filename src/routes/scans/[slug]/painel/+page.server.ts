@@ -1,5 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { buildScanWorkspaceUrl } from '$lib/scan-url';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ locals, params, platform }) => {
@@ -56,6 +57,6 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
     }
   }
 
-  // Redirect to unified /scan?id=...
-  throw redirect(303, `/scan?id=${scan.id}`);
+  // Redirect to friendly /scan/<slug>
+  throw redirect(308, buildScanWorkspaceUrl(scan));
 };

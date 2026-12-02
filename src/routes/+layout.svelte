@@ -468,7 +468,7 @@
                   <div class="dropdown-panels-cluster">
                     {#if hasScanPanelAccess}
                       {#if data.userScans && data.userScans.length === 1}
-                        <a href="/scan?id={data.userScans[0].id}" class="panel-action-card scan-card" role="menuitem" onclick={() => (userMenuOpen = false)}>
+                        <a href={data.userScans[0].slug ? `/scan/${encodeURIComponent(data.userScans[0].slug)}` : `/scan?id=${data.userScans[0].id}`} class="panel-action-card scan-card" role="menuitem" onclick={() => (userMenuOpen = false)}>
                           <div class="panel-card-icon scan-icon">
                             <Users size={17} />
                           </div>

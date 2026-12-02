@@ -209,7 +209,8 @@
 
   function handleScanSwitch(scanId: string) {
     scanSelectorOpen = false;
-    window.location.href = `/scan?id=${scanId}`;
+    const target = myScans?.find((s: any) => s.id === scanId);
+    window.location.href = target?.slug ? `/scan/${encodeURIComponent(target.slug)}` : `/scan?id=${scanId}`;
   }
 
   $effect(() => {
