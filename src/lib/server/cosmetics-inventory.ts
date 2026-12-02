@@ -419,30 +419,32 @@ export async function loadUnifiedCosmeticsAndTitles(
     };
     scanMemberships.push(snapshot);
 
-    // Add to owner's inventory (or visible scans)
-    const itemId = `scan:${scanId}`;
-    itemsMap.set(itemId, {
-      id: itemId,
-      name: badgeText,
-      description: fullTitle,
-      kind: 'TITLE',
-      rarity: row.role === 'OWNER' ? 'LENDARIA' : row.role === 'ADMIN' ? 'EPICA' : 'RARA',
-      price_xp: 0,
-      min_level: 1,
-      is_animated: false,
-      order_index: 900,
-      asset_url: '',
-      style_data: { scanRole: row.role },
-      origin: 'SCAN',
-      origin_label: getOriginBadgeLabel('SCAN'),
-      acquired_at: row.created_at || null,
-      title_category: 'SCAN',
-      equip_slot: 'SCAN_TITLE',
-      scan_id: scanId,
-      scan_slug: String(row.s_slug),
-      scan_name: String(row.s_name),
-      role_label: primaryPos?.position_name || (row.role === 'OWNER' ? 'Dono' : row.role === 'ADMIN' ? 'Líder' : 'Membro')
-    });
+    // Add to owner's inventory only if not hidden by moderation
+    if (!snapshot.hiddenByAdmin) {
+      const itemId = `scan:${scanId}`;
+      itemsMap.set(itemId, {
+        id: itemId,
+        name: badgeText,
+        description: fullTitle,
+        kind: 'TITLE',
+        rarity: row.role === 'OWNER' ? 'LENDARIA' : row.role === 'ADMIN' ? 'EPICA' : 'RARA',
+        price_xp: 0,
+        min_level: 1,
+        is_animated: false,
+        order_index: 900,
+        asset_url: '',
+        style_data: { scanRole: row.role },
+        origin: 'SCAN',
+        origin_label: getOriginBadgeLabel('SCAN'),
+        acquired_at: row.created_at || null,
+        title_category: 'SCAN',
+        equip_slot: 'SCAN_TITLE',
+        scan_id: scanId,
+        scan_slug: String(row.s_slug),
+        scan_name: String(row.s_name),
+        role_label: primaryPos?.position_name || (row.role === 'OWNER' ? 'Dono' : row.role === 'ADMIN' ? 'Líder' : 'Membro')
+      });
+    }
   }
 
   // 7. Fail-closed backfill in display list ONLY if legacy equipped item exists outside free/inventory
@@ -504,7 +506,8 @@ export async function loadUnifiedCosmeticsAndTitles(
     const validScan = scanMemberships.find(
       (sm) =>
         sm.scanId === equippedScanId &&
-        (!respectPrivacy || (!sm.hiddenByAdmin && sm.isPublic))
+        !sm.hiddenByAdmin &&
+        (!respectPrivacy || sm.isPublic)
     );
 
     if (validScan) {

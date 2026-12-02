@@ -543,26 +543,6 @@
                       </p>
                     </div>
                   </label>
-
-                  <label class="role-choice-card" class:active={selectedNewRole === 'ADMIN'}>
-                    <input
-                      type="radio"
-                      name="roleOption"
-                      value="ADMIN"
-                      checked={selectedNewRole === 'ADMIN'}
-                      onchange={() => (selectedNewRole = 'ADMIN')}
-                      class="role-radio-native"
-                    />
-                    <div class="role-choice-content">
-                      <div class="role-choice-header">
-                        <span class="role-choice-icon gold"><Crown size={16} /></span>
-                        <strong>Líder</strong>
-                      </div>
-                      <p class="role-choice-desc">
-                        Acesso integral à liderança do site, configurações globais, gestão de Moderadores e auditoria.
-                      </p>
-                    </div>
-                  </label>
                 {/if}
               </div>
             </div>
@@ -621,14 +601,6 @@
                 <div>
                   <strong>Moderador</strong>
                   <span>Moderação comunitária e gestão limitada de Staff do Site</span>
-                </div>
-              </label>
-
-              <label class="switch-option-label" class:selected={showRoleModal.role === 'ADMIN'}>
-                <input type="radio" name="role" value="ADMIN" checked={showRoleModal.role === 'ADMIN'} />
-                <div>
-                  <strong>Líder</strong>
-                  <span>Acesso integral à liderança do painel</span>
                 </div>
               </label>
             {/if}

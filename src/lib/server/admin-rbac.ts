@@ -60,6 +60,23 @@ export function evaluateRoleChangePermission(params: {
     };
   }
 
+  // Exclusividade do Líder: ADMIN nunca pode ser atribuído a terceiros nem alterado via gestão de equipe.
+  if (nextCanonical === 'ADMIN') {
+    return {
+      allowed: false,
+      status: 403,
+      message: 'O cargo de Líder é exclusivo e não pode ser atribuído a outros membros.'
+    };
+  }
+
+  if (currentCanonical === 'ADMIN') {
+    return {
+      allowed: false,
+      status: 403,
+      message: 'O cargo de Líder exclusivo não pode ser alterado ou removido por esta rota.'
+    };
+  }
+
   if (actorCanonical === 'MODERATOR') {
     // Moderators can ONLY grant STAFF_SITE or revoke STAFF_SITE back to USER.
     if (currentCanonical === 'ADMIN' || currentCanonical === 'MODERATOR') {

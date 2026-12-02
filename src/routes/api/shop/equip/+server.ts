@@ -90,7 +90,10 @@ export const POST = async ({ request, locals, platform }: any) => {
         `SELECT sm.scan_id
          FROM public.scan_members sm
          JOIN public.scans s ON s.id = sm.scan_id
-         WHERE sm.user_id = $1::uuid AND sm.scan_id::text = $2::text AND s.status = 'ACTIVE'
+         WHERE sm.user_id = $1::uuid
+           AND sm.scan_id::text = $2::text
+           AND s.status = 'ACTIVE'
+           AND COALESCE(sm.hidden_by_admin, false) = false
          LIMIT 1;`,
         [userId, scanId],
         platform?.env

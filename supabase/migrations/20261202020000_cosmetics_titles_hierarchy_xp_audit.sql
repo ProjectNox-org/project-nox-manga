@@ -52,13 +52,26 @@ WHERE picked.user_id = m.id
   AND COALESCE(m.privacy_show_scans, true) = true
   AND COALESCE(m.privacy_scan_mode, 'PRIMARY') <> 'NONE';
 
--- Preserve season_xp / lifetime_xp monotonic invariant for historical test/legacy rows
--- where xp was updated above season_xp, without altering rows where users spent xp in the shop.
+-- Preserve monotonic lifetime_xp and backfill legacy season_xp ONLY when no season reset has occurred,
+-- guaranteeing post-reset season rankings and shop-spent xp balances are never inflated.
 UPDATE public.members
-SET season_xp = GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)),
-    lifetime_xp = GREATEST(COALESCE(lifetime_xp, 0), COALESCE(xp, 0))
-WHERE COALESCE(xp, 0) > COALESCE(season_xp, 0)
-   OR COALESCE(xp, 0) > COALESCE(lifetime_xp, 0);
+SET lifetime_xp = GREATEST(COALESCE(lifetime_xp, 0), COALESCE(season_xp, 0), COALESCE(xp, 0))
+WHERE COALESCE(lifetime_xp, 0) < GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0));
+
+DO $$
+DECLARE
+  v_has_resets boolean := false;
+BEGIN
+  IF to_regclass('public.season_resets') IS NOT NULL THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM public.season_resets)' INTO v_has_resets;
+  END IF;
+
+  IF NOT v_has_resets THEN
+    UPDATE public.members m
+    SET season_xp = GREATEST(COALESCE(m.season_xp, 0), COALESCE(m.xp, 0))
+    WHERE COALESCE(m.xp, 0) > COALESCE(m.season_xp, 0);
+  END IF;
+END $$;
 
 -- Ensure award_xp returns both `xp` and `total_xp` so all frontend XP listeners stay consistent
 CREATE OR REPLACE FUNCTION public.award_xp(

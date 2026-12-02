@@ -73,8 +73,8 @@ async function setupDb() {
     CREATE TABLE public.scan_members (
       scan_id uuid NOT NULL REFERENCES public.scans(id) ON DELETE CASCADE,
       user_id uuid NOT NULL REFERENCES public.members(id) ON DELETE CASCADE,
-      role text NOT NULL,
-      status text NOT NULL DEFAULT 'ACTIVE',
+      role text NOT NULL DEFAULT 'MEMBER',
+      availability_status text NOT NULL DEFAULT 'ACTIVE',
       is_public boolean NOT NULL DEFAULT true,
       hidden_by_admin boolean NOT NULL DEFAULT false,
       primary_position_id uuid,
@@ -146,7 +146,7 @@ async function setupDb() {
     INSERT INTO public.access_roles (user_id, role) VALUES ('${USER_ID}', 'ADMIN');
     INSERT INTO public.scans (id, name, slug, display_preposition, is_public)
     VALUES ('${SCAN_ID}', 'Project Nox', 'project-nox', 'da', true);
-    INSERT INTO public.scan_members (scan_id, user_id, role, status)
+    INSERT INTO public.scan_members (scan_id, user_id, role, availability_status)
     VALUES ('${SCAN_ID}', '${USER_ID}', 'OWNER', 'ACTIVE');
 
     INSERT INTO public.achievements (id, title, description, rarity, icon, xp)
@@ -233,6 +233,29 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
       'SITE:Líder',
       'SCAN:👑 Dono · Project Nox'
     ]);
+
+    // Hidden by moderation => fail-closed even before deletion
+    await db.query(`UPDATE public.scan_members SET hidden_by_admin = true WHERE user_id = $1`, [USER_ID]);
+    const afterHidden = await loadUnifiedCosmeticsAndTitles(
+      {
+        id: USER_ID,
+        username: 'awerkori',
+        display_name: 'Awerkori',
+        xp: 25000,
+        season_xp: 25000,
+        ...rowRes.rows[0]
+      },
+      { isSelf: true }
+    );
+    expect(afterHidden.activeTitles.map((t) => t.category)).toEqual(['LOJA_RANKING', 'SITE']);
+    expect(afterHidden.items.some((i) => i.id === `scan:${SCAN_ID}`)).toBe(false);
+    await expect(
+      equipPost({
+        request: makeRequest({ kind: 'TITLE', slot: 'SCAN_TITLE', itemId: `scan:${SCAN_ID}` }),
+        locals: { user: { id: USER_ID }, role: 'ADMIN' },
+        platform: {}
+      })
+    ).rejects.toMatchObject({ status: 403 });
 
     // Revoke scan membership + access role => fail-closed immediately drops both titles
     await db.query(`DELETE FROM public.scan_members WHERE user_id = $1`, [USER_ID]);

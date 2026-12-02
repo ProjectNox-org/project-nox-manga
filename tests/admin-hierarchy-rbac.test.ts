@@ -174,6 +174,27 @@ describe('Admin Hierarchy (Líder > Moderador > Staff do Site) & Audit Log', () 
       }).allowed
     ).toBe(false);
 
+    // Exclusividade do Líder: even an ADMIN CANNOT assign ADMIN to another user or alter an existing ADMIN
+    const adminGrantAdmin = evaluateRoleChangePermission({
+      actorRole: 'ADMIN',
+      actorId: 'a1',
+      targetId: 'u1',
+      currentTargetRole: 'USER',
+      requestedRole: 'ADMIN'
+    });
+    expect(adminGrantAdmin.allowed).toBe(false);
+    if (!adminGrantAdmin.allowed) expect(adminGrantAdmin.status).toBe(403);
+
+    const adminDemoteAdmin = evaluateRoleChangePermission({
+      actorRole: 'ADMIN',
+      actorId: 'a1',
+      targetId: 'a2',
+      currentTargetRole: 'ADMIN',
+      requestedRole: 'MODERATOR'
+    });
+    expect(adminDemoteAdmin.allowed).toBe(false);
+    if (!adminDemoteAdmin.allowed) expect(adminDemoteAdmin.status).toBe(403);
+
     expect(
       evaluateSuspensionPermission({
         actorRole: 'MODERATOR',
@@ -254,6 +275,18 @@ describe('Admin Hierarchy (Líder > Moderador > Staff do Site) & Audit Log', () 
     });
     expect(rSuspLeader.ok).toBe(false);
     if (!rSuspLeader.ok) expect(rSuspLeader.status).toBe(403);
+
+    // 5b. Leader exclusivity in DB transaction: even ADMIN cannot promote another user to ADMIN
+    const rSecondLeader = await setMemberSiteRoleAndAudit({
+      actorId: leaderId,
+      actorRole: 'ADMIN',
+      targetUserId: modId,
+      requestedRole: 'ADMIN'
+    });
+    expect(rSecondLeader.ok).toBe(false);
+    if (!rSecondLeader.ok) expect(rSecondLeader.status).toBe(403);
+    const adminCount = await db.query<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM public.access_roles WHERE role = 'ADMIN'`);
+    expect(adminCount.rows[0].cnt).toBe(1);
 
     // 6. Audit logs persisted
     const logs = await loadRecentRoleAuditLogs(10);
