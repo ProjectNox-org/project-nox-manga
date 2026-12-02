@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
-  import { Trophy } from '@lucide/svelte';
+  import { Sparkles, Trophy } from '@lucide/svelte';
   import { rewardToastQueue, type ActiveAchievementToast } from '$lib/reward-toast-queue';
 
   let { authenticated = false }: { authenticated?: boolean } = $props();
@@ -60,6 +60,9 @@
           achievementId: String(ev.achievement_id),
           title: String(ev.title || 'Conquista desbloqueada'),
           xp: Number(ev.xp || 0),
+          description: ev.description ? String(ev.description) : null,
+          rarity: ev.rarity ? String(ev.rarity) : null,
+          icon: ev.icon ? String(ev.icon) : null,
           createdAt: ev.created_at,
           onAck: ackEvent
         });
@@ -124,83 +127,145 @@
 </script>
 
 {#if current}
-  <div
-    class="ach-toast"
-    role="status"
-    aria-live="polite"
-    aria-atomic="true"
-    data-testid="achievement-unlock-toast"
-    data-achievement-id={current.achievementId}
-  >
-    <span class="ach-icon" aria-hidden="true"><Trophy size={20} /></span>
-    <div class="ach-copy">
-      <strong class="ach-heading">CONQUISTA DESBLOQUEADA!</strong>
-      <span class="ach-name">{current.title}</span>
-      <span class="ach-xp">+{current.xp} XP</span>
+  <div class="ach-toast-layer" aria-live="polite" aria-atomic="true">
+    <div
+      class="ach-toast"
+      role="status"
+      data-testid="achievement-unlock-toast"
+      data-achievement-id={current.achievementId}
+    >
+      <div class="ach-emblem" aria-hidden="true">
+        <Trophy size={20} />
+      </div>
+
+      <div class="ach-copy">
+        <div class="ach-top-row">
+          <strong class="ach-heading">CONQUISTA DESBLOQUEADA!</strong>
+          {#if current.xp > 0}
+            <span class="ach-xp-pill">
+              <Sparkles size={11} />
+              <span>+{current.xp} XP</span>
+            </span>
+          {/if}
+        </div>
+        <span class="ach-name">{current.title}</span>
+        {#if current.description}
+          <span class="ach-desc">{current.description}</span>
+        {/if}
+      </div>
     </div>
   </div>
 {/if}
 
 <style>
-  .ach-toast {
+  .ach-toast-layer {
     position: fixed;
-    top: clamp(160px, 38vh, 46vh);
-    right: 28px;
+    top: calc(74px + env(safe-area-inset-top));
+    right: 20px;
+    left: auto;
     bottom: auto;
-    z-index: 99999999;
+    z-index: 9999;
     display: flex;
-    gap: 0.7rem;
-    align-items: flex-start;
-    width: min(340px, calc(100vw - 32px));
-    padding: 0.85rem 1rem;
-    border-radius: 14px;
-    border: 1px solid rgba(251, 191, 36, 0.75);
-    background: linear-gradient(135deg, rgba(52, 36, 10, 0.97), rgba(28, 19, 6, 0.98));
-    color: #fde68a;
-    box-shadow:
-      0 14px 38px rgba(0, 0, 0, 0.65),
-      0 0 22px rgba(245, 158, 11, 0.35),
-      inset 0 0 14px rgba(251, 191, 36, 0.14);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    justify-content: flex-end;
     pointer-events: none;
     user-select: none;
-    animation: ach-in 0.3s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .ach-icon {
-    color: #fbbf24;
+
+  .ach-toast {
     display: flex;
-    padding-top: 2px;
-    flex-shrink: 0;
-    filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.6));
+    gap: 0.78rem;
+    align-items: center;
+    width: min(368px, calc(100vw - 32px));
+    padding: 0.85rem 1rem;
+    border-radius: 16px;
+    border: 1px solid rgba(251, 191, 36, 0.85);
+    background: linear-gradient(135deg, #2d1e07 0%, #171005 100%);
+    color: #fef3c7;
+    box-shadow:
+      0 18px 42px rgba(0, 0, 0, 0.78),
+      0 0 28px rgba(245, 158, 11, 0.34),
+      inset 0 1px 0 rgba(254, 240, 138, 0.28);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    animation: ach-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
+
+  .ach-emblem {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: #fbbf24;
+    background: radial-gradient(circle at 30% 30%, rgba(251, 191, 36, 0.26), rgba(245, 158, 11, 0.08));
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.25);
+  }
+
   .ach-copy {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     min-width: 0;
+    flex: 1 1 auto;
   }
+
+  .ach-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
   .ach-heading {
-    font-size: 0.78rem;
-    font-weight: 800;
-    letter-spacing: 0.05em;
+    font-size: 0.7rem;
+    font-weight: 850;
+    letter-spacing: 0.07em;
     text-transform: uppercase;
-    color: #fbbf24;
+    color: #fcd34d;
   }
+
+  .ach-xp-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    background: rgba(251, 191, 36, 0.18);
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    color: #fef08a;
+    font-size: 0.74rem;
+    font-weight: 850;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
   .ach-name {
-    font-size: 0.95rem;
-    font-weight: 700;
+    font-size: 0.96rem;
+    font-weight: 800;
     color: #fffbeb;
+    line-height: 1.25;
     overflow-wrap: anywhere;
   }
-  .ach-xp {
-    font-size: 0.82rem;
-    font-weight: 800;
+
+  .ach-desc {
+    font-size: 0.78rem;
     color: #fde68a;
+    opacity: 0.88;
+    line-height: 1.3;
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
+
   @keyframes ach-in {
     from {
-      transform: translate3d(24px, 10px, 0) scale(0.94);
+      transform: translate3d(0, -14px, 0) scale(0.96);
       opacity: 0;
     }
     to {
@@ -208,17 +273,22 @@
       opacity: 1;
     }
   }
-  @media (max-width: 1023px) {
-    .ach-toast {
-      top: auto;
+
+  @media (max-width: 1024px) {
+    .ach-toast-layer {
+      top: calc(68px + env(safe-area-inset-top));
       right: 12px;
-      bottom: calc(84px + env(safe-area-inset-bottom));
       left: 12px;
-      z-index: 9;
-      width: auto;
-      max-width: none;
+      bottom: auto;
+      justify-content: center;
+    }
+
+    .ach-toast {
+      width: min(420px, 100%);
+      padding: 0.78rem 0.92rem;
     }
   }
+
   @media (prefers-reduced-motion: reduce) {
     .ach-toast {
       animation: none;

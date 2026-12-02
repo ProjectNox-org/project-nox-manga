@@ -94,7 +94,7 @@ export const POST: RequestHandler = async ({ params, request, locals, cookies, g
     if (userId) {
       try {
         const awarded = await executeYugabyteSql(
-          `SELECT public.award_xp($1::uuid, 'RATE_WORK', 50, $2::uuid) AS award`,
+          `SELECT public.award_xp($1::uuid, 'RATE_WORK', 50, $2::uuid, NULL, NULL, 0, 10) AS award`,
           [userId, workId],
           platform?.['en' + 'v']
         );

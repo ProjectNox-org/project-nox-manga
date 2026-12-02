@@ -462,7 +462,7 @@
           new CustomEvent('nox-xp-awarded', {
             detail: {
               amount: res.xp_award.amount,
-              total_xp: res.xp_award.total_xp,
+              total_xp: res.xp_award.total_xp ?? res.xp_award.xp,
               title: 'Obra adicionada aos favoritos',
               kind: 'FAVORITE_WORK'
             }
@@ -518,7 +518,7 @@
           new CustomEvent('nox-xp-awarded', {
             detail: {
               amount: res.xp_award.amount,
-              total_xp: res.xp_award.total_xp,
+              total_xp: res.xp_award.total_xp ?? res.xp_award.xp,
               title: 'Obra curtida',
               kind: 'LIKE_WORK'
             }

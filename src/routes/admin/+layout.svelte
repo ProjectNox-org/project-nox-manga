@@ -72,6 +72,7 @@
   // Role & Capabilities
   let role = $derived((data.role || 'LEITOR').toUpperCase());
   let isAdmin = $derived(role === 'ADMIN');
+  let isModerator = $derived(role === 'MODERATOR');
   let isSiteManager = $derived(role === 'ADMIN' || role === 'GERENTE');
   let isOwnerOrAdmin = $derived(role === 'ADMIN' || role === 'GERENTE');
   let canViewOverview = $derived(true);
@@ -83,7 +84,7 @@
   let canManageMembers = $derived(isAdmin);
   // Global Scan Management is an ADMIN-only route.
   let canManageScans = $derived(isAdmin);
-  let canViewStaff = $derived(isOwnerOrAdmin);
+  let canViewStaff = $derived(isOwnerOrAdmin || isModerator);
   let canViewSystem = $derived(isAdmin);
   let canManageConfig = $derived(isAdmin);
 
@@ -91,17 +92,19 @@
   const roleMeta = $derived.by(() => {
     switch (role) {
       case 'ADMIN':
-        return { label: 'Admin Geral', badgeClass: 'badge-admin', icon: Shield };
+        return { label: 'Líder', badgeClass: 'badge-admin', icon: Shield };
+      case 'MODERATOR':
+        return { label: 'Moderador', badgeClass: 'badge-gerente', icon: Shield };
       case 'GERENTE':
         return { label: 'Gerente', badgeClass: 'badge-gerente', icon: Sparkles };
       case 'DEVELOPER':
         return { label: 'Developer', badgeClass: 'badge-dev', icon: Code };
       case 'EDITOR':
-        return { label: 'Editor', badgeClass: 'badge-gerente', icon: FileEdit };
+        return { label: 'Staff do Site', badgeClass: 'badge-staff', icon: FileEdit };
       case 'SUPORTE':
         return { label: 'Suporte', badgeClass: 'badge-suporte', icon: Headphones };
       default:
-        return { label: 'Staff Site', badgeClass: 'badge-staff', icon: Shield };
+        return { label: 'Staff do Site', badgeClass: 'badge-staff', icon: Shield };
     }
   });
 
@@ -437,7 +440,9 @@
                     <span class="nav-badge alert">{(data.pendingScansCount ?? 0)}</span>
                   {/if}
                 </a>
+              {/if}
 
+              {#if isAdmin || isModerator}
                 <a
                   href="/admin/tickets?tab=moderacao"
                   class="nav-link"

@@ -14,6 +14,7 @@ import { generateTotpSecret, totpUri, verifyTotp } from '$lib/server/totp';
 import { sendBrevoEmail } from '$lib/server/brevo';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName, invalidateRecipientContactCache } from '$lib/server/recipient-identity';
+import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import * as authAbuse from '$lib/server/auth-abuse-limit';
 import { validateUsername } from '$lib/usernames';
 import QRCode from 'qrcode';
@@ -117,7 +118,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
         platform?.env
       ),
       executeYugabyteSql(
-        `SELECT mi.item_id, mi.acquired_at, row_to_json(si.*) AS shop_items
+        `SELECT mi.item_id, mi.origin, mi.acquired_at, row_to_json(si.*) AS shop_items
          FROM public.member_inventory mi
          LEFT JOIN public.shop_items si ON si.id = mi.item_id
          WHERE mi.user_id = $1
@@ -163,6 +164,8 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
       avatar_frame_id: null,
       name_color: null,
       equipped_title_id: null,
+      equipped_site_title_id: null,
+      equipped_scan_title_id: null,
       equipped_badge_id: null,
       equipped_banner_id: null,
       equipped_comment_banner_id: null,
@@ -268,29 +271,18 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     };
   });
 
-  const inventory = (inventoryData || []).map((inv: any) => {
-    let shopItem = inv.shop_items;
-    if (typeof shopItem === 'string') {
-      try {
-        shopItem = JSON.parse(shopItem);
-      } catch {
-        shopItem = {};
-      }
-    }
-    const itemId = shopItem?.id ?? inv.item_id;
-    const curated = CURATED_COSMETIC_ITEMS.find((item) => item.id === itemId);
-    return {
-      ...(curated || {}),
-      acquired_at: inv.acquired_at,
-      id: itemId,
-      ...(shopItem || {}),
-      style_data: { ...(curated?.style_data || {}), ...(shopItem?.style_data || {}) }
-    };
-  });
-  const equippedTitle = [...inventory, ...CURATED_COSMETIC_ITEMS].find(
-    (item: any) => item.id === member?.equipped_title_id || item.name === member?.equipped_title_id
+  const titleCtx = await loadUnifiedCosmeticsAndTitles(
+    member,
+    {
+      isSelf: true,
+      viewerIsAdmin: locals.role === 'ADMIN',
+      preloadedInventoryRows: inventoryData || []
+    },
+    platform?.env
   );
-  const equipped_title_name = equippedTitle?.name || null;
+  const inventory = titleCtx.items;
+  const equipped_title_name = titleCtx.equippedTitleName;
+  const activeTitles = titleCtx.activeTitles;
 
   const library = (libraryData || []).map((item: any) => {
     if (typeof item.works === 'string') {
@@ -316,6 +308,9 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     achievements,
     inventory,
     equipped_title_name,
+    activeTitles,
+    staffRole: titleCtx.staffRole,
+    scanMemberships: titleCtx.scanMemberships,
     sessions,
     sessionsLoadError,
     totpEnabled,

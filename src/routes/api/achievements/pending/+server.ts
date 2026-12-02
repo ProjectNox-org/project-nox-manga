@@ -13,7 +13,7 @@ export const GET = async ({ locals, platform }: any) => {
 
   const [eventsRes, memberRes] = await Promise.all([
     executeYugabyteSql(
-      `SELECT e.id, e.achievement_id, e.xp, e.created_at, a.title, a.description, a.rarity
+      `SELECT e.id, e.achievement_id, e.xp, e.created_at, a.title, a.description, a.rarity, a.icon
        FROM public.achievement_unlock_events e
        JOIN public.achievements a ON a.id = e.achievement_id
        WHERE e.user_id = $1

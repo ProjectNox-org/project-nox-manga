@@ -493,7 +493,9 @@
             <span class="tab-badge gold">{(data.partnerStatusCounts?.PENDING ?? 0)}</span>
           {/if}
         </a>
+      {/if}
 
+      {#if data.canModerate ?? data.isAdmin}
         <a
           href="/admin/tickets?tab=moderacao"
           class="tab-btn"
@@ -1387,8 +1389,8 @@
     </section>
   {/if}
 
-  <!-- TAB 3: MODERAÇÃO (ADMIN ONLY) -->
-  {#if activeTab === 'moderacao' && data.isAdmin}
+  <!-- TAB 3: MODERAÇÃO (LÍDER E MODERADOR) -->
+  {#if activeTab === 'moderacao' && (data.canModerate ?? data.isAdmin)}
     <section class="tab-panel" aria-label="Moderação da Comunidade">
       <!-- Status Filters -->
       <div class="toolbar-bar">

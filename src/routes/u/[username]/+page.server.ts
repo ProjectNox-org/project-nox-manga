@@ -1,12 +1,12 @@
 import { error, fail } from '@sveltejs/kit';
-import { NOX_TITLES } from '$lib/levels';
 import { formatScanRoleTitle, formatScanBadgeText, getScanPreposition } from '$lib/scans';
+import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
 
-const MEMBER_COLUMNS = `id, username, display_name, bio, xp, avatar_id, banner_id,
+const MEMBER_COLUMNS = `id, username, display_name, bio, xp, season_xp, avatar_id, banner_id,
               equipped_banner_id, avatar_frame_id, name_color,
-              equipped_title_id, equipped_badge_id,
+              equipped_title_id, equipped_site_title_id, equipped_scan_title_id, equipped_badge_id,
               privacy_show_achievements, privacy_show_cosmetics,
               privacy_show_favorites, privacy_show_reading_history,
               privacy_show_scans, privacy_scan_mode, admin_hide_scan_badges,
@@ -229,135 +229,23 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     if (rarityCounts[r] !== undefined) rarityCounts[r]++;
   }
 
-  // Format cosmetic items and deduplicate (canonical inventory + legacy items)
   const rawInventory = inventoryRes.rows || [];
-  const cosmeticsMap = new Map<string, any>();
-  for (const row of rawInventory) {
-    const itemKey = row.item_id || row.shop_items?.id;
-    if (!itemKey || cosmeticsMap.has(itemKey)) continue;
+  const isViewerGlobalAdmin = ['ADMIN', 'MODERATOR', 'EDITOR'].includes(locals.role || '');
 
-    if (row.shop_items?.id) {
-      cosmeticsMap.set(itemKey, {
-        id: row.shop_items.id,
-        name: row.shop_items.name,
-        description: row.shop_items.description,
-        kind: row.shop_items.kind,
-        rarity: row.shop_items.rarity || 'COMUM',
-        is_animated: row.shop_items.is_animated,
-        style_data: row.shop_items.style_data,
-        origin: row.origin || 'SHOP',
-        acquired_at: row.acquired_at
-      });
-    } else {
-      const noxTitle = NOX_TITLES.find(
-        (t) =>
-          t.id.toLowerCase() === itemKey.toLowerCase() ||
-          t.name.toLowerCase() === itemKey.toLowerCase()
-      );
-      if (noxTitle) {
-        cosmeticsMap.set(itemKey, {
-          id: noxTitle.id,
-          name: noxTitle.name,
-          description: noxTitle.description,
-          kind: 'TITLE',
-          rarity: 'COMUM',
-          is_animated: false,
-          style_data: null,
-          origin: row.origin || 'LEGACY',
-          acquired_at: row.acquired_at
-        });
-      } else {
-        cosmeticsMap.set(itemKey, {
-          id: itemKey,
-          name: itemKey,
-          description: 'Item cosmético desbloqueado',
-          kind: 'COSMETIC',
-          rarity: 'COMUM',
-          is_animated: false,
-          style_data: null,
-          origin: row.origin || 'LEGACY',
-          acquired_at: row.acquired_at
-        });
-      }
-    }
-  }
+  const titleCtx = await loadUnifiedCosmeticsAndTitles(
+    member,
+    {
+      isSelf,
+      viewerIsAdmin: isViewerGlobalAdmin,
+      respectScanPrivacy: true,
+      preloadedInventoryRows: rawInventory
+    },
+    platform?.env
+  );
 
-  // Check equipped legacy items not yet in map
-  const equippedLegacyIds = [
-    member.avatar_frame_id,
-    member.equipped_banner_id,
-    member.equipped_title_id
-  ].filter((id): id is string => Boolean(id && typeof id === 'string' && !cosmeticsMap.has(id)));
-
-  if (equippedLegacyIds.length > 0) {
-    try {
-      const ybLegacy = await executeYugabyteSql(
-        `SELECT id, name, description, kind, rarity, is_animated, style_data
-         FROM public.shop_items
-         WHERE id = ANY($1::text[]);`,
-        [equippedLegacyIds],
-        platform?.env
-      );
-
-      for (const item of ybLegacy.rows || []) {
-        if (!cosmeticsMap.has(item.id)) {
-          cosmeticsMap.set(item.id, {
-            id: item.id,
-            name: item.name,
-            description: item.description,
-            kind: item.kind,
-            rarity: item.rarity || 'COMUM',
-            is_animated: item.is_animated,
-            style_data: item.style_data,
-            origin: 'LEGACY',
-            acquired_at: member.created_at
-          });
-        }
-      }
-    } catch {
-      // Non-critical legacy cosmetic metadata lookup fallback.
-    }
-  }
-
-  // Check if equipped_title_id was from NOX_TITLES
-  if (member.equipped_title_id && !cosmeticsMap.has(member.equipped_title_id)) {
-    const noxTitle = NOX_TITLES.find(
-      (t) =>
-        t.id.toLowerCase() === member.equipped_title_id?.toLowerCase() ||
-        t.name.toLowerCase() === member.equipped_title_id?.toLowerCase()
-    );
-    if (noxTitle) {
-      cosmeticsMap.set(noxTitle.id, {
-        id: noxTitle.id,
-        name: noxTitle.name,
-        description: noxTitle.description,
-        kind: 'TITLE',
-        rarity: 'COMUM',
-        is_animated: false,
-        style_data: null,
-        origin: 'LEGACY',
-        acquired_at: member.created_at
-      });
-    }
-  }
-
-  // Check if name_color is set
-  if (member.name_color && !cosmeticsMap.has(member.name_color)) {
-    cosmeticsMap.set(member.name_color, {
-      id: member.name_color,
-      name: 'Cor Personalizada',
-      description: 'Cor exclusiva para o nome do leitor no perfil e comentários.',
-      kind: 'NAME_COLOR',
-      rarity: 'RARA',
-      is_animated: false,
-      style_data: { color: member.name_color },
-      origin: 'LEGACY',
-      acquired_at: member.created_at
-    });
-  }
-
-  const cosmetics = Array.from(cosmeticsMap.values());
-
+  const cosmetics = canViewCosmetics ? titleCtx.items : [];
+  const activeTitles = titleCtx.activeTitles;
+  const equippedTitleName = titleCtx.equippedTitleName;
   const rpcStats = statsRes.rows[0] || {};
   const profileStats = {
     chapters_read: Number(rpcStats.chapters_read ?? 0),
@@ -408,7 +296,6 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
   const staffRole = scansRow.staff_role || null;
   const scanPositions = Array.isArray(scansRow.scan_positions) ? scansRow.scan_positions : [];
 
-  const isViewerGlobalAdmin = ['ADMIN', 'EDITOR'].includes(locals.role || '');
   const canViewScanBadges = (
     !member.admin_hide_scan_badges || isViewerGlobalAdmin
   ) && (
@@ -466,6 +353,8 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     achievements,
     rarityCounts,
     cosmetics,
+    activeTitles,
+    equipped_title_name: equippedTitleName,
     favorites,
     recentReadings,
     scanRoles,
@@ -503,7 +392,7 @@ export const actions = {
 
   moderateUserScans: async ({ request, locals, platform }: any) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
-    if (!['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
       return fail(403, { message: 'Acesso negado: permissão insuficiente.' });
     }
     const formData = await request.formData();

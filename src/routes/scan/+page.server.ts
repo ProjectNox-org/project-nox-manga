@@ -1696,6 +1696,10 @@ export const actions: Actions = {
       [scanId, targetUserId], platform?.env
     );
     if (result.rowCount === 0) return fail(404, { message: 'Membro não encontrado.' });
+    await executeYugabyteSql(
+      `UPDATE public.members SET equipped_scan_title_id = NULL WHERE id = $1 AND equipped_scan_title_id = $2`,
+      [targetUserId, `scan:${scanId}`], platform?.env
+    ).catch(() => {});
     return { success: true, memberRemoved: true, tasksReleased: activeCount };
   },
 
@@ -2714,6 +2718,10 @@ export const actions: Actions = {
       [scanId, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pode sair desta Scan.' });
+    await executeYugabyteSql(
+      `UPDATE public.members SET equipped_scan_title_id = NULL WHERE id = $1 AND equipped_scan_title_id = $2`,
+      [locals.user.id, `scan:${scanId}`], platform?.env
+    ).catch(() => {});
     throw redirect(303, '/scan');
   },
 

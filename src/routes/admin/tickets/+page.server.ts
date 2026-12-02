@@ -11,29 +11,34 @@ import {
   withSingleFlightCache
 } from '$lib/server/admin-cache';
 import { invalidateUserSession } from '$lib/server/session-cache';
+import { canModerateCommunity, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = async ({ locals, url, platform }) => {
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin/tickets');
   }
 
   const isAdmin = locals.role === 'ADMIN';
+  const canModerate = canModerateCommunity(locals.role);
   const isSiteManager = locals.role === 'ADMIN' || locals.role === 'GERENTE';
   const requestedTab = url.searchParams.get('tab') || 'relatorios';
 
-  // Strict permission guard: non-admin users cannot access 'scans' or 'moderacao',
-  // and non-managers cannot access 'obras'
+  // Strict permission guard: non-admin users cannot access 'scans',
+  // only ADMIN/MODERATOR can access 'moderacao', and non-managers cannot access 'obras'
   if (!isSiteManager && requestedTab === 'obras') {
     throw redirect(303, '/admin/tickets?tab=relatorios');
   }
-  if (!isAdmin && (requestedTab === 'scans' || requestedTab === 'moderacao')) {
+  if (!isAdmin && requestedTab === 'scans') {
+    throw redirect(303, '/admin/tickets?tab=relatorios');
+  }
+  if (!canModerate && requestedTab === 'moderacao') {
     throw redirect(303, '/admin/tickets?tab=relatorios');
   }
 
   const activeTab = (requestedTab === 'scans' && isAdmin)
     ? 'scans'
-    : (requestedTab === 'moderacao' && isAdmin)
+    : (requestedTab === 'moderacao' && canModerate)
     ? 'moderacao'
     : (requestedTab === 'obras' && isSiteManager)
     ? 'obras'
@@ -119,9 +124,9 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         rawScans = res.rows;
       }
 
-      // 3. Moderation Reports Query (Comment & User issues, ADMIN ONLY — only fetched when tab === 'moderacao')
+      // 3. Moderation Reports Query (Comment & User issues, ADMIN/MODERATOR — only fetched when tab === 'moderacao')
       let rawModeration: any[] = [];
-      if (isAdmin && activeTab === 'moderacao') {
+      if (canModerate && activeTab === 'moderacao') {
         let query = `
           SELECT 
             r.id, r.target_type, r.work_id, r.chapter_id, r.comment_id, r.reason, r.details, r.status,
@@ -509,10 +514,11 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
       const pendingScansCount = partnerStatusCounts.PENDING;
       const pendingModerationCount = moderationStatusCounts.NOVO + moderationStatusCounts.EM_ANALISE;
       const pendingWorkRequestsCount = workRequestStatusCounts.PENDING;
-      const totalTicketsCount = pendingReportsCount + (isAdmin ? (pendingScansCount + pendingModerationCount) : 0) + (isSiteManager ? pendingWorkRequestsCount : 0);
+      const totalTicketsCount = pendingReportsCount + (isAdmin ? pendingScansCount : 0) + (canModerate ? pendingModerationCount : 0) + (isSiteManager ? pendingWorkRequestsCount : 0);
 
       return {
         isAdmin,
+        canModerate,
         isSiteManager,
         activeTab,
         statusFilter,
@@ -832,9 +838,9 @@ export const actions: Actions = {
   },
 
   moderateComment: async ({ request, locals, platform }) => {
-    // STRICT ACCESS: Only global ADMIN can execute moderation actions
-    if (locals.role !== 'ADMIN') {
-      return fail(403, { message: 'Acesso negado. Apenas Administradores Globais podem moderar a comunidade.' });
+    // STRICT ACCESS: Only Lider (ADMIN) and Moderador (MODERATOR) can execute community moderation
+    if (!canModerateCommunity(locals.role)) {
+      return fail(403, { message: 'Acesso negado. Apenas Líderes e Moderadores podem moderar a comunidade.' });
     }
 
     const formData = await request.formData();
@@ -916,8 +922,17 @@ export const actions: Actions = {
     if (actionType === 'suspend_user') {
       const targetUserId = formData.get('target_user_id') as string;
       if (!targetUserId) return fail(400, { message: 'Usuário alvo inválido.' });
-      await executeYugabyteSql(`UPDATE public.access_roles SET suspended = true WHERE user_id = $1;`, [targetUserId], platform?.env);
-      invalidateUserSession(targetUserId);
+      const suspRes = await setMemberSuspensionAndAudit({
+        actorId: locals.user.id,
+        actorRole: locals.role,
+        targetUserId,
+        suspended: true,
+        reason: notes || 'Usuário suspenso via fila de moderação.',
+        platformEnv: platform?.env
+      });
+      if (!suspRes.ok) {
+        return fail(suspRes.status, { message: suspRes.error });
+      }
       if (reportId) {
         await executeYugabyteSql(
           `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
@@ -955,7 +970,7 @@ export const actions: Actions = {
   },
 
   claimTicket: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
       return fail(403, { message: 'Não autorizado.' });
     }
 
@@ -968,9 +983,13 @@ export const actions: Actions = {
     }
 
     const isAdmin = locals.role === 'ADMIN';
+    const canMod = canModerateCommunity(locals.role);
 
-    if ((ticketType === 'scan' || ticketType === 'moderation') && !isAdmin) {
-      return fail(403, { message: 'Apenas Administradores Globais podem assumir este tipo de ticket.' });
+    if (ticketType === 'scan' && !isAdmin) {
+      return fail(403, { message: 'Apenas Líderes podem assumir solicitações de scan.' });
+    }
+    if (ticketType === 'moderation' && !canMod) {
+      return fail(403, { message: 'Apenas Líderes e Moderadores podem assumir denúncias de moderação.' });
     }
 
     if (ticketType === 'scan') {
@@ -1045,7 +1064,7 @@ export const actions: Actions = {
   },
 
   releaseTicket: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
       return fail(403, { message: 'Não autorizado.' });
     }
 

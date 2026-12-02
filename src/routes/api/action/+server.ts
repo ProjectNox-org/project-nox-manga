@@ -12,6 +12,7 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
+import { setMemberSiteRoleAndAudit, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
   const text = await request.text();
@@ -31,9 +32,9 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   // Strict server-side RBAC guard using verified locals.role before touching any RPC
   if (body.scope === 'owner' && locals.role !== 'ADMIN') {
-    error(403, 'Esta ação é exclusiva dos administradores.');
+    error(403, 'Esta ação é exclusiva da liderança do site.');
   }
-  if (body.scope === 'editor' && !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (body.scope === 'editor' && !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
     error(403, 'Esta ação é exclusiva da equipe editorial.');
   }
 
@@ -176,8 +177,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const r = (locals.role || '').toUpperCase();
     const isAuthorized =
       targetComment.user_id === locals.user.id ||
-      ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(r) ||
-      locals.user.id === 'f730c4f8-132b-42eb-be14-16279f0ce6e6';
+      ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(r);
 
     if (!isAuthorized) {
       error(403, 'Você não tem permissão para moderar esta mídia');
@@ -518,19 +518,23 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     const page = Math.max(1, Number(body.data?.page) || 1);
-    const clientTotalPages = Math.max(1, Number(body.data?.total_pages) || 1);
-    const chMetaRes = await executeYugabyteSql<{ total_pages: number }>(
-      `SELECT (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
+    const chMetaRes = await executeYugabyteSql<{ id: string; total_pages: number }>(
+      `SELECT c.id, (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
        FROM public.chapters c
-       WHERE c.id = $1 AND c.published_at IS NOT NULL
+       JOIN public.works w ON w.id = c.work_id
+       WHERE c.id = $1 AND c.published_at IS NOT NULL AND w.published IS NOT FALSE
        LIMIT 1;`,
       [cid],
       platform?.env
-    ).catch(() => ({ rows: [] as Array<{ total_pages: number }> }));
-    const dbTotalPages = Number(chMetaRes.rows?.[0]?.total_pages || 0);
-    const totalPages = dbTotalPages > 0 ? dbTotalPages : clientTotalPages;
+    ).catch(() => ({ rows: [] as Array<{ id: string; total_pages: number }> }));
+    const chapterMeta = chMetaRes.rows?.[0];
+    if (!chapterMeta?.id) {
+      error(404, 'Capítulo publicado não encontrado.');
+    }
+    const totalPages = Math.max(1, Number(chapterMeta.total_pages || 0));
+    const clampedPage = Math.min(page, totalPages);
     const isCompleted = Boolean(body.data?.completed || body.action === 'complete_reading');
-    const shouldMarkCompleted = Boolean(isCompleted && page >= totalPages);
+    const shouldMarkCompleted = Boolean(isCompleted && clampedPage >= totalPages);
 
     // Consolidated single atomic statement: Upsert reading progress with RETURNING
     let readUpsertRes: any = null;
@@ -548,7 +552,7 @@ export const POST = async ({ request, locals, platform }: any) => {
            updated_at = NOW(),
            completed_at = COALESCE(reading.completed_at, EXCLUDED.completed_at)
          RETURNING page, max_page, completed_at;`,
-        [locals.user.id, cid, page, shouldMarkCompleted],
+        [locals.user.id, cid, clampedPage, shouldMarkCompleted],
         platform?.env
       );
     } catch (err: any) {
@@ -699,16 +703,21 @@ export const POST = async ({ request, locals, platform }: any) => {
     problem = null;
     if (data?.id) {
       const isReply = Boolean(cPid);
-      const r = await executeYugabyteSql<{ award_xp: any }>(
-        `SELECT public.award_xp($1::uuid, $2::text, $3::int, $4::uuid, $5::uuid, $6::uuid, 60, 5) AS award_xp;`,
-        [locals.user.id, isReply ? 'REPLY' : 'COMMENT', isReply ? 20 : 30, cWid || null, cCid || null, data.id],
-        platform?.['en' + 'v']
-      ).catch((err: any) => {
-        console.warn('[XP_COMMENT_WARN]', err?.message);
-        return { rows: [] as any[] };
-      });
-      (data as any).xp_award = r.rows?.[0]?.award_xp ?? null;
-      if ((data as any).xp_award?.awarded) invalidateRankingCache();
+      // Loja rule: top-level comments require >= 15 characters to earn +30 XP (replies earn +20 XP).
+      if (isReply || cBody.length >= 15) {
+        const r = await executeYugabyteSql<{ award_xp: any }>(
+          `SELECT public.award_xp($1::uuid, $2::text, $3::int, $4::uuid, $5::uuid, $6::uuid, 60, 5) AS award_xp;`,
+          [locals.user.id, isReply ? 'REPLY' : 'COMMENT', isReply ? 20 : 30, cWid || null, cCid || null, data.id],
+          platform?.['en' + 'v']
+        ).catch((err: any) => {
+          console.warn('[XP_COMMENT_WARN]', err?.message);
+          return { rows: [] as any[] };
+        });
+        (data as any).xp_award = r.rows?.[0]?.award_xp ?? null;
+        if ((data as any).xp_award?.awarded) invalidateRankingCache();
+      } else {
+        (data as any).xp_award = { awarded: false, reason: 'min_length_15' };
+      }
     }
   } else if (body.scope === 'member' && body.action === 'comment_edit' && locals.user?.id) {
     const cId = String(body.data?.id || body.data?.comment_id || '').trim();
@@ -734,7 +743,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   } else if (body.scope === 'member' && body.action === 'comment_delete' && locals.user?.id) {
     const cId = String(body.data?.id || body.data?.comment_id || '').trim();
     if (!cId) error(400, 'id do comentário obrigatório');
-    const isStaff = ['ADMIN', 'EDITOR'].includes(locals.role || '');
+    const isStaff = ['ADMIN', 'MODERATOR', 'EDITOR'].includes(locals.role || '');
     const delRes = await executeYugabyteSql<{ id: string }>(
       `UPDATE comments
        SET removed = true, updated_at = NOW()
@@ -824,25 +833,33 @@ export const POST = async ({ request, locals, platform }: any) => {
     data = { ok: true, slot, equipped: !isUnequip, item_id: finalVal };
     problem = null;
   } else if (body.scope === 'owner') {
-    if (locals.role !== 'ADMIN') error(403, 'Esta ação é exclusiva dos administradores.');
+    if (locals.role !== 'ADMIN') error(403, 'Esta ação é exclusiva da liderança do site.');
     const targetUserId = body.data?.user_id ? String(body.data.user_id) : (body.data?.id ? String(body.data.id) : null);
     if (body.action === 'suspend_member' || body.action === 'suspend') {
+      if (!targetUserId) error(400, 'ID do usuário obrigatório.');
       const suspended = Boolean(body.data?.suspended);
-      await executeYugabyteSql(
-        `UPDATE public.access_roles SET suspended = $1 WHERE user_id = $2;`,
-        [suspended, targetUserId],
-        platform?.env
-      );
-      data = { ok: true };
+      const res = await setMemberSuspensionAndAudit({
+        actorId: locals.user.id,
+        actorRole: locals.role,
+        targetUserId,
+        suspended,
+        platformEnv: platform?.env
+      });
+      if (!res.ok) error(res.status, res.error);
+      data = { ok: true, suspended: res.suspended };
       problem = null;
     } else if (body.action === 'set_role' || body.action === 'role') {
-      const role = String(body.data?.role);
-      await executeYugabyteSql(
-        `UPDATE public.access_roles SET role = $1 WHERE user_id = $2;`,
-        [role, targetUserId],
-        platform?.env
-      );
-      data = { ok: true };
+      if (!targetUserId) error(400, 'ID do usuário obrigatório.');
+      const role = String(body.data?.role || '');
+      const res = await setMemberSiteRoleAndAudit({
+        actorId: locals.user.id,
+        actorRole: locals.role,
+        targetUserId,
+        requestedRole: role,
+        platformEnv: platform?.env
+      });
+      if (!res.ok) error(res.status, res.error);
+      data = { ok: true, role: res.role };
       problem = null;
     } else {
       try {
