@@ -1,6 +1,8 @@
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { generateEmailHtml } from '$lib/server/email-templates';
+import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from '$lib/server/immediate-outbox';
 import { processPendingEmailOutbox } from '$lib/server/notifications';
+import { resolveRecipientContact } from '$lib/server/recipient-identity';
 
 export type ScanNotificationType =
   | 'MENTION'
@@ -44,32 +46,8 @@ export interface ScanNotificationParams {
   platform?: any;
 }
 
-type Contact = { email: string | null; name: string };
-const contactCache = new Map<string, { value: Contact; expires: number }>();
-
-async function resolveContact(userId: string, platformEnv?: any): Promise<Contact> {
-  const cached = contactCache.get(userId);
-  if (cached && cached.expires > Date.now()) return cached.value;
-  const member = await executeYugabyteSql<{ display_name: string | null; username: string | null }>(
-    'SELECT display_name, username FROM public.members WHERE id = $1 LIMIT 1',
-    [userId],
-    platformEnv
-  );
-  const name = member.rows[0]?.display_name || member.rows[0]?.username || 'Membro';
-  let email: string | null = null;
-  try {
-    const authUser = await executeYugabyteSql<{ email: string }>(
-      'SELECT email FROM auth.users WHERE id = $1 LIMIT 1',
-      [userId],
-      platformEnv
-    );
-    email = authUser.rows[0]?.email || null;
-  } catch {
-    // Keep email as null
-  }
-  const value = { email, name };
-  contactCache.set(userId, { value, expires: Date.now() + 15 * 60_000 });
-  return value;
+async function resolveContact(userId: string, platformEnv?: any): Promise<{ email: string | null; name: string | undefined }> {
+  return resolveRecipientContact(userId, platformEnv);
 }
 
 /**
@@ -205,10 +183,14 @@ export async function createScanNotification(params: ScanNotificationParams) {
       }
       outboxId = queued.rows[0]?.id;
       emailQueued = !!outboxId;
-      if (emailQueued && !params.platform) {
-        await processPendingEmailOutbox(10, outboxId, platformEnv).catch((error) => {
-          console.error('[SCAN_OUTBOX] dispatch failed', { message: String(error?.message || error).slice(0, 200) });
-        });
+      if (emailQueued && outboxId) {
+        if (!params.platform) {
+          await processPendingEmailOutbox(10, outboxId, platformEnv).catch((error) => {
+            console.error('[SCAN_OUTBOX] dispatch failed', { message: String(error?.message || error).slice(0, 200) });
+          });
+        } else if (canDispatchOutboxImmediately(params.platform)) {
+          scheduleImmediateOutboxTask(() => processPendingEmailOutbox(1, outboxId, platformEnv));
+        }
       }
     }
   }

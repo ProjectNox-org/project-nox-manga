@@ -1,6 +1,10 @@
 import { sendBrevoEmail } from './brevo';
 import { generateEmailHtml } from './email-templates';
+import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
+import { resolveRecipientContact } from './recipient-identity';
 import { executeYugabyteSql } from './yugabyte';
+
+export { canDispatchOutboxImmediately, scheduleImmediateOutboxTask };
 
 export type NotificationType =
   | 'MENTION'
@@ -74,77 +78,8 @@ export interface NotificationResult {
   deduped?: boolean;
 }
 
-// In-memory cache for user emails to avoid spamming auth.admin.listUsers
-const emailCache = new Map<string, { email: string; name: string; expires: number }>();
-
-async function resolveUserContact(userId: string, platformEnv?: any): Promise<{ email: string | null; name: string }> {
-  const cached = emailCache.get(userId);
-  if (cached && cached.expires > Date.now()) {
-    return { email: cached.email, name: cached.name };
-  }
-
-  let email: string | null = null;
-  let name = 'Membro';
-
-  // Primary source of truth on PostgreSQL 18: auth.users joined with public.members
-  try {
-    const authRes = await executeYugabyteSql<{ email: string | null; name: string | null }>(
-      `SELECT u.email, COALESCE(m.display_name, m.username, u.raw_user_meta_data->>'display_name', u.raw_user_meta_data->>'username', 'Membro') AS name
-       FROM auth.users u
-       LEFT JOIN public.members m ON m.id = u.id
-       WHERE u.id = $1::uuid
-       LIMIT 1;`,
-      [userId],
-      platformEnv
-    );
-    if (authRes.rows[0]) {
-      email = authRes.rows[0].email || null;
-      name = authRes.rows[0].name || 'Membro';
-      if (email) {
-        emailCache.set(userId, { email, name, expires: Date.now() + 1000 * 60 * 15 });
-        return { email, name };
-      }
-    }
-  } catch {
-    // Fallback to legacy public."user" below
-  }
-
-  try {
-    const res = await executeYugabyteSql<{ email: string | null; name: string | null }>(
-      `SELECT u.email, COALESCE(m.display_name, m.username, u.name, 'Membro') AS name
-       FROM public."user" u
-       LEFT JOIN public.members m ON m.id::text = u.id
-       WHERE u.id = $1
-       LIMIT 1;`,
-      [userId],
-      platformEnv
-    );
-    if (res.rows[0]) {
-      email = res.rows[0].email || null;
-      name = res.rows[0].name || 'Membro';
-      if (email) {
-        emailCache.set(userId, { email, name, expires: Date.now() + 1000 * 60 * 15 });
-        return { email, name };
-      }
-    }
-  } catch {
-    // Non-fatal lookup
-  }
-
-  try {
-    const memRes = await executeYugabyteSql<{ display_name: string | null; username: string | null }>(
-      `SELECT display_name, username FROM public.members WHERE id = $1 LIMIT 1;`,
-      [userId],
-      platformEnv
-    );
-    if (memRes.rows[0]) {
-      name = memRes.rows[0].display_name || memRes.rows[0].username || 'Membro';
-    }
-  } catch {
-    // Non-fatal member lookup
-  }
-
-  return { email, name };
+async function resolveUserContact(userId: string, platformEnv?: any): Promise<{ email: string | null; name: string | undefined }> {
+  return resolveRecipientContact(userId, platformEnv);
 }
 
 interface MemberNotifPrefs {
@@ -499,10 +434,14 @@ export async function createNotification(
       // consultas YSQL NUNCA devem ser agendadas em waitUntil após a resposta para
       // preservar o ciclo de vida da conexão Yugabyte. A fila outbox persistida é
       // processada de forma assíncrona pelo cron de outbox ou endpoint dedicado.
-      if (emailQueued && !platform) {
-        await processPendingEmailOutbox(10, outboxId).catch(err => {
-          console.error('[NOTIF] Erro no processamento imediato da outbox:', err);
-        });
+      if (emailQueued && outboxId) {
+        if (!platform) {
+          await processPendingEmailOutbox(10, outboxId).catch(err => {
+            console.error('[NOTIF] Erro no processamento imediato da outbox:', err);
+          });
+        } else if (canDispatchOutboxImmediately(platform)) {
+          scheduleImmediateOutboxTask(() => processPendingEmailOutbox(1, outboxId, platform?.env));
+        }
       }
     }
   }

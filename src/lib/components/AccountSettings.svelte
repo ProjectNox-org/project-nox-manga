@@ -787,8 +787,7 @@
     outline: 2px solid var(--purple, #8b5cf6);
     outline-offset: 2px;
   }
-  .pw-wrap,
-  .username-wrap {
+  .pw-wrap {
     position: relative;
   }
   .pw-wrap input {
@@ -809,16 +808,47 @@
     font-size: 0.82rem;
     font-weight: 600;
   }
-  .username-wrap span {
-    position: absolute;
-    z-index: 1;
-    left: 14px;
-    top: 50%;
-    transform: translateY(-50%);
-    color: #94a3b8;
+  .username-wrap {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 46px;
+    background: rgba(10, 14, 26, 0.78);
+    border: 1px solid rgba(181, 154, 245, 0.26);
+    border-radius: 10px;
+    overflow: hidden;
   }
-  .username-wrap input {
-    padding-left: 2rem;
+  .username-wrap:focus-within {
+    outline: 2px solid var(--purple, #8b5cf6);
+    outline-offset: 1px;
+    border-color: transparent;
+  }
+  .username-wrap span {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 4px 0 14px;
+    color: #94a3b8;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1;
+    user-select: none;
+    pointer-events: none;
+  }
+  .username-wrap input:not([type=checkbox]):not([type=radio]) {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    min-height: 44px;
+    padding: 11px 14px 11px 2px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+  }
+  .username-wrap input:not([type=checkbox]):not([type=radio]):focus {
+    outline: none;
+    border-color: transparent;
   }
   .secret-box,
   .dialog-actions,

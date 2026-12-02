@@ -16,6 +16,7 @@ import { verifyTotp } from '$lib/server/totp';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { sendBrevoEmail } from '$lib/server/brevo';
 import { generateEmailHtml } from '$lib/server/email-templates';
+import { formatRecipientGreetingName } from '$lib/server/recipient-identity';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { checkAuthRateLimit } from '$lib/server/auth-rate-limit';
 
@@ -160,7 +161,15 @@ export const actions = {
       }
       try {
         const userRes = await executeYugabyteSql(
-          `SELECT id, email, email_confirmed_at FROM auth.users WHERE LOWER(email) = LOWER($1) LIMIT 1;`,
+          `SELECT u.id, u.email, u.email_confirmed_at,
+                  NULLIF(BTRIM(m.display_name), '') AS display_name,
+                  NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
+                  NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
+                  NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
+           FROM auth.users u
+           LEFT JOIN public.members m ON m.id = u.id
+           WHERE LOWER(u.email) = LOWER($1)
+           LIMIT 1;`,
           [email],
           platform?.env
         );
@@ -188,16 +197,24 @@ export const actions = {
             secret
           );
           const confirmUrl = `${redirectOrigin}/auth/confirm?token_hash=${confirmToken}&type=signup`;
+          const recipientName = formatRecipientGreetingName({
+            displayName: targetUser.display_name,
+            username: targetUser.username,
+            metaDisplayName: targetUser.meta_display_name,
+            metaUsername: targetUser.meta_username
+          });
           const { subject, html, text } = generateEmailHtml({
             type: 'AUTH_CONFIRMATION',
             title: 'Reenvio de confirmação de conta',
             body: 'Você solicitou um novo link para confirmar sua conta no Project Nox. O link é válido por 24 horas.',
             deepLink: confirmUrl,
+            recipientName,
             ctaLabel: 'Confirmar Minha Conta',
             securityNotice: 'Se você não solicitou este e-mail, ignore esta mensagem.'
           });
           const mailRes = await sendBrevoEmail({
             toEmail: targetUser.email,
+            toName: recipientName,
             subject,
             htmlContent: html,
             textContent: text,
@@ -330,16 +347,22 @@ export const actions = {
           );
           // Standard confirmation callback target (contract: emailRedirectTo: `${redirectOrigin}/auth/confirm`)
           const confirmUrl = `${redirectOrigin}/auth/confirm?token_hash=${confirmToken}&type=signup`;
+          const recipientName = formatRecipientGreetingName({
+            displayName,
+            username: rawUsername
+          });
           const { subject, html, text } = generateEmailHtml({
             type: 'AUTH_CONFIRMATION',
             title: 'Bem-vindo ao Project Nox!',
             body: 'Obrigado por se cadastrar. Confirme seu e-mail para ativar sua conta e acessar todas as obras e recursos.',
             deepLink: confirmUrl,
+            recipientName,
             ctaLabel: 'Confirmar Minha Conta',
             securityNotice: 'O link expira em 24 horas. Se você não criou esta conta, ignore esta mensagem.'
           });
           const mailRes = await sendBrevoEmail({
             toEmail: ybReg.user.email,
+            toName: recipientName,
             subject,
             htmlContent: html,
             textContent: text,
@@ -365,7 +388,15 @@ export const actions = {
     if (mode === 'recuperar') {
       try {
         const userRes = await executeYugabyteSql(
-          `SELECT id, email, encrypted_password, updated_at FROM auth.users WHERE LOWER(email) = LOWER($1) LIMIT 1;`,
+          `SELECT u.id, u.email, u.encrypted_password, u.updated_at,
+                  NULLIF(BTRIM(m.display_name), '') AS display_name,
+                  NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
+                  NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
+                  NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
+           FROM auth.users u
+           LEFT JOIN public.members m ON m.id = u.id
+           WHERE LOWER(u.email) = LOWER($1)
+           LIMIT 1;`,
           [email],
           platform?.env
         );
@@ -385,16 +416,24 @@ export const actions = {
             secret
           );
           const recoveryUrl = `${redirectOrigin}/auth/confirm?token_hash=${recoveryToken}&type=recovery`;
+          const recipientName = formatRecipientGreetingName({
+            displayName: targetUser.display_name,
+            username: targetUser.username,
+            metaDisplayName: targetUser.meta_display_name,
+            metaUsername: targetUser.meta_username
+          });
           const { subject, html, text } = generateEmailHtml({
             type: 'AUTH_RECOVERY',
             title: 'Recuperação de Senha',
             body: 'Recebemos uma solicitação para redefinir a senha da sua conta Project Nox.',
             deepLink: recoveryUrl,
+            recipientName,
             ctaLabel: 'Redefinir Minha Senha',
             securityNotice: 'Se você não solicitou a recuperação, pode ignorar esta mensagem com segurança. O link expira em 1 hora.'
           });
           await sendBrevoEmail({
             toEmail: targetUser.email,
+            toName: recipientName,
             subject,
             htmlContent: html,
             textContent: text,

@@ -1,6 +1,8 @@
 import { redirect } from '@sveltejs/kit';
 import { applyEmailChange, verifyEmailChangeToken } from '$lib/server/account-security';
+import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from '$lib/server/immediate-outbox';
 import { invalidateUserSession } from '$lib/server/session-cache';
+import { invalidateRecipientContactCache } from '$lib/server/recipient-identity';
 import { createNotification } from '$lib/server/notifications';
 
 const PAGE = '/auth/confirm-email';
@@ -103,6 +105,16 @@ export const POST = async ({ request, cookies, platform }: any) => {
     console.warn('[EMAIL_CHANGE_CONFIRM_FAILED]', { code: String(error?.code || 'unknown') });
   }
   if (!applied) redirect(303, `${PAGE}?state=error`);
+  invalidateRecipientContactCache(payload.userId);
+  if (canDispatchOutboxImmediately(platform)) {
+    scheduleImmediateOutboxTask(async () => {
+      const mod = await import('$lib/server/account-email-outbox');
+      if (typeof mod.runAccountOutboxIsolated === 'function') {
+        return mod.runAccountOutboxIsolated({ env: platform?.env, workerId: 'immediate-email-change', limit: 2 });
+      }
+      return null;
+    });
+  }
   // The security notice is enqueued inside applyEmailChange's transaction, so
   // there is no direct send here: the outbox processor is the only delivery path.
   // Also record an in-app security notification (skipEmail: true) so the user
