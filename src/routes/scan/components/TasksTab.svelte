@@ -7,13 +7,10 @@
     Zap,
     RotateCcw,
     Search,
-    BookOpen,
     Layers,
     Lock,
     Download,
     Upload,
-    FileText,
-    Sparkles,
     ShieldCheck,
     History,
     ArrowRight,
@@ -24,7 +21,7 @@
     Briefcase,
     Info
   } from '@lucide/svelte';
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { tick } from 'svelte';
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
   import { relativeTime } from '$lib/types';
@@ -48,6 +45,10 @@
     onOpenChapter = null,
     initialView = 'MINE',
   } = $props();
+  $effect(() => {
+    void positions;
+    void userRole;
+  });
 
   // 4 Core Queue View Modes
   type ViewMode = 'MINE' | 'AVAILABLE' | 'WAITING' | 'DONE';
@@ -100,6 +101,63 @@
   let overrideAction = $state<string>('FORCE_COMPLETE');
   let overrideReason = $state<string>('');
   let overrideTargetUserId = $state<string>('');
+
+  let showClaimModal = $state(false);
+  let claimTargetItem = $state<QueueItem | null>(null);
+  let claimDeadlineOffset = $state<number>(2);
+  let claimNotes = $state<string>('');
+  let claimError = $state<string>('');
+  let isClaimSubmitting = $state(false);
+
+  let showExtendModal = $state(false);
+  let extendTargetItem = $state<QueueItem | null>(null);
+  let extendError = $state<string>('');
+  let isExtendSubmitting = $state(false);
+
+  function getSaoPauloDateKey(date: Date): string {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  }
+
+  function getClaimDeadlineOptions() {
+    const labels = ['Hoje (D+0)', 'Amanhã (D+1)', 'Em 2 dias (D+2)', 'Em 3 dias (D+3)'];
+    const baseMs = Date.now();
+    return [0, 1, 2, 3].map((offset) => {
+      const target = new Date(baseMs + offset * 86_400_000);
+      const ymd = getSaoPauloDateKey(target);
+      const [, mm, dd] = ymd.split('-');
+      return {
+        offset,
+        label: labels[offset],
+        shortDate: `${dd}/${mm}`,
+        dueIso: `${ymd}T23:59:59-03:00`
+      };
+    });
+  }
+
+  function canExtendDeadline(item: QueueItem): boolean {
+    if (item.type !== 'stage' || item.status !== 'IN_PROGRESS') return false;
+    if (!item.dueDate || item.isOverdue) return false;
+    return (item.extensionCount || 0) < 2;
+  }
+
+  function openClaimModal(item: QueueItem) {
+    claimTargetItem = item;
+    claimDeadlineOffset = 2;
+    claimNotes = '';
+    claimError = '';
+    showClaimModal = true;
+  }
+
+  function openExtendModal(item: QueueItem) {
+    extendTargetItem = item;
+    extendError = '';
+    showExtendModal = true;
+  }
 
   // Effective positions for logged-in user
   let effectivePositions = $derived(
@@ -200,6 +258,8 @@
     stageColor: string;
     priority: 'NORMAL' | 'HIGH' | 'URGENT' | 'LOW';
     dueDate: string | null;
+    originalDueAt: string | null;
+    extensionCount: number;
     formattedDue: string | null;
     isOverdue: boolean;
     dueDiffDays: number;
@@ -238,7 +298,7 @@
       const sName = wfStage?.name || 'Etapa Editorial';
       const chNum = ch?.chapter_number || ch?.number || null;
       const prio = ch?.priority || 'NORMAL';
-      const due = ch?.target_publish_at || null;
+      const due = cs.due_at || cs.deadline || ch?.target_publish_at || null;
       const formattedDue = formatDueDate(due);
       const isOverdue = formattedDue ? formattedDue.includes('Atrasado') : false;
 
@@ -277,6 +337,8 @@
         stageColor: wfStage?.color || getStageColor(sSlug),
         priority: prio,
         dueDate: due,
+        originalDueAt: cs.original_due_at || null,
+        extensionCount: Number(cs.extension_count || 0),
         formattedDue,
         isOverdue,
         dueDiffDays: getDueDiffDays(due),
@@ -329,6 +391,8 @@
         stageColor: t.stage_color || getStageColor(sSlug),
         priority: t.priority || 'NORMAL',
         dueDate: due,
+        originalDueAt: null,
+        extensionCount: 0,
         formattedDue,
         isOverdue,
         dueDiffDays: getDueDiffDays(due),
@@ -936,6 +1000,25 @@
                         </button>
                       </form>
 
+                      {#if item.type === 'stage' && item.status === 'IN_PROGRESS'}
+                        <button
+                          type="button"
+                          class="btn-ghost-sm text-blue-300"
+                          disabled={!canExtendDeadline(item)}
+                          onclick={() => openExtendModal(item)}
+                          title={canExtendDeadline(item)
+                            ? `Prorrogar prazo em +1 dia (${item.extensionCount}/2 usadas)`
+                            : item.isOverdue
+                              ? 'Prazo já expirado'
+                              : !item.dueDate
+                                ? 'Sem prazo registrado'
+                                : 'Limite máximo de D+3 dias atingido'}
+                        >
+                          <Clock size={12} />
+                          <span>Prorrogar (+1 dia)</span>
+                        </button>
+                      {/if}
+
                       {#if ['revisor_qc', 'qc', 'revisao'].includes(item.stageSlug)}
                         <button
                           type="button"
@@ -1055,13 +1138,25 @@
 
                 <!-- Right / Bottom: Actions -->
                 <div class="card-actions-col">
-                  <form method="POST" action="?/claimStage" use:enhance class="action-form-full">
-                    <input type="hidden" name="chapter_stage_id" value={item.id} />
-                    <button type="submit" class="btn-action-claim" title="Assumir esta etapa para trabalhar">
+                  {#if item.type === 'stage'}
+                    <button
+                      type="button"
+                      class="btn-action-claim"
+                      onclick={() => openClaimModal(item)}
+                      title="Escolher prazo (Hoje até +3 dias) e assumir tarefa"
+                    >
                       <Zap size={14} />
                       <span>Pegar Tarefa</span>
                     </button>
-                  </form>
+                  {:else}
+                    <form method="POST" action="?/claimStage" use:enhance class="action-form-full">
+                      <input type="hidden" name="chapter_stage_id" value={item.id} />
+                      <button type="submit" class="btn-action-claim" title="Assumir esta etapa para trabalhar">
+                        <Zap size={14} />
+                        <span>Pegar Tarefa</span>
+                      </button>
+                    </form>
+                  {/if}
 
                   <button
                     type="button"
@@ -1458,6 +1553,166 @@
     </div>
   {/if}
 
+  <!-- 7B. MODAL: ASSUMIR TAREFA COM PRAZO (HOJE A +3 DIAS BRT) -->
+  {#if showClaimModal && claimTargetItem}
+    {@const deadlineOptions = getClaimDeadlineOptions()}
+    {@const selectedOption = deadlineOptions.find((o) => o.offset === claimDeadlineOffset) || deadlineOptions[2]}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="claim-modal-title">
+      <div class="modal-card scan-modal-sheet">
+        <header class="modal-header">
+          <div class="modal-title-wrap">
+            <Zap size={18} class="text-purple-400" />
+            <h3 id="claim-modal-title">
+              Assumir {claimTargetItem.stageName} · {claimTargetItem.workTitle}
+              {#if claimTargetItem.chapterNumber}#{claimTargetItem.chapterNumber}{/if}
+            </h3>
+          </div>
+          <button type="button" class="btn-close-modal" aria-label="Fechar" onclick={() => (showClaimModal = false)}>
+            <X size={16} />
+          </button>
+        </header>
+
+        <form
+          method="POST"
+          action="?/claimStage"
+          use:enhance={() => {
+            isClaimSubmitting = true;
+            claimError = '';
+            return async ({ result, update }) => {
+              isClaimSubmitting = false;
+              if (result.type === 'failure') {
+                claimError = String((result.data as any)?.message || 'Não foi possível assumir esta etapa.');
+              } else {
+                showClaimModal = false;
+                claimTargetItem = null;
+                await update();
+                await invalidateAll();
+              }
+            };
+          }}
+        >
+          <input type="hidden" name="chapter_stage_id" value={claimTargetItem.id} />
+          <input type="hidden" name="due_at" value={selectedOption.dueIso} />
+
+          <div class="modal-body">
+            <p class="modal-helper-text">
+              Escolha o prazo máximo de entrega (fuso de Brasília, máx. +3 dias). Se vencer sem conclusão, a etapa retorna automaticamente à fila.
+            </p>
+
+            <div class="deadline-presets-grid" role="radiogroup" aria-label="Prazo de entrega">
+              {#each deadlineOptions as opt (opt.offset)}
+                <button
+                  type="button"
+                  class="deadline-preset-chip"
+                  class:selected={claimDeadlineOffset === opt.offset}
+                  aria-checked={claimDeadlineOffset === opt.offset}
+                  role="radio"
+                  onclick={() => (claimDeadlineOffset = opt.offset)}
+                >
+                  <strong>{opt.label}</strong>
+                  <span>até {opt.shortDate} 23:59</span>
+                </button>
+              {/each}
+            </div>
+
+            <div class="form-field">
+              <label for="claim-stage-notes">Observação inicial (opcional)</label>
+              <textarea
+                id="claim-stage-notes"
+                name="notes"
+                bind:value={claimNotes}
+                rows="2"
+                placeholder="Ex: Começando hoje à noite..."
+              ></textarea>
+            </div>
+
+            {#if claimError}
+              <div class="rework-alert-banner" role="alert">
+                <AlertCircle size={15} />
+                <span>{claimError}</span>
+              </div>
+            {/if}
+          </div>
+
+          <footer class="modal-footer">
+            <button type="button" class="btn-cancel" onclick={() => (showClaimModal = false)}>Cancelar</button>
+            <button type="submit" class="btn-primary-action" disabled={isClaimSubmitting}>
+              <Zap size={14} />
+              <span>{isClaimSubmitting ? 'Assumindo...' : 'Confirmar e Assumir'}</span>
+            </button>
+          </footer>
+        </form>
+      </div>
+    </div>
+  {/if}
+
+  <!-- 7C. MODAL: PRORROGAR PRAZO (+1 DIA ATÉ D+3) -->
+  {#if showExtendModal && extendTargetItem}
+    <div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="extend-modal-title">
+      <div class="modal-card scan-modal-sheet">
+        <header class="modal-header">
+          <div class="modal-title-wrap">
+            <Clock size={18} class="text-blue-400" />
+            <h3 id="extend-modal-title">
+              Prorrogar Prazo · {extendTargetItem.stageName}
+              {#if extendTargetItem.chapterNumber}#{extendTargetItem.chapterNumber}{/if}
+            </h3>
+          </div>
+          <button type="button" class="btn-close-modal" aria-label="Fechar" onclick={() => (showExtendModal = false)}>
+            <X size={16} />
+          </button>
+        </header>
+
+        <form
+          method="POST"
+          action="?/extendStageDeadline"
+          use:enhance={() => {
+            isExtendSubmitting = true;
+            extendError = '';
+            return async ({ result, update }) => {
+              isExtendSubmitting = false;
+              if (result.type === 'failure') {
+                extendError = String((result.data as any)?.message || 'Não foi possível prorrogar este prazo.');
+              } else {
+                showExtendModal = false;
+                extendTargetItem = null;
+                await update();
+                await invalidateAll();
+              }
+            };
+          }}
+        >
+          <input type="hidden" name="chapter_stage_id" value={extendTargetItem.id} />
+
+          <div class="modal-body">
+            <p class="modal-helper-text">
+              Estende o prazo atual em <strong>+1 dia</strong> no horário de Brasília (até o teto de +3 dias desde o claim inicial).
+            </p>
+            <div class="extend-summary-box">
+              <div><span>Prazo atual:</span> <strong>{extendTargetItem.formattedDue || '—'}</strong></div>
+              <div><span>Prorrogações usadas:</span> <strong>{extendTargetItem.extensionCount}/2</strong></div>
+            </div>
+
+            {#if extendError}
+              <div class="rework-alert-banner" role="alert">
+                <AlertCircle size={15} />
+                <span>{extendError}</span>
+              </div>
+            {/if}
+          </div>
+
+          <footer class="modal-footer">
+            <button type="button" class="btn-cancel" onclick={() => (showExtendModal = false)}>Cancelar</button>
+            <button type="submit" class="btn-primary-action" disabled={isExtendSubmitting}>
+              <Clock size={14} />
+              <span>{isExtendSubmitting ? 'Prorrogando...' : 'Prorrogar +1 dia'}</span>
+            </button>
+          </footer>
+        </form>
+      </div>
+    </div>
+  {/if}
+
   <!-- 8. MODAL: TIMELINE & VERSIONS HISTORY -->
   {#if showTimelineModal && selectedTimelineChapter}
     <div class="modal-backdrop" role="dialog" aria-modal="true">
@@ -1756,7 +2011,7 @@
   :global(.search-icon) {
     position: absolute;
     left: 14px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
   }
 
@@ -2845,7 +3100,7 @@
   }
 
   .timeline-date {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.6875rem;
   }
 
@@ -3184,5 +3439,71 @@
       font-size: 0.75rem;
       padding: 0 6px;
     }
+  }
+
+  .modal-helper-text {
+    margin: 0 0 0.85rem;
+    font-size: 0.85rem;
+    line-height: 1.45;
+    color: var(--scan-text-secondary, #cbd5e1);
+  }
+
+  .deadline-presets-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    margin-bottom: 0.9rem;
+  }
+
+  @media (max-width: 480px) {
+    .deadline-presets-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .deadline-preset-chip {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.2rem;
+    padding: 0.65rem 0.8rem;
+    min-height: 48px;
+    border-radius: 10px;
+    border: 1px solid var(--scan-border, rgba(148, 163, 184, 0.24));
+    background: var(--scan-surface-2, #161f30);
+    color: var(--scan-text-primary, #f8fafc);
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .deadline-preset-chip strong {
+    font-size: 0.86rem;
+  }
+
+  .deadline-preset-chip span {
+    font-size: 0.74rem;
+    color: var(--scan-text-muted, #94a3b8);
+  }
+
+  .deadline-preset-chip.selected {
+    border-color: var(--scan-accent, #818cf8);
+    background: var(--scan-accent-soft, rgba(99, 102, 241, 0.18));
+  }
+
+  .extend-summary-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 10px;
+    background: var(--scan-surface-2, #161f30);
+    border: 1px solid var(--scan-border, rgba(148, 163, 184, 0.22));
+    font-size: 0.86rem;
+    color: var(--scan-text-secondary, #cbd5e1);
+  }
+
+  .extend-summary-box strong {
+    color: var(--scan-text-primary, #f8fafc);
   }
 </style>

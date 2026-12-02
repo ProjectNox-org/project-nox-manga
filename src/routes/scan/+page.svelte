@@ -7,7 +7,6 @@
     Eye,
     Users,
     MessageSquare,
-    ArrowRight,
     CheckCircle2,
     Settings,
     Clock,
@@ -63,14 +62,14 @@
   import ScanSidebar from './components/ScanSidebar.svelte';
   import ScanHome from './components/ScanHome.svelte';
   import MuralTab from './components/MuralTab.svelte';
-  import ChapterWorkspaceView from './components/ChapterWorkspaceView.svelte';
   import ChapterDetailsView from './components/ChapterDetailsView.svelte';
   import QcReaderView from './components/QcReaderView.svelte';
   import PipelineConfigTab from './components/PipelineConfigTab.svelte';
   import ObrasDaScanView from './components/ObrasDaScanView.svelte';
+  import './scan-design-system.css';
   import { onMount, untrack } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { page } from '$app/state';
-  import { invalidate } from '$app/navigation';
   import {
     Menu,
     Search,
@@ -92,8 +91,8 @@
   let dynamicModuleData = $state<Record<string, any>>({});
   const loadingModules: Record<string, boolean> = {};
 
-  async function ensureModuleLoaded(mod: string) {
-    if (dynamicModuleData[mod] || loadingModules[mod] || !data.currentScan?.id || typeof window === 'undefined') return;
+  async function ensureModuleLoaded(mod: string, force = false) {
+    if ((!force && dynamicModuleData[mod]) || loadingModules[mod] || !data.currentScan?.id || typeof window === 'undefined') return;
     loadingModules[mod] = true;
     try {
       const res = await fetch(`/api/scan/module?scan_id=${data.currentScan.id}&module=${mod}`);
@@ -112,7 +111,7 @@
     if (tab === 'recrutamento' || tab === 'candidaturas' || tab === 'positions') {
       if (!data.positions || data.positions.length === 0) ensureModuleLoaded('recruitment');
     } else if (tab === 'wiki' || tab === 'glossario' || tab === 'referencias') {
-      if (!data.wikiPages || data.wikiPages.length === 0) ensureModuleLoaded('knowledge');
+      if (!(data.wikiPages?.length || data.glossary?.length || data.references?.length)) ensureModuleLoaded('knowledge');
     } else if (tab === 'tutoriais') {
       if (!data.tutorials || data.tutorials.length === 0) ensureModuleLoaded('academy');
     } else if (tab === 'activity') {
@@ -127,12 +126,15 @@
       if (!data.projectRequests || data.projectRequests.length === 0) ensureModuleLoaded('obras_metadata');
     } else if (tab === 'mural') {
       if (!data.muralPosts || data.muralPosts.length === 0) ensureModuleLoaded('mural');
-    } else if (tab === 'minha_fila') {
+    } else if (tab === 'minha_fila' || tab === 'pipeline' || tab === 'qc_leitor' || tab === 'pre_aprovado' || tab === 'publicado') {
       if (!data.workOverrides || data.workOverrides.length === 0) ensureModuleLoaded('queue_metadata');
+      if (!data.productionFiles || data.productionFiles.length === 0) ensureModuleLoaded('pipeline_files');
+    } else if (tab === 'capitulo') {
+      ensureModuleLoaded('pipeline_files');
+    } else if (tab === 'inbox') {
+      ensureModuleLoaded('inbox');
     }
   }
-
-  let visibleWorksLimit = $state(16);
 
   let positions = $derived(dynamicModuleData.recruitment?.positions || data.positions || []);
   let openings = $derived(dynamicModuleData.recruitment?.openings || data.openings || []);
@@ -148,12 +150,35 @@
   let staffNotes = $derived(dynamicModuleData.staff_notes?.staffNotes || data.staffNotes || []);
   let integrations = $derived(dynamicModuleData.settings?.integrations || data.integrations || []);
   let transferRequests = $derived(dynamicModuleData.settings?.transferRequests || data.transferRequests || []);
-  let catalogWorks = $derived(dynamicModuleData.obras_metadata?.catalogWorks || dynamicModuleData.catalog_works?.catalogWorks || data.catalogWorks || []);
   let projectRequests = $derived(dynamicModuleData.obras_metadata?.projectRequests || data.projectRequests || []);
   let invites = $derived(dynamicModuleData.team_invites?.invites || data.invites || []);
   let muralPosts = $derived(dynamicModuleData.mural?.posts || data.muralPosts || []);
   let workOverrides = $derived(dynamicModuleData.queue_metadata?.workOverrides || data.workOverrides || []);
   let creditSnapshots = $derived(dynamicModuleData.queue_metadata?.creditSnapshots || data.creditSnapshots || []);
+  let productionFiles = $derived(dynamicModuleData.pipeline_files?.productionFiles ?? data.productionFiles ?? []);
+  let chapterNotes = $derived(dynamicModuleData.pipeline_files?.chapterNotes ?? data.chapterNotes ?? []);
+  let qcIssues = $derived(dynamicModuleData.pipeline_files?.qcIssues ?? data.qcIssues ?? []);
+  let notifications = $derived(dynamicModuleData.inbox?.notifications ?? data.notifications ?? []);
+  let unreadNotificationsCount = $derived(
+    dynamicModuleData.inbox?.unreadNotificationsCount ??
+      dynamicModuleData.pipeline_files?.unreadNotificationsCount ??
+      data.unreadNotificationsCount ??
+      notifications.filter((n: any) => !n.is_read).length
+  );
+
+  let previousDataRef: any = data;
+  $effect(() => {
+    const currentDataRef = data;
+    if (currentDataRef !== previousDataRef) {
+      previousDataRef = currentDataRef;
+      untrack(() => {
+        dynamicModuleData = {};
+        if (typeof window !== 'undefined') {
+          triggerModuleLoadForTab(currentWorkspaceTab);
+        }
+      });
+    }
+  });
 
   type DashTab =
     | 'works'
@@ -328,6 +353,7 @@
       }
       window.history.pushState({ tab: 'capitulo', id: targetId }, '', url.pathname + url.search);
       lastNavigatedHref = window.location.href;
+      triggerModuleLoadForTab('capitulo');
     }
   }
 
@@ -441,15 +467,13 @@
   let projectHasSearched = $state(false);
   let projectMessage = $state('');
   let projectSubmitting = $state(false);
-  let failedCoverIds = $state(new Set<string>());
+  const failedCoverIds = new SvelteSet<string>();
   let projectSearchAbortController: AbortController | null = null;
   let projectSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let projectSearchRequestId = 0;
 
   function markCoverFailed(id: string) {
-    const next = new Set(failedCoverIds);
-    next.add(id);
-    failedCoverIds = next;
+    failedCoverIds.add(id);
   }
 
   function handleProjectSearchInput(value: string) {
@@ -531,7 +555,7 @@
     projectSearchError = null;
     projectHasSearched = false;
     projectMessage = '';
-    failedCoverIds = new Set<string>();
+    failedCoverIds.clear();
     if (projectSearchAbortController) {
       projectSearchAbortController.abort();
       projectSearchAbortController = null;
@@ -665,15 +689,10 @@
     }
   });
 
-  function formatNumber(n: number = 0) {
-    return new Intl.NumberFormat('pt-BR', { notation: 'compact', compactDisplay: 'short' }).format(n);
-  }
-
   const ROLE_LABELS: Record<string, string> = {
     OWNER: 'Dono',
-    ADMIN: 'Admin da Scan',
-    UPLOADER: 'Uploader',
-    MEMBER: 'Staff'
+    ADMIN: 'Gerente',
+    MEMBER: 'Membro'
   };
 
   function copyInviteLink(code: string) {
@@ -849,7 +868,7 @@
 </svelte:head>
 
 {#if !data.authenticated || !data.isMember}
-  <div class="scan-dashboard-page">
+  <div class="scan-workspace-root scan-dashboard-page">
     <div class="dashboard-container">
       {#if data.incomingTransfer}
         <div class="transfer-alert-card">
@@ -1174,7 +1193,7 @@
   </div>
 {:else}
   <!-- Active Member Modern Workspace Shell -->
-  <div class="workspace-app-shell">
+  <div class="scan-workspace-root workspace-app-shell">
         <ScanSidebar
           currentScan={data.currentScan}
           myScans={data.myScans}
@@ -1188,7 +1207,7 @@
           seenStages={data.seenStages || []}
           currentUserId={data.userId}
           onSelectTab={handleSelectTab}
-          unreadNotifications={(data.notifications || []).filter((n: any) => !n.is_read).length}
+          unreadNotifications={unreadNotificationsCount}
           unreadMessages={0}
           pendingAppsCount={pendingAppsCount}
           openTasksCount={(data.tasks || []).filter((t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)).length}
@@ -1245,7 +1264,7 @@
                 chapterId={activeChId}
                 chapter={activeCh}
                 scan={data.currentScan}
-                qcIssues={data.qcIssues || []}
+                qcIssues={qcIssues}
                 chapterStages={data.chapterStages || []}
                 currentUserId={data.userId}
                 userRole={data.userRole}
@@ -1262,15 +1281,15 @@
                 chapters={[activeCh, ...(data.productionChapters || []), ...(chapters || [])]}
                 stages={data.stages || []}
                 chapterStages={data.chapterStages || []}
-                productionFiles={data.productionFiles || []}
+                productionFiles={productionFiles}
                 chapterTimeline={data.chapterTimeline || []}
-                chapterNotes={data.chapterNotes || []}
+                chapterNotes={chapterNotes}
                 team={team}
                 currentUserId={data.userId}
                 userRole={data.userRole}
                 userPositions={data.userPositions || []}
                 scanId={data.currentScan.id}
-                qcIssues={(data.qcIssues || []).filter((q: any) => q.chapter_id === activeChId || (activeCh && (q.chapter_id === activeCh.id || q.chapter_id === activeCh.target_chapter_id)))}
+                qcIssues={qcIssues.filter((q: any) => q.chapter_id === activeChId || (activeCh && (q.chapter_id === activeCh.id || q.chapter_id === activeCh.target_chapter_id)))}
                 fromStage={page.url.searchParams.get('from_stage') || currentPipelineStage}
                 onBackToPipeline={handleBackFromChapter}
               />
@@ -1290,9 +1309,9 @@
                 chapters={data.productionChapters || chapters || []}
                 chapterStages={data.chapterStages || []}
                 works={works}
-                muralPosts={data.muralPosts || []}
-                notifications={data.notifications || []}
-                qcIssues={data.qcIssues || []}
+                muralPosts={muralPosts}
+                notifications={notifications}
+                qcIssues={qcIssues}
                 onNavigateTab={handleSelectTab}
                 onOpenChapter={handleOpenChapter}
               />
@@ -1311,7 +1330,7 @@
                 stages={data.stages || []}
                 chapterStages={data.chapterStages || []}
                 productionChapters={data.productionChapters || chapters || []}
-                productionFiles={data.productionFiles || []}
+                productionFiles={productionFiles}
                 chapterTimeline={data.chapterTimeline || []}
                 workOverrides={workOverrides}
                 creditSnapshots={creditSnapshots}
@@ -1334,9 +1353,9 @@
                 chapters={data.productionChapters || []}
                 catalogChapters={data.chapters || []}
                 works={works}
-                productionFiles={data.productionFiles || []}
+                productionFiles={productionFiles}
                 tasks={data.tasks || []}
-                qcIssues={data.qcIssues || []}
+                qcIssues={qcIssues}
                 chapterTimeline={data.chapterTimeline || []}
                 currentUserId={data.userId}
                 userRole={data.userRole}
@@ -2328,7 +2347,7 @@
           chapters={data.productionChapters || []}
           works={works}
           tasks={data.tasks || []}
-          qcIssues={data.qcIssues || []}
+          qcIssues={qcIssues}
           userRole={data.userRole}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
           onOpenChapter={handleOpenChapter}
@@ -2341,7 +2360,7 @@
           stages={data.stages || []}
           chapterStages={data.chapterStages || []}
           productionChapters={data.productionChapters || chapters || []}
-          productionFiles={data.productionFiles || []}
+          productionFiles={productionFiles}
           chapterTimeline={data.chapterTimeline || []}
           workOverrides={data.workOverrides || []}
           creditSnapshots={data.creditSnapshots || []}
@@ -2419,10 +2438,10 @@
       <!-- TAB PANE: INBOX -->
       {:else if currentWorkspaceTab === 'inbox' || activeDashTab === 'inbox'}
         <InboxTab
-          notifications={data.notifications || []}
+          notifications={notifications}
           tasks={data.tasks || []}
           applications={applications}
-          qcIssues={data.qcIssues || []}
+          qcIssues={qcIssues}
           currentUserId={data.userId}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
         />
@@ -2430,7 +2449,7 @@
       <!-- TAB PANE: QC -->
       {:else if currentWorkspaceTab === 'qc' || activeDashTab === 'qc'}
         <QCTab
-          qcIssues={data.qcIssues || []}
+          qcIssues={qcIssues}
           chapters={chapters}
           works={works}
           team={team}
@@ -3543,10 +3562,10 @@
   /* Modern Workspace App Shell */
   .workspace-app-shell {
     display: flex;
-    min-height: 100vh;
-    background: #05040a;
-    color: #e2e8f0;
-    overflow-x: hidden;
+    min-height: 100dvh;
+    background: var(--scan-bg, #090d14);
+    color: var(--scan-text-primary, #f8fafc);
+    overflow-x: clip;
   }
 
   .workspace-main-area {
@@ -3554,21 +3573,21 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: 100dvh;
     overflow-y: auto;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   .workspace-mobile-topbar {
     display: none;
     align-items: center;
     justify-content: space-between;
-    height: 44px;
-    padding: 0 10px;
+    min-height: 52px;
+    padding: 4px 10px;
     background: rgba(10, 11, 18, 0.96);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     position: sticky;
     top: 0;
     z-index: 30;
@@ -3585,6 +3604,14 @@
 
     .workspace-mobile-topbar {
       display: flex;
+    }
+
+    .btn-hamburger,
+    .btn-search-mobile {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
     }
   }
 

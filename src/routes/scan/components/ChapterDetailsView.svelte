@@ -803,6 +803,11 @@
                     <span class="stage-tag">{file.stage?.name || file.stage_slug || 'Arquivo'}</span>
                     <span class="version-tag">v{file.version}</span>
                     <span class="size-tag">{formatBytes(file.byte_size)}</span>
+                    {#if file.is_stale}
+                      <span class="stale-badge" title={file.stale_reason || 'Arquivo desatualizado por retrabalho a montante'}>
+                        Desatualizado
+                      </span>
+                    {/if}
                   </div>
                 </div>
                 <a
@@ -1146,6 +1151,7 @@
           <div class="composer-top-controls">
             <label for="chapter-note-input" class="composer-label">
               Deixar observação para a equipe:
+              <span class="composer-mention-hint">(@usuario notifica o membro por e-mail)</span>
             </label>
             <div class="composer-kind-selector">
               <select id="chapter-note-kind" name="kind" bind:value={newNoteKind} class="kind-select" aria-label="Tipo de observação">
@@ -1271,7 +1277,7 @@
   }
 
   .crumb-sep {
-    color: #475569;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .crumb-scan {
@@ -1350,7 +1356,7 @@
     cursor: not-allowed;
     background: rgba(255, 255, 255, 0.05);
     border-color: rgba(255, 255, 255, 0.1);
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .btn-action-publish.is-published {
@@ -1433,7 +1439,7 @@
   }
 
   .hero-title-separator {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-weight: 400;
   }
 
@@ -2003,8 +2009,27 @@
 
   .deliverables-list-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
     gap: 12px;
+  }
+
+  .stale-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    background: rgba(251, 191, 36, 0.16);
+    border: 1px solid rgba(251, 191, 36, 0.4);
+    color: #fde68a;
+  }
+
+  .composer-mention-hint {
+    font-size: 0.74rem;
+    font-weight: 400;
+    color: var(--scan-text-muted, #94a3b8);
+    margin-left: 6px;
   }
 
   .deliverable-file-card {
@@ -2144,7 +2169,7 @@
 
   .team-roles-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
     gap: 14px;
   }
 
@@ -2262,7 +2287,7 @@
   }
 
   .event-time {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.75rem;
     min-width: 90px;
   }
@@ -2284,7 +2309,7 @@
     padding: 16px;
     text-align: center;
     font-size: 0.85rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   /* --------------------------------------------------------------------------
@@ -2453,7 +2478,7 @@
 
   .comment-timestamp {
     font-size: 0.72rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .comment-text-content {
@@ -2669,7 +2694,7 @@
 
   .composer-hint {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .btn-send-note {
@@ -2713,7 +2738,19 @@
   /* --------------------------------------------------------------------------
      RESPONSIVE BREAKPOINTS (ANDROID & MOBILE VIEWPORTS)
      -------------------------------------------------------------------------- */
-  @media (max-width: 900px) {
+  @media (min-width: 1025px) and (max-width: 1280px) {
+    .desktop-pipeline-flow {
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .flow-stage-node,
+    .flow-parallel-column {
+      flex: 1 1 180px;
+    }
+  }
+
+  @media (max-width: 1024px) {
     .chapter-details-root {
       padding: 10px 12px calc(110px + env(safe-area-inset-bottom, 24px)) 12px;
       gap: 10px;

@@ -1,0 +1,189 @@
+/* Unified Mobile-First Design System & Accessibility Layer for Project Nox Internal Scans */
+
+.scan-workspace-root {
+  --scan-bg: #090d14;
+  --scan-surface: #111827;
+  --scan-surface-2: #161f30;
+  --scan-surface-elevated: #1d283d;
+  --scan-surface-hover: #223049;
+
+  --scan-border: rgba(148, 163, 184, 0.22);
+  --scan-border-strong: rgba(148, 163, 184, 0.38);
+
+  /* WCAG AA >= 4.5:1 against #090d14 / #111827 / #161f30 */
+  --scan-text-primary: #f8fafc;
+  --scan-text-secondary: #cbd5e1;
+  --scan-text-muted: #94a3b8;
+
+  --scan-accent: #818cf8;
+  --scan-accent-strong: #6366f1;
+  --scan-accent-soft: rgba(99, 102, 241, 0.16);
+  --scan-success: #4ade80;
+  --scan-success-soft: rgba(74, 222, 128, 0.14);
+  --scan-warning: #fbbf24;
+  --scan-warning-soft: rgba(251, 191, 36, 0.15);
+  --scan-danger: #f87171;
+  --scan-danger-soft: rgba(248, 113, 113, 0.15);
+  --scan-info: #38bdf8;
+  --scan-info-soft: rgba(56, 189, 248, 0.15);
+
+  --scan-radius-sm: 8px;
+  --scan-radius-md: 12px;
+  --scan-radius-lg: 16px;
+  --scan-shadow-sm: 0 2px 10px rgba(2, 6, 23, 0.35);
+  --scan-shadow-lg: 0 18px 48px rgba(2, 6, 23, 0.65);
+
+  box-sizing: border-box;
+  overflow-x: clip;
+  color: var(--scan-text-primary);
+  background-color: var(--scan-bg);
+}
+
+.scan-workspace-root *,
+.scan-workspace-root *::before,
+.scan-workspace-root *::after {
+  box-sizing: border-box;
+}
+
+/* Prevent narrow viewports (320px / 200% zoom) from horizontal overflow */
+.scan-workspace-root main,
+.scan-workspace-root section,
+.scan-workspace-root article,
+.scan-workspace-root aside {
+  min-width: 0;
+}
+
+/* Global accessible focus ring (overrides legacy outline: none) */
+.scan-workspace-root button:focus-visible,
+.scan-workspace-root a:focus-visible,
+.scan-workspace-root input:focus-visible,
+.scan-workspace-root select:focus-visible,
+.scan-workspace-root textarea:focus-visible,
+.scan-workspace-root summary:focus-visible,
+.scan-workspace-root [tabindex]:focus-visible {
+  outline: 2px solid var(--scan-accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Shared surface & button primitives */
+.scan-workspace-root .scan-card {
+  background: var(--scan-surface);
+  border: 1px solid var(--scan-border);
+  border-radius: var(--scan-radius-md);
+  box-shadow: var(--scan-shadow-sm);
+  min-width: 0;
+}
+
+.scan-workspace-root .scan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 38px;
+  padding: 0.5rem 0.9rem;
+  border-radius: var(--scan-radius-sm);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  border: 1px solid var(--scan-border);
+  background: var(--scan-surface-2);
+  color: var(--scan-text-primary);
+  text-decoration: none;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.12s ease;
+}
+
+.scan-workspace-root .scan-btn:hover:not(:disabled) {
+  background: var(--scan-surface-hover);
+  border-color: var(--scan-border-strong);
+}
+
+.scan-workspace-root .scan-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.scan-workspace-root .scan-btn-primary {
+  background: var(--scan-accent-strong);
+  border-color: rgba(129, 140, 248, 0.55);
+  color: #ffffff;
+}
+
+.scan-workspace-root .scan-btn-primary:hover:not(:disabled) {
+  background: #4f46e5;
+}
+
+.scan-workspace-root .scan-btn-ghost {
+  background: transparent;
+  border-color: var(--scan-border);
+  color: var(--scan-text-secondary);
+}
+
+.scan-workspace-root .scan-btn-ghost:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--scan-text-primary);
+}
+
+.scan-workspace-root .scan-btn-danger {
+  background: var(--scan-danger-soft);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+.scan-workspace-root .scan-btn-danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.25);
+}
+
+.scan-workspace-root .scan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border: 1px solid var(--scan-border);
+  background: var(--scan-surface-2);
+  color: var(--scan-text-secondary);
+}
+
+.scan-workspace-root .scan-modal-sheet {
+  background: var(--scan-surface);
+  border: 1px solid var(--scan-border-strong);
+  border-radius: var(--scan-radius-lg);
+  box-shadow: var(--scan-shadow-lg);
+  max-height: 92dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 1024px), (pointer: coarse) {
+  .scan-workspace-root .scan-btn,
+  .scan-workspace-root .nav-item,
+  .scan-workspace-root .scan-switcher-btn,
+  .scan-workspace-root .mobile-menu-btn,
+  .scan-workspace-root .bottom-nav-btn,
+  .scan-workspace-root button[type='submit'] {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .scan-workspace-root .scan-modal-sheet {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-workspace-root,
+  .scan-workspace-root *,
+  .scan-workspace-root *::before,
+  .scan-workspace-root *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

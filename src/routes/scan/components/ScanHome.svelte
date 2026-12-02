@@ -1051,7 +1051,7 @@
     align-items: center;
     gap: 0.45rem;
     font-size: 0.78rem;
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     min-width: 0;
   }
 
@@ -1773,7 +1773,7 @@
 
   @media (min-width: 640px) {
     .promoted-stages-grid {
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
       gap: 0.9rem;
     }
   }
@@ -2031,7 +2031,7 @@
   }
 
   .avail-chevron {
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     transition: transform 0.12s ease;
   }
 
@@ -2202,7 +2202,7 @@
   .link-mural-nav {
     background: transparent;
     border: none;
-    color: #71717a;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.74rem;
     font-weight: 600;
     display: inline-flex;
