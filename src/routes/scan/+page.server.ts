@@ -69,9 +69,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       throw error(404, 'Scan não encontrada');
     }
     if (resolved.redirectedFromHistory) {
-      const preserved = new URLSearchParams(url.searchParams);
-      const qs = preserved.toString();
-      throw redirect(308, `/scan/${encodeURIComponent(resolved.slug)}${qs ? `?${qs}` : ''}`);
+      throw redirect(308, buildScanWorkspaceUrl(resolved.slug, Object.fromEntries(url.searchParams.entries())));
     }
     targetBySlug = { id: resolved.id, slug: resolved.slug };
   } else {
@@ -81,8 +79,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       if (scanById?.slug) {
         const preserved = new URLSearchParams(url.searchParams);
         preserved.delete('id');
-        const qs = preserved.toString();
-        throw redirect(308, `/scan/${encodeURIComponent(scanById.slug)}${qs ? `?${qs}` : ''}`);
+        throw redirect(308, buildScanWorkspaceUrl(scanById.slug, Object.fromEntries(preserved.entries())));
       }
     }
   }
