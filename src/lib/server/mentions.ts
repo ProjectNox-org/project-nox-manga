@@ -22,10 +22,12 @@ export interface DispatchMentionsParams {
   locals: App.Locals;
   text: string;
   messageId?: string | null;
+  commentId?: string | null;
   scanId?: string | null;
   channelId?: string | null;
   authorId: string;
   title?: string;
+  context?: string | null;
   deepLink: string;
   contextType: 'CHAT' | 'MURAL' | 'COMMENT';
   workId?: string | null;
@@ -59,17 +61,19 @@ export function extractMentions(text: string): string[] {
  * using the unified createNotification service.
  */
 export async function dispatchMentions({
-  locals,
+  locals: _locals,
   text,
   messageId = null,
+  commentId = null,
   scanId = null,
   channelId = null,
   authorId,
   title,
+  context = null,
   deepLink,
   contextType,
-  workId = null,
-  chapterId = null,
+  workId: _workId = null,
+  chapterId: _chapterId = null,
   mentionsData = null,
   excludeUserIds = [],
   platform
@@ -314,6 +318,35 @@ export async function dispatchMentions({
     }
   }
 
+  if (contextType === 'COMMENT' && commentId) {
+    try {
+      const targetIds = Array.from(targetUserMap.keys()).filter((uid) => uid !== authorId);
+      if (targetIds.length === 0) {
+        await executeYugabyteSql(
+          `DELETE FROM public.comment_mentions WHERE comment_id = $1::uuid;`,
+          [commentId],
+          platform?.env
+        );
+      } else {
+        await executeYugabyteSql(
+          `DELETE FROM public.comment_mentions
+           WHERE comment_id = $1::uuid AND NOT (mentioned_user_id = ANY($2::uuid[]));`,
+          [commentId, targetIds],
+          platform?.env
+        );
+        await executeYugabyteSql(
+          `INSERT INTO public.comment_mentions (comment_id, mentioned_user_id)
+           SELECT $1::uuid, unnest($2::uuid[])
+           ON CONFLICT (comment_id, mentioned_user_id) DO NOTHING;`,
+          [commentId, targetIds],
+          platform?.env
+        );
+      }
+    } catch (err: any) {
+      console.warn('[MENTIONS] Erro ao sincronizar comment_mentions:', err?.code || err?.message);
+    }
+  }
+
   if (targetUserMap.size === 0) {
     return { count: 0, notifiedUserIds: [] };
   }
@@ -337,7 +370,9 @@ export async function dispatchMentions({
       ? `Você foi mencionado pelo cargo @${target.username}`
       : (title || (contextType === 'COMMENT' ? `${authorName} mencionou você em um comentário` : contextType === 'MURAL' ? `${authorName} mencionou você no Mural` : `${authorName} mencionou você no Chat`));
 
-    const dedupeKey = `mention:${uid}:${messageId || deepLink}`;
+    const dedupeKey = commentId
+      ? `mention:comment:${commentId}:${uid}`
+      : `mention:${uid}:${messageId || deepLink}`;
 
     const res = await createNotification({
       recipientUserId: uid,
@@ -346,10 +381,13 @@ export async function dispatchMentions({
       title: notifTitle,
       body: snippet,
       deepLink,
+      context: context || undefined,
+      entityType: contextType === 'COMMENT' ? 'COMMENT' : undefined,
+      entityId: commentId || undefined,
       scanId,
       priority: 'NORMAL',
       dedupeKey,
-      skipEmail: true,
+      skipEmail: contextType !== 'COMMENT',
       platform
     });
 

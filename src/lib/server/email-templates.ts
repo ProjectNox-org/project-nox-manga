@@ -39,7 +39,7 @@ export function generateEmailHtml({
   type,
   title,
   body,
-  deepLink,
+  deepLink = '/',
   context,
   recipientName = 'Membro',
   actorName,
@@ -48,17 +48,18 @@ export function generateEmailHtml({
   ctaLabel: customCtaLabel,
   securityNotice
 }: EmailTemplateParams): RenderedEmail {
-  const fullUrl = deepLink.startsWith('http')
-    ? deepLink
-    : `${baseUrl.replace(/\/$/, '')}${deepLink.startsWith('/') ? '' : '/'}${deepLink}`;
+  const safeLink = (deepLink || '/').trim() || '/';
+  const fullUrl = safeLink.startsWith('http')
+    ? safeLink
+    : `${baseUrl.replace(/\/$/, '')}${safeLink.startsWith('/') ? '' : '/'}${safeLink}`;
 
   // Default color tokens (Project Nox Brand Identity)
-  let badgeColor = '#b59af5'; // Official Purple
-  let badgeBg = 'rgba(181, 154, 245, 0.12)';
-  let badgeBorder = 'rgba(181, 154, 245, 0.35)';
-  let badgeText = 'NOTIFICAÇÃO';
-  let defaultSubject = `[Project Nox] ${title}`;
-  let defaultCtaLabel = 'Acessar no Project Nox';
+  let badgeColor: string;
+  let badgeBg: string;
+  let badgeBorder: string;
+  let badgeText: string;
+  let defaultSubject: string;
+  let defaultCtaLabel: string;
   let headerNotice: string | null = null;
 
   switch (type) {
@@ -261,11 +262,12 @@ export function generateEmailHtml({
 
     case 'NEW_CHAPTER':
     case 'CHAPTER_PUBLISHED':
+    case 'BULK_CHAPTERS':
       badgeColor = '#10b981'; // Emerald
       badgeBg = 'rgba(16, 185, 129, 0.14)';
       badgeBorder = 'rgba(16, 185, 129, 0.4)';
-      badgeText = 'NOVO CAPÍTULO';
-      defaultSubject = `Novo Capítulo: ${context ? context + ' — ' : ''}${title}`;
+      badgeText = type === 'BULK_CHAPTERS' ? 'NOVOS CAPÍTULOS' : 'NOVO CAPÍTULO';
+      defaultSubject = `${type === 'BULK_CHAPTERS' ? 'Novos Capítulos' : 'Novo Capítulo'}: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Ler Capítulo Agora';
       headerNotice = 'Novo lançamento disponível no catálogo oficial';
       break;
@@ -369,6 +371,36 @@ export function generateEmailHtml({
       headerNotice = 'Alteração do endereço de e-mail principal da sua conta';
       break;
 
+    case 'SECURITY_2FA_ENABLED':
+      badgeColor = '#10b981';
+      badgeBg = 'rgba(16, 185, 129, 0.14)';
+      badgeBorder = 'rgba(16, 185, 129, 0.4)';
+      badgeText = 'SEGURANÇA DA CONTA';
+      defaultSubject = '[Project Nox] Autenticação em Duas Etapas (2FA) Ativada';
+      defaultCtaLabel = 'Gerenciar Segurança da Conta';
+      headerNotice = 'Proteção adicional ativada no acesso à sua conta';
+      break;
+
+    case 'SECURITY_2FA_DISABLED':
+      badgeColor = '#ef4444';
+      badgeBg = 'rgba(239, 68, 68, 0.14)';
+      badgeBorder = 'rgba(239, 68, 68, 0.4)';
+      badgeText = 'ALERTA DE SEGURANÇA';
+      defaultSubject = '[Project Nox] Alerta de Segurança: Autenticação 2FA Desativada';
+      defaultCtaLabel = 'Revisar Segurança da Minha Conta';
+      headerNotice = 'A proteção em duas etapas foi removida da sua conta';
+      break;
+
+    case 'SECURITY_RECOVERY_CODES_REGENERATED':
+      badgeColor = '#f59e0b';
+      badgeBg = 'rgba(245, 158, 11, 0.14)';
+      badgeBorder = 'rgba(245, 158, 11, 0.4)';
+      badgeText = 'SEGURANÇA DA CONTA';
+      defaultSubject = '[Project Nox] Códigos de Recuperação do 2FA Regenerados';
+      defaultCtaLabel = 'Verificar Segurança da Minha Conta';
+      headerNotice = 'Novos códigos de recuperação foram emitidos e os anteriores invalidados';
+      break;
+
     default:
       badgeColor = '#b59af5';
       badgeBg = 'rgba(181, 154, 245, 0.12)';
@@ -393,7 +425,7 @@ export function generateEmailHtml({
         <td style="padding: 9px 12px; font-size: 11px; font-weight: 700; color: #8e8a9c; text-transform: uppercase; letter-spacing: 0.06em; width: 35%; border-bottom: 1px solid #1f2334; vertical-align: top;">
           ${escapeHtml(key)}
         </td>
-        <td style="padding: 9px 12px; font-size: 13.5px; font-weight: 600; color: #f4f1f8; border-bottom: 1px solid #1f2334; vertical-align: top;">
+        <td style="padding: 9px 12px; font-size: 13.5px; font-weight: 600; color: #f4f1f8; border-bottom: 1px solid #1f2334; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">
           ${escapeHtml(value)}
         </td>
       </tr>
@@ -407,8 +439,14 @@ export function generateEmailHtml({
   }
 
   const currentYear = new Date().getFullYear();
+  const cleanBaseUrl = baseUrl.replace(/\/$/, '');
+  const logoUrl = `${cleanBaseUrl}/brand/nox-logo-email.png`;
+  const isMandatorySecurity = type.startsWith('AUTH_') || type.startsWith('SECURITY_');
+  const preheaderSource = `${badgeText} — ${title}. ${body}`.replace(/\s+/g, ' ').trim();
+  const preheaderText = preheaderSource.length > 140 ? `${preheaderSource.slice(0, 137)}...` : preheaderSource;
+  const prefsUrl = `${cleanBaseUrl}/me?tab=notifications#preferencias`;
 
-  // Bulletproof HTML email markup
+  // Bulletproof HTML email markup (responsive, light/dark resilient, official logo)
   const html = `<!DOCTYPE html>
 <html lang="pt-BR" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
@@ -429,45 +467,70 @@ export function generateEmailHtml({
   <![endif]-->
   <style>
     :root { color-scheme: dark light; supported-color-schemes: dark light; }
-    html, body { margin: 0 auto !important; padding: 0 !important; height: 100% !important; width: 100% !important; }
+    html, body { margin: 0 auto !important; padding: 0 !important; height: 100% !important; width: 100% !important; background-color: #07080d !important; color: #f8fafc !important; }
     * { -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; }
     div[style*="margin: 16px 0"] { margin: 0 !important; }
     table, td { mso-table-lspace: 0pt !important; mso-table-rspace: 0pt !important; }
     table { border-spacing: 0 !important; border-collapse: collapse !important; table-layout: fixed !important; margin: 0 auto !important; }
     img { -ms-interpolation-mode: bicubic; }
     a { text-decoration: none; }
+    @media (prefers-color-scheme: light) {
+      .email-outer { background-color: #f1f5f9 !important; }
+      .email-container { background-color: #ffffff !important; border-color: #cbd5e1 !important; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12) !important; }
+      .header-cell { background: #121526 !important; border-bottom-color: #272c45 !important; }
+      .content-cell { background-color: #ffffff !important; }
+      .greeting-text { color: #334155 !important; }
+      .greeting-strong { color: #0f172a !important; }
+      .main-title { color: #0f172a !important; }
+      .body-box { background-color: #f8fafc !important; border-top-color: #cbd5e1 !important; border-right-color: #cbd5e1 !important; border-bottom-color: #cbd5e1 !important; color: #1e293b !important; }
+      .meta-table { background-color: #f8fafc !important; border-color: #cbd5e1 !important; }
+      .meta-key { color: #475569 !important; border-bottom-color: #e2e8f0 !important; }
+      .meta-val { color: #0f172a !important; border-bottom-color: #e2e8f0 !important; }
+      .fallback-wrap { border-top-color: #e2e8f0 !important; }
+      .fallback-label { color: #475569 !important; }
+      .fallback-url { background-color: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #5b21b6 !important; }
+      .security-note { background-color: #f8fafc !important; border: 1px solid #e2e8f0 !important; color: #334155 !important; }
+      .footer-cell { background-color: #f8fafc !important; border-top-color: #e2e8f0 !important; color: #475569 !important; }
+      .footer-tagline { color: #64748b !important; }
+      .footer-links { color: #475569 !important; }
+      .footer-link { color: #6d28d9 !important; }
+    }
     @media only screen and (max-width: 600px) {
-      .email-container { width: 100% !important; max-width: 100% !important; border-radius: 0 !important; }
-      .header-cell { padding: 28px 16px 20px 16px !important; }
-      .content-cell { padding: 24px 18px 28px 18px !important; }
-      .footer-cell { padding: 20px 18px !important; }
-      .cta-button { display: block !important; width: 100% !important; box-sizing: border-box !important; text-align: center !important; }
+      .email-outer { padding: 14px 8px !important; }
+      .email-container { width: 100% !important; max-width: 100% !important; border-radius: 12px !important; }
+      .header-cell { padding: 24px 16px 18px 16px !important; }
+      .content-cell { padding: 22px 16px 26px 16px !important; }
+      .footer-cell { padding: 18px 16px !important; }
+      .main-title { font-size: 19px !important; }
+      .cta-button { display: block !important; width: 100% !important; box-sizing: border-box !important; text-align: center !important; padding: 14px 18px !important; }
     }
   </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: #07080d; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f4f1f8; -webkit-font-smoothing: antialiased;">
+<body style="margin: 0; padding: 0; background-color: #07080d; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc; -webkit-font-smoothing: antialiased;">
+  <div style="display: none; max-height: 0; overflow: hidden; opacity: 0; color: transparent; mso-hide: all;">
+    ${escapeHtml(preheaderText)}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
+  </div>
   <!-- Full Screen Wrapper -->
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #07080d; min-height: 100vh; padding: 36px 12px;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#07080d" class="email-outer" style="background-color: #07080d; min-height: 100vh; padding: 32px 12px;">
     <tr>
       <td align="center" style="padding: 0;">
         <!-- Email Container Card -->
-        <table role="presentation" width="100%" class="email-container" cellspacing="0" cellpadding="0" style="max-width: 580px; background-color: #0f111a; border: 1px solid #23273a; border-radius: 16px; overflow: hidden; box-shadow: 0 20px 48px rgba(0, 0, 0, 0.7);">
+        <table role="presentation" width="100%" class="email-container" cellspacing="0" cellpadding="0" bgcolor="#111422" style="max-width: 580px; background-color: #111422; border: 1px solid #262b42; border-radius: 16px; overflow: hidden; box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);">
           
           <!-- ============================================================= -->
-          <!-- HEADER: Centered PROJECT (Dourado) + NOX (Roxo) & Centered Tag -->
+          <!-- HEADER: Official Symbol + PROJECT (Gold) + NOX (Purple)       -->
           <!-- ============================================================= -->
           <tr>
-            <td class="header-cell" style="padding: 32px 28px 24px 28px; background: linear-gradient(180deg, rgba(139, 92, 246, 0.12) 0%, rgba(15, 17, 26, 0.8) 100%); border-bottom: 1px solid #1f2334; text-align: center;">
+            <td class="header-cell" bgcolor="#121526" style="padding: 28px 24px 22px 24px; background: linear-gradient(180deg, rgba(139, 92, 246, 0.16) 0%, #121526 100%); border-bottom: 1px solid #23283d; text-align: center;">
               
-              <!-- Brand Identity: PROJECT (Gold) + NOX (Purple) Perfectly Centered -->
+              <!-- Brand Identity: Official Symbol + PROJECT (Gold) + NOX (Purple) -->
               <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin: 0 auto; text-align: center;">
                 <tr>
                   <td align="center" style="text-align: center;">
-                    <!-- PROJECT (Dourado Oficial Project Nox) -->
-                    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 800; letter-spacing: 0.26em; color: #dfc28d; text-transform: uppercase; line-height: 1.1; margin: 0 auto; padding-left: 0.26em; text-align: center;">
+                    <img src="${escapeHtml(logoUrl)}" alt="Project Nox" width="56" height="56" style="display: block; width: 56px; height: 56px; margin: 0 auto 10px auto; border: 0; outline: none; text-decoration: none; border-radius: 12px;" />
+                    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 12px; font-weight: 800; letter-spacing: 0.28em; color: #dfc28d; text-transform: uppercase; line-height: 1.1; margin: 0 auto; padding-left: 0.28em; text-align: center;">
                       PROJECT
                     </div>
-                    <!-- NOX (Roxo Oficial Project Nox, perfeitamente alinhado ao centro de PROJECT) -->
                     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 24px; font-weight: 900; letter-spacing: 0.22em; color: #b59af5; text-transform: uppercase; line-height: 1.1; margin: 4px auto 0 auto; padding-left: 0.22em; text-align: center;">
                       NOX
                     </div>
@@ -476,18 +539,14 @@ export function generateEmailHtml({
               </table>
 
               <!-- Category Badge / Pill: Centered directly below the brand lockup -->
-              <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin: 16px auto 0 auto; text-align: center;">
-                <tr>
-                  <td align="center" style="background-color: ${badgeBg}; border: 1px solid ${badgeBorder}; border-radius: 9999px; padding: 6px 18px; text-align: center;">
-                    <span style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase; letter-spacing: 0.08em; display: inline-block; line-height: 1.2;">
-                      ${badgeText}
-                    </span>
-                  </td>
-                </tr>
-              </table>
+              <div style="margin: 18px auto 0 auto; text-align: center;">
+                <span style="display: inline-block; background-color: ${badgeBg}; border: 1px solid ${badgeBorder}; border-radius: 9999px; padding: 6px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 800; color: ${badgeColor === '#10b981' ? '#34d399' : badgeColor}; text-transform: uppercase; letter-spacing: 0.08em; line-height: 1.2;">
+                  ${badgeText}
+                </span>
+              </div>
 
               ${headerNotice ? `
-              <div style="margin: 12px auto 0 auto; font-size: 11.5px; color: #8e8a9c; text-align: center; max-width: 440px; line-height: 1.4;">
+              <div style="margin: 12px auto 0 auto; font-size: 12px; color: #cbd5e1; text-align: center; max-width: 440px; line-height: 1.45;">
                 ${escapeHtml(headerNotice)}
               </div>
               ` : ''}
@@ -499,35 +558,35 @@ export function generateEmailHtml({
           <!-- BODY: Main Content Block                                       -->
           <!-- ============================================================= -->
           <tr>
-            <td class="content-cell" style="padding: 32px 36px 36px 36px;">
+            <td class="content-cell" style="padding: 30px 32px 32px 32px;">
               
               <!-- Personalized Greeting -->
-              <p style="margin: 0 0 16px 0; font-size: 15px; color: #9e9aa8; line-height: 1.5;">
-                Olá, <strong style="color: #ffffff; font-weight: 700;">${escapeHtml(recipientName)}</strong>,
+              <p class="greeting-text" style="margin: 0 0 14px 0; font-size: 15px; color: #cbd5e1; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word;">
+                Olá, <strong class="greeting-strong" style="color: #ffffff; font-weight: 700; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(recipientName)}</strong>,
               </p>
 
               <!-- Main Title -->
-              <h1 style="margin: 0 0 16px 0; font-size: 21px; font-weight: 800; color: #ffffff; line-height: 1.35; letter-spacing: -0.01em;">
+              <h1 class="main-title" style="margin: 0 0 16px 0; font-size: 21px; font-weight: 800; color: #ffffff; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; word-break: break-word;">
                 ${escapeHtml(title)}
               </h1>
 
               <!-- Context Capsule (When Applicable) -->
               ${context ? `
-              <div style="margin: 0 0 18px 0; display: inline-block; background: #151827; border: 1px solid rgba(181, 154, 245, 0.25); padding: 5px 12px; border-radius: 6px; font-size: 12px; color: #c4b5fd; font-weight: 700; letter-spacing: 0.02em;">
+              <div style="margin: 0 0 18px 0; display: inline-block; background: #1b2038; border: 1px solid rgba(181, 154, 245, 0.35); padding: 6px 12px; border-radius: 6px; font-size: 12px; color: #e2d9fb; font-weight: 700; letter-spacing: 0.02em; overflow-wrap: anywhere; word-break: break-word;">
                 ${escapeHtml(context)}
               </div>
               ` : ''}
 
               <!-- Key Metadata Rows (If provided) -->
-              ${metaHtml}
+              ${metaHtml.replace('style="margin: 0 0 20px 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;"', 'class="meta-table" style="margin: 0 0 20px 0; background: #0d101c; border: 1px solid #262b42; border-radius: 8px; overflow: hidden;"').replaceAll('color: #8e8a9c;', 'color: #94a3b8;').replaceAll('color: #f4f1f8;', 'color: #f8fafc;')}
 
               <!-- Highlighted Body Box -->
-              <div style="background-color: #131624; border: 1px solid #23273a; border-left: 3px solid ${badgeColor}; border-radius: 8px; padding: 18px 20px; margin: 16px 0 24px 0; color: #d5d0e2; font-size: 14.5px; line-height: 1.65;">
+              <div class="body-box" style="background-color: #171b2e; border: 1px solid #29304a; border-left: 3px solid ${badgeColor}; border-radius: 8px; padding: 18px 20px; margin: 16px 0 24px 0; color: #e2e8f0; font-size: 14.5px; line-height: 1.65; overflow-wrap: anywhere; word-break: break-word;">
                 ${escapeHtml(body).replace(/\n/g, '<br>')}
               </div>
 
               <!-- Primary Call To Action (Bulletproof CTA Button) -->
-              <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin: 28px auto 8px auto;">
+              <table role="presentation" cellspacing="0" cellpadding="0" align="center" style="margin: 26px auto 8px auto;">
                 <tr>
                   <td align="center" style="border-radius: 10px; background-color: #7c3aed;">
                     <!--[if mso]>
@@ -537,7 +596,7 @@ export function generateEmailHtml({
                     </v:roundrect>
                     <![endif]-->
                     <!--[if !mso]><!-->
-                    <a href="${fullUrl}" target="_blank" class="cta-button" style="display: inline-block; padding: 14px 34px; font-size: 14.5px; font-weight: 700; color: #ffffff; text-decoration: none; border-radius: 10px; background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); border: 1px solid #9061f9; letter-spacing: 0.02em; text-align: center; box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);">
+                    <a href="${fullUrl}" target="_blank" class="cta-button" style="display: inline-block; padding: 14px 32px; font-size: 14.5px; font-weight: 700; color: #ffffff; text-decoration: none; border-radius: 10px; background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); border: 1px solid #9061f9; letter-spacing: 0.02em; text-align: center; box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);">
                       ${ctaButtonHtml}
                     </a>
                     <!--<![endif]-->
@@ -546,17 +605,17 @@ export function generateEmailHtml({
               </table>
 
               <!-- Fallback Direct URL Box -->
-              <div style="margin: 28px 0 0 0; padding-top: 20px; border-top: 1px solid #1c2030;">
-                <p style="margin: 0 0 8px 0; font-size: 12px; color: #787484; line-height: 1.5; text-align: center;">
+              <div class="fallback-wrap" style="margin: 26px 0 0 0; padding-top: 20px; border-top: 1px solid #23283d;">
+                <p class="fallback-label" style="margin: 0 0 8px 0; font-size: 12px; color: #94a3b8; line-height: 1.5; text-align: center;">
                   Se o botão acima não abrir, copie e cole o link no seu navegador:
                 </p>
-                <div style="background: #090a10; border: 1px solid #1c2030; border-radius: 6px; padding: 10px 14px; font-size: 11px; color: #b59af5; font-family: ui-monospace, Menlo, Monaco, 'Courier New', monospace; word-break: break-all; text-align: center; line-height: 1.45;">
-                  ${fullUrl}
+                <div class="fallback-url" style="background: #090b13; border: 1px solid #23283d; border-radius: 6px; padding: 10px 14px; font-size: 11px; color: #c4b5fd; font-family: ui-monospace, Menlo, Monaco, 'Courier New', monospace; word-break: break-all; overflow-wrap: anywhere; text-align: center; line-height: 1.45;">
+                  ${escapeHtml(fullUrl)}
                 </div>
               </div>
 
               ${securityNotice ? `
-              <div style="margin: 20px 0 0 0; background: #0c0d15; border-radius: 6px; padding: 12px 14px; font-size: 11.5px; color: #7a7686; line-height: 1.5; text-align: center;">
+              <div class="security-note" style="margin: 20px 0 0 0; background: #0d101c; border: 1px solid #23283d; border-radius: 8px; padding: 12px 14px; font-size: 12px; color: #cbd5e1; line-height: 1.5; text-align: center;">
                 ${escapeHtml(securityNotice)}
               </div>
               ` : ''}
@@ -565,18 +624,25 @@ export function generateEmailHtml({
           </tr>
 
           <!-- ============================================================= -->
-          <!-- FOOTER: Institutional Links & Copyright                       -->
+          <!-- FOOTER: Institutional Links, Preferences & Copyright          -->
           <!-- ============================================================= -->
           <tr>
-            <td class="footer-cell" style="padding: 24px 32px; background-color: #0b0c13; border-top: 1px solid #1a1c2b; font-size: 12px; color: #6f6b7c; text-align: center; line-height: 1.6;">
+            <td class="footer-cell" bgcolor="#0b0d17" style="padding: 22px 28px; background-color: #0b0d17; border-top: 1px solid #23283d; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.6;">
               <p style="margin: 0 0 6px 0;">
-                Você recebeu esta notificação por estar cadastrado no <strong>Project Nox</strong>.
+                ${isMandatorySecurity
+                  ? 'Aviso obrigatório de segurança e acesso da sua conta <strong>Project Nox</strong>.'
+                  : 'Você recebeu esta notificação conforme suas preferências no <strong>Project Nox</strong>.'}
               </p>
-              <p style="margin: 0 0 10px 0; color: #5a5666;">
+              ${isMandatorySecurity ? '' : `
+              <p style="margin: 0 0 10px 0; font-size: 11.5px;">
+                <a href="${escapeHtml(prefsUrl)}" class="footer-link" style="color: #b59af5; text-decoration: underline;">Gerenciar preferências de notificação</a>
+              </p>
+              `}
+              <p class="footer-tagline" style="margin: 0 0 10px 0; color: #94a3b8;">
                 Histórias que nascem nas sombras e conquistam a noite.
               </p>
-              <p style="margin: 0; font-size: 11px; color: #4b4756;">
-                &copy; ${currentYear} Project Nox &bull; <a href="${baseUrl}" style="color: #b59af5; text-decoration: none;">projectnox.org</a>
+              <p class="footer-links" style="margin: 0; font-size: 11px; color: #94a3b8;">
+                &copy; ${currentYear} Project Nox &bull; <a href="${escapeHtml(cleanBaseUrl)}" class="footer-link" style="color: #b59af5; text-decoration: none;">projectnox.org</a>
               </p>
             </td>
           </tr>
@@ -588,7 +654,12 @@ export function generateEmailHtml({
 </body>
 </html>`;
 
-  const text = `${badgeText} — PROJECT NOX\n\nOlá, ${recipientName},\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${body}\n\nAcessar: ${fullUrl}\n\nProject Nox — projectnox.org`;
+  const metaText = meta && Object.keys(meta).length > 0
+    ? `${Object.entries(meta).map(([key, value]) => `${key}: ${value}`).join('\n')}\n\n`
+    : '';
+  const securityText = securityNotice ? `${securityNotice}\n\n` : '';
+  const prefsText = isMandatorySecurity ? '' : `Gerenciar preferências: ${prefsUrl}\n\n`;
+  const text = `${badgeText} — PROJECT NOX\n\nOlá, ${recipientName},\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${metaText}${body}\n\nAcessar: ${fullUrl}\n\n${securityText}${prefsText}Project Nox — projectnox.org`;
 
   return { subject, html, text };
 }

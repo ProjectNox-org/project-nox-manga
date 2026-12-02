@@ -49,6 +49,22 @@ describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Privat
       mocks.mediaRecord?.id === id ? mocks.mediaRecord : null
     );
     mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+      if (sql.includes('AS session_active')) {
+        const isStaff = params?.[0] === staffUserId;
+        return {
+          rows: [{
+            profile: { id: params?.[0], username: 'testuser' },
+            role: { role: isStaff ? 'STAFF_SITE' : 'USER', suspended: false },
+            scans: [],
+            unread_count: 0,
+            session_active: true
+          }],
+          rowCount: 1
+        };
+      }
+      if (sql.includes('public.member_sessions')) {
+        return { rows: [{ active: true }], rowCount: 1 };
+      }
       if (sql.includes('access_roles')) {
         if (params?.[0] === staffUserId) {
           return { rows: [{ role: 'STAFF_SITE', suspended: false }], rowCount: 1 };
@@ -157,7 +173,7 @@ describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Privat
 
     const nowSec = Math.floor(Date.now() / 1000);
     const staffToken = await signSessionJwt(
-      { sub: staffUserId, exp: nowSec + 3600, role: 'authenticated' },
+      { sub: staffUserId, exp: nowSec + 3600, role: 'authenticated', session_id: '77777777-7777-4777-8777-777777777777', token_use: 'session' },
       secret
     );
 
@@ -201,7 +217,7 @@ describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Privat
 
     const nowSec = Math.floor(Date.now() / 1000);
     const staffToken = await signSessionJwt(
-      { sub: staffUserId, exp: nowSec + 3600, role: 'authenticated' },
+      { sub: staffUserId, exp: nowSec + 3600, role: 'authenticated', session_id: '77777777-7777-4777-8777-777777777777', token_use: 'session' },
       secret
     );
     const b64Cookie = `base64-${Buffer.from(JSON.stringify({ access_token: staffToken })).toString('base64url')}`;
@@ -247,7 +263,7 @@ describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Privat
 
     const nowSec = Math.floor(Date.now() / 1000);
     const userToken = await signSessionJwt(
-      { sub: regularUserId, exp: nowSec + 3600, role: 'authenticated' },
+      { sub: regularUserId, exp: nowSec + 3600, role: 'authenticated', session_id: '88888888-8888-4888-8888-888888888888', token_use: 'session' },
       secret
     );
     const b64Cookie = `base64-${Buffer.from(JSON.stringify({ access_token: userToken })).toString('base64url')}`;
@@ -318,7 +334,7 @@ describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Privat
 
     const nowSec = Math.floor(Date.now() / 1000);
     const staffToken = await signSessionJwt(
-      { sub: staffUserId, exp: nowSec + 3600, role: 'authenticated' },
+      { sub: staffUserId, exp: nowSec + 3600, role: 'authenticated', session_id: '77777777-7777-4777-8777-777777777777', token_use: 'session' },
       secret
     );
 

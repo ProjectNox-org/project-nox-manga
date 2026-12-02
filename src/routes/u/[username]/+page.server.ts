@@ -1,63 +1,64 @@
-import { error, fail, redirect } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import { NOX_TITLES } from '$lib/levels';
 import { formatScanRoleTitle, formatScanBadgeText, getScanPreposition } from '$lib/scans';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
 
-export const load = async ({ locals, params, platform, setHeaders }: any) => {
-  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
-    platform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
-    if (setHeaders) {
-    if (!locals.user) {
-      setHeaders({
-        'cache-control': 'public, max-age=30, s-maxage=60, stale-while-revalidate=120'
-      });
-    } else {
-      setHeaders({
-        'cache-control': 'private, no-cache, no-store, must-revalidate'
-      });
-    }
-  }
-
-  let member: any = null;
-  try {
-    const mRes = await executeYugabyteSql(
-      `SELECT id, username, display_name, bio, xp, avatar_id, banner_id,
+const MEMBER_COLUMNS = `id, username, display_name, bio, xp, avatar_id, banner_id,
               equipped_banner_id, avatar_frame_id, name_color,
               equipped_title_id, equipped_badge_id,
               privacy_show_achievements, privacy_show_cosmetics,
               privacy_show_favorites, privacy_show_reading_history,
               privacy_show_scans, privacy_scan_mode, admin_hide_scan_badges,
-              avatar_crop, banner_crop, created_at
-       FROM public.members
-       WHERE LOWER(username) = LOWER($1)
-       LIMIT 1;`,
-      [params.username],
+              avatar_crop, banner_crop, created_at`;
+
+export const load = async ({ locals, params, platform, setHeaders }: any) => {
+  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+    platform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
+
+  const loadMember = (where: string, value: string) =>
+    executeYugabyteSql(
+      `SELECT ${MEMBER_COLUMNS} FROM public.members WHERE ${where} LIMIT 1;`,
+      [value],
       platform?.env
-    );
-    if (mRes.rows && mRes.rows[0]) {
-      member = mRes.rows[0];
-    }
+    ).then((res) => res.rows?.[0] || null);
+
+  let member: any = null;
+  let alias = false;
+  try {
+    member = await loadMember('LOWER(username) = LOWER($1)', params.username);
   } catch (err) {
     console.warn('u_member_yugabyte_warning', err);
   }
 
   if (!member) {
+    // The old handle is resolved by identity in this same request: no redirect
+    // to a mutable handle, and no cached target that can be reassigned.
     const history = await executeYugabyteSql(
-      `SELECT user_id FROM public.member_username_history WHERE old_username = LOWER($1) LIMIT 1`,
+      `SELECT user_id FROM public.member_username_history
+        WHERE old_username = LOWER($1) AND superseded_at IS NULL LIMIT 1`,
       [params.username],
       platform?.env
     ).catch(() => ({ rows: [] }));
     if (history.rows[0]?.user_id) {
-      const current = await executeYugabyteSql(
-        `SELECT username FROM public.members WHERE id=$1 LIMIT 1`,
-        [history.rows[0].user_id],
-        platform?.env
-      ).catch(() => ({ rows: [] }));
-      if (current.rows[0]?.username) redirect(308, `/u/${current.rows[0].username}`);
+      member = await loadMember('id = $1', history.rows[0].user_id).catch(() => null);
+      alias = Boolean(member);
     }
-    error(404, 'Perfil não encontrado');
   }
+
+  // One header value, chosen after resolution: an alias is private and never
+  // cached, while a live handle keeps the existing public/private policy.
+  if (setHeaders) {
+    setHeaders({
+      'cache-control': alias
+        ? 'private, no-store'
+        : locals.user
+          ? 'private, no-cache, no-store, must-revalidate'
+          : 'public, max-age=30, s-maxage=60, stale-while-revalidate=120'
+    });
+  }
+
+  if (!member) error(404, 'Perfil não encontrado');
 
   const isSelf = locals.user?.id === member.id;
   const canViewAchievements = (member.privacy_show_achievements ?? true) || isSelf;

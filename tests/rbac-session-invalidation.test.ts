@@ -25,6 +25,9 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
         userRoles.set(targetUserId, { ...existing, suspended });
         return { rowCount: 1, rows: [] };
       }
+      if (sql.includes('FROM public.member_sessions') && sql.includes('AS active')) {
+        return { rows: [{ active: true }] };
+      }
       if (sql.includes('FROM members WHERE id = $1')) {
         const userId = params[0];
         const r = userRoles.get(userId) || { role: 'USER', suspended: false };
@@ -33,7 +36,8 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
             profile: { id: userId, username: userId, display_name: userId },
             role: { role: r.role, suspended: r.suspended },
             scans: [],
-            unread_count: 0
+            unread_count: 0,
+            session_active: true
           }]
         };
       }
@@ -45,7 +49,7 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
 describe('RBAC enforcement and immediate session cache revocation', () => {
   it('immediately revokes cached session and role state when invalidateUserSession is called', async () => {
     const userId = '11111111-2222-3333-4444-555555555555';
-    const decoded = { sub: userId, email: 'editor1@nox.test', exp: Math.floor(Date.now() / 1000) + 3600 };
+    const decoded = { sub: userId, email: 'editor1@nox.test', exp: Math.floor(Date.now() / 1000) + 3600, session_id: '22222222-2222-4222-8222-222222222222', token_use: 'session' };
     const token = await signSessionJwt(decoded, TEST_SECRET);
 
     userRoles.set(userId, { role: 'EDITOR', suspended: false });
@@ -54,17 +58,17 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
     expect(firstSession.role).toBe('EDITOR');
     expect(sqlQueryCount).toBe(queryCountBefore + 1);
 
-    // Second call with updated DB still hits memory cache before invalidation
+    // Second call still returns the cached profile but re-validates the row
     userRoles.set(userId, { role: 'USER', suspended: false });
     const cachedSession = await resolveSessionData(null, decoded, token);
     expect(cachedSession.role).toBe('EDITOR');
-    expect(sqlQueryCount).toBe(queryCountBefore + 1); // No new DB query
+    expect(sqlQueryCount).toBe(queryCountBefore + 2); // cache hit + persistence check
 
     // Calling invalidateUserSession immediately revokes both sessionCache and verifiedTokens
     invalidateUserSession(userId);
     const refreshedSession = await resolveSessionData(null, decoded, token);
     expect(refreshedSession.role).toBe('USER');
-    expect(sqlQueryCount).toBe(queryCountBefore + 2); // DB query executed again
+    expect(sqlQueryCount).toBe(queryCountBefore + 3); // DB query executed again
   });
 
   it('rejects ANONYMOUS callers on /api/action with 401', async () => {
@@ -119,7 +123,7 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
 
   it('allows ADMIN on owner scope and immediately invalidates the mutated user session cache', async () => {
     const targetUserId = '99999999-8888-7777-6666-555555555555';
-    const decoded = { sub: targetUserId, email: 'target99@nox.test', exp: Math.floor(Date.now() / 1000) + 3600 };
+    const decoded = { sub: targetUserId, email: 'target99@nox.test', exp: Math.floor(Date.now() / 1000) + 3600, session_id: '44444444-4444-4444-8444-444444444444', token_use: 'session' };
     const token = await signSessionJwt(decoded, TEST_SECRET);
 
     userRoles.set(targetUserId, { role: 'EDITOR', suspended: false });

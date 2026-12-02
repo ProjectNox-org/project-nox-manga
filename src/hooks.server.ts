@@ -9,6 +9,22 @@ import { building, dev } from '$app/environment';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
 import { env } from '$env/dynamic/private';
 import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/yugabyte-auth';
+import { renewSessionExpiry, touchSessionLastSeen } from '$lib/server/account-security';
+
+// During a session DB outage only prerendered static documents and the
+// intentional local-only logout are safe to release. They have no server-side
+// database dependency and no hidden revocation. Every DB-backed page and every
+// API endpoint fails closed, even if it could render partially, because its
+// essential resources are unavailable.
+const PUBLIC_ROUTES: Array<{ pattern: RegExp; methods: string[] }> = [
+  { pattern: /^\/sobre\/?$/, methods: ['GET', 'HEAD'] },
+  { pattern: /^\/privacidade\/?$/, methods: ['GET', 'HEAD'] },
+  // Local-only logout explicitly states that the server session is not revoked.
+  { pattern: /^\/logout-local\/?$/, methods: ['GET', 'HEAD', 'POST'] }
+];
+function isAllowedDuringOutage(method: string, pathname: string): boolean {
+  return PUBLIC_ROUTES.some((route) => route.methods.includes(method) && route.pattern.test(pathname));
+}
 
 const vpsCommentLimiterStore = new Map<string, number[]>();
 const vpsCommentLimiter = {
@@ -130,22 +146,31 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
           event.locals.user = user;
           event.locals.role = role;
 
+          if (jwt.session_id) {
+            void touchSessionLastSeen(jwt.sub, jwt.session_id, event.platform?.env);
+          }
+
           // Sliding session renewal: if less than 7 days left on 30-day session, renew
           if (jwt.exp && jwt.exp - nowSec < 60 * 60 * 24 * 7) {
             try {
               const secret = getAuthSecret(event.platform?.env);
               const freshExp = nowSec + (60 * 60 * 24 * 30);
-              const freshJwt = await signSessionJwt({ ...jwt, iat: nowSec, exp: freshExp }, secret);
-              const freshSession: AuthSession = {
-                access_token: freshJwt,
-                refresh_token: crypto.randomUUID(),
-                token_type: 'bearer',
-                expires_in: 60 * 60 * 24 * 30,
-                expires_at: freshExp,
-                user
-              };
-              const isSecure = event.url.protocol === 'https:' || !['localhost', '127.0.0.1'].includes(event.url.hostname);
-              setAuthCookie(event.cookies, freshSession, isSecure);
+              // Persist the new expiry first; a revocation or DB failure must win.
+              const renewed = await renewSessionExpiry(jwt.sub, jwt.session_id!, freshExp, event.platform?.env);
+              if (renewed) {
+                const freshJwt = await signSessionJwt({ ...jwt, iat: nowSec, exp: freshExp }, secret);
+                const freshSession: AuthSession = {
+                  access_token: freshJwt,
+                  refresh_token: crypto.randomUUID(),
+                  token_type: 'bearer',
+                  expires_in: 60 * 60 * 24 * 30,
+                  expires_at: freshExp,
+                  session_id: jwt.session_id,
+                  user
+                };
+                const isSecure = event.url.protocol === 'https:' || !['localhost', '127.0.0.1'].includes(event.url.hostname);
+                setAuthCookie(event.cookies, freshSession, isSecure);
+              }
             } catch {
               // Non-fatal sliding renewal error; keep current valid session.
             }
@@ -157,13 +182,20 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
           role = null;
           clearAllAuthCookies(event.cookies);
         }
-      } catch {
-        // Cryptographic signature invalid, expired, or verification error.
-        // Immediately treat as anonymous and clear the broken cookie to prevent infinite syncing loop.
-        user = null;
-        authState = 'ANONYMOUS';
-        role = null;
-        clearAllAuthCookies(event.cookies);
+      } catch (err: any) {
+        if (err?.message === 'SESSION_DB_UNAVAILABLE') {
+          // Database outage is not an invalid credential: never authorize and
+          // never delete the cookie, so a transient failure can recover.
+          user = null;
+          authState = 'AUTH_ERROR';
+          role = null;
+        } else {
+          // Cryptographic signature invalid, expired, revoked, or malformed.
+          user = null;
+          authState = 'ANONYMOUS';
+          role = null;
+          clearAllAuthCookies(event.cookies);
+        }
       }
     } else {
       // Token missing, expired, or invalid. Clear cookie cleanly.
@@ -190,6 +222,31 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
   event.locals.profile = sessionData?.profile || null;
   event.locals.authState = authState;
   event.locals.role = role;
+
+  // Session validation depends on authoritative YugabyteDB. During an outage
+  // we cannot distinguish a revoked session from an active one: everything is
+  // fail-closed except the explicit read-only public allowlist and the
+  // local-only logout (which never claims server revocation). Public pages
+  // render anonymously — never as the cookie's user — and the cookie is kept
+  // so the next request re-checks the persisted session (revocation still wins
+  // as soon as the DB recovers).
+  if (authState === 'AUTH_ERROR' && !isAllowedDuringOutage(event.request.method, event.url.pathname)) {
+    return new Response(
+      JSON.stringify({
+        message:
+          'A verificação da sessão está temporariamente indisponível. Tente novamente em instantes ou saia apenas deste navegador em /logout-local (a sessão no servidor não será revogada).',
+        localLogout: '/logout-local'
+      }),
+      {
+        status: 503,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'private, no-cache, no-store, must-revalidate',
+          'Retry-After': '5'
+        }
+      }
+    );
+  }
 
   // Strict fail-closed security for administrative areas
   if (event.url.pathname.startsWith('/admin')) {
@@ -250,7 +307,21 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
 
   const response = new Response(resolved.body, resolved);
   response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  // Keep a stricter policy set by the route itself (the email-confirmation page
+  // carries a bearer token in its URL and must answer with no-referrer).
+  if (!response.headers.has('Referrer-Policy')) {
+    response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  }
+  // The confirmation link carries a one-shot token in its query. Its redirect
+  // must not be cached and must not forward any Referer to the next hop; the
+  // form page then re-declares `same-origin` so the browser keeps the real
+  // Origin on the POST (see src/routes/auth/confirm-email/+server.ts).
+  // Trailing slashes are normalized because the route opts out of SvelteKit's
+  // own headerless 308 (`trailingSlash = 'ignore'`), so this sees its 303 too.
+  if (event.url.pathname.replace(/\/+$/, '') === '/auth/confirm-email' && response.status >= 300 && response.status < 400) {
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    response.headers.set('Cache-Control', 'no-store');
+  }
   response.headers.set('X-Frame-Options', 'DENY');
   response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000');
@@ -359,6 +430,12 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
 export const handle: Handle = async ({ event, resolve }) => {
   const reqStart = performance.now();
 
+  // adapter-cloudflare's emulate() memoizes one platform instance and returns it
+  // for every request (consumed at @sveltejs/kit respond.js:226). Writing to it
+  // (injected env below, request-scoped read session) would leak one request's
+  // state into concurrent ones, so each request works on its own shallow copy.
+  event.platform = { ...(event.platform as any) };
+
   const isPrerenderableStatic = building || event.url.pathname === '/sobre' || event.url.pathname === '/privacidade';
   if (isPrerenderableStatic) {
     return handleRequest(event, resolve, reqStart);
@@ -388,10 +465,72 @@ export const handle: Handle = async ({ event, resolve }) => {
   );
 };
 
+// Unhandled-error logging is a security boundary. The request URL, its path,
+// query string and headers are attacker-controlled and may carry a one-shot
+// credential (email-change token, OAuth code, reset key). The error message,
+// stack and raw error object are dropped too: regex scrubbing of untrusted text
+// cannot prove a secret is gone. Only fixed, developer-controlled fields are
+// kept — an allowlisted error name/code, an HTTP status and the route pattern
+// (never the concrete path).
+const LOGGABLE_ERROR_NAMES = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError'
+]);
+// SQLSTATEs and app codes this codebase raises on purpose. Anything else
+// (including a thrown object that stuffs a secret into `code`) is dropped.
+const LOGGABLE_ERROR_CODES = new Set([
+  '23502',
+  '23503',
+  '23505',
+  '40001',
+  '40P01',
+  '42501',
+  '42P01',
+  '57014',
+  'XX000',
+  'YUGABYTE_READ_SESSION_CLOSED'
+]);
+// A route id is a developer-defined pattern (`/u/[username]`), never the
+// concrete request path. The charset gate keeps control characters out.
+const LOGGABLE_ROUTE_ID = /^\/[A-Za-z0-9._~/[\]=-]{0,200}$/;
+
+function loggableName(error: any): string {
+  return LOGGABLE_ERROR_NAMES.has(error?.name) ? error.name : 'Error';
+}
+
+function loggableCode(error: any): string | undefined {
+  return LOGGABLE_ERROR_CODES.has(error?.code) ? error.code : undefined;
+}
+
+function loggableStatus(error: any): number | undefined {
+  const status = error?.status;
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined;
+}
+
+function loggableRoute(event: any): string | undefined {
+  const id = event?.route?.id;
+  return typeof id === 'string' && LOGGABLE_ROUTE_ID.test(id) ? id : undefined;
+}
+
 export const handleError = ({ error, event }: any) => {
-  console.error('[UNHANDLED SERVER ERROR]:', error, event?.url?.href);
-  return {
-    message: (error as any)?.message || 'Erro interno no servidor'
-  };
+  const entry: Record<string, string | number> = { name: loggableName(error) };
+  const code = loggableCode(error);
+  if (code) entry.code = code;
+  const status = loggableStatus(error);
+  if (status) entry.status = status;
+  const route = loggableRoute(event);
+  if (route) entry.route = route;
+  console.error('[UNHANDLED SERVER ERROR]', entry);
+  // SvelteKit only calls handleError for unexpected errors; expected errors
+  // from `error(status, message)` keep their own client message without
+  // reaching here (node_modules/@sveltejs/kit/src/runtime/server/utils.js).
+  // The raw message can embed a secret, so the client gets a fixed string.
+  return { message: 'Erro interno no servidor' };
 };
 

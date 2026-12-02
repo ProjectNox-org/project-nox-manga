@@ -19,8 +19,35 @@ type CustomFrame = { id: string; asset_url: string; style_data: Record<string, a
 let cachedCustomFrames: { timestamp: number; frames: CustomFrame[] } = { timestamp: 0, frames: [] };
 const CUSTOM_FRAMES_TTL_MS = 300_000;
 const MAX_LAYOUT_FLIGHT_AGE_MS = 3_000;
-let customFramesFlight: { promise: Promise<void>; startedAt: number } | null = null;
-let settingsFlight: { promise: Promise<void>; startedAt: number } | null = null;
+// Bound public layout data so a hung database cannot block the response. This
+// never covers session validation (already done in hooks.server.ts) and only
+// degrades display data to cache/defaults.
+const LAYOUT_DB_TIMEOUT_MS = 1_500;
+type LayoutFlight = {
+  promise: Promise<void>;
+  startedAt: number;
+  waiters: number;
+  controller: AbortController;
+};
+let customFramesFlight: LayoutFlight | null = null;
+let settingsFlight: LayoutFlight | null = null;
+
+// A shared flight must survive one request timing out while another still
+// waits. Only the last observer releases (and aborts) the shared query.
+function observeFlight(flight: LayoutFlight, clear: () => void) {
+  flight.waiters += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    flight.waiters -= 1;
+    if (flight.waiters <= 0) {
+      flight.controller.abort();
+      clear();
+    }
+  };
+  return { promise: flight.promise.finally(release), release };
+}
 
 export const load = async ({ locals, url, cookies, platform }: any) => {
   const now = Date.now();
@@ -28,90 +55,104 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
   const needSettings = !cachedSettings || now - cachedSettings.timestamp > SETTINGS_CACHE_TTL_MS;
   const needUserFallback = Boolean(locals.user && !locals.sessionCache);
 
-  const framesTask = !needFrames
-    ? Promise.resolve()
-    : customFramesFlight && now - customFramesFlight.startedAt < MAX_LAYOUT_FLIGHT_AGE_MS
-      ? customFramesFlight.promise
-      : (() => {
-          let run: Promise<void>;
-          run = (async () => {
-            try {
-              const ybRes = await executeYugabyteSql(
-                `SELECT id, asset_url, style_data FROM shop_items WHERE kind = 'AVATAR_FRAME' AND asset_url IS NOT NULL AND asset_url != '';`,
-                [],
-                platform?.env
-              );
-              if (Array.isArray(ybRes?.rows)) {
-                cachedCustomFrames = {
-                  timestamp: Date.now(),
-                  frames: ybRes.rows
-                    .filter((f: any) => f.asset_url)
-                    .map((f: any) => {
-                      let styleData = f.style_data || {};
-                      if (typeof styleData === 'string') {
-                        try {
-                          styleData = JSON.parse(styleData);
-                        } catch {
-                          styleData = {};
-                        }
-                      }
-                      return { id: f.id, asset_url: f.asset_url, style_data: styleData };
-                    })
-                };
-              }
-            } catch (err: any) {
-              console.warn('[LAYOUT_FRAMES_YUGABYTE_WARN]', err?.message || err);
-            } finally {
-              if (customFramesFlight?.promise === run) customFramesFlight = null;
-            }
-          })();
-          customFramesFlight = { promise: run, startedAt: now };
-          return run;
-        })();
+  let framesFlight: LayoutFlight | null = null;
+  if (needFrames) {
+    if (customFramesFlight && now - customFramesFlight.startedAt < MAX_LAYOUT_FLIGHT_AGE_MS) {
+      framesFlight = customFramesFlight;
+    } else {
+      const controller = new AbortController();
+      const run: Promise<void> = (async () => {
+        try {
+          const ybRes = await executeYugabyteSql(
+            `SELECT id, asset_url, style_data FROM shop_items WHERE kind = 'AVATAR_FRAME' AND asset_url IS NOT NULL AND asset_url != '';`,
+            [],
+            platform?.env,
+            controller.signal
+          );
+          if (Array.isArray(ybRes?.rows)) {
+            cachedCustomFrames = {
+              timestamp: Date.now(),
+              frames: ybRes.rows
+                .filter((f: any) => f.asset_url)
+                .map((f: any) => {
+                  let styleData = f.style_data || {};
+                  if (typeof styleData === 'string') {
+                    try {
+                      styleData = JSON.parse(styleData);
+                    } catch {
+                      styleData = {};
+                    }
+                  }
+                  return { id: f.id, asset_url: f.asset_url, style_data: styleData };
+                })
+            };
+          }
+        } catch (err: any) {
+          console.warn('[LAYOUT_FRAMES_YUGABYTE_WARN]', err?.message || err);
+        }
+      })();
+      framesFlight = { promise: run, startedAt: now, waiters: 0, controller };
+      customFramesFlight = framesFlight;
+    }
+  }
+  const framesWaiter = framesFlight
+    ? observeFlight(framesFlight, () => {
+        if (customFramesFlight === framesFlight) customFramesFlight = null;
+      })
+    : null;
+  const framesTask = framesWaiter?.promise ?? Promise.resolve();
 
-  const settingsTask = !needSettings
-    ? Promise.resolve()
-    : settingsFlight && now - settingsFlight.startedAt < MAX_LAYOUT_FLIGHT_AGE_MS
-      ? settingsFlight.promise
-      : (() => {
-          let run: Promise<void>;
-          run = (async () => {
-            try {
-              const ybSettings = await executeYugabyteSql(
-                `SELECT key, value FROM settings WHERE key IN ('site_name', 'description', 'contact', 'maintenance', 'registration_open');`,
-                [],
-                platform?.env
-              );
-              if (Array.isArray(ybSettings?.rows) && ybSettings.rows.length > 0) {
-                const nextConfig = Object.fromEntries(
-                  ybSettings.rows.map((s: { key: string; value: string }) => [s.key, s.value])
-                );
-                cachedSettings = { timestamp: Date.now(), config: nextConfig };
-              }
-            } catch (err: any) {
-              console.warn('[LAYOUT_SETTINGS_YUGABYTE_WARN]', err?.message || err);
-            } finally {
-              if (settingsFlight?.promise === run) settingsFlight = null;
-            }
-          })();
-          settingsFlight = { promise: run, startedAt: now };
-          return run;
-        })();
+  let settingsFlightLocal: LayoutFlight | null = null;
+  if (needSettings) {
+    if (settingsFlight && now - settingsFlight.startedAt < MAX_LAYOUT_FLIGHT_AGE_MS) {
+      settingsFlightLocal = settingsFlight;
+    } else {
+      const controller = new AbortController();
+      const run: Promise<void> = (async () => {
+        try {
+          const ybSettings = await executeYugabyteSql(
+            `SELECT key, value FROM settings WHERE key IN ('site_name', 'description', 'contact', 'maintenance', 'registration_open');`,
+            [],
+            platform?.env,
+            controller.signal
+          );
+          if (Array.isArray(ybSettings?.rows) && ybSettings.rows.length > 0) {
+            const nextConfig = Object.fromEntries(
+              ybSettings.rows.map((s: { key: string; value: string }) => [s.key, s.value])
+            );
+            cachedSettings = { timestamp: Date.now(), config: nextConfig };
+          }
+        } catch (err: any) {
+          console.warn('[LAYOUT_SETTINGS_YUGABYTE_WARN]', err?.message || err);
+        }
+      })();
+      settingsFlightLocal = { promise: run, startedAt: now, waiters: 0, controller };
+      settingsFlight = settingsFlightLocal;
+    }
+  }
+  const settingsWaiter = settingsFlightLocal
+    ? observeFlight(settingsFlightLocal, () => {
+        if (settingsFlight === settingsFlightLocal) settingsFlight = null;
+      })
+    : null;
+  const settingsTask = settingsWaiter?.promise ?? Promise.resolve();
 
+  const userFallbackAbort = new AbortController();
   const userFallbackTask = !needUserFallback
     ? Promise.resolve(null)
     : (async () => {
         try {
           const [ybMem, ybNotif, ybScans] = await Promise.all([
-            executeYugabyteSql(`SELECT * FROM members WHERE id = $1 LIMIT 1;`, [locals.user!.id], platform?.env),
-            executeYugabyteSql(`SELECT count(*)::int AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL;`, [locals.user!.id], platform?.env),
+            executeYugabyteSql(`SELECT * FROM members WHERE id = $1 LIMIT 1;`, [locals.user!.id], platform?.env, userFallbackAbort.signal),
+            executeYugabyteSql(`SELECT count(*)::int AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL;`, [locals.user!.id], platform?.env, userFallbackAbort.signal),
             executeYugabyteSql(
               `SELECT sm.role, sm.scan_id, s.id, s.name, s.slug, s.logo_id, s.status
                FROM scan_members sm
                JOIN scans s ON s.id = sm.scan_id
                WHERE sm.user_id = $1 AND s.status = 'ACTIVE';`,
               [locals.user!.id],
-              platform?.env
+              platform?.env,
+              userFallbackAbort.signal
             )
           ]);
           return [
@@ -125,38 +166,43 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
         }
       })();
 
-  const [, , userBatch] = await Promise.all([framesTask, settingsTask, userFallbackTask]);
+  const [, , userBatch] = await Promise.all([
+    withTimeout(framesTask, LAYOUT_DB_TIMEOUT_MS, undefined, 'layout_frames', 'DB', framesWaiter?.release),
+    withTimeout(settingsTask, LAYOUT_DB_TIMEOUT_MS, undefined, 'layout_settings', 'DB', settingsWaiter?.release),
+    withTimeout(userFallbackTask, LAYOUT_DB_TIMEOUT_MS, null, 'layout_user_fallback', 'DB', () => userFallbackAbort.abort())
+  ]);
 
   let profile = locals.sessionCache?.profile || null;
   let unread = locals.sessionCache?.unread ?? 0;
   let userScans = locals.sessionCache?.userScans || [];
 
-  if (locals.user && !locals.sessionCache && userBatch) {
-    const [profileRes, unreadRes, userScansRes] = userBatch;
-    profile =
-      profileRes?.data ||
-      (locals.authState !== 'ANONYMOUS'
-        ? ({
-            id: locals.user.id,
-            display_name: locals.user.email ? locals.user.email.split('@')[0] : 'Leitor',
-            username: locals.user.email ? locals.user.email.split('@')[0] : 'leitor',
-            avatar_id: null,
-            avatar_frame_id: null,
-            role: locals.role || 'LEITOR'
-          } as any)
-        : null);
-
-    unread = unreadRes?.count || 0;
-
-    userScans =
-      userScansRes?.data?.map((m: any) => ({
-        role: m.role,
-        id: m.id || m.scan_id || m.scans?.id,
-        name: m.name || m.scans?.name,
-        slug: m.slug || m.scans?.slug,
-        logo_id: m.logo_id || m.scans?.logo_id,
-        status: m.status || m.scans?.status
-      })) || [];
+  if (locals.user && !locals.sessionCache) {
+    if (userBatch) {
+      const [profileRes, unreadRes, userScansRes] = userBatch;
+      profile = profileRes?.data || null;
+      unread = unreadRes?.count || 0;
+      userScans =
+        userScansRes?.data?.map((m: any) => ({
+          role: m.role,
+          id: m.id || m.scan_id || m.scans?.id,
+          name: m.name || m.scans?.name,
+          slug: m.slug || m.scans?.slug,
+          logo_id: m.logo_id || m.scans?.logo_id,
+          status: m.status || m.scans?.status
+        })) || [];
+    }
+    // A timed-out or failed display query must not downgrade a session already
+    // validated in hooks.server.ts to anonymous.
+    if (!profile && locals.authState !== 'ANONYMOUS') {
+      profile = {
+        id: locals.user.id,
+        display_name: locals.user.email ? locals.user.email.split('@')[0] : 'Leitor',
+        username: locals.user.email ? locals.user.email.split('@')[0] : 'leitor',
+        avatar_id: null,
+        avatar_frame_id: null,
+        role: locals.role || 'LEITOR'
+      } as any;
+    }
   }
 
   const config: Record<string, string> = cachedSettings?.config || {};

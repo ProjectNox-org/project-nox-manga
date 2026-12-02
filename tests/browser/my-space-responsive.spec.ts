@@ -15,7 +15,8 @@ for (const width of [320, 360, 390, 412, 430, 768, 1024, 1366, 1440, 1920]) {
     await expect(page.getByRole('link', { name: /Ver perfil público/i })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Editar Perfil' })).toBeVisible();
     if (width <= 1023) {
-      await expect(page.getByLabel('Seção do Meu Espaço')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Seção do Meu Espaço' })).toBeVisible();
+      await expect(page.getByRole('navigation', { name: 'Atalhos das seções do Meu Espaço' })).toBeVisible();
     } else {
       await expect(page.getByRole('navigation', { name: 'Navegação do Meu Espaço' })).toBeVisible();
     }
@@ -45,7 +46,7 @@ for (const width of [360, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/qa-my-space', { waitUntil: 'networkidle' });
     if (width <= 1023) {
-      await page.getByLabel('Seção do Meu Espaço').selectOption('edit');
+      await page.getByRole('navigation', { name: 'Atalhos das seções do Meu Espaço' }).getByRole('button', { name: /Editar Perfil/i }).click();
     } else {
       await page.getByRole('button', { name: /Editar Perfil/i }).click();
     }

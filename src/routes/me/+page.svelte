@@ -3,7 +3,8 @@
   import { goto } from '$app/navigation';
   import { chapterReaderHref } from '$lib/chapter-identity';
   import { page } from '$app/state';
-  import { enhance, type SubmitFunction } from '$app/forms';
+  import { enhance } from '$app/forms';
+  import type { SubmitFunction } from '@sveltejs/kit';
   import {
     Sparkles,
     BookOpen,
@@ -43,7 +44,9 @@
     Move,
     ZoomIn,
     X,
-    ExternalLink
+    ExternalLink,
+    ChevronDown,
+    ChevronUp
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import CosmeticsInventory from '$lib/components/CosmeticsInventory.svelte';
@@ -153,6 +156,20 @@
 
   let activeTab = $state<TabId>('edit');
   let pendingTab = $state<TabId | null>(null);
+  let mobileMenuOpen = $state(false);
+
+  const tabMetaMap: Record<TabId, { label: string; group: string }> = {
+    edit: { label: 'Editar Perfil', group: 'Perfil e conta' },
+    privacy: { label: 'Privacidade', group: 'Perfil e conta' },
+    settings: { label: 'Configurações', group: 'Perfil e conta' },
+    library: { label: 'Biblioteca', group: 'Biblioteca e atividade' },
+    favorites: { label: 'Favoritos', group: 'Biblioteca e atividade' },
+    history: { label: 'Histórico', group: 'Biblioteca e atividade' },
+    achievements: { label: 'Conquistas', group: 'Biblioteca e atividade' },
+    inventory: { label: 'Cosméticos', group: 'Recursos' },
+    downloads: { label: 'Downloads', group: 'Recursos' },
+    notifications: { label: 'Notificações', group: 'Recursos' }
+  };
 
   $effect(() => {
     const rawParam = page.url.searchParams.get('tab')?.toLowerCase();
@@ -166,6 +183,7 @@
   });
 
   function switchTab(t: TabId) {
+    mobileMenuOpen = false;
     if (t === activeTab && page.url.searchParams.get('tab') === t) return;
     pendingTab = t;
     activeTab = t;
@@ -213,14 +231,77 @@
     notifsList = data.notifications || [];
   });
   let notifFilter = $state<'ALL' | 'UNREAD'>('ALL');
+  let notifCategory = $state<'ALL' | 'MENTIONS' | 'CHAPTERS' | 'SECURITY' | 'OTHER'>('ALL');
+  let notifVisibleLimit = $state(20);
+
+  let notifPrefs = $state({
+    email_new_chapters: data.notificationPreferences?.email_new_chapters ?? true,
+    email_mentions: data.notificationPreferences?.email_mentions ?? true,
+    email_replies: data.notificationPreferences?.email_replies ?? true,
+    email_activity: data.notificationPreferences?.email_activity ?? true,
+    inapp_new_chapters: data.notificationPreferences?.inapp_new_chapters ?? true,
+    inapp_mentions: data.notificationPreferences?.inapp_mentions ?? true,
+    inapp_replies: data.notificationPreferences?.inapp_replies ?? true,
+    inapp_activity: data.notificationPreferences?.inapp_activity ?? true
+  });
+  $effect(() => {
+    if (data.notificationPreferences) {
+      notifPrefs = { ...data.notificationPreferences };
+    }
+  });
+  let notifPrefsBusy = $state(false);
+  let notifPrefsStatus = $state('');
+  let notifPrefsError = $state('');
+
+  function classifyNotifCategory(n: any): 'MENTIONS' | 'CHAPTERS' | 'SECURITY' | 'OTHER' {
+    const t = String(n?.type || n?.kind || '').toUpperCase();
+    if (t.includes('SECURITY') || t.includes('PASSWORD') || t.includes('2FA') || t.includes('EMAIL_CHANGE') || t.includes('RECOVERY')) {
+      return 'SECURITY';
+    }
+    if (t.includes('MENTION') || t.includes('REPLY')) {
+      return 'MENTIONS';
+    }
+    if (t.includes('CHAPTER')) {
+      return 'CHAPTERS';
+    }
+    return 'OTHER';
+  }
 
   let displayedNotifs = $derived(
-    notifFilter === 'UNREAD'
-      ? notifsList.filter((n: any) => !n.read_at)
-      : notifsList
+    notifsList.filter((n: any) => {
+      if (notifFilter === 'UNREAD' && n.read_at) return false;
+      if (notifCategory !== 'ALL' && classifyNotifCategory(n) !== notifCategory) return false;
+      return true;
+    })
   );
 
+  let pagedNotifs = $derived(displayedNotifs.slice(0, notifVisibleLimit));
   let unreadNotifsCount = $derived(notifsList.filter((n: any) => !n.read_at).length);
+
+  function setNotifFilter(next: 'ALL' | 'UNREAD') {
+    notifFilter = next;
+    notifVisibleLimit = 20;
+  }
+
+  function setNotifCategory(next: 'ALL' | 'MENTIONS' | 'CHAPTERS' | 'SECURITY' | 'OTHER') {
+    notifCategory = next;
+    notifVisibleLimit = 20;
+  }
+
+  const submitNotifPrefs: SubmitFunction = () => {
+    notifPrefsBusy = true;
+    notifPrefsStatus = '';
+    notifPrefsError = '';
+    return async ({ result, update }) => {
+      notifPrefsBusy = false;
+      if (result.type === 'success' && (result.data as any)?.success) {
+        notifPrefsStatus = (result.data as any)?.message || 'Preferências de notificações atualizadas.';
+        await update({ reset: false, invalidateAll: true });
+      } else {
+        notifPrefsError = (result.type === 'failure' && (result.data as any)?.error) || 'Não foi possível salvar suas preferências.';
+      }
+    };
+  };
 
   async function markSingleRead(notifId: string) {
     notifsList = notifsList.map((n) => (n.id === notifId ? { ...n, read_at: new Date().toISOString() } : n));
@@ -418,6 +499,8 @@
   };
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && mobileMenuOpen) mobileMenuOpen = false; }} />
+
 <svelte:head>
   <title>Meu Espaço | Project Nox</title>
 </svelte:head>
@@ -529,25 +612,94 @@
       </nav>
 
       <div class="me-nav-compact">
-        <label for="me-section-select">Seção do Meu Espaço</label>
-        <select id="me-section-select" value={activeTab} onchange={(event) => switchTab(event.currentTarget.value as TabId)}>
-          <optgroup label="Perfil e conta">
-            <option value="edit">Editar Perfil</option>
-            <option value="privacy">Privacidade</option>
-            <option value="settings">Configurações</option>
-          </optgroup>
-          <optgroup label="Biblioteca e atividade">
-            <option value="library">Biblioteca ({data.library.length})</option>
-            <option value="favorites">Favoritos ({favorites.length})</option>
-            <option value="history">Histórico</option>
-            <option value="achievements">Conquistas</option>
-          </optgroup>
-          <optgroup label="Recursos">
-            <option value="inventory">Cosméticos</option>
-            <option value="downloads">Downloads{offlineList.length > 0 ? ` (${offlineList.length})` : ''}</option>
-            <option value="notifications">Notificações{unreadNotifsCount > 0 ? ` (${unreadNotifsCount})` : ''}</option>
-          </optgroup>
-        </select>
+        <button
+          type="button"
+          class="mobile-section-trigger"
+          aria-label="Seção do Meu Espaço"
+          aria-expanded={mobileMenuOpen}
+          aria-controls="me-mobile-sections-panel"
+          onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
+        >
+          <span class="trigger-meta">
+            <span class="trigger-kicker">{tabMetaMap[activeTab].group}</span>
+            <strong class="trigger-title">{tabMetaMap[activeTab].label}</strong>
+          </span>
+          <span class="trigger-action">
+            <span>Seções</span>
+            <span class="trigger-chevron" aria-hidden="true">
+              {#if mobileMenuOpen}
+                <ChevronUp size={18} />
+              {:else}
+                <ChevronDown size={18} />
+              {/if}
+            </span>
+          </span>
+        </button>
+
+        {#if !mobileMenuOpen}
+        <nav class="mobile-quick-pills" aria-label="Atalhos das seções do Meu Espaço">
+          <button type="button" class="quick-pill" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>Editar Perfil</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>Configurações</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'privacy'} onclick={() => switchTab('privacy')}>Privacidade</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
+            Notificações{#if unreadNotifsCount > 0}<span class="pill-badge">{unreadNotifsCount}</span>{/if}
+          </button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>Biblioteca ({data.library.length})</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>Favoritos ({favorites.length})</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>Conquistas</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>Cosméticos</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>Downloads</button>
+          <button type="button" class="quick-pill" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>Histórico</button>
+        </nav>
+        {/if}
+
+        {#if mobileMenuOpen}
+          <div id="me-mobile-sections-panel" class="mobile-sections-drawer" role="region" aria-label="Seções do Meu Espaço">
+            <div class="drawer-group">
+              <p class="drawer-group-label">Perfil e conta</p>
+              <button type="button" class="drawer-item" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>
+                <Edit3 size={17} /><span>Editar Perfil</span>
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'privacy'} onclick={() => switchTab('privacy')}>
+                <Shield size={17} /><span>Privacidade</span>
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>
+                <Settings size={17} /><span>Configurações</span>
+              </button>
+            </div>
+
+            <div class="drawer-group">
+              <p class="drawer-group-label">Biblioteca e atividade</p>
+              <button type="button" class="drawer-item" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>
+                <BookOpen size={17} /><span>Biblioteca</span><span class="count-badge">{data.library.length}</span>
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>
+                <Bookmark size={17} /><span>Favoritos</span><span class="count-badge">{favorites.length}</span>
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>
+                <Clock size={17} /><span>Histórico</span>
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>
+                <Trophy size={17} /><span>Conquistas</span>
+              </button>
+            </div>
+
+            <div class="drawer-group">
+              <p class="drawer-group-label">Recursos</p>
+              <button type="button" class="drawer-item" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>
+                <ShoppingBag size={17} /><span>Cosméticos</span>
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>
+                <Download size={17} /><span>Downloads</span>
+                {#if offlineList.length > 0}<span class="count-badge highlight">{offlineList.length}</span>{/if}
+              </button>
+              <button type="button" class="drawer-item" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
+                <Bell size={17} /><span>Notificações</span>
+                {#if unreadNotifsCount > 0}<span class="count-badge">{unreadNotifsCount}</span>{/if}
+              </button>
+            </div>
+          </div>
+        {/if}
       </div>
 
       <!-- Tab View Pane -->
@@ -1103,7 +1255,7 @@
 
         {:else if activeTab === 'notifications'}
           <!-- 8. Notifications -->
-          <div class="pane-section">
+          <div class="pane-section notifications-pane">
             <div class="sub-header">
               <div>
                 <h2 class="pane-title">Notificações</h2>
@@ -1112,7 +1264,7 @@
                     type="button"
                     class="notif-filter-btn"
                     class:active={notifFilter === 'ALL'}
-                    onclick={() => notifFilter = 'ALL'}
+                    onclick={() => setNotifFilter('ALL')}
                   >
                     Todas ({notifsList.length})
                   </button>
@@ -1120,26 +1272,36 @@
                     type="button"
                     class="notif-filter-btn"
                     class:active={notifFilter === 'UNREAD'}
-                    onclick={() => notifFilter = 'UNREAD'}
+                    onclick={() => setNotifFilter('UNREAD')}
                   >
                     Não lidas ({unreadNotifsCount})
                   </button>
                 </div>
+                <div class="notif-chips-row category-row" aria-label="Filtrar por categoria">
+                  <button type="button" class="notif-filter-btn subtle" class:active={notifCategory === 'ALL'} onclick={() => setNotifCategory('ALL')}>Tudo</button>
+                  <button type="button" class="notif-filter-btn subtle" class:active={notifCategory === 'MENTIONS'} onclick={() => setNotifCategory('MENTIONS')}>Menções e respostas</button>
+                  <button type="button" class="notif-filter-btn subtle" class:active={notifCategory === 'CHAPTERS'} onclick={() => setNotifCategory('CHAPTERS')}>Capítulos</button>
+                  <button type="button" class="notif-filter-btn subtle" class:active={notifCategory === 'SECURITY'} onclick={() => setNotifCategory('SECURITY')}>Segurança</button>
+                  <button type="button" class="notif-filter-btn subtle" class:active={notifCategory === 'OTHER'} onclick={() => setNotifCategory('OTHER')}>Outras</button>
+                </div>
               </div>
 
-              {#if unreadNotifsCount > 0}
-                <form method="POST" action="?/markAllNotificationsRead" use:enhance={() => {
-                  notifsList = notifsList.map(n => ({ ...n, read_at: new Date().toISOString() }));
-                  return async ({ update }) => { await update(); };
-                }}>
-                  <button type="submit" class="button secondary">Marcar todas como lidas</button>
-                </form>
-              {/if}
+              <div class="notif-header-actions">
+                <a href="#preferencias" class="button-link secondary">Preferências</a>
+                {#if unreadNotifsCount > 0}
+                  <form method="POST" action="?/markAllNotificationsRead" use:enhance={() => {
+                    notifsList = notifsList.map(n => ({ ...n, read_at: new Date().toISOString() }));
+                    return async ({ update }) => { await update(); };
+                  }}>
+                    <button type="submit" class="button secondary">Marcar todas como lidas</button>
+                  </form>
+                {/if}
+              </div>
             </div>
 
-            {#if displayedNotifs.length > 0}
+            {#if pagedNotifs.length > 0}
               <div class="notifs-list">
-                {#each displayedNotifs as n (n.id)}
+                {#each pagedNotifs as n (n.id)}
                   <a
                     href={n.href || '/me'}
                     class="notif-card"
@@ -1149,7 +1311,7 @@
                     <div class="notif-card-header">
                       <div class="notif-tag-wrap">
                         <span class="notif-type-pill notif-type-{n.type ? n.type.toLowerCase() : (n.kind || 'system')}">
-                          {n.type === 'LEVEL_UP' ? 'LEVEL UP' : n.type === 'ACHIEVEMENT' ? 'CONQUISTA' : n.type === 'NEW_CHAPTER' ? 'CAPÍTULO' : n.type === 'ROLE_MENTION' ? 'CARGO' : n.type === 'MENTION' ? 'MENÇÃO' : n.type === 'REPLY_CHAT' || n.type === 'REPLY_COMMENT' ? 'RESPOSTA' : n.type === 'QC_ISSUE' ? 'QC' : n.type === 'APPLICATION' ? 'RECRUTAMENTO' : (n.type || 'SISTEMA')}
+                          {n.type === 'LEVEL_UP' ? 'LEVEL UP' : n.type === 'ACHIEVEMENT' ? 'CONQUISTA' : n.type === 'NEW_CHAPTER' ? 'CAPÍTULO' : n.type === 'ROLE_MENTION' ? 'CARGO' : n.type === 'MENTION' ? 'MENÇÃO' : n.type === 'REPLY_CHAT' || n.type === 'REPLY_COMMENT' ? 'RESPOSTA' : n.type?.startsWith('SECURITY_') ? 'SEGURANÇA' : n.type === 'QC_ISSUE' ? 'QC' : n.type === 'APPLICATION' ? 'RECRUTAMENTO' : (n.type || 'SISTEMA')}
                         </span>
                         {#if n.context}
                           <span class="notif-context-pill">{n.context}</span>
@@ -1159,7 +1321,9 @@
                     </div>
 
                     <h3 class="notif-title">{n.title || n.body || 'Notificação'}</h3>
-                    <p class="notif-body">{n.body}</p>
+                    {#if n.body && n.body !== n.title}
+                      <p class="notif-body">{n.body}</p>
+                    {/if}
 
                     <div class="notif-card-footer">
                       <span class="notif-cta-link">
@@ -1182,12 +1346,86 @@
                   </a>
                 {/each}
               </div>
+
+              {#if displayedNotifs.length > notifVisibleLimit}
+                <div class="notif-load-more-row">
+                  <button type="button" class="button secondary" onclick={() => (notifVisibleLimit += 20)}>
+                    Carregar mais ({displayedNotifs.length - notifVisibleLimit} restantes)
+                  </button>
+                </div>
+              {/if}
             {:else}
               <div class="empty-state">
                 <Bell size={36} />
-                <p>{notifFilter === 'UNREAD' ? 'Nenhuma notificação não lida.' : 'Nenhuma notificação recebida.'}</p>
+                <p>{notifFilter === 'UNREAD' ? 'Nenhuma notificação não lida.' : 'Nenhuma notificação para este filtro.'}</p>
               </div>
             {/if}
+
+            <section id="preferencias" class="notif-prefs-card" aria-labelledby="notif-prefs-heading">
+              <div class="prefs-card-head">
+                <div>
+                  <h3 id="notif-prefs-heading">Preferências de notificações</h3>
+                  <p>Escolha o que deseja receber por e-mail e dentro da central do site.</p>
+                </div>
+                <span class="prefs-security-note">
+                  <Lock size={14} />
+                  <span>Alertas de segurança (2FA, senha, e-mail e sessões) são obrigatórios</span>
+                </span>
+              </div>
+
+              {#if notifPrefsError}<p class="prefs-feedback error" role="alert">{notifPrefsError}</p>{/if}
+              {#if notifPrefsStatus}<p class="prefs-feedback success" role="status">{notifPrefsStatus}</p>{/if}
+
+              <form method="POST" action="?/updateNotificationPreferences" use:enhance={submitNotifPrefs} class="notif-prefs-form">
+                <div class="prefs-columns">
+                  <fieldset class="prefs-fieldset">
+                    <legend>Por E-mail</legend>
+                    <label class="pref-toggle-row">
+                      <span><strong>Novos capítulos</strong><small>Capítulos recém-publicados de obras favoritadas.</small></span>
+                      <input type="checkbox" name="email_new_chapters" bind:checked={notifPrefs.email_new_chapters} />
+                    </label>
+                    <label class="pref-toggle-row">
+                      <span><strong>Menções @usuário</strong><small>Quando alguém citar você em comentários.</small></span>
+                      <input type="checkbox" name="email_mentions" bind:checked={notifPrefs.email_mentions} />
+                    </label>
+                    <label class="pref-toggle-row">
+                      <span><strong>Respostas</strong><small>Respostas diretas aos seus comentários.</small></span>
+                      <input type="checkbox" name="email_replies" bind:checked={notifPrefs.email_replies} />
+                    </label>
+                    <label class="pref-toggle-row">
+                      <span><strong>Conquistas e novidades</strong><small>Marcos de leitura, recompensas e avisos.</small></span>
+                      <input type="checkbox" name="email_activity" bind:checked={notifPrefs.email_activity} />
+                    </label>
+                  </fieldset>
+
+                  <fieldset class="prefs-fieldset">
+                    <legend>No Site</legend>
+                    <label class="pref-toggle-row">
+                      <span><strong>Novos capítulos</strong><small>Sino e painel interno de atualizações.</small></span>
+                      <input type="checkbox" name="inapp_new_chapters" bind:checked={notifPrefs.inapp_new_chapters} />
+                    </label>
+                    <label class="pref-toggle-row">
+                      <span><strong>Menções @usuário</strong><small>Destaque imediato quando marcarem seu perfil.</small></span>
+                      <input type="checkbox" name="inapp_mentions" bind:checked={notifPrefs.inapp_mentions} />
+                    </label>
+                    <label class="pref-toggle-row">
+                      <span><strong>Respostas</strong><small>Notificações quando responderem a você.</small></span>
+                      <input type="checkbox" name="inapp_replies" bind:checked={notifPrefs.inapp_replies} />
+                    </label>
+                    <label class="pref-toggle-row">
+                      <span><strong>Conquistas e novidades</strong><small>Resumo de conquistas e avisos gerais.</small></span>
+                      <input type="checkbox" name="inapp_activity" bind:checked={notifPrefs.inapp_activity} />
+                    </label>
+                  </fieldset>
+                </div>
+
+                <div class="prefs-actions-row">
+                  <button type="submit" class="btn-save-prefs" disabled={notifPrefsBusy}>
+                    {notifPrefsBusy ? 'Salvando preferências…' : 'Salvar preferências'}
+                  </button>
+                </div>
+              </form>
+            </section>
           </div>
 
         {:else if activeTab === 'privacy' || activeTab === 'settings'}
@@ -1199,6 +1437,11 @@
               sessions={data.sessions}
               totpEnabled={data.totpEnabled}
               currentSessionId={data.currentSessionId}
+              sessionsLoadError={data.sessionsLoadError}
+              recoveryCodesRemaining={data.recoveryCodesRemaining}
+              currentEmail={data.currentEmail}
+              pendingEmailChange={data.pendingEmailChange}
+              usernameMeta={data.usernameMeta}
             />
           </div>
         {/if}
@@ -1581,8 +1824,9 @@
     display: flex;
     align-items: center;
     gap: 1.5rem;
-    background: #0e111d;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(135deg, rgba(24, 30, 54, 0.96) 0%, rgba(15, 19, 34, 0.98) 100%);
+    border: 1px solid rgba(181, 154, 245, 0.22);
+    box-shadow: 0 14px 36px rgba(4, 7, 17, 0.42);
     border-radius: 18px;
     padding: 1.5rem 2rem;
     margin-bottom: 2rem;
@@ -1614,22 +1858,22 @@
     align-items: center;
     gap: 0.35rem;
     padding: 0.2rem 0.6rem;
-    background: rgba(139, 92, 246, 0.15);
-    border: 1px solid rgba(139, 92, 246, 0.3);
+    background: rgba(139, 92, 246, 0.2);
+    border: 1px solid rgba(167, 139, 250, 0.4);
     border-radius: 9999px;
     font-size: 0.75rem;
     font-weight: 700;
-    color: #c4b5fd;
+    color: #ddd6fe;
   }
 
   .cosmetic-title {
     padding: 0.2rem 0.6rem;
-    background: rgba(223, 194, 141, 0.15);
-    border: 1px solid rgba(223, 194, 141, 0.4);
+    background: rgba(223, 194, 141, 0.16);
+    border: 1px solid rgba(223, 194, 141, 0.42);
     border-radius: 9999px;
     font-size: 0.75rem;
     font-weight: 700;
-    color: #dfc28d;
+    color: #f3d9a4;
   }
 
   .meta-row {
@@ -1637,19 +1881,19 @@
     align-items: center;
     gap: 0.6rem;
     font-size: 0.85rem;
-    color: #94a3b8;
+    color: #cbd5e1;
   }
 
   .xp-chip {
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
-    color: #dfc28d;
+    color: #f3d9a4;
     font-weight: 700;
   }
 
   .public-link {
-    color: #c4b5fd;
+    color: #ddd6fe;
     text-decoration: none;
     transition: color 0.2s ease;
   }
@@ -1680,7 +1924,7 @@
 
   .nav-group-label {
     margin: 0.5rem 0 0.15rem 0.75rem;
-    color: #64748b;
+    color: #94a3b8;
     font-size: 0.68rem;
     font-weight: 700;
     letter-spacing: 0.09em;
@@ -1689,33 +1933,181 @@
 
   .me-nav-compact {
     display: none;
+    min-width: 0;
   }
 
-  .me-nav-compact label {
-    display: block;
-    margin-bottom: 0.4rem;
-    color: #94a3b8;
-    font-size: 0.75rem;
+  .mobile-section-trigger {
+    width: 100%;
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.65rem 1rem;
+    border: 1px solid rgba(181, 154, 245, 0.3);
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(31, 29, 60, 0.96) 0%, rgba(19, 24, 43, 0.98) 100%);
+    color: #f8fafc;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(4, 7, 17, 0.32);
+  }
+
+  .mobile-section-trigger:focus-visible,
+  .quick-pill:focus-visible,
+  .drawer-item:focus-visible {
+    outline: 2px solid var(--purple, #8b5cf6);
+    outline-offset: 2px;
+  }
+
+  .trigger-meta {
+    display: grid;
+    gap: 0.1rem;
+    min-width: 0;
+  }
+
+  .trigger-kicker {
+    font-size: 0.68rem;
     font-weight: 700;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.08em;
     text-transform: uppercase;
+    color: #c4b5fd;
   }
 
-  .me-nav-compact select {
+  .trigger-title {
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: #ffffff;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .trigger-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+    padding: 0.35rem 0.65rem;
+    border-radius: 999px;
+    background: rgba(139, 92, 246, 0.22);
+    border: 1px solid rgba(167, 139, 250, 0.36);
+    color: #ede9fe;
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  .trigger-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mobile-quick-pills {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    overflow-x: auto;
+    padding: 0.15rem 1rem 0.15rem 0.05rem;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
+  }
+
+  .mobile-quick-pills::-webkit-scrollbar {
+    display: none;
+  }
+
+  .quick-pill {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 44px;
+    padding: 0.45rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid rgba(181, 154, 245, 0.2);
+    background: rgba(20, 25, 44, 0.92);
+    color: #cbd5e1;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+
+  .quick-pill.active {
+    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+    border-color: rgba(196, 181, 253, 0.55);
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(109, 40, 217, 0.36);
+  }
+
+  .pill-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+
+  .mobile-sections-drawer {
+    display: grid;
+    gap: 0.85rem;
+    padding: 0.9rem;
+    border-radius: 16px;
+    border: 1px solid rgba(181, 154, 245, 0.3);
+    background: linear-gradient(180deg, rgba(22, 28, 50, 0.98) 0%, rgba(14, 18, 34, 0.99) 100%);
+    box-shadow: 0 18px 42px rgba(3, 5, 14, 0.55);
+  }
+
+  .drawer-group {
+    display: grid;
+    gap: 0.4rem;
+  }
+
+  .drawer-group-label {
+    margin: 0.15rem 0 0.2rem 0.25rem;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+  }
+
+  .drawer-item {
     width: 100%;
     min-height: 48px;
-    padding: 0.6rem 0.85rem;
-    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.65rem 0.85rem;
     border-radius: 12px;
-    background: var(--panel);
-    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(11, 15, 29, 0.6);
+    color: #e2e8f0;
     font: inherit;
-    font-weight: 650;
+    font-size: 0.9rem;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
   }
 
-  .me-nav-compact select:focus-visible {
-    outline: 2px solid var(--purple);
-    outline-offset: 2px;
+  .drawer-item.active {
+    background: rgba(124, 58, 237, 0.25);
+    border-color: rgba(167, 139, 250, 0.55);
+    color: #ffffff;
+    font-weight: 700;
   }
 
   .me-nav-item {
@@ -1726,7 +2118,7 @@
     border-radius: 12px;
     background: none;
     border: none;
-    color: #94a3b8;
+    color: #cbd5e1;
     font-size: 0.9rem;
     font-weight: 600;
     min-height: 44px;
@@ -1736,12 +2128,13 @@
   }
 
   .me-nav-item:hover {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(255, 255, 255, 0.06);
     color: #ffffff;
   }
 
   .me-nav-item.active {
-    background: rgba(139, 92, 246, 0.18);
+    background: rgba(139, 92, 246, 0.22);
+    border: 1px solid rgba(167, 139, 250, 0.32);
     color: #ffffff;
     font-weight: 700;
   }
@@ -1749,7 +2142,8 @@
   .count-badge {
     margin-left: auto;
     padding: 0.15rem 0.45rem;
-    background: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.1);
+    color: #e2e8f0;
     border-radius: 9999px;
     font-size: 0.72rem;
   }
@@ -1767,8 +2161,9 @@
 
   /* Panes */
   .me-content-pane {
-    background: #0e111d;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(180deg, rgba(19, 24, 42, 0.95) 0%, rgba(12, 16, 30, 0.98) 100%);
+    border: 1px solid rgba(181, 154, 245, 0.18);
+    box-shadow: 0 16px 40px rgba(4, 7, 17, 0.4);
     border-radius: 20px;
     padding: 2rem;
     width: 100%;
@@ -2379,8 +2774,9 @@
   }
 
   .banner-preview-placeholder {
-    font-size: 0.8rem;
-    color: #64748b;
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: #94a3b8;
   }
 
   /* Empty state: stack placeholder above the upload button instead of
@@ -2591,8 +2987,9 @@
     }
 
     .me-nav-compact {
-      display: block;
-      margin-bottom: 0.75rem;
+      display: grid;
+      gap: 0.65rem;
+      margin-bottom: 0.85rem;
     }
 
     .media-uploaders-grid {
@@ -2664,10 +3061,10 @@
     }
 
     .meta-row {
+      flex-direction: column;
       align-items: flex-start;
-      flex-wrap: wrap;
-      gap: 0.45rem 0.55rem;
-      font-size: 0.8rem;
+      gap: 0.5rem;
+      font-size: 0.82rem;
       line-height: 1.35;
     }
 
@@ -2821,89 +3218,145 @@
     }
 
     .uploader-box {
-      padding: 0.8rem;
+      padding: 0.85rem;
     }
 
     .uploader-box:first-child {
-      grid-template-columns: 84px minmax(0, 1fr);
-      column-gap: 0.75rem;
+      grid-template-columns: 96px minmax(0, 1fr);
+      column-gap: 0.9rem;
     }
 
     .avatar-preview-wrap {
-      width: 84px;
-      height: 84px;
+      width: 96px;
+      height: 96px;
+    }
+
+    .btn-file-upload {
+      padding: 0.55rem 0.85rem;
+      font-size: 0.8rem;
+    }
+  }
+
+  @media (max-width: 370px) {
+    .uploader-box:first-child {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 0.85rem;
+    }
+
+    .uploader-box:first-child .uploader-actions-row {
+      justify-content: center;
+      width: 100%;
     }
   }
 
   /* Notifications Center Styles */
+  .notif-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+  }
+
+  .button-link.secondary {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 0.45rem 0.85rem;
+    border-radius: 10px;
+    border: 1px solid rgba(181, 154, 245, 0.28);
+    background: rgba(30, 41, 59, 0.72);
+    color: #f8fafc;
+    font-size: 0.84rem;
+    font-weight: 650;
+    text-decoration: none;
+  }
+
   .notif-chips-row {
     display: flex;
-    gap: 0.5rem;
+    flex-wrap: wrap;
+    gap: 0.45rem;
     margin-top: 0.5rem;
   }
 
+  .notif-chips-row.category-row {
+    margin-top: 0.45rem;
+  }
+
   .notif-filter-btn {
-    padding: 0.25rem 0.75rem;
+    min-height: 36px;
+    padding: 0.3rem 0.8rem;
     font-size: 0.8125rem;
-    font-weight: 500;
-    color: #a1a1aa;
-    background: #1f1f23;
-    border: 1px solid #27272a;
+    font-weight: 600;
+    color: #cbd5e1;
+    background: rgba(15, 20, 36, 0.8);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 9999px;
     cursor: pointer;
     transition: all 0.15s ease;
   }
 
+  .notif-filter-btn.subtle {
+    font-size: 0.78rem;
+    background: rgba(255, 255, 255, 0.04);
+  }
+
   .notif-filter-btn:hover {
     color: #ffffff;
-    border-color: #3f3f46;
+    border-color: rgba(167, 139, 250, 0.45);
   }
 
   .notif-filter-btn.active {
     color: #ffffff;
-    background: #4f46e5;
-    border-color: #6366f1;
+    background: linear-gradient(135deg, #6d28d9 0%, #4f46e5 100%);
+    border-color: rgba(167, 139, 250, 0.65);
   }
 
   .notifs-list {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.8rem;
   }
 
   .notif-card {
     display: flex;
     flex-direction: column;
-    background: #141417;
-    border: 1px solid #27272a;
-    border-radius: 10px;
-    padding: 1rem 1.25rem;
+    background: rgba(20, 26, 46, 0.9);
+    border: 1px solid rgba(181, 154, 245, 0.18);
+    border-radius: 14px;
+    padding: 1.05rem 1.25rem;
     text-decoration: none;
     color: inherit;
     transition: all 0.15s ease;
   }
 
   .notif-card:hover {
-    background: #18181c;
-    border-color: #3f3f46;
+    background: rgba(26, 33, 58, 0.96);
+    border-color: rgba(167, 139, 250, 0.42);
     transform: translateY(-1px);
   }
 
   .notif-card.unread {
-    border-left: 3px solid #6366f1;
-    background: #16161b;
+    border-left: 3px solid #8b5cf6;
+    background: linear-gradient(135deg, rgba(109, 40, 217, 0.14) 0%, rgba(20, 26, 46, 0.94) 100%);
+    border-color: rgba(167, 139, 250, 0.36);
   }
 
   .notif-card-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
     margin-bottom: 0.5rem;
   }
 
   .notif-tag-wrap {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.5rem;
   }
 
@@ -2913,70 +3366,70 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    padding: 0.15rem 0.5rem;
-    border-radius: 4px;
-    background: #27272a;
-    color: #a1a1aa;
+    padding: 0.18rem 0.55rem;
+    border-radius: 6px;
+    background: rgba(148, 163, 184, 0.18);
+    color: #e2e8f0;
   }
 
   .notif-type-pill.notif-type-level_up {
-    background: rgba(234, 179, 8, 0.15);
-    color: #facc15;
-    border: 1px solid rgba(234, 179, 8, 0.3);
+    background: rgba(234, 179, 8, 0.18);
+    color: #fde047;
+    border: 1px solid rgba(234, 179, 8, 0.35);
   }
 
   .notif-type-pill.notif-type-achievement {
-    background: rgba(245, 158, 11, 0.15);
-    color: #fbbf24;
-    border: 1px solid rgba(245, 158, 11, 0.3);
+    background: rgba(245, 158, 11, 0.18);
+    color: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.35);
   }
 
   .notif-type-pill.notif-type-new_chapter,
   .notif-type-pill.notif-type-chapter_published {
-    background: rgba(16, 185, 129, 0.15);
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.3);
+    background: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.35);
   }
 
   .notif-type-pill.notif-type-mention,
   .notif-type-pill.notif-type-role_mention {
-    background: rgba(99, 102, 241, 0.15);
-    color: #818cf8;
-    border: 1px solid rgba(99, 102, 241, 0.3);
+    background: rgba(139, 92, 246, 0.22);
+    color: #ddd6fe;
+    border: 1px solid rgba(167, 139, 250, 0.42);
   }
 
   .notif-type-pill.notif-type-reply_chat,
   .notif-type-pill.notif-type-reply_comment {
-    background: rgba(56, 189, 248, 0.15);
-    color: #38bdf8;
-    border: 1px solid rgba(56, 189, 248, 0.3);
+    background: rgba(56, 189, 248, 0.18);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.35);
   }
 
   .notif-context-pill {
     font-size: 0.75rem;
-    color: #71717a;
-    background: #18181b;
-    padding: 0.15rem 0.45rem;
-    border-radius: 4px;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.08);
+    padding: 0.15rem 0.5rem;
+    border-radius: 6px;
   }
 
   .notif-time {
-    font-size: 0.75rem;
-    color: #71717a;
+    font-size: 0.78rem;
+    color: #94a3b8;
   }
 
   .notif-title {
     margin: 0 0 0.35rem 0;
-    font-size: 0.9375rem;
-    font-weight: 600;
+    font-size: 0.96rem;
+    font-weight: 700;
     color: #ffffff;
-    line-height: 1.35;
+    line-height: 1.38;
   }
 
   .notif-body {
     margin: 0 0 0.75rem 0;
-    font-size: 0.8125rem;
-    color: #a1a1aa;
+    font-size: 0.86rem;
+    color: #cbd5e1;
     line-height: 1.5;
   }
 
@@ -2984,36 +3437,232 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-top: 0.5rem;
-    border-top: 1px solid #1f1f23;
+    padding-top: 0.55rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .notif-cta-link {
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: #818cf8;
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #c4b5fd;
   }
 
   .btn-mark-single-read {
     display: flex;
     align-items: center;
     gap: 0.3rem;
-    background: transparent;
-    border: 1px solid #27272a;
-    border-radius: 6px;
-    padding: 0.2rem 0.5rem;
-    color: #a1a1aa;
-    font-size: 0.75rem;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+    min-height: 34px;
+    padding: 0.25rem 0.65rem;
+    color: #e2e8f0;
+    font-size: 0.78rem;
+    font-weight: 600;
     cursor: pointer;
     transition: all 0.15s ease;
   }
 
   .btn-mark-single-read:hover {
     color: #ffffff;
-    border-color: #3f3f46;
-    background: #27272a;
+    border-color: rgba(167, 139, 250, 0.55);
+    background: rgba(124, 58, 237, 0.25);
+  }
+
+  .notif-load-more-row {
+    display: flex;
+    justify-content: center;
+    margin-top: 1rem;
+  }
+
+  .notif-prefs-card {
+    margin-top: 1.75rem;
+    padding: 1.35rem;
+    border-radius: 16px;
+    border: 1px solid rgba(181, 154, 245, 0.24);
+    background: linear-gradient(180deg, rgba(24, 30, 54, 0.94) 0%, rgba(15, 19, 36, 0.98) 100%);
+    display: grid;
+    gap: 1rem;
+  }
+
+  .prefs-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .prefs-card-head h3 {
+    margin: 0 0 0.25rem;
+    font-size: 1.08rem;
+    color: #f8fafc;
+  }
+
+  .prefs-card-head p {
+    margin: 0;
+    font-size: 0.88rem;
+    color: #cbd5e1;
+  }
+
+  .prefs-security-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.4rem 0.75rem;
+    border-radius: 10px;
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.32);
+    color: #ddd6fe;
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+
+  .prefs-feedback {
+    margin: 0;
+    padding: 0.75rem 0.9rem;
+    border-radius: 10px;
+    font-size: 0.88rem;
+  }
+
+  .prefs-feedback.success {
+    background: rgba(6, 78, 59, 0.56);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    color: #bbf7d0;
+  }
+
+  .prefs-feedback.error {
+    background: rgba(127, 29, 29, 0.52);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    color: #fecaca;
+  }
+
+  .notif-prefs-form {
+    display: grid;
+    gap: 1rem;
+  }
+
+  .prefs-columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .prefs-fieldset {
+    margin: 0;
+    padding: 0.9rem;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(10, 14, 26, 0.55);
+    display: grid;
+    gap: 0.65rem;
+  }
+
+  .prefs-fieldset legend {
+    padding: 0 0.45rem;
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: #c4b5fd;
+  }
+
+  .pref-toggle-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.85rem;
+    min-height: 48px;
+    padding: 0.55rem 0.7rem;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    cursor: pointer;
+  }
+
+  .pref-toggle-row span {
+    display: grid;
+    gap: 0.15rem;
+    min-width: 0;
+  }
+
+  .pref-toggle-row strong {
+    font-size: 0.88rem;
+    color: #f8fafc;
+  }
+
+  .pref-toggle-row small {
+    font-size: 0.78rem;
+    color: #94a3b8;
+    line-height: 1.35;
+  }
+
+  .pref-toggle-row input {
+    appearance: none;
+    width: 44px;
+    height: 24px;
+    min-height: 24px;
+    flex: 0 0 44px;
+    margin: 0;
+    border-radius: 999px;
+    background: radial-gradient(circle at 12px center, #fff 8px, transparent 9px), #475569;
+    border: 0;
+    cursor: pointer;
+    transition: background 0.2s ease;
+  }
+
+  .pref-toggle-row input:checked {
+    background: radial-gradient(circle at 32px center, #fff 8px, transparent 9px), var(--purple, #8b5cf6);
+  }
+
+  .prefs-actions-row {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .btn-save-prefs {
+    min-height: 44px;
+    padding: 0.65rem 1.15rem;
+    border-radius: 10px;
+    border: 1px solid rgba(167, 139, 250, 0.55);
+    background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+    color: #ffffff;
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .btn-save-prefs:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 760px) {
+    .prefs-columns {
+      grid-template-columns: 1fr;
+    }
+
+    .notif-prefs-card {
+      padding: 1rem;
+    }
+
+    .btn-save-prefs {
+      width: 100%;
+    }
+  }
+
+  @media (max-width: 640px) {
+    .prefs-fieldset {
+      border: 0;
+      padding: 0;
+      background: transparent;
+    }
+
+    .prefs-fieldset legend {
+      padding: 0 0 0.25rem;
+    }
   }
 </style>

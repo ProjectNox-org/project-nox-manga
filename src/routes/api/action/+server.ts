@@ -749,10 +749,10 @@ export const POST = async ({ request, locals, platform }: any) => {
   } else if (body.scope === 'member' && body.action === 'profile' && locals.user?.id) {
     const displayName = body.data?.display_name ? String(body.data.display_name).trim() : null;
     const bio = typeof body.data?.bio === 'string' ? String(body.data.bio).trim() : null;
-    const username = body.data?.username ? String(body.data.username).trim().toLowerCase() : null;
+    const username = body.data?.username ? String(body.data.username).trim() : null;
 
-    if (username && !/^[a-z0-9_-]{3,30}$/.test(username)) {
-      error(400, 'Nome de usuário inválido (3-30 caracteres, letras, números, hífen e underscore).');
+    if (username) {
+      error(400, 'Alteração de @usuário só é permitida em Configurações da conta.');
     }
 
     if (displayName && (displayName.length < 2 || displayName.length > 50)) {
@@ -762,10 +762,9 @@ export const POST = async ({ request, locals, platform }: any) => {
     await executeYugabyteSql(
       `UPDATE members
        SET display_name = COALESCE($1, display_name),
-           bio = COALESCE($2, bio),
-           username = COALESCE($3, username)
-       WHERE id = $4;`,
-      [displayName, bio, username, locals.user.id],
+           bio = COALESCE($2, bio)
+       WHERE id = $3;`,
+      [displayName, bio, locals.user.id],
       platform?.env
     ).catch((err: any) => {
       error(400, 'Erro ao atualizar perfil: ' + (err?.message || 'Falha no banco de dados'));
@@ -910,17 +909,19 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     let workSlug = workId || '';
     let workTitle = 'Obra';
+    let workPublished = true;
     let chapterNumber = '';
 
     if (workId) {
       try {
-        const wRes = await executeYugabyteSql<{ slug: string; title: string }>(
-          `SELECT slug, title FROM works WHERE id = $1 LIMIT 1;`,
+        const wRes = await executeYugabyteSql<{ slug: string; title: string; published: boolean }>(
+          `SELECT slug, title, published FROM works WHERE id = $1 LIMIT 1;`,
           [workId],
           platform?.env
         );
         if (wRes.rows[0]?.slug) workSlug = wRes.rows[0].slug;
         if (wRes.rows[0]?.title) workTitle = wRes.rows[0].title;
+        if (wRes.rows[0]?.published === false) workPublished = false;
       } catch {
         // Continue with the default work labels when enrichment is unavailable.
       }
@@ -928,8 +929,8 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     if (chapterId) {
       try {
-        const chRes = await executeYugabyteSql<{ number: string; display_number: string; slug: string; title: string }>(
-          `SELECT c.number, c.display_number, w.slug, w.title
+        const chRes = await executeYugabyteSql<{ number: string; display_number: string; slug: string; title: string; published: boolean }>(
+          `SELECT c.number, c.display_number, w.slug, w.title, w.published
            FROM chapters c
            LEFT JOIN works w ON c.work_id = w.id
            WHERE c.id = $1 LIMIT 1;`,
@@ -941,6 +942,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         if (displayNumber) chapterNumber = ` #${displayNumber}`;
         if (chap?.slug) workSlug = chap.slug;
         if (chap?.title) workTitle = chap.title;
+        if (chap?.published === false) workPublished = false;
       } catch {
         // Continue with the default chapter labels when enrichment is unavailable.
       }
@@ -970,10 +972,10 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     let parentUserId: string | null = null;
 
-    if (parentId && !isEdit) {
+    if (workPublished && parentId && !isEdit) {
       try {
         const parentRes = await executeYugabyteSql<{ user_id: string; body: string }>(
-          `SELECT user_id, body FROM comments WHERE id = $1 LIMIT 1;`,
+          `SELECT user_id, body FROM comments WHERE id = $1 AND COALESCE(removed, false) = false LIMIT 1;`,
           [parentId],
           platform?.env
         );
@@ -994,6 +996,8 @@ export const POST = async ({ request, locals, platform }: any) => {
             body: stripSpoilers(commentBody),
             deepLink: replyDeepLink,
             context: workTitle,
+            entityType: 'COMMENT',
+            entityId: commentId || undefined,
             priority: 'NORMAL',
             dedupeKey: `comm_reply:${parentId}:${commentId || Date.now()}`,
             platform
@@ -1010,24 +1014,28 @@ export const POST = async ({ request, locals, platform }: any) => {
       mentionsData = body.data.mentionsData;
     }
 
-    try {
-      await dispatchMentions({
-        locals,
-        text: commentBody,
-        authorId: locals.user.id,
-        title: chapterId
-          ? `${authorName} mencionou você no capítulo${chapterNumber} de ${workTitle}`
-          : `${authorName} mencionou você em ${workTitle}`,
-        deepLink,
-        contextType: 'COMMENT',
-        workId,
-        chapterId,
-        mentionsData,
-        excludeUserIds: parentUserId ? [parentUserId] : [],
-        platform
-      });
-    } catch (err) {
-      console.error('[ACTION] Error dispatching comment mentions:', err);
+    if (workPublished) {
+      try {
+        await dispatchMentions({
+          locals,
+          text: commentBody,
+          commentId: commentId || null,
+          authorId: locals.user.id,
+          title: chapterId
+            ? `${authorName} mencionou você no capítulo${chapterNumber} de ${workTitle}`
+            : `${authorName} mencionou você em ${workTitle}`,
+          context: workTitle,
+          deepLink,
+          contextType: 'COMMENT',
+          workId,
+          chapterId,
+          mentionsData,
+          excludeUserIds: parentUserId ? [parentUserId] : [],
+          platform
+        });
+      } catch (err) {
+        console.error('[ACTION] Error dispatching comment mentions:', err);
+      }
     }
   }
 

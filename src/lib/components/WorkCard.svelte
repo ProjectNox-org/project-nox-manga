@@ -105,18 +105,19 @@
       <div class="cover-placeholder" aria-hidden="true">{placeholderLetter}</div>
     {/if}
 
-    <!-- 1. Views: Superior Esquerdo (Top-Left) -->
-    <div class="card-views-top-left" title="{work.views_total || 0} visualizações">
-      <Eye size={11} />
-      <span>{formatViews(work.views_total)}</span>
-    </div>
+    <!-- 1 + 2. Top row: views left, type/featured right; wraps instead of overlapping -->
+    <div class="card-top-badges">
+      <div class="card-views-top-left" title="{work.views_total || 0} visualizações">
+        <Eye size={11} />
+        <span>{formatViews(work.views_total)}</span>
+      </div>
 
-    <!-- 2. Type: Superior Direito (Top-Right) -->
-    <div class="card-badges-top-right">
-      {#if work.featured}
-        <span class="featured-chip"><Sparkles size={11} /> Destaque</span>
-      {/if}
-      <span class="kind-chip">{kindLabels[work.kind] || 'Mangá'}</span>
+      <div class="card-badges-top-right">
+        {#if work.featured}
+          <span class="featured-chip"><Sparkles size={11} /> Destaque</span>
+        {/if}
+        <span class="kind-chip">{kindLabels[work.kind] || 'Mangá'}</span>
+      </div>
     </div>
 
     <!-- 3. +18: Inferior Esquerdo (Bottom-Left) - Único indicador de +18 -->
@@ -249,10 +250,24 @@
     color: #ffffff;
   }
 
-  .card-views-top-left {
+  /* Single top row: views + badges share the space, so a narrow card wraps the
+     badge group under the counter instead of letting it overlap/cut. */
+  .card-top-badges {
     position: absolute;
     top: 9px;
     left: 9px;
+    right: 9px;
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 5px;
+    row-gap: 4px;
+    z-index: 5;
+    pointer-events: none;
+  }
+
+  .card-views-top-left {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -264,7 +279,6 @@
     color: #cbd5e1;
     font-size: 10px;
     font-weight: 700;
-    z-index: 5;
     pointer-events: none;
   }
 
@@ -326,13 +340,14 @@
   }
 
   .card-badges-top-right {
-    position: absolute;
-    top: 9px;
-    right: 9px;
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 5px;
-    z-index: 5;
+    row-gap: 4px;
+    margin-left: auto;
+    min-width: 0;
     pointer-events: none;
   }
 

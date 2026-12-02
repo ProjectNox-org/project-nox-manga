@@ -27,7 +27,7 @@ describe('scheduled email outbox with a controlled local store', () => {
     mocks.executeYugabyteSql.mockReset();
   });
 
-  it('moves a controlled PENDING item to SENT and reconciles an uncertain item in one bounded cron round', async () => {
+  it('moves a controlled PENDING item to SENT but leaves an uncertain item untouched for verified reconciliation', async () => {
     const records: Record<string, Record<string, unknown>> = {
       pending: {
         id: 'pending',
@@ -44,7 +44,7 @@ describe('scheduled email outbox with a controlled local store', () => {
         recipient_email: 'member@example.test',
         subject: 'Uncertain message',
         send_started_at: new Date(Date.now() - 6 * 60 * 1000).toISOString(),
-        status: 'PENDING',
+        status: 'PROCESSING',
         delivery_status: 'DELIVERY_UNCERTAIN'
       }
     };
@@ -53,17 +53,15 @@ describe('scheduled email outbox with a controlled local store', () => {
       if (sql.includes('claim_scan_email_outbox_ysql')) {
         return { rows: [records.pending] };
       }
-      if (sql.includes('claim_uncertain_scan_email_outbox_ysql')) {
-        return { rows: [records.uncertain] };
+      // Safe reconciliation: read-only count, never a requeue.
+      if (sql.includes('SELECT id FROM public.scan_email_outbox_ysql')) {
+        return { rows: [{ id: 'uncertain' }] };
       }
       if (sql.includes('UPDATE public.scan_email_outbox_ysql')) {
         if (sql.includes("status='SENT'")) {
           records.pending.status = 'SENT';
           records.pending.delivery_status = 'ACCEPTED';
           records.pending.provider_message_id = params[1];
-        } else if (sql.includes("delivery_status='RECONCILED_RETRY'")) {
-          records.uncertain.status = 'PENDING';
-          records.uncertain.delivery_status = 'RECONCILED_RETRY';
         }
         return { rows: [] };
       }
@@ -88,17 +86,23 @@ describe('scheduled email outbox with a controlled local store', () => {
       processed: 1,
       sent: 1,
       failed: 0,
-      reconciliation: { reconciled: 0, retried: 1, waiting: 0 }
+      reconciliation: { reconciled: 0, retried: 0, waiting: 1 }
     });
     expect(records.pending).toMatchObject({
       status: 'SENT',
       delivery_status: 'ACCEPTED',
       provider_message_id: 'brevo-controlled-id'
     });
+    // The uncertain row keeps its evidence: it is never requeued blindly.
     expect(records.uncertain).toMatchObject({
-      status: 'PENDING',
-      delivery_status: 'RECONCILED_RETRY'
+      status: 'PROCESSING',
+      delivery_status: 'DELIVERY_UNCERTAIN'
     });
     expect(mocks.sendBrevoEmail).toHaveBeenCalledOnce();
+    // No UPDATE was issued for the uncertain row.
+    const uncertainUpdates = mocks.executeYugabyteSql.mock.calls.filter(
+      ([sql]) => typeof sql === 'string' && sql.includes('UPDATE public.scan_email_outbox_ysql') && sql.includes('RECONCILED_RETRY')
+    );
+    expect(uncertainUpdates).toHaveLength(0);
   });
 });

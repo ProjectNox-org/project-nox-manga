@@ -8,6 +8,25 @@ import {
 } from '../src/lib/server/session-cache';
 import { signSessionJwt, getAuthSecret } from '../src/lib/server/yugabyte-auth';
 
+const auditSession = vi.hoisted(() => ({ active: true }));
+vi.mock('$lib/server/yugabyte', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+  return {
+    ...actual,
+    executeYugabyteSql: vi.fn(async () => ({
+      rowCount: 1,
+      rows: [{
+        profile: { id: '11111111-1111-4111-8111-111111111111', username: 'user', display_name: 'User' },
+        role: { role: 'USER', suspended: false },
+        scans: [],
+        unread_count: 0,
+        session_active: auditSession.active,
+        active: auditSession.active
+      }]
+    }))
+  };
+});
+
 describe('Project Nox Final Security Audit — Priority 1: JWT & Session Security', () => {
   const secret = getAuthSecret();
   const validUserId = '11111111-1111-4111-8111-111111111111';
@@ -21,7 +40,7 @@ describe('Project Nox Final Security Audit — Priority 1: JWT & Session Securit
   it('1. verifies legitimate JWT signed with valid secret and extracts session', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const token = await signSessionJwt(
-      { sub: validUserId, email: 'user@projectnox.org', exp: nowSec + 3600, role: 'authenticated' },
+      { sub: validUserId, email: 'user@projectnox.org', exp: nowSec + 3600, role: 'authenticated', session_id: '22222222-2222-4222-8222-222222222222', token_use: 'session' },
       secret
     );
 
@@ -140,7 +159,7 @@ describe('Project Nox Final Security Audit — Priority 1: JWT & Session Securit
   it('7. caches valid verification in memory and invalidates on session logout', async () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const token = await signSessionJwt(
-      { sub: validUserId, email: 'cache-test@projectnox.org', exp: nowSec + 3600 },
+      { sub: validUserId, email: 'cache-test@projectnox.org', exp: nowSec + 3600, session_id: '22222222-2222-4222-8222-222222222222', token_use: 'session' },
       secret
     );
     const { jwt, accessToken } = decodeSessionJwt(token);
@@ -192,7 +211,7 @@ describe('Project Nox Final Security Audit — Priority 1: JWT & Session Securit
       secret
     );
 
-    const { jwt, accessToken } = decodeSessionJwt(noExpToken);
+    decodeSessionJwt(noExpToken);
     // decodeSessionJwt or resolveSessionData must fail-closed
     const mockDb = { auth: { getUser: vi.fn() } };
     await expect(
@@ -207,7 +226,7 @@ describe('Project Nox Final Security Audit — Priority 1: JWT & Session Securit
       secret
     );
 
-    const { jwt, accessToken } = decodeSessionJwt(badSubToken);
+    decodeSessionJwt(badSubToken);
     const mockDb = { auth: { getUser: vi.fn() } };
     await expect(
       resolveSessionData(mockDb as any, { sub: 'admin', exp: nowSec + 3600 }, badSubToken)

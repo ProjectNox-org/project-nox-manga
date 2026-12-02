@@ -1,0 +1,191 @@
+import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { getAuthSecret } from '$lib/server/yugabyte-auth';
+
+/**
+ * Persistent abuse limits for security-sensitive account actions.
+ *
+ * A single shared SQL row per (scope, subject, window) is bumped atomically, so
+ * Node/VPS deployments and every replica enforce the same counter instead of a
+ * per-process map. Only HMAC digests are stored: no IP address or e-mail is
+ * ever written to the database.
+ *
+ * Fixed windows: a request burst that straddles a boundary can be counted in
+ * two adjacent windows, so the effective short-term rate is up to 2x the limit.
+ */
+export const EMAIL_CHANGE_LIMITS = Object.freeze({
+  /** Per authenticated account, per window: also caps outbound e-mails. */
+  account: 5,
+  /** Per trusted client IP, per window. */
+  origin: 20,
+  windowMs: 3_600_000
+});
+
+export const AUTH_ABUSE_ENSURE_SQL = `INSERT INTO public.auth_abuse_buckets (scope, subject_hash, window_start, hits)
+VALUES ($1, $2, $3, 0)
+ON CONFLICT DO NOTHING`;
+
+export const AUTH_ABUSE_BUMP_SQL = `UPDATE public.auth_abuse_buckets
+SET hits = hits + 1
+WHERE scope = $1 AND subject_hash = $2 AND window_start = $3
+RETURNING hits`;
+
+export const AUTH_ABUSE_GC_SQL = `DELETE FROM public.auth_abuse_buckets WHERE window_start < $1`;
+
+export type AbuseDecision = 'allowed' | 'limited' | 'unavailable';
+
+const RETRYABLE_CODES = new Set(['40001', '40P01']);
+
+function isNodeRuntime(): boolean {
+  return typeof process !== 'undefined' && Boolean(process.versions?.node);
+}
+
+function normalizeIp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const ip = value.trim();
+  if (!ip || ip.length > 64 || /[\s,]/.test(ip)) return null;
+  return ip;
+}
+
+/**
+ * Trusted client IP, from the runtime's own provenance only.
+ *
+ * Node: SvelteKit's getClientAddress(), which is the socket address or the
+ * ADDRESS_HEADER a deployment explicitly declares for its proxy.
+ * Cloudflare: cf-connecting-ip, which Cloudflare overwrites on every request.
+ *
+ * X-Forwarded-For is never parsed here because any client can set it. When the
+ * runtime cannot prove an address, origin limiting is skipped and the account
+ * bucket still applies; nothing is keyed on a header we did not verify.
+ */
+export function trustedClientIp(event: any): string | null {
+  if (isNodeRuntime()) {
+    try {
+      return normalizeIp(event?.getClientAddress?.());
+    } catch {
+      return null;
+    }
+  }
+  return normalizeIp(event?.request?.headers?.get('cf-connecting-ip'));
+}
+
+async function subjectDigest(secret: string, scope: string, subject: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`${scope}\0${subject}`)));
+  return Array.from(mac, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+type Bucket = { scope: string; hash: string; limit: number };
+
+async function bump(windowStart: Date, buckets: Bucket[], env: any): Promise<number[]> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await withYugabyteTransaction(env, async (client) => {
+        // Ensure the row exists (ON CONFLICT DO NOTHING is supported by both
+        // PostgreSQL and YSQL), then increment under its row lock.
+        for (const bucket of buckets) {
+          await client.query(AUTH_ABUSE_ENSURE_SQL, [bucket.scope, bucket.hash, windowStart]);
+        }
+        const hits: number[] = [];
+        for (const bucket of buckets) {
+          const result = await client.query(AUTH_ABUSE_BUMP_SQL, [bucket.scope, bucket.hash, windowStart]);
+          const raw = result.rows?.[0]?.hits;
+          const next = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+          // A bump must return exactly one positive counter; a missing or
+          // malformed row is corruption, not a zero, so fail closed below.
+          if (result.rows?.length !== 1 || !Number.isSafeInteger(next) || next < 1) {
+            throw new Error('AUTH_ABUSE_BUMP_INVALID_COUNTER');
+          }
+          hits.push(next);
+        }
+        // Opportunistic hygiene, not a security control: old windows are dead.
+        if (Math.random() < 0.01) {
+          await client.query(AUTH_ABUSE_GC_SQL, [new Date(windowStart.getTime() - 7 * 24 * 60 * 60 * 1000)]);
+        }
+        return hits;
+      });
+    } catch (error: any) {
+      // Snapshot-isolation engines (YSQL) can abort a concurrent ensure/update
+      // pair; retry with a fresh snapshot before failing closed.
+      if (attempt < 2 && RETRYABLE_CODES.has(String(error?.code))) continue;
+      throw error;
+    }
+  }
+}
+
+export async function checkAccountActionAbuse({
+  event,
+  env,
+  scopePrefix,
+  userId,
+  accountLimit = EMAIL_CHANGE_LIMITS.account,
+  originLimit = EMAIL_CHANGE_LIMITS.origin,
+  windowMs = EMAIL_CHANGE_LIMITS.windowMs,
+  now = Date.now()
+}: {
+  event: any;
+  env: any;
+  scopePrefix: string;
+  userId: string;
+  accountLimit?: number;
+  originLimit?: number;
+  windowMs?: number;
+  now?: number;
+}): Promise<AbuseDecision> {
+  if (!userId) return 'unavailable';
+  let secret: string;
+  try {
+    secret = getAuthSecret(env);
+  } catch {
+    return 'unavailable';
+  }
+  const windowStart = new Date(Math.floor(now / windowMs) * windowMs);
+  const ip = trustedClientIp(event);
+  const specs: Array<{ scope: string; subject: string; limit: number }> = [
+    { scope: `${scopePrefix}:account`, subject: userId, limit: accountLimit }
+  ];
+  if (ip) specs.push({ scope: `${scopePrefix}:origin`, subject: ip, limit: originLimit });
+
+  try {
+    const buckets: Bucket[] = await Promise.all(
+      specs.map(async (spec) => ({
+        scope: spec.scope,
+        hash: await subjectDigest(secret, spec.scope, spec.subject),
+        limit: spec.limit
+      }))
+    );
+    const hits = await bump(windowStart, buckets, env);
+    return buckets.some((bucket, index) => hits[index] > bucket.limit) ? 'limited' : 'allowed';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export async function checkEmailChangeAbuse({
+  event,
+  env,
+  userId,
+  now = Date.now()
+}: {
+  event: any;
+  env: any;
+  userId: string;
+  now?: number;
+}): Promise<AbuseDecision> {
+  return checkAccountActionAbuse({
+    event,
+    env,
+    scopePrefix: 'email-change',
+    userId,
+    accountLimit: EMAIL_CHANGE_LIMITS.account,
+    originLimit: EMAIL_CHANGE_LIMITS.origin,
+    windowMs: EMAIL_CHANGE_LIMITS.windowMs,
+    now
+  });
+}

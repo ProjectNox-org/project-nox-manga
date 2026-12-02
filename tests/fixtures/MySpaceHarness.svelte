@@ -58,8 +58,60 @@
       updated_at: '2026-09-01'
     })),
     achievements: [],
-    notifications: [],
-    offlineDownloads: []
+    notifications: [
+      {
+        id: 'notif-mention-1',
+        type: 'MENTION',
+        kind: 'mention',
+        title: '@editor mencionou você em um comentário',
+        body: 'Confira a discussão no capítulo 42 de Obra Teste.',
+        href: '/obra/work-0',
+        context: 'Comentário',
+        read_at: null,
+        created_at: new Date(Date.now() - 15 * 60_000).toISOString()
+      },
+      {
+        id: 'notif-chapter-2',
+        type: 'NEW_CHAPTER',
+        kind: 'chapter',
+        title: 'Capítulo 102 publicado',
+        body: 'Uma obra da sua biblioteca acabou de receber um novo capítulo.',
+        href: '/obra/work-1',
+        context: 'Obra Favorita',
+        read_at: null,
+        created_at: new Date(Date.now() - 90 * 60_000).toISOString()
+      },
+      {
+        id: 'notif-security-3',
+        type: 'SECURITY_PASSWORD_CHANGED',
+        kind: 'security',
+        title: 'Senha da conta alterada',
+        body: 'Todas as outras sessões foram encerradas por segurança.',
+        href: '/me?tab=settings',
+        context: 'Segurança',
+        read_at: new Date(Date.now() - 24 * 60 * 60_000).toISOString(),
+        created_at: new Date(Date.now() - 24 * 60 * 60_000).toISOString()
+      }
+    ],
+    offlineDownloads: [],
+    sessions,
+    totpEnabled: false,
+    currentSessionId: 'session-current',
+    sessionsLoadError: false,
+    recoveryCodesRemaining: 8,
+    currentEmail: 'leitor@projectnox.org',
+    pendingEmailChange: null,
+    usernameMeta: { nextChangeAt: null, revertibleHandle: null, revertUntil: null },
+    notificationPreferences: {
+      email_new_chapters: true,
+      email_mentions: true,
+      email_replies: true,
+      email_activity: true,
+      inapp_new_chapters: true,
+      inapp_mentions: true,
+      inapp_replies: true,
+      inapp_activity: true
+    }
   };
 
 </script>
@@ -68,7 +120,15 @@
   <div style="max-width:960px;margin:2rem auto;padding:0 1rem">
     <button onclick={() => (accountPanel = 'account')}>ver conta</button>
     <button onclick={() => (accountPanel = 'privacy')}>ver privacidade</button>
-    <AccountSettings view={accountPanel} {member} {sessions} totpEnabled={false} currentSessionId="session-current" />
+    <AccountSettings
+      view={accountPanel}
+      {member}
+      {sessions}
+      totpEnabled={false}
+      currentSessionId="session-current"
+      recoveryCodesRemaining={8}
+      currentEmail="leitor@projectnox.org"
+    />
   </div>
 {:else}
   <MySpace {data} form={null} />
