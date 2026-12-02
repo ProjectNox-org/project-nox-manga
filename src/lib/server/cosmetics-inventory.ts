@@ -425,11 +425,12 @@ export async function loadUnifiedCosmeticsAndTitles(
       if (row.role === 'OWNER' || row.role === 'ADMIN') {
         const adminRoleLabel = row.role === 'OWNER' ? 'Dono' : 'Gerente';
         const adminItemId = `scan:${scanId}`;
-        const adminBadge = `${adminRoleLabel} · ${row.s_name}`;
+        const adminBadge = formatScanBadgeText(row.role, null, row.s_name);
+        const adminFullTitle = formatScanRoleTitle(row.role, null, row.s_name, prep);
         itemsMap.set(adminItemId, {
           id: adminItemId,
           name: adminBadge,
-          description: `${adminRoleLabel} ${prep} ${row.s_name}`,
+          description: adminFullTitle,
           kind: 'TITLE',
           rarity: row.role === 'OWNER' ? 'LENDARIA' : 'EPICA',
           price_xp: 0,
@@ -567,11 +568,11 @@ export async function loadUnifiedCosmeticsAndTitles(
           if (!['OWNER', 'ADMIN'].includes(validScan.role)) {
             resolvedName = '';
           } else {
-            resolvedName = `${validScan.role === 'OWNER' ? 'Dono' : 'Gerente'} · ${validScan.scanName}`;
+            resolvedName = formatScanBadgeText(validScan.role, null, validScan.scanName);
           }
         }
       } else if (['OWNER', 'ADMIN'].includes(validScan.role)) {
-        resolvedName = `${validScan.role === 'OWNER' ? 'Dono' : 'Gerente'} · ${validScan.scanName}`;
+        resolvedName = formatScanBadgeText(validScan.role, null, validScan.scanName);
       }
 
       if (resolvedName) {

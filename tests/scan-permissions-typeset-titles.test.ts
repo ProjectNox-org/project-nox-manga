@@ -118,7 +118,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
     const inv = await loadUnifiedCosmeticsAndTitles(memberRow, { isSelf: true }, {});
     const scanTitles = inv.items.filter((i) => i.title_category === 'SCAN');
     expect(scanTitles.map((t) => t.name)).toEqual([
-      'Dono · Project Nox',
+      '👑 Dono · Project Nox',
       'Clean/Redraw · Project Nox',
       'Raw Provider · Project Nox',
       'Tradutor · Project Nox',
