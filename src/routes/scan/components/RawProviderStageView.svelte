@@ -2,29 +2,32 @@
   import { enhance } from '$app/forms';
   import {
     AlertCircle,
-    ArrowRight,
     CheckCircle2,
     ChevronDown,
     ChevronUp,
     Clock,
-    Download,
+    ExternalLink,
     FileArchive,
     Filter,
     FolderKanban,
-    HelpCircle,
     Layers,
+    Link2,
     Lock,
     Package,
     Plus,
-    RefreshCw,
     Search,
-    Sparkles,
-    Trash2,
     Upload,
     X,
     Zap
   } from '@lucide/svelte';
   import { evaluateStageClaim } from '$lib/scan-roles';
+  import {
+    canExtendStageDeadline,
+    formatBrtShortDeadline,
+    getClaimDeadlineOptions,
+    isStageDueOverdue,
+    sanitizeSafeHttpUrl
+  } from '$lib/scan-deadlines';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
 
   interface Props {
@@ -32,6 +35,7 @@
     chapterStages?: any[];
     chapters?: any[];
     works?: any[];
+    workReferences?: any[];
     productionFiles?: any[];
     tasks?: any[];
     qcIssues?: any[];
@@ -50,6 +54,7 @@
     chapterStages = [],
     chapters = [],
     works = [],
+    workReferences = [],
     productionFiles = [],
     tasks = [],
     qcIssues = [],
@@ -62,6 +67,14 @@
     onSelectStage = () => {},
     onOpenChapter = () => {}
   }: Props = $props();
+  $effect(() => {
+    void stages;
+    void tasks;
+    void qcIssues;
+    void seenStages;
+    void onSelectStage;
+    void onOpenChapter;
+  });
 
   // Evaluate Claim & Creation Permissions for RAW
   let claimEvaluation = $derived(
@@ -103,6 +116,23 @@
   // Claim State
   let isClaimingStageId = $state<string | null>(null);
   let claimFeedback = $state<{ stageId: string; type: 'error' | 'success'; text: string } | null>(null);
+  let isExtendingStageId = $state<string | null>(null);
+  let showAllRefs = $state(false);
+  let claimDeadlineOptions = $derived(getClaimDeadlineOptions());
+
+  let visibleReferences = $derived.by(() => {
+    const filtered = (workReferences || []).filter((ref: any) => {
+      if (filterWorkId !== 'ALL' && ref.work_id && ref.work_id !== filterWorkId) return false;
+      return Boolean(ref?.title || ref?.content);
+    });
+    return showAllRefs ? filtered : filtered.slice(0, 6);
+  });
+  let totalVisibleRefsCount = $derived(
+    (workReferences || []).filter((ref: any) => {
+      if (filterWorkId !== 'ALL' && ref.work_id && ref.work_id !== filterWorkId) return false;
+      return Boolean(ref?.title || ref?.content);
+    }).length
+  );
 
   // Completing State
   let isCompletingStageId = $state<string | null>(null);
@@ -323,6 +353,23 @@
                 }}
               >
                 <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
+                {#if claimEvaluation.canClaim}
+                  <div class="claim-deadline-row">
+                    <label class="claim-deadline-label" for={`raw-due-${item.cs.id}`}>Prazo (BRT):</label>
+                    <select
+                      id={`raw-due-${item.cs.id}`}
+                      name="due_at"
+                      class="claim-deadline-select"
+                      aria-label="Escolher prazo em BRT"
+                    >
+                      {#each claimDeadlineOptions as opt (opt.offset)}
+                        <option value={opt.dueIso} selected={opt.offset === 2}>
+                          {opt.label} · {opt.shortDate}
+                        </option>
+                      {/each}
+                    </select>
+                  </div>
+                {/if}
                 <button
                   type="submit"
                   class="btn-pegar-capitulo"
@@ -406,6 +453,16 @@
                 {#if item.ch.chapter_label}
                   <span class="chapter-sublabel" title={item.ch.chapter_label}>{item.ch.chapter_label}</span>
                 {/if}
+                {#if item.cs.due_at}
+                  {@const shortDue = formatBrtShortDeadline(item.cs.due_at)}
+                  {@const overdue = isStageDueOverdue(item.cs.due_at)}
+                  {#if shortDue}
+                    <span class="stage-deadline-pill" class:is-overdue={overdue} title={`Prazo (BRT): ${shortDue}`}>
+                      <Clock size={11} />
+                      <span>{overdue ? `Atrasado (${shortDue})` : `Prazo ${shortDue}`}</span>
+                    </span>
+                  {/if}
+                {/if}
               </div>
 
               <div class="my-card-actions">
@@ -425,6 +482,44 @@
                     <ChevronDown size={13} />
                   {/if}
                 </button>
+
+                {#if item.cs.status === 'IN_PROGRESS' && item.cs.due_at}
+                  <form
+                    method="POST"
+                    action="?/extendStageDeadline"
+                    use:enhance={() => {
+                      isExtendingStageId = item.cs.id;
+                      completeFeedback = null;
+                      return async ({ result, update }) => {
+                        isExtendingStageId = null;
+                        if (result.type === 'failure') {
+                          completeFeedback = {
+                            stageId: item.cs.id,
+                            type: 'error',
+                            text: String((result.data as any)?.message || 'Não foi possível prorrogar o prazo.')
+                          };
+                        } else {
+                          await update();
+                        }
+                      };
+                    }}
+                  >
+                    <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
+                    <button
+                      type="submit"
+                      class="btn-extend-inline"
+                      disabled={!canExtendStageDeadline(item.cs) || isExtendingStageId === item.cs.id}
+                      title={canExtendStageDeadline(item.cs)
+                        ? `Prorrogar prazo em +1 dia (${Number(item.cs.extension_count) || 0}/2)`
+                        : isStageDueOverdue(item.cs.due_at)
+                          ? 'Prazo já expirado'
+                          : 'Limite máximo de D+3 dias atingido'}
+                    >
+                      <Clock size={12} />
+                      <span>{isExtendingStageId === item.cs.id ? 'Prorrogando...' : 'Prorrogar (+1 dia)'}</span>
+                    </button>
+                  </form>
+                {/if}
 
                 {#if hasFiles}
                   <form
@@ -479,7 +574,7 @@
               <div class="upload-accordion-header">
                 <div class="upload-title-wrap">
                   <span class="upload-accordion-title">Arquivos do Capítulo #{item.ch.chapter_number}</span>
-                  <span class="upload-format-note">Formatos: .zip, .cbz ou imagens sequenciais</span>
+                  <span class="upload-format-note">Formatos: .zip, .cbz, .rar ou .7z</span>
                 </div>
                 {#if !hasFiles}
                   <span class="upload-step-hint">1º Envie o RAW abaixo &bull; 2º Clique em "Concluir RAW" acima</span>
@@ -490,6 +585,7 @@
                 scanId={scanId}
                 productionChapterId={item.ch.id}
                 stageId={item.cs.stage_id}
+                stageSlug="raw"
                 currentFiles={files}
               />
             </div>
@@ -581,6 +677,44 @@
       </button>
     </div>
   </header>
+
+  <!-- COMPACT REFERENCES / RAW LINKS STRIP -->
+  {#if visibleReferences.length > 0}
+    <section class="raw-references-strip" aria-label="Referências e Links RAW da Obra">
+      <div class="raw-ref-head">
+        <span class="raw-ref-title">
+          <Link2 size={13} class="text-amber-400" />
+          <span>Referências &amp; Links RAW ({totalVisibleRefsCount})</span>
+        </span>
+        {#if totalVisibleRefsCount > 6}
+          <button type="button" class="btn-ref-expand" onclick={() => (showAllRefs = !showAllRefs)}>
+            {showAllRefs ? 'Mostrar menos' : `Ver todas (${totalVisibleRefsCount})`}
+          </button>
+        {/if}
+      </div>
+      <div class="raw-ref-chips">
+        {#each visibleReferences as refItem (refItem.id)}
+          {@const workObj = works.find((w: any) => w.id === refItem.work_id)}
+          {@const safeHref = refItem.ref_type === 'LINK' ? sanitizeSafeHttpUrl(refItem.content) : null}
+          <div class="raw-ref-chip">
+            {#if workObj?.title}
+              <span class="raw-ref-work">{workObj.title}</span>
+            {/if}
+            {#if safeHref}
+              <a href={safeHref} target="_blank" rel="noopener noreferrer" class="raw-ref-link">
+                <span>{refItem.title || 'Link RAW'}</span>
+                <ExternalLink size={11} />
+              </a>
+            {:else}
+              <span class="raw-ref-note" title={refItem.content || ''}>
+                <strong>{refItem.title || 'Nota'}:</strong> {refItem.content}
+              </span>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </section>
+  {/if}
 
   <!-- CONCEPT B: WORKSPACE UNIFICADO (DEFAULT) -->
   {#if urlVariant === 'workspace'}
@@ -1189,7 +1323,7 @@
   }
 
   :global(.search-mini-icon) {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .search-mini-input {
@@ -1202,13 +1336,13 @@
   }
 
   .search-mini-input::placeholder {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .btn-clear-mini {
     background: transparent;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
     padding: 1px;
     display: flex;
@@ -1425,7 +1559,7 @@
   }
 
   :global(.search-box-icon) {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .search-input-field {
@@ -1440,7 +1574,7 @@
   .btn-clear-search {
     background: transparent;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
     padding: 2px;
     display: flex;
@@ -1457,7 +1591,7 @@
   }
 
   :global(.filter-box-icon) {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .work-filter-select {
@@ -1550,7 +1684,7 @@
 
   .section-hint {
     font-size: 11.5px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   /* ==========================================================================
@@ -1754,7 +1888,7 @@
 
   .btn-pegar-capitulo.btn-disabled {
     background: rgba(100, 116, 139, 0.1);
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     border-color: rgba(100, 116, 139, 0.2);
     cursor: not-allowed;
   }
@@ -1857,7 +1991,7 @@
 
   .upload-format-note {
     font-size: 11px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .upload-step-hint {
@@ -2404,10 +2538,168 @@
 
     .btn-modal-cancel,
     .btn-modal-submit {
-      min-height: 42px;
-      padding: 10px 16px;
-      font-size: 13px;
-      border-radius: 8px;
+    min-height: 44px;
+    padding: 10px 16px;
+    font-size: 13px;
+    border-radius: 8px;
+    }
+  }
+
+  .raw-references-strip {
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(245, 158, 11, 0.22);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .raw-ref-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .raw-ref-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 650;
+    color: #fde68a;
+  }
+
+  .btn-ref-expand {
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--scan-text-muted, #94a3b8);
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .raw-ref-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .raw-ref-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 7px;
+    font-size: 11.5px;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .raw-ref-work {
+    color: var(--scan-text-muted, #94a3b8);
+    font-weight: 600;
+    font-size: 11px;
+  }
+
+  .raw-ref-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #fbbf24;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .raw-ref-link:hover {
+    text-decoration: underline;
+    color: #fde68a;
+  }
+
+  .raw-ref-note {
+    color: #cbd5e1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 260px;
+  }
+
+  .claim-deadline-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+
+  .claim-deadline-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--scan-text-muted, #94a3b8);
+  }
+
+  .claim-deadline-select {
+    background: #090c15;
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    min-height: 32px;
+    max-width: 100%;
+  }
+
+  .stage-deadline-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.28);
+    border-radius: 6px;
+    padding: 2px 7px;
+  }
+
+  .stage-deadline-pill.is-overdue {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  .btn-extend-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    color: #93c5fd;
+    cursor: pointer;
+  }
+
+  .btn-extend-inline:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 640px) {
+    .claim-deadline-select {
+      min-height: 44px;
+      width: 100%;
+    }
+    .btn-extend-inline {
+      min-height: 44px;
     }
   }
 

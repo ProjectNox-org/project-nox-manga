@@ -7,29 +7,15 @@
     AlertTriangle,
     CheckCircle2,
     Check,
-    ChevronDown,
-    ChevronUp,
-    ChevronLeft,
-    ChevronRight,
-    Eye,
     Flag,
-    Layers,
     List,
     Maximize,
     Minimize,
-    MessageSquare,
     RotateCcw,
-    Send,
     Settings,
-    Sparkles,
     Trash2,
-    User,
-    X,
-    ZoomIn,
-    ZoomOut,
-    CheckSquare
+    X
   } from '@lucide/svelte';
-  import UserAvatar from '$lib/components/UserAvatar.svelte';
 
   interface Props {
     chapterId: string;
@@ -54,6 +40,10 @@
     fromStage = 'revisor_qc',
     onBack = () => {}
   }: Props = $props();
+  $effect(() => {
+    void scan;
+    void currentUserId;
+  });
 
   let isConferenceMode = $derived(fromStage === 'pre_aprovado');
 
@@ -91,7 +81,9 @@
               }
             }
           }
-        } catch {}
+        } catch {
+        // ignore storage errors
+      }
       }
       isAlreadyConferred = false;
       conferredData = null;
@@ -115,7 +107,9 @@
       try {
         localStorage.setItem(`pre_aprovado_conf_${targetId}`, JSON.stringify(record));
         window.dispatchEvent(new CustomEvent('nox-conference-updated', { detail: { chapterId: targetId, record } }));
-      } catch {}
+      } catch {
+        // ignore storage errors
+      }
     }
     const wasAlready = isAlreadyConferred;
     isAlreadyConferred = true;
@@ -145,7 +139,9 @@
       }).catch(err => {
         console.warn('[CONFERENCE_PERSIST_WARN]', err);
       });
-    } catch {}
+    } catch {
+      // ignore storage/network errors
+    }
 
     showToast(wasAlready ? 'Conferência atualizada com sucesso!' : 'Conferência do capítulo registrada com sucesso!');
     setTimeout(() => {
@@ -156,6 +152,7 @@
   // State
   let loading = $state(true);
   let errorMsg = $state('');
+  let errorCode = $state<string | null>(null);
   let manifest = $state<any>(null);
   let currentPage = $state(1);
   let totalPages = $state(0);
@@ -246,11 +243,13 @@
   async function loadManifest() {
     loading = true;
     errorMsg = '';
+    errorCode = null;
     try {
       const targetId = chapter?.id || chapterId;
       const res = await fetch(`/api/scan/production/reader/${targetId}/manifest`);
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        errorCode = typeof data?.code === 'string' ? data.code : null;
         throw new Error(data.error || `HTTP ${res.status}: Falha ao obter leitor`);
       }
       const data = await res.json();
@@ -295,7 +294,9 @@
   function scrollToPage(pageIdx: number) {
     const el = document.getElementById(`qc-page-wrap-${pageIdx}`);
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const reducedMotion =
+        typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
       currentPage = pageIdx;
     }
   }
@@ -376,8 +377,8 @@
           {isConferenceMode ? (isAlreadyConferred ? 'CONFERÊNCIA CONCLUÍDA' : 'CONFERÊNCIA EDITORIAL') : 'QC LEITOR'}
         </span>
         <h1 class="qc-header-title">
-          {manifest?.workTitle || chapter?.work?.title || 'Céu Distante'}
-          <span class="qc-header-ch">Cap. {manifest?.chapterNumber || chapter?.chapter_number || 85}</span>
+          {manifest?.workTitle || chapter?.work?.title || 'Obra em revisão'}
+          <span class="qc-header-ch">Cap. {manifest?.chapterNumber ?? chapter?.chapter_number ?? '—'}</span>
         </h1>
       </div>
     </div>
@@ -617,10 +618,21 @@
           <p class="qc-loading-desc">Descompactando o pacote do Typeset e organizando as páginas com alta resolução.</p>
         </div>
       {:else if errorMsg}
+        {@const diagnosticHint =
+          errorCode === 'LEGACY_MATERIAL_UNAVAILABLE'
+            ? 'Arquivo legado indisponível no cofre privado. Solicite ao Typer ou Gerente o reenvio do pacote final (.zip, .cbz, .rar ou .7z) antes de revisar.'
+            : errorCode === 'NO_DELIVERABLES_FOUND' || (errorCode && errorCode.startsWith('ARCHIVE_'))
+              ? 'Envie um arquivo compacto válido e sem senha (.zip, .cbz, .rar ou .7z) contendo as páginas em imagem (JPG/PNG/WebP).'
+              : errorCode === 'FORBIDDEN'
+                ? 'Acesso restrito aos membros ativos vinculados a esta Scan.'
+                : null}
         <div class="qc-error-state">
           <AlertCircle size={36} class="qc-error-icon" />
           <h2 class="qc-error-title">Não foi possível abrir o leitor QC</h2>
           <p class="qc-error-desc">{errorMsg}</p>
+          {#if diagnosticHint}
+            <p class="qc-error-hint" role="note">{diagnosticHint}</p>
+          {/if}
           <div class="qc-error-actions">
             <button type="button" class="btn-retry" onclick={loadManifest}>
               Tentar novamente
@@ -806,6 +818,7 @@
           {:else}
             {#each chapterQcIssues as issue (issue.id)}
               {@const parsed = parseIssueRegion(issue.description)}
+              {@const regionBadge = issue.region_label || parsed.region}
               <div
                 class="qc-issue-card"
                 class:status-open={issue.status === 'OPEN'}
@@ -821,8 +834,8 @@
                     <span>Pág. {issue.page_number}</span>
                   </button>
 
-                  {#if parsed.region}
-                    <span class="qc-issue-region-tag">{parsed.region}</span>
+                  {#if regionBadge}
+                    <span class="qc-issue-region-tag">{regionBadge}</span>
                   {/if}
 
                   <span class="qc-issue-type-badge type-{issue.issue_type?.toLowerCase()}">
@@ -1091,7 +1104,7 @@
             <div>
               <h3 class="qc-modal-title">Solicitar Correções no Capítulo</h3>
               <p class="qc-modal-subtitle">
-                {manifest?.workTitle || 'Céu Distante'} — Capítulo #{manifest?.chapterNumber || 84}
+                {manifest?.workTitle || chapter?.work?.title || 'Obra em revisão'} — Capítulo #{manifest?.chapterNumber ?? chapter?.chapter_number ?? '—'}
               </p>
             </div>
           </div>
@@ -1155,7 +1168,7 @@
             <div class="affected-stages-list">
               <span class="stages-label">Etapas que receberão o pedido de correção:</span>
               <div class="stage-tags-row">
-                {#each reworkAffectedStages as st}
+                {#each reworkAffectedStages as st (st)}
                   <span class="stage-tag">{st === 'traducao' ? 'Tradução' : st === 'clean_redraw' ? 'Clean/Redraw' : 'Typeset'}</span>
                 {/each}
               </div>
@@ -1214,7 +1227,7 @@
             <div>
               <h3 class="qc-modal-title">Aprovar Qualidade do Capítulo</h3>
               <p class="qc-modal-subtitle">
-                {manifest?.workTitle || 'Céu Distante'} — Capítulo #{manifest?.chapterNumber || 84}
+                {manifest?.workTitle || chapter?.work?.title || 'Obra em revisão'} — Capítulo #{manifest?.chapterNumber ?? chapter?.chapter_number ?? '—'}
               </p>
             </div>
           </div>
@@ -1241,7 +1254,7 @@
           <input type="hidden" name="chapter_stage_id" value={currentQcStage?.id || ''} />
 
           <p class="qc-approve-text">
-            Confirma a aprovação do capítulo <strong>#{manifest?.chapterNumber || 84}</strong> de <strong>{manifest?.workTitle || 'Céu Distante'}</strong>?
+            Confirma a aprovação do capítulo <strong>#{manifest?.chapterNumber ?? chapter?.chapter_number ?? '—'}</strong> de <strong>{manifest?.workTitle || chapter?.work?.title || 'Obra em revisão'}</strong>?
           </p>
 
           {#if manifest?.isIncompleteTypeset}
@@ -1439,7 +1452,7 @@
   }
 
   .qc-page-sep {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .qc-page-total {
@@ -1742,7 +1755,7 @@
 
   .skeleton-label {
     font-size: 13px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-weight: 500;
     z-index: 2;
   }
@@ -1973,7 +1986,7 @@
   .qc-sidebar-close {
     background: none;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
     padding: 4px;
     border-radius: 6px;
@@ -1986,7 +1999,7 @@
 
   .qc-sidebar-subtitle {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     margin: 4px 0 0 0;
   }
 
@@ -2033,7 +2046,7 @@
     align-items: center;
     text-align: center;
     padding: 36px 12px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   :global(.qc-empty-icon) {
@@ -2187,7 +2200,7 @@
   .btn-delete-issue {
     background: none;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     padding: 3px 6px;
     border-radius: 4px;
     cursor: pointer;
@@ -2572,8 +2585,20 @@
   .qc-error-desc {
     font-size: 0.875rem;
     color: #94a3b8;
-    margin: 8px 0 20px 0;
+    margin: 8px 0 14px 0;
     max-width: 460px;
+  }
+
+  .qc-error-hint {
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin: 0 0 18px 0;
+    max-width: 480px;
   }
 
   .qc-error-actions {
@@ -2692,7 +2717,7 @@
   .btn-close-modal {
     background: none;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
     padding: 6px;
     border-radius: 6px;

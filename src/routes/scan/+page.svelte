@@ -129,6 +129,7 @@
     } else if (tab === 'minha_fila' || tab === 'pipeline' || tab === 'qc_leitor' || tab === 'pre_aprovado' || tab === 'publicado') {
       if (!data.workOverrides || data.workOverrides.length === 0) ensureModuleLoaded('queue_metadata');
       if (!data.productionFiles || data.productionFiles.length === 0) ensureModuleLoaded('pipeline_files');
+      if (tab === 'pipeline' && (!data.references || data.references.length === 0)) ensureModuleLoaded('knowledge');
     } else if (tab === 'capitulo') {
       ensureModuleLoaded('pipeline_files');
     } else if (tab === 'inbox') {
@@ -1353,6 +1354,7 @@
                 chapters={data.productionChapters || []}
                 catalogChapters={data.chapters || []}
                 works={works}
+                workReferences={references}
                 productionFiles={productionFiles}
                 tasks={data.tasks || []}
                 qcIssues={qcIssues}

@@ -865,7 +865,12 @@
   }
 
   @media (max-width: 950px) {
-    .site-header.admin-header,
+    .site-header.admin-header {
+      display: none !important;
+    }
+  }
+
+  @media (max-width: 1024px) {
     .site-header.scan-header {
       display: none !important;
     }
@@ -1505,7 +1510,12 @@
   }
 
   @media (max-width: 950px) {
-    .site-header.admin-header,
+    .site-header.admin-header {
+      display: none !important;
+    }
+  }
+
+  @media (max-width: 1024px) {
     .site-header.scan-header {
       display: none !important;
     }

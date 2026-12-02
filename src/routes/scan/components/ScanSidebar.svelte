@@ -1105,7 +1105,7 @@
       transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
       will-change: transform;
       touch-action: pan-y;
-      z-index: 60;
+      z-index: 200;
       overflow: hidden;
       display: flex;
       flex-direction: column;
@@ -1149,7 +1149,7 @@
       border: 0;
       background: rgba(0, 0, 0, 0.75);
       backdrop-filter: blur(4px);
-      z-index: 55;
+      z-index: 190;
       animation: fadeInSidebarBackdrop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     }
 
