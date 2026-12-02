@@ -4,6 +4,7 @@
   import { chapterReaderHref } from '$lib/chapter-identity';
   import { page } from '$app/state';
   import { enhance } from '$app/forms';
+  import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
   import type { SubmitFunction } from '@sveltejs/kit';
   import {
     Sparkles,
@@ -649,6 +650,7 @@
         </button>
 
         {#if !mobileMenuOpen}
+        <ScrollableTabsRow activeKey={activeTab} variant="pills">
         <nav class="mobile-quick-pills" aria-label="Atalhos das seções do Meu Espaço">
           <button type="button" class="quick-pill" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>Editar Perfil</button>
           <button type="button" class="quick-pill" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>Configurações</button>
@@ -663,6 +665,7 @@
           <button type="button" class="quick-pill" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>Downloads</button>
           <button type="button" class="quick-pill" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>Histórico</button>
         </nav>
+        </ScrollableTabsRow>
         {/if}
 
         {#if mobileMenuOpen}
@@ -2019,19 +2022,12 @@
   }
 
   .mobile-quick-pills {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    overflow-x: auto;
-    padding: 0.15rem 1rem 0.15rem 0.05rem;
-    scroll-snap-type: x proximity;
-    scrollbar-width: none;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent 100%);
-  }
-
-  .mobile-quick-pills::-webkit-scrollbar {
-    display: none;
+    min-width: 100%;
+    width: max-content;
+    padding: 0.15rem 0.25rem;
   }
 
   .quick-pill {

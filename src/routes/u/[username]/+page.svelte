@@ -32,6 +32,7 @@
   import WorkCard from '$lib/components/WorkCard.svelte';
   import FollowConnectionsSheet from '$lib/components/FollowConnectionsSheet.svelte';
   import ProfileLevelCard from '$lib/components/ProfileLevelCard.svelte';
+  import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
 
   let { data } = $props();
 
@@ -69,7 +70,9 @@
 
   onMount(() => {
     // Check URL query param or hash to preset tab
-    const tabParam = page.url.searchParams.get('tab');
+    const tabParam =
+      page.url?.searchParams?.get('tab') ||
+      new URLSearchParams(window.location.search).get('tab');
     if (tabParam === 'favoritos' || tabParam === 'favorites' || window.location.hash === '#favoritos') {
       activeTab = 'favorites';
     } else if (tabParam === 'leituras' || tabParam === 'historico' || tabParam === 'reading' || window.location.hash === '#leituras') {
@@ -467,6 +470,7 @@
         <div id="profile-content-anchor"></div>
 
         <!-- Section Navigation Tabs (Favorites default) -->
+        <ScrollableTabsRow activeKey={activeTab} variant="underline" class="profile-tabs-scroll">
         <nav class="profile-tabs-header" aria-label="Seções do perfil">
           <button
             type="button"
@@ -551,6 +555,7 @@
             </button>
           {/if}
         </nav>
+        </ScrollableTabsRow>
 
         <!-- TAB: FAVORITOS -->
         {#if activeTab === 'favorites'}
@@ -1436,20 +1441,12 @@
 
   /* Tabs Header */
   .profile-tabs-header {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 0.35rem;
+    min-width: 100%;
+    width: max-content;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    margin-top: 1.5rem;
-    margin-bottom: 1.4rem;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    width: 100%;
-  }
-
-  .profile-tabs-header::-webkit-scrollbar {
-    display: none;
   }
 
   .tab-label-full {
@@ -2546,19 +2543,19 @@
 
     .profile-banner-wrap {
       aspect-ratio: 16 / 6;
-      max-height: 145px;
+      max-height: 132px;
     }
 
     .identity-row {
       align-items: flex-end;
-      margin-top: -38px;
-      margin-bottom: 0.72rem;
+      margin-top: -36px;
+      margin-bottom: 0.62rem;
       gap: 0.75rem;
     }
 
     .avatar-holder :global(.user-avatar-root) {
-      width: 84px !important;
-      height: 84px !important;
+      width: 80px !important;
+      height: 80px !important;
       filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.5));
     }
 
@@ -2572,53 +2569,64 @@
     .btn-profile-action {
       min-height: 40px;
       justify-content: center;
-      padding: 0.55rem 0.9rem;
+      padding: 0.52rem 0.9rem;
       font-size: 0.82rem;
       white-space: nowrap;
     }
 
     .info-block {
-      gap: 0.5rem;
-      margin-bottom: 0.85rem;
+      gap: 0.45rem;
+      margin-bottom: 0.72rem;
     }
 
     .display-name {
       width: 100%;
-      font-size: clamp(1.38rem, 6.4vw, 1.65rem);
-      line-height: 1.1;
+      font-size: clamp(1.26rem, 5.6vw, 1.58rem);
+      line-height: 1.12;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     .meta-line {
       align-items: center;
-      gap: 0.25rem 0.45rem;
+      gap: 0.2rem 0.42rem;
       flex-wrap: wrap;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       line-height: 1.35;
     }
 
+    .username-tag {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
     .titles-showcase-row {
-      gap: 0.35rem;
+      gap: 0.34rem;
     }
 
     .cosmetic-title-pill,
     .staff-role-badge,
     .rank-title-pill {
       font-size: 0.72rem;
-      padding: 0.22rem 0.58rem;
+      padding: 0.22rem 0.56rem;
+      max-width: 100%;
+      white-space: normal;
+      text-align: left;
+      overflow-wrap: anywhere;
     }
 
     .social-counts-row {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.5rem;
-      margin-top: 0.2rem;
+      gap: 0.45rem;
+      margin-top: 0.15rem;
     }
 
     .social-pill-btn {
       justify-content: center;
-      min-height: 42px;
-      padding: 0.48rem 0.6rem;
-      font-size: 0.81rem;
+      min-height: 38px;
+      padding: 0.4rem 0.55rem;
+      font-size: 0.8rem;
       width: 100%;
     }
 
@@ -2627,23 +2635,20 @@
     }
 
     .scan-badges-row {
-      gap: 0.4rem;
-      margin-top: 0.4rem;
+      gap: 0.38rem;
+      margin-top: 0.35rem;
     }
 
     .scan-staff-badge {
       max-width: 100%;
-      padding: 0.28rem 0.55rem;
+      padding: 0.26rem 0.54rem;
       font-size: 0.7rem;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     .profile-tabs-header {
-      gap: 0.2rem;
-      margin-top: 0.9rem;
-      margin-bottom: 0.95rem;
-      margin-inline: -0.2rem;
-      padding-inline: 0.2rem;
-      scroll-snap-type: x proximity;
+      gap: 0.18rem;
     }
 
     .tab-label-full {

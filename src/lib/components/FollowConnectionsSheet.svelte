@@ -203,6 +203,42 @@
     }
   }
 
+  let vvHeight = $state<number | null>(null);
+  let vvOffsetTop = $state(0);
+
+  $effect(() => {
+    if (!open || typeof window === 'undefined') {
+      vvHeight = null;
+      vvOffsetTop = 0;
+      return;
+    }
+
+    const prevOverflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv) {
+        vvHeight = null;
+        vvOffsetTop = 0;
+        return;
+      }
+      vvHeight = Math.round(vv.height);
+      vvOffsetTop = Math.round(vv.offsetTop);
+    };
+
+    syncViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncViewport);
+    vv?.addEventListener('scroll', syncViewport);
+
+    return () => {
+      document.documentElement.style.overflow = prevOverflow;
+      vv?.removeEventListener('resize', syncViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+    };
+  });
+
   function portalToBody(node: HTMLElement) {
     if (typeof document === 'undefined') return {};
     document.body.appendChild(node);
@@ -220,6 +256,7 @@
   <div
     class="connections-backdrop"
     use:portalToBody
+    style={vvHeight !== null ? `height: ${vvHeight}px; top: ${vvOffsetTop}px; bottom: auto;` : ''}
     role="presentation"
     onclick={(e) => {
       if (e.target === e.currentTarget) onClose();
@@ -876,7 +913,7 @@
 
     .connections-sheet {
       width: 100%;
-      max-height: 82dvh;
+      max-height: min(82dvh, calc(100% - 8px));
       border-radius: 22px 22px 0 0;
       border-bottom: 0;
       padding-bottom: env(safe-area-inset-bottom);
