@@ -1,4 +1,5 @@
 import { executeYugabyteSql } from './yugabyte';
+import { chapterUrlSlug } from '$lib/chapter-identity';
 
 
 const EDITORIAL_CACHE_TTL_MS = 60_000;
@@ -69,7 +70,7 @@ export async function readerContent(chapterId: string, workId: string, platformE
         COALESCE((SELECT json_agg(p ORDER BY p.position) FROM
           (SELECT position,media_id,width,height FROM pages WHERE chapter_id=$1) p),'[]'::json) AS pages,
         COALESCE((SELECT json_agg(c ORDER BY c.chapter_order_key, c.canonical_chapter_key, c.id) FROM
-          (SELECT id,number,display_number,canonical_chapter_key,chapter_order_key,chapter_kind,edition,language
+          (SELECT id,number,display_number,canonical_chapter_key,chapter_order_key,chapter_kind,edition,language,title
            FROM chapters WHERE work_id=$2 AND published_at IS NOT NULL) c),'[]'::json) AS siblings`,
       [chapterId, workId], platformEnv);
     return { data: result.rows[0] || { pages: [], siblings: [] } };
@@ -120,4 +121,96 @@ export async function readerPreviewTarget(workId: string, displayNumber: string 
 export async function readerPreviewWork(workId: string, platformEnv: any) {
   const result = await executeYugabyteSql('SELECT id,title,slug,kind,published,content_rating FROM works WHERE id=$1 LIMIT 1', [workId], platformEnv);
   return { data: result.rows[0] || null };
+}
+
+export async function resolveChapterIdByWorkAndSlug(
+  workSlug: string,
+  chapterSlug: string,
+  preview: boolean,
+  platformEnv: any
+): Promise<{ chapterId: string; workSlug: string; canonicalSlug: string; disambiguated: boolean } | null> {
+  const cleanWork = String(workSlug || '').trim().toLowerCase();
+  const cleanChap = String(chapterSlug || '').trim().toLowerCase();
+  if (!cleanWork || !cleanChap) return null;
+
+  const workRes = await executeYugabyteSql<{ id: string; slug: string }>(
+    `SELECT id, slug FROM public.works WHERE slug = $1 LIMIT 1`,
+    [cleanWork],
+    platformEnv
+  );
+  const work = workRes.rows[0];
+  if (!work) return null;
+
+  const chapsRes = await executeYugabyteSql<any>(
+    `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key,
+            chapter_kind, edition, language, title, published_at
+     FROM public.chapters
+     WHERE work_id = $1 AND ($2::boolean OR published_at IS NOT NULL)
+     ORDER BY chapter_order_key ASC, canonical_chapter_key ASC, id ASC`,
+    [work.id, preview],
+    platformEnv
+  );
+  const rows = chapsRes.rows || [];
+  if (!rows.length) return null;
+
+  // Detect any colliding base slugs within the work
+  const baseCounts = new Map<string, number>();
+  for (const row of rows) {
+    const base = chapterUrlSlug(row, false);
+    baseCounts.set(base, (baseCounts.get(base) || 0) + 1);
+  }
+
+  // 1. Exact match against canonical (possibly disambiguated) slug
+  for (const row of rows) {
+    const base = chapterUrlSlug(row, false);
+    const disambiguated = (baseCounts.get(base) || 0) > 1;
+    const canonicalSlug = chapterUrlSlug(row, disambiguated);
+    if (canonicalSlug === cleanChap || base === cleanChap) {
+      return { chapterId: row.id, workSlug: work.slug, canonicalSlug, disambiguated };
+    }
+  }
+
+  // 2. Fallback: explicit --<shortId> suffix match
+  const suffixMatch = cleanChap.match(/--([0-9a-f]{6})$/);
+  if (suffixMatch) {
+    const hex = suffixMatch[1];
+    const matched = rows.find((r) => String(r.id).replace(/-/g, '').toLowerCase().startsWith(hex));
+    if (matched) {
+      const base = chapterUrlSlug(matched, false);
+      const disambiguated = (baseCounts.get(base) || 0) > 1;
+      return {
+        chapterId: matched.id,
+        workSlug: work.slug,
+        canonicalSlug: chapterUrlSlug(matched, disambiguated),
+        disambiguated
+      };
+    }
+  }
+
+  return null;
+}
+
+export async function isChapterSlugDuplicateInWork(
+  workId: string,
+  chapter: any,
+  preview: boolean,
+  platformEnv: any
+): Promise<boolean> {
+  if (!workId || !chapter) return false;
+  const targetBase = chapterUrlSlug(chapter, false);
+  const res = await executeYugabyteSql<any>(
+    `SELECT id, number, display_number, chapter_kind, edition, language, title
+     FROM public.chapters
+     WHERE work_id = $1 AND ($2::boolean OR published_at IS NOT NULL)`,
+    [workId, preview],
+    platformEnv
+  );
+  let count = 0;
+  for (const row of res.rows || []) {
+    if (chapterUrlSlug(row, false) === targetBase) {
+      count += 1;
+      if (count > 1) return true;
+    }
+  }
+  return false;
 }

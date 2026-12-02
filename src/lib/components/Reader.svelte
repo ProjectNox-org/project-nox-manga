@@ -53,8 +53,8 @@
   const currentUser = $derived((page.data as any)?.user || (data as any)?.user);
   const currentProfile = $derived((page.data as any)?.profile || (data as any)?.profile);
   const isAuthenticated = $derived(Boolean(currentUser || currentProfile));
-  const prevHref = $derived(chapterReaderHref(data.previous?.id));
-  const nextHref = $derived(chapterReaderHref(data.next?.id));
+  const prevHref = $derived(chapterReaderHref(data.previous, '', data.chapter?.works?.slug));
+  const nextHref = $derived(chapterReaderHref(data.next, '', data.chapter?.works?.slug));
   const workHref = $derived(
     data.preview
       ? (data.chapter?.work_id ? `/admin/obras/${data.chapter.work_id}` : '/admin/obras')
@@ -1502,7 +1502,7 @@
       <div class="drawer-chapters-list">
         {#each filteredSiblings as sibling (sibling.id)}
           {@const isCurrent = sibling.id === data.chapter.id}
-          {@const siblingHref = chapterReaderHref(sibling?.id)}
+          {@const siblingHref = chapterReaderHref(sibling, '', data.chapter?.works?.slug)}
           {#if siblingHref}
             <a
               href={siblingHref}
