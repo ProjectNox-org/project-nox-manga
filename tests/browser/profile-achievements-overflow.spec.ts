@@ -11,7 +11,7 @@ for (const width of [320, 390, 430, 1440]) {
     await page.goto('/qa-achievements', { waitUntil: 'networkidle' });
 
     if (width <= 1023) {
-      await page.getByLabel('Seção do Meu Espaço').selectOption('achievements');
+      await page.getByRole('navigation', { name: 'Atalhos das seções do Meu Espaço' }).getByRole('button', { name: /Conquistas/i }).click();
     } else {
       await page.getByRole('button', { name: /Conquistas/i }).click();
     }

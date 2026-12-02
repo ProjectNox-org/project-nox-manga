@@ -12,7 +12,7 @@ for (const width of [320, 390, 430, 1440]) {
     await page.goto('/qa-my-space', { waitUntil: 'networkidle' });
 
     if (width <= 1023) {
-      await page.getByLabel('Seção do Meu Espaço').selectOption('edit');
+      await page.getByRole('navigation', { name: 'Atalhos das seções do Meu Espaço' }).getByRole('button', { name: /Editar Perfil/i }).click();
     } else {
       await page.getByRole('button', { name: /Editar Perfil/i }).click();
     }

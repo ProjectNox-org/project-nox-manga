@@ -70,11 +70,17 @@ export async function withTimeout<T>(
   ms: number,
   fallback: T,
   operation: string,
-  dependency: string = 'DB'
+  dependency: string = 'DB',
+  onTimeout?: () => void
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<T>((resolve) => {
     timer = setTimeout(() => {
+      try {
+        onTimeout?.();
+      } catch {
+        // Cancellation is best-effort; the timeout must still resolve.
+      }
       console.warn(`[TIMEOUT] dependency=${dependency} operation=${operation} timeout_ms=${ms}`);
       resolve(fallback);
     }, ms);

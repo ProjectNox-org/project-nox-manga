@@ -1,4 +1,5 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from './yugabyte';
+import { claimHandleForSignup, UsernameError } from './username-window';
 import type { Cookies } from '@sveltejs/kit';
 
 export interface DecodedAuthToken {
@@ -9,6 +10,9 @@ export interface DecodedAuthToken {
   role?: string;
   user_metadata?: Record<string, any>;
   app_metadata?: Record<string, any>;
+  session_id?: string;
+  token_use?: string;
+  type?: string;
 }
 
 export interface AuthSession {
@@ -274,7 +278,8 @@ export async function authenticateWithYugabyte(
       role: 'authenticated',
       aal: 'aal1',
       amr: [{ method: 'password', timestamp: nowSec }],
-      session_id: crypto.randomUUID()
+      session_id: crypto.randomUUID(),
+      token_use: 'session'
     };
 
     const accessToken = await signSessionJwt(tokenPayload, secret);
@@ -388,58 +393,19 @@ export async function registerWithYugabyte(
     };
   }
 
+  const userId = crypto.randomUUID();
+
   try {
-    // 1. Check email collision
-    const existingEmail = await executeYugabyteSql(
-      `SELECT id FROM auth.users WHERE LOWER(email) = LOWER($1) LIMIT 1;`,
-      [trimmedEmail],
-      platformEnv
-    );
-    if (existingEmail.rows && existingEmail.rows.length > 0) {
-      return {
-        success: false,
-        error: { message: 'Este e-mail já está cadastrado.', status: 400 }
-      };
-    }
-
-    // 2. Check username collision
-    const existingUsername = await executeYugabyteSql(
-      `SELECT id FROM members WHERE LOWER(username) = LOWER($1) LIMIT 1;`,
-      [username],
-      platformEnv
-    );
-    if (existingUsername.rows && existingUsername.rows.length > 0) {
-      return {
-        success: false,
-        error: { message: `O nome de usuário @${username} já está em uso.`, status: 400 }
-      };
-    }
-
-    const userId = crypto.randomUUID();
-    const metadata = JSON.stringify({ username, display_name: name });
-    const appMetadata = JSON.stringify({ provider: 'email', providers: ['email'] });
-
-    await executeYugabyteSql(
-      `INSERT INTO auth.users (id, email, encrypted_password, email_confirmed_at, raw_user_meta_data, raw_app_meta_data)
-       VALUES ($1, $2, crypt($3, gen_salt('bf', 10)), NULL, $4::jsonb, $5::jsonb);`,
-      [userId, trimmedEmail, rawPassword, metadata, appMetadata],
-      platformEnv
-    );
-
-    await executeYugabyteSql(
-      `INSERT INTO members (id, username, display_name)
-       VALUES ($1, $2, $3)
-       ON CONFLICT (id) DO UPDATE SET username = EXCLUDED.username, display_name = EXCLUDED.display_name;`,
-      [userId, username, name],
-      platformEnv
-    );
-
-    await executeYugabyteSql(
-      `INSERT INTO access_roles (user_id, role, suspended)
-       VALUES ($1, 'USER', false)
-       ON CONFLICT (user_id) DO NOTHING;`,
-      [userId],
-      platformEnv
+    // auth.users + members + access_roles + ledger commit together, so a losing
+    // concurrent signup never leaves an orphan auth user behind.
+    await withYugabyteTransaction(platformEnv, (client) =>
+      claimHandleForSignup(client as any, {
+        userId,
+        handle: username,
+        email: trimmedEmail,
+        password: rawPassword,
+        displayName: name
+      })
     );
 
     return {
@@ -447,6 +413,33 @@ export async function registerWithYugabyte(
       user: { id: userId, email: trimmedEmail, username, display_name: name, unconfirmed: true }
     };
   } catch (err: any) {
+    if (err instanceof UsernameError) {
+      if (err.code === 'RESERVED') {
+        return {
+          success: false,
+          error: { message: `O @${username} está temporariamente reservado ao dono anterior. Escolha outro.`, status: 400 }
+        };
+      }
+      if (err.code === 'TAKEN') {
+        return {
+          success: false,
+          error: { message: `O nome de usuário @${username} já está em uso.`, status: 400 }
+        };
+      }
+    }
+    // 23505 on the case-insensitive e-mail index means a concurrent signup won.
+    if (err?.code === '23505' && /email/i.test(String(err?.constraint || err?.detail || ''))) {
+      return {
+        success: false,
+        error: { message: 'Este e-mail já está cadastrado.', status: 400 }
+      };
+    }
+    if (err?.code === '23505') {
+      return {
+        success: false,
+        error: { message: `O nome de usuário @${username} já está em uso.`, status: 400 }
+      };
+    }
     console.error('[YUGABYTE_SIGNUP_ERROR]', err?.message || err);
     return {
       success: false,

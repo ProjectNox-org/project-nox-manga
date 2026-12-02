@@ -18,6 +18,9 @@ export type NotificationType =
   | 'STAGE_UNCLAIMED_REMINDER'
   | 'SECURITY_PASSWORD_CHANGED'
   | 'SECURITY_EMAIL_CHANGED'
+  | 'SECURITY_2FA_ENABLED'
+  | 'SECURITY_2FA_DISABLED'
+  | 'SECURITY_RECOVERY_CODES_REGENERATED'
   | 'SCAN_INVITE'
   | 'SCAN_ROLE_UPDATED'
   | 'QC_ISSUE'
@@ -70,6 +73,29 @@ async function resolveUserContact(userId: string, platformEnv?: any): Promise<{ 
   let email: string | null = null;
   let name = 'Membro';
 
+  // Primary source of truth on PostgreSQL 18: auth.users joined with public.members
+  try {
+    const authRes = await executeYugabyteSql<{ email: string | null; name: string | null }>(
+      `SELECT u.email, COALESCE(m.display_name, m.username, u.raw_user_meta_data->>'display_name', u.raw_user_meta_data->>'username', 'Membro') AS name
+       FROM auth.users u
+       LEFT JOIN public.members m ON m.id = u.id
+       WHERE u.id = $1::uuid
+       LIMIT 1;`,
+      [userId],
+      platformEnv
+    );
+    if (authRes.rows[0]) {
+      email = authRes.rows[0].email || null;
+      name = authRes.rows[0].name || 'Membro';
+      if (email) {
+        emailCache.set(userId, { email, name, expires: Date.now() + 1000 * 60 * 15 });
+        return { email, name };
+      }
+    }
+  } catch {
+    // Fallback to legacy public."user" below
+  }
+
   try {
     const res = await executeYugabyteSql<{ email: string | null; name: string | null }>(
       `SELECT u.email, COALESCE(m.display_name, m.username, u.name, 'Membro') AS name
@@ -89,7 +115,7 @@ async function resolveUserContact(userId: string, platformEnv?: any): Promise<{ 
       }
     }
   } catch {
-    // Non-fatal Yugabyte lookup
+    // Non-fatal lookup
   }
 
   try {
@@ -108,6 +134,76 @@ async function resolveUserContact(userId: string, platformEnv?: any): Promise<{ 
   return { email, name };
 }
 
+interface MemberNotifPrefs {
+  email_new_chapters: boolean;
+  email_mentions: boolean;
+  email_replies: boolean;
+  email_activity: boolean;
+  inapp_new_chapters: boolean;
+  inapp_mentions: boolean;
+  inapp_replies: boolean;
+  inapp_activity: boolean;
+}
+
+async function resolveNotificationEligibility(
+  userId: string,
+  type: NotificationType,
+  platformEnv?: any
+): Promise<{ inApp: boolean; email: boolean }> {
+  // Mandatory security/auth/admin alerts can never be suppressed by reader preferences.
+  if (
+    type.startsWith('SECURITY_') ||
+    type.startsWith('TICKET_')
+  ) {
+    return { inApp: true, email: true };
+  }
+
+  let prefs: MemberNotifPrefs | null;
+  try {
+    const res = await executeYugabyteSql<MemberNotifPrefs>(
+      `SELECT email_new_chapters, email_mentions, email_replies, email_activity,
+              inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity
+       FROM public.member_notification_preferences
+       WHERE user_id = $1::uuid
+       LIMIT 1;`,
+      [userId],
+      platformEnv
+    );
+    prefs = res.rows[0] || null;
+  } catch {
+    // Graceful default when preferences table is absent in isolated unit fixtures.
+    return { inApp: true, email: true };
+  }
+
+  if (!prefs) return { inApp: true, email: true };
+
+  if (type === 'NEW_CHAPTER' || type === 'CHAPTER_PUBLISHED') {
+    return {
+      inApp: prefs.inapp_new_chapters !== false,
+      email: prefs.email_new_chapters !== false
+    };
+  }
+  if (type === 'MENTION' || type === 'ROLE_MENTION') {
+    return {
+      inApp: prefs.inapp_mentions !== false,
+      email: prefs.email_mentions !== false
+    };
+  }
+  if (type === 'REPLY_COMMENT' || type === 'REPLY_CHAT' || type === 'COMMENT') {
+    return {
+      inApp: prefs.inapp_replies !== false,
+      email: prefs.email_replies !== false
+    };
+  }
+  if (type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type === 'MURAL_POST' || type === 'GENERIC' || type === 'SYSTEM') {
+    return {
+      inApp: prefs.inapp_activity !== false,
+      email: prefs.email_activity !== false
+    };
+  }
+  return { inApp: true, email: true };
+}
+
 /**
  * Cria uma notificação no sistema global.
  * 
@@ -116,7 +212,7 @@ async function resolveUserContact(userId: string, platformEnv?: any): Promise<{ 
  * 2. Eventos de sistema (LEVEL_UP, ACHIEVEMENT) notificam o próprio usuário.
  * 3. Persiste em public.notifications como fonte de verdade.
  * 4. Se scanId presente, sincroniza com scan_notifications.
- * 5. Deriva automaticamente o registro em scan_email_outbox com idempotência.
+ * 5. Deriva automaticamente o registro em scan_email_outbox_ysql com idempotência.
  * 6. Dispara o processamento assíncrono do e-mail.
  */
 export async function createNotification(
@@ -144,10 +240,16 @@ export async function createNotification(
 
   // 1. Auto-notificação permitida estritamente para eventos de progressão/sistema do próprio usuário.
   // Menções a si próprio (@seunome) ou ações originadas pelo próprio usuário NUNCA notificam o autor.
-  const isSelfAllowed = type === 'LEVEL_UP' || type === 'ACHIEVEMENT';
+  const isSelfAllowed = type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type.startsWith('SECURITY_');
   if (!isSelfAllowed && actorUserId && actorUserId === recipientUserId) {
     return { notificationId: null, emailQueued: false, skippedSelf: true };
   }
+
+  const eligibility = await resolveNotificationEligibility(recipientUserId, type, platform?.env);
+  if (!eligibility.inApp) {
+    return { notificationId: null, emailQueued: false };
+  }
+  const effectiveSkipEmail = skipEmail || !eligibility.email;
 
   // 2. Chave determinística de deduplicação
   const cleanDedupeKey = dedupeKey || `${type}:${recipientUserId}:${entityId || deepLink || Date.now()}`;
@@ -220,7 +322,7 @@ export async function createNotification(
   let emailQueued = false;
   let outboxId: string | undefined = undefined;
 
-  if (!skipEmail && notificationId) {
+  if (!effectiveSkipEmail && notificationId) {
     const { email: recipientEmail, name: recipientName } = await resolveUserContact(recipientUserId, platform?.env);
 
     if (recipientEmail) {
@@ -231,7 +333,7 @@ export async function createNotification(
         actorName = contact.name;
       }
 
-      const { subject, html } = generateEmailHtml({
+      const { subject, html, text } = generateEmailHtml({
         type,
         title,
         body,
@@ -250,32 +352,62 @@ export async function createNotification(
         type === 'TICKET_MODERATION' ||
         type === 'SECURITY_PASSWORD_CHANGED' ||
         type === 'SECURITY_EMAIL_CHANGED' ||
+        type === 'SECURITY_2FA_ENABLED' ||
+        type === 'SECURITY_2FA_DISABLED' ||
+        type === 'SECURITY_RECOVERY_CODES_REGENERATED' ||
         type === 'SCAN_INVITE'
       ) ? 'HIGH' : 'NORMAL';
 
       const emailIdempotencyKey = `email:${notificationId}`;
 
       try {
-        const outboxRes = await executeYugabyteSql<{ id: string }>(
-          `INSERT INTO public.scan_email_outbox (
-             id, scan_id, recipient_user_id, recipient_email, subject, html_body, status, delivery_status, priority, idempotency_key, notification_id, attempts, created_at, updated_at
-           ) VALUES (
-             gen_random_uuid(), $1, $2, $3, $4, $5, 'PENDING', 'QUEUED', $6, $7, $8, 0, NOW(), NOW()
-           )
-           ON CONFLICT (idempotency_key) DO NOTHING
-           RETURNING id;`,
-          [
-            scanId,
-            recipientUserId,
-            recipientEmail,
-            subject || title || 'Notificação Project Nox',
-            html,
-            outboxPriority,
-            emailIdempotencyKey,
-            notificationId
-          ],
-          platform?.env
-        );
+        let outboxRes: { rows: Array<{ id: string }> };
+        try {
+          outboxRes = await executeYugabyteSql<{ id: string }>(
+            `INSERT INTO public.scan_email_outbox_ysql (
+               scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key
+             ) VALUES (
+               $1, $2, $3, $4, $5, $6, $7, $8
+             )
+             ON CONFLICT (idempotency_key) DO NOTHING
+             RETURNING id;`,
+            [
+              scanId,
+              recipientUserId,
+              recipientEmail,
+              subject || title || 'Notificação Project Nox',
+              html,
+              text || null,
+              outboxPriority,
+              emailIdempotencyKey
+            ],
+            platform?.env
+          );
+        } catch (colErr: any) {
+          if (colErr?.code === '42703') {
+            outboxRes = await executeYugabyteSql<{ id: string }>(
+              `INSERT INTO public.scan_email_outbox_ysql (
+                 scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key
+               ) VALUES (
+                 $1, $2, $3, $4, $5, $6, $7
+               )
+               ON CONFLICT (idempotency_key) DO NOTHING
+               RETURNING id;`,
+              [
+                scanId,
+                recipientUserId,
+                recipientEmail,
+                subject || title || 'Notificação Project Nox',
+                html,
+                outboxPriority,
+                emailIdempotencyKey
+              ],
+              platform?.env
+            );
+          } else {
+            throw colErr;
+          }
+        }
 
         if (outboxRes.rows[0]?.id) {
           emailQueued = true;
@@ -284,7 +416,7 @@ export async function createNotification(
           emailQueued = true;
         }
       } catch (outboxErr: any) {
-        console.warn('[NOTIF] Erro ao inserir scan_email_outbox em YugabyteDB:', outboxErr?.message);
+        console.warn('[NOTIF] Erro ao inserir scan_email_outbox_ysql em YugabyteDB:', outboxErr?.message);
       }
 
       // 6. Processamento da outbox: no ambiente Cloudflare Workers/Hyperdrive,
@@ -327,11 +459,24 @@ export async function processPendingEmailOutbox(
  */
 async function processYsqlScanEmailOutbox(limit: number, specificId: string | undefined, platformEnv: any) {
   const workerId = `scan-mailer_${Math.random().toString(36).slice(2, 8)}_${Date.now()}`;
-  const claimed = await executeYugabyteSql<any>(
-    `SELECT * FROM public.claim_scan_email_outbox_ysql($1,$2::uuid,$3,$4)`,
-    [limit, specificId || null, 300, workerId],
-    platformEnv
-  );
+  const claimed = specificId
+    ? await executeYugabyteSql<any>(
+        // Reprocessing a specific id must never re-claim an in-flight row: a
+        // PROCESSING row may already have reached the provider, so re-sending it
+        // would duplicate the e-mail. Only a due PENDING row is claimable here.
+        `UPDATE public.scan_email_outbox_ysql
+            SET status = 'PROCESSING', attempts = attempts + 1, worker_id = $2,
+                lease_expires_at = now() + interval '300 seconds'
+          WHERE id = $1 AND status = 'PENDING' AND scheduled_at <= now()
+          RETURNING *`,
+        [specificId, workerId],
+        platformEnv
+      )
+    : await executeYugabyteSql<any>(
+        `SELECT * FROM public.claim_scan_email_outbox_ysql($1,$2::uuid,$3,$4)`,
+        [limit, null, 300, workerId],
+        platformEnv
+      );
   let sent = 0;
   let failed = 0;
   const details: any[] = [];
@@ -348,6 +493,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
       toEmail: item.recipient_email,
       subject: item.subject,
       htmlContent: item.html_body,
+      textContent: item.text_body || undefined,
       customHeaders: { 'X-Nox-Outbox-Id': item.id, 'X-Nox-Request-Key': requestKey },
       tags: ['nox', 'scan', String(item.priority || 'normal').toLowerCase()]
     });
@@ -382,34 +528,98 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
 }
 
 /**
- * Reconcilia registros em DELIVERY_UNCERTAIN após crash ou perda de conexão.
- * Consulta a API de eventos do Brevo para verificar se o e-mail foi aceito/entregue
- * antes de decidir entre marcar RECONCILED_SENT ou liberar para novo envio seguro.
+ * Reconciliação segura de linhas incertas (crash após possível aceite do
+ * provedor). NÃO reenfileira sem confirmação: `queryBrevoEvents` devolve [] tanto
+ * para "sem evento" quanto para "não foi possível consultar", então tratar []
+ * como "não entregue" duplicaria o e-mail. Esta rotina apenas conta, sem
+ * mutação, as linhas que continuam incertas e as deixa intactas (status e
+ * delivery_status preservados) para uma reconciliação confirmada pelo provedor.
+ * `error` sinaliza que a própria contagem falhou, para o endpoint degradar.
  */
 export async function reconcileUncertainEmailOutbox(limit = 10, platformEnv?: any) {
-  const workerId = `scan-reconciler_${Math.random().toString(36).slice(2, 8)}_${Date.now()}`;
   try {
-    const rows = await executeYugabyteSql<any>(
-      `SELECT * FROM public.claim_uncertain_scan_email_outbox_ysql($1,$2,$3)`,
-      [limit, workerId, 300],
+    const bounded = Math.max(1, Math.min(Number(limit) || 10, 100));
+    const rows = await executeYugabyteSql<{ id: string }>(
+      `SELECT id FROM public.scan_email_outbox_ysql
+        WHERE status = 'PROCESSING' AND send_started_at IS NOT NULL
+          AND send_started_at < now() - interval '5 minutes'
+          AND (lease_expires_at IS NULL OR lease_expires_at < now())
+        ORDER BY send_started_at
+        LIMIT $1`,
+      [bounded],
       platformEnv
     );
-    let retried = 0;
-    for (const item of rows.rows) {
-      await executeYugabyteSql(
-        `UPDATE public.scan_email_outbox_ysql
-         SET status='PENDING', delivery_status='RECONCILED_RETRY',
-             send_started_at=NULL, lease_expires_at=NULL,
-             last_error='No Brevo event found during reconciliation'
-         WHERE id=$1`,
-        [item.id],
-        platformEnv
-      );
-      retried++;
-    }
-    return { reconciled: 0, retried, waiting: 0 };
+    return { reconciled: 0, retried: 0, waiting: rows.rows.length, error: false };
   } catch {
-    return { reconciled: 0, retried: 0, waiting: 0 };
+    return { reconciled: 0, retried: 0, waiting: 0, error: true };
+  }
+}
+
+/**
+ * Counts terminal FAILED scan-queue rows. The legacy
+ * `get_scan_email_outbox_metrics()` reads `scan_email_outbox`, not the YSQL
+ * `scan_email_outbox_ysql` table this worker uses, so it cannot see them.
+ * Returns only a number (no recipient data); `error` signals a failed read.
+ */
+export async function countFailedScanEmailOutbox(platformEnv?: any): Promise<{ failed: number; error: boolean }> {
+  try {
+    const res = await executeYugabyteSql<{ failed: number | string }>(
+      `SELECT count(*)::int AS failed FROM public.scan_email_outbox_ysql WHERE status = 'FAILED'`,
+      [],
+      platformEnv
+    );
+    return { failed: Number(res.rows[0]?.failed ?? 0), error: false };
+  } catch {
+    return { failed: 0, error: true };
+  }
+}
+
+/**
+ * Chapter e-mail relay counts. Read through the SECURITY DEFINER count function
+ * because notifications has per-user RLS: a direct SELECT as the app role would
+ * only see the caller's rows. Counts only; never an address.
+ */
+export async function countChapterEmailStates(platformEnv?: any) {
+  const count = (v: unknown) => {
+    if (v === null || v === undefined || v === '') return Number.NaN; // NULL/'' is not 0
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && Number.isInteger(n) ? n : Number.NaN; // negatives/fractions/NaN
+  };
+  try {
+    const res = await executeYugabyteSql<{ failed: unknown; no_address: unknown; pending: unknown; oldest_pending_seconds: unknown }>(
+      `SELECT * FROM public.count_chapter_email_states_ysql()`, [], platformEnv);
+    const row = res?.rows?.[0];
+    const failed = count(row?.failed);
+    const noAddress = count(row?.no_address);
+    const pending = count(row?.pending);
+    const oldestPendingSeconds = count(row?.oldest_pending_seconds);
+    if (!row || ![failed, noAddress, pending, oldestPendingSeconds].every(Number.isFinite)) {
+      return { failed: 0, noAddress: 0, pending: 0, oldestPendingSeconds: 0, error: true };
+    }
+    return { failed, noAddress, pending, oldestPendingSeconds, error: false };
+  } catch {
+    return { failed: 0, noAddress: 0, pending: 0, oldestPendingSeconds: 0, error: true };
+  }
+}
+
+/** Relay health exposes only ok / 5-char SQLSTATE / timestamp. */
+export async function countChapterEmailRelayHealth(platformEnv?: any) {
+  try {
+    const res = await executeYugabyteSql<{ ok: boolean; last_sqlstate: string | null; since: string | null }>(
+      `SELECT * FROM public.chapter_email_relay_health()`, [], platformEnv);
+    const row = res?.rows?.[0];
+    if (!row || typeof row.ok !== 'boolean') {
+      return { ok: false, lastSqlstate: null as string | null, since: null as string | null, error: true };
+    }
+    const lastSqlstate = typeof row.last_sqlstate === 'string' && /^[0-9A-Z]{5}$/.test(row.last_sqlstate)
+      ? row.last_sqlstate
+      : null;
+    if (!row.ok && !lastSqlstate) {
+      return { ok: false, lastSqlstate: null as string | null, since: null as string | null, error: true };
+    }
+    return { ok: row.ok, lastSqlstate, since: row.since ?? null, error: false };
+  } catch {
+    return { ok: false, lastSqlstate: null as string | null, since: null as string | null, error: true };
   }
 }
 

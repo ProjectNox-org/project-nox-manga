@@ -8,12 +8,14 @@ import {
   registerWithYugabyte,
   setAuthCookie,
   getAuthSecret,
-  signSessionJwt
+  signSessionJwt,
+  verifySessionJwtAny
 } from '$lib/server/yugabyte-auth';
-import { createSessionRow, decryptSecret, hashRecoveryCode } from '$lib/server/account-security';
+import { createSessionRow, decryptSecret, hashRecoveryCode, recoveryFingerprint, RECOVERY_FP_SQL } from '$lib/server/account-security';
 import { verifyTotp } from '$lib/server/totp';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { sendBrevoEmail } from '$lib/server/brevo';
+import { generateEmailHtml } from '$lib/server/email-templates';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { checkAuthRateLimit } from '$lib/server/auth-rate-limit';
 
@@ -24,6 +26,23 @@ function authOrigin(url: URL): string {
   // auth callbacks never point at an obsolete/custom hostname.
   if (['localhost', '127.0.0.1', 'nox.invalid'].includes(url.hostname)) return url.origin;
   return DEFAULT_SITE_ORIGIN;
+}
+
+function isSecureRequest(url: URL): boolean {
+  return url.protocol === 'https:' || !['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname);
+}
+
+function resolveClientIp(request: Request): string | null {
+  const cf = request.headers.get('cf-connecting-ip')?.trim();
+  if (cf && cf.length <= 64 && !/[\s,]/.test(cf)) return cf;
+  const realIp = request.headers.get('x-real-ip')?.trim();
+  if (realIp && realIp.length <= 64 && !/[\s,]/.test(realIp)) return realIp;
+  const forwarded = request.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first && first.length <= 64 && !/\s/.test(first)) return first;
+  }
+  return null;
 }
 
 function isUnconfirmedEmailError(error: unknown): boolean {
@@ -50,39 +69,78 @@ export const actions = {
       password = String(f.get('password') || ''),
       intent = String(f.get('intent') || '');
     const redirectOrigin = authOrigin(url);
+    const isLocalBrowserDev =
+      dev &&
+      ['localhost', '127.0.0.1'].includes(url.hostname) &&
+      !request.headers.get('cf-connecting-ip');
+
     if (intent === 'verify_2fa') {
       const pending = cookies.get('nox-2fa-pending');
       if (!pending) return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
       const payload = await (await import('$lib/server/yugabyte-auth')).verifySessionJwt(pending, getAuthSecret(platform?.env));
       if (!payload || (payload as any).type !== '2fa') return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
+      const twoFaRate = await checkAuthRateLimit(
+        request,
+        isLocalBrowserDev ? undefined : platform?.env,
+        'verify_2fa',
+        String(payload.sub || '')
+      );
+      if (twoFaRate === 'limited') {
+        return fail(429, { message: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
+      }
+      if (twoFaRate === 'unavailable') {
+        return fail(503, { message: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
+      }
       const totp = (await executeYugabyteSql(`SELECT * FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL`, [payload.sub], platform?.env)).rows[0];
       if (!totp || (totp.locked_until && new Date(totp.locked_until) > new Date())) return fail(400, { message: 'Autenticação em duas etapas bloqueada temporariamente.' });
       const code = String(f.get('code') || '');
       let step = null;
       try { step = verifyTotp(decryptSecret(totp.secret, platform?.env), code, { lastUsedStep: totp.last_used_step }); } catch { /* malformed stored secret */ }
+      // Consume the TOTP step atomically so a replayed code cannot mint twice.
+      if (step !== null) {
+        const claimed = await executeYugabyteSql(
+          `UPDATE public.member_totp SET last_used_step=$2, failed_attempts=0, locked_until=NULL
+           WHERE user_id=$1 AND (last_used_step IS NULL OR last_used_step < $2) RETURNING user_id`,
+          [payload.sub, step],
+          platform?.env
+        );
+        if (!claimed.rows?.[0]) step = null;
+      }
       let recovery = false;
       if (step === null && code) {
-        const recoveryRow = (await executeYugabyteSql(`SELECT code_hash FROM public.member_recovery_codes WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL`, [payload.sub, hashRecoveryCode(payload.sub, code)], platform?.env)).rows[0];
-        recovery = Boolean(recoveryRow);
+        const claimed = await executeYugabyteSql(
+          `UPDATE public.member_recovery_codes SET used_at=now()
+           WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL RETURNING code_hash`,
+          [payload.sub, hashRecoveryCode(payload.sub, code)],
+          platform?.env
+        );
+        recovery = Boolean(claimed.rows?.[0]);
+        if (recovery) {
+          await executeYugabyteSql(
+            `UPDATE public.member_totp SET failed_attempts=0, locked_until=NULL WHERE user_id=$1`,
+            [payload.sub],
+            platform?.env
+          );
+        }
       }
       if (step === null && !recovery) {
         await executeYugabyteSql(`UPDATE public.member_totp SET failed_attempts=failed_attempts+1, locked_until=CASE WHEN failed_attempts+1 >= 5 THEN now()+interval '15 minutes' ELSE locked_until END WHERE user_id=$1`, [payload.sub], platform?.env);
         return fail(400, { message: 'Código inválido.' });
       }
-      await executeYugabyteSql(`UPDATE public.member_totp SET last_used_step=COALESCE($2,last_used_step), failed_attempts=0, locked_until=NULL WHERE user_id=$1`, [payload.sub, step], platform?.env);
-      if (recovery) await executeYugabyteSql(`UPDATE public.member_recovery_codes SET used_at=now() WHERE user_id=$1 AND code_hash=$2`, [payload.sub, hashRecoveryCode(payload.sub, code)], platform?.env);
       const user = (await executeYugabyteSql(`SELECT id,email,raw_user_meta_data,email_confirmed_at FROM auth.users WHERE id=$1`, [payload.sub], platform?.env)).rows[0];
+      if (!user) return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
       const now = Math.floor(Date.now()/1000), exp = now + 60 * 60 * 24 * 30, sessionId = crypto.randomUUID();
-      const token = await signSessionJwt({ aud:'authenticated', sub:user.id, email:user.email, role:'authenticated', exp, iat:now, session_id:sessionId }, getAuthSecret(platform?.env));
-      setAuthCookie(cookies, { access_token:token, refresh_token:crypto.randomUUID(), token_type:'bearer', expires_in:exp-now, expires_at:exp, session_id:sessionId, user:{ id:user.id, email:user.email, role:'authenticated', email_confirmed_at:user.email_confirmed_at } }, url.protocol === 'https:');
-      await createSessionRow(user.id, sessionId, exp, request.headers.get('user-agent'), request.headers.get('cf-connecting-ip'), platform?.env);
+      const token = await signSessionJwt({ aud:'authenticated', sub:user.id, email:user.email, role:'authenticated', exp, iat:now, session_id:sessionId, token_use:'session' }, getAuthSecret(platform?.env));
+      const freshSession = { access_token:token, refresh_token:crypto.randomUUID(), token_type:'bearer', expires_in:exp-now, expires_at:exp, session_id:sessionId, user:{ id:user.id, email:user.email, role:'authenticated', email_confirmed_at:user.email_confirmed_at } };
+      try {
+        await createSessionRow(user.id, sessionId, exp, request.headers.get('user-agent'), resolveClientIp(request), platform?.env);
+      } catch {
+        return fail(503, { message: 'Não foi possível iniciar sua sessão agora. Tente novamente em instantes.' });
+      }
+      setAuthCookie(cookies, freshSession, isSecureRequest(url));
       cookies.delete('nox-2fa-pending', { path:'/' }); redirect(303, '/biblioteca');
     }
 
-    const isLocalBrowserDev =
-      dev &&
-      ['localhost', '127.0.0.1'].includes(url.hostname) &&
-      !request.headers.get('cf-connecting-ip');
     const rateDecision = await checkAuthRateLimit(
       request,
       isLocalBrowserDev ? undefined : platform?.env,
@@ -114,7 +172,7 @@ export const actions = {
               resend: true,
               unconfirmed: false,
               email,
-              message: 'Sua conta já está confirmada! Você já pode entrar com seu e-mail e senha.'
+              message: 'Se houver uma conta pendente de confirmação com este e-mail, enviaremos um novo link de verificação.'
             };
           }
 
@@ -130,22 +188,30 @@ export const actions = {
             secret
           );
           const confirmUrl = `${redirectOrigin}/auth/confirm?token_hash=${confirmToken}&type=signup`;
-          const emailHtml = `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; background: #0c0a13; color: #f1f0f5; border-radius: 12px; border: 1px solid #2a243a;">
-              <h2 style="color: #b59af5; margin-top: 0;">Confirmação de Conta</h2>
-              <p style="color: #c4c0d0; line-height: 1.6;">Você solicitou um novo link para confirmar sua conta no Project Nox.</p>
-              <div style="margin: 28px 0;">
-                <a href="${confirmUrl}" style="background: #7c3aed; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; display: inline-block;">Confirmar Minha Conta</a>
-              </div>
-              <p style="color: #8a859b; font-size: 13px; line-height: 1.5;">O link é válido por 24 horas.</p>
-            </div>
-          `;
-          await sendBrevoEmail({
+          const { subject, html, text } = generateEmailHtml({
+            type: 'AUTH_CONFIRMATION',
+            title: 'Reenvio de confirmação de conta',
+            body: 'Você solicitou um novo link para confirmar sua conta no Project Nox. O link é válido por 24 horas.',
+            deepLink: confirmUrl,
+            ctaLabel: 'Confirmar Minha Conta',
+            securityNotice: 'Se você não solicitou este e-mail, ignore esta mensagem.'
+          });
+          const mailRes = await sendBrevoEmail({
             toEmail: targetUser.email,
-            subject: '[Project Nox] Confirme sua conta',
-            htmlContent: emailHtml,
+            subject,
+            htmlContent: html,
+            textContent: text,
             tags: ['email-confirmation']
           });
+
+          if (mailRes && !mailRes.success) {
+            console.error('[AUTH_RESEND_MAIL_FAILED]', { status: mailRes.status, rateLimited: Boolean(mailRes.isRateLimit) });
+            return fail(mailRes.isRateLimit ? 429 : 503, {
+              unconfirmed: mode === 'entrar',
+              email,
+              message: 'Não foi possível enviar o e-mail de confirmação agora. Tente novamente em instantes.'
+            });
+          }
 
           return {
             success: true,
@@ -155,17 +221,21 @@ export const actions = {
             message: 'Enviamos uma nova confirmação para o seu e-mail. Abra o e-mail mais recente.'
           };
         }
-      } catch (ybErr) {
-        console.warn('[AUTH_RESEND_YUGABYTE_WARN]', ybErr);
+      } catch (ybErr: any) {
+        console.warn('[AUTH_RESEND_YUGABYTE_WARN]', ybErr?.code || ybErr?.name || 'db_error');
+        return fail(503, {
+          unconfirmed: mode === 'entrar',
+          email,
+          message: 'Não foi possível processar o reenvio agora. Tente novamente em instantes.'
+        });
       }
-
 
       return {
         success: true,
         resend: true,
         unconfirmed: false,
         email,
-        message: 'Sua conta já está pronta! Você já pode entrar com seu e-mail e senha.'
+        message: 'Se houver uma conta pendente de confirmação com este e-mail, enviaremos um novo link de verificação.'
       };
     }
     if (mode !== 'redefinir' && !z.email().safeParse(email).success)
@@ -181,15 +251,19 @@ export const actions = {
       const ybResult = await authenticateWithYugabyte(email, password, platform?.env);
        if (ybResult.success && ybResult.session) {
          const twoFactor = (await executeYugabyteSql(`SELECT 1 FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL LIMIT 1`, [ybResult.session.user.id], platform?.env)).rows[0];
+         const isSecure = isSecureRequest(url);
          if (twoFactor) {
            const now = Math.floor(Date.now() / 1000);
-           cookies.set('nox-2fa-pending', await signSessionJwt({ sub: ybResult.session.user.id, type: '2fa', exp: now + 300 }, getAuthSecret(platform?.env)), { path:'/', httpOnly:true, sameSite:'lax', secure:url.protocol === 'https:', maxAge:300 });
+           cookies.set('nox-2fa-pending', await signSessionJwt({ sub: ybResult.session.user.id, type: '2fa', exp: now + 300 }, getAuthSecret(platform?.env)), { path:'/', httpOnly:true, sameSite:'lax', secure: isSecure, maxAge:300 });
            return { success: true, step: '2fa' };
          }
          authSuccess = true;
-        const isSecure = url.protocol === 'https:' || !['localhost', '127.0.0.1'].includes(url.hostname);
+         try {
+           await createSessionRow(ybResult.session.user.id, ybResult.session.session_id!, ybResult.session.expires_at, request.headers.get('user-agent'), resolveClientIp(request), platform?.env);
+         } catch {
+           return fail(503, { message: 'Não foi possível iniciar sua sessão agora. Tente novamente em instantes.' });
+         }
          setAuthCookie(cookies, ybResult.session, isSecure);
-         await createSessionRow(ybResult.session.user.id, ybResult.session.session_id!, ybResult.session.expires_at, request.headers.get('user-agent'), request.headers.get('cf-connecting-ip'), platform?.env);
         locals.user = ybResult.session.user as any;
         locals.role = ybResult.session.user.role || 'USER';
       } else if (ybResult.error?.unconfirmed || isUnconfirmedEmailError(ybResult.error)) {
@@ -205,7 +279,7 @@ export const actions = {
 
 
       if (!authSuccess) {
-        return fail(400, {
+        return fail(authError?.status && authError.status >= 500 ? 503 : 400, {
           message: authError?.message || 'Não foi possível entrar. Confira o e-mail, a senha e a confirmação da conta.'
         });
       }
@@ -256,24 +330,31 @@ export const actions = {
           );
           // Standard confirmation callback target (contract: emailRedirectTo: `${redirectOrigin}/auth/confirm`)
           const confirmUrl = `${redirectOrigin}/auth/confirm?token_hash=${confirmToken}&type=signup`;
-          const emailHtml = `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; background: #0c0a13; color: #f1f0f5; border-radius: 12px; border: 1px solid #2a243a;">
-              <h2 style="color: #b59af5; margin-top: 0;">Bem-vindo ao Project Nox!</h2>
-              <p style="color: #c4c0d0; line-height: 1.6;">Obrigado por se cadastrar. Confirme seu e-mail para ativar sua conta e acessar todas as obras e recursos.</p>
-              <div style="margin: 28px 0;">
-                <a href="${confirmUrl}" style="background: #7c3aed; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; display: inline-block;">Confirmar Minha Conta</a>
-              </div>
-              <p style="color: #8a859b; font-size: 13px; line-height: 1.5;">O link expira em 24 horas.</p>
-            </div>
-          `;
-          await sendBrevoEmail({
+          const { subject, html, text } = generateEmailHtml({
+            type: 'AUTH_CONFIRMATION',
+            title: 'Bem-vindo ao Project Nox!',
+            body: 'Obrigado por se cadastrar. Confirme seu e-mail para ativar sua conta e acessar todas as obras e recursos.',
+            deepLink: confirmUrl,
+            ctaLabel: 'Confirmar Minha Conta',
+            securityNotice: 'O link expira em 24 horas. Se você não criou esta conta, ignore esta mensagem.'
+          });
+          const mailRes = await sendBrevoEmail({
             toEmail: ybReg.user.email,
-            subject: '[Project Nox] Confirme sua conta',
-            htmlContent: emailHtml,
+            subject,
+            htmlContent: html,
+            textContent: text,
             tags: ['email-confirmation']
           });
-        } catch (mailErr) {
-          console.warn('[SIGNUP_EMAIL_WARN]', mailErr);
+          if (mailRes && !mailRes.success) {
+            console.error('[SIGNUP_EMAIL_FAILED]', { status: mailRes.status, rateLimited: Boolean(mailRes.isRateLimit) });
+            return {
+              success: true,
+              emailWarning: true,
+              message: 'Sua conta foi criada, mas não foi possível enviar o e-mail de confirmação agora. Use "Reenviar confirmação" em alguns instantes.'
+            };
+          }
+        } catch (mailErr: any) {
+          console.warn('[SIGNUP_EMAIL_WARN]', mailErr?.name || 'mail_err');
         }
         return { success: true, message: 'Confira seu e-mail e abra o link para confirmar sua conta.' };
       }
@@ -292,7 +373,7 @@ export const actions = {
           const targetUser = userRes.rows[0];
           const secret = getAuthSecret(platform?.env);
           const nowSec = Math.floor(Date.now() / 1000);
-          const fp = targetUser.encrypted_password ? targetUser.encrypted_password.slice(-10) : (targetUser.updated_at || 'initial');
+          const fp = recoveryFingerprint(targetUser);
           const recoveryToken = await signSessionJwt(
             {
               sub: targetUser.id,
@@ -304,20 +385,19 @@ export const actions = {
             secret
           );
           const recoveryUrl = `${redirectOrigin}/auth/confirm?token_hash=${recoveryToken}&type=recovery`;
-          const emailHtml = `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 580px; margin: 0 auto; padding: 24px; background: #0c0a13; color: #f1f0f5; border-radius: 12px; border: 1px solid #2a243a;">
-              <h2 style="color: #b59af5; margin-top: 0;">Recuperação de Senha</h2>
-              <p style="color: #c4c0d0; line-height: 1.6;">Recebemos uma solicitação para redefinir a senha da sua conta Project Nox.</p>
-              <div style="margin: 28px 0;">
-                <a href="${recoveryUrl}" style="background: #7c3aed; color: #ffffff; text-decoration: none; padding: 12px 24px; border-radius: 8px; font-weight: 600; display: inline-block;">Redefinir Minha Senha</a>
-              </div>
-              <p style="color: #8a859b; font-size: 13px; line-height: 1.5;">Se você não solicitou a recuperação, pode ignorar esta mensagem com segurança. O link expira em 1 hora.</p>
-            </div>
-          `;
+          const { subject, html, text } = generateEmailHtml({
+            type: 'AUTH_RECOVERY',
+            title: 'Recuperação de Senha',
+            body: 'Recebemos uma solicitação para redefinir a senha da sua conta Project Nox.',
+            deepLink: recoveryUrl,
+            ctaLabel: 'Redefinir Minha Senha',
+            securityNotice: 'Se você não solicitou a recuperação, pode ignorar esta mensagem com segurança. O link expira em 1 hora.'
+          });
           await sendBrevoEmail({
             toEmail: targetUser.email,
-            subject: '[Project Nox] Recuperação de Senha',
-            htmlContent: emailHtml,
+            subject,
+            htmlContent: html,
+            textContent: text,
             tags: ['password-recovery']
           });
         }
@@ -333,75 +413,49 @@ export const actions = {
       };
     }
     if (mode === 'redefinir') {
-      if (!locals.user) return fail(401, { message: 'Abra o link de recuperação enviado para seu e-mail.' });
+      const recoveryCookie = cookies.get('nox-recovery-pending');
+      if (!recoveryCookie) return fail(401, { message: 'Abra o link de recuperação enviado para seu e-mail.' });
+      const payload = await verifySessionJwtAny(recoveryCookie, platform?.env);
+      if (!payload || payload.type !== 'recovery' || !payload.sub) {
+        cookies.delete('nox-recovery-pending', { path: '/' });
+        return fail(400, { message: 'Este link de recuperação é inválido ou expirou. Solicite um novo.' });
+      }
 
-      let passwordUpdated = false;
+      let outcome: 'ok' | 'expired';
       try {
-        const ybUpdate = await executeYugabyteSql(
-          `UPDATE auth.users
-           SET encrypted_password = crypt($2, gen_salt('bf', 10)),
-               email_confirmed_at = COALESCE(email_confirmed_at, now()),
-               updated_at = now()
-           WHERE id = $1;`,
-          [locals.user.id, password],
-          platform?.env
-        );
-        if (ybUpdate.rowCount > 0) {
-          passwordUpdated = true;
-        }
+        outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+          const fp = String((payload as any).fp || '');
+          if (!fp) return 'expired';
+          const updated = await client.query(
+            `UPDATE auth.users
+             SET encrypted_password = crypt($2, gen_salt('bf', 10)),
+                 email_confirmed_at = COALESCE(email_confirmed_at, now()),
+                 updated_at = now()
+             WHERE id = $1 AND ${RECOVERY_FP_SQL} = $3`,
+            [payload.sub, password, fp]
+          );
+          if (updated.rowCount !== 1) return 'expired';
+          // Password change revokes every existing session in the same transaction.
+          await client.query(`UPDATE public.member_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [payload.sub]);
+          return 'ok';
+        });
       } catch (ybErr) {
         console.error('[YUGABYTE_PASSWORD_UPDATE_ERROR]', ybErr);
+        return fail(503, { message: 'Não foi possível alterar a senha agora. Tente novamente em instantes.' });
       }
 
-
-
-      if (!passwordUpdated) {
-        return fail(400, { message: 'Não foi possível alterar a senha. Solicite um novo link.' });
+      cookies.delete('nox-recovery-pending', { path: '/' });
+      if (outcome !== 'ok') {
+        return fail(400, { message: 'Este link de recuperação já foi utilizado ou expirou. Solicite um novo.' });
       }
 
-      invalidateUserSession(locals.user.id);
-
-      try {
-        const nowSec = Math.floor(Date.now() / 1000);
-        const expiresIn = 60 * 60 * 24 * 30; // 30 days
-        const exp = nowSec + expiresIn;
-        const secret = getAuthSecret(platform?.env);
-        const sessionJwt = await signSessionJwt(
-          {
-            aud: 'authenticated',
-            exp,
-            iat: nowSec,
-            sub: locals.user.id,
-            email: locals.user.email,
-            role: 'authenticated'
-          },
-          secret
-        );
-        const freshSession: any = {
-          access_token: sessionJwt,
-          refresh_token: crypto.randomUUID(),
-          token_type: 'bearer',
-          expires_in: expiresIn,
-          expires_at: exp,
-          user: {
-            id: locals.user.id,
-            email: locals.user.email || '',
-            aud: 'authenticated',
-            role: 'authenticated',
-            email_confirmed_at: new Date().toISOString()
-          }
-        };
-        const isSecure = url.protocol === 'https:' || !['localhost', '127.0.0.1'].includes(url.hostname);
-        setAuthCookie(cookies, freshSession, isSecure);
-      } catch {
-        // Password update remains authoritative if session refresh fails.
-      }
+      invalidateUserSession(payload.sub);
 
       // Disparar notificação de segurança e e-mail transacional de senha alterada
       try {
         await createNotification(
           {
-            recipientUserId: locals.user.id,
+            recipientUserId: payload.sub,
             type: 'SECURITY_PASSWORD_CHANGED',
             title: 'Senha alterada com sucesso',
             body: 'A senha da sua conta Project Nox foi alterada com sucesso. Se você realizou esta alteração, nenhuma ação é necessária. Caso não reconheça, redefina sua senha imediatamente.',
@@ -415,7 +469,7 @@ export const actions = {
         console.warn('[AUTH] Falha ao disparar notificação de segurança de senha:', notifErr);
       }
 
-      return { success: true, message: 'Senha alterada. Você já pode acessar sua biblioteca.' };
+      return { success: true, message: 'Senha alterada. Entre novamente com sua nova senha e confirme o segundo fator, se ativado.' };
     }
     return fail(400, { message: 'Operação inválida.' });
   }

@@ -9,6 +9,80 @@ export interface SqlResponse<T = any> {
 }
 
 const DEFAULT_GATEWAY_URL = 'https://project-nox-importer-gateway.project-nox-awerkori.workers.dev';
+const QUERY_ABORTED = 'YUGABYTE_QUERY_ABORTED';
+
+function brokenConnectionError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return (
+    !code ||
+    /^(?:08|57P|53300)/i.test(code) ||
+    /connection|terminated|closed|timeout|ECONN|EPIPE|socket/i.test(msg)
+  );
+}
+
+// Destroy the socket behind a pg client/connection. pg itself uses the same
+// stream destroy to abort a query or a connection attempt.
+function destroyClientStream(client: any): boolean {
+  const stream = client?.connection?.stream;
+  if (stream?.destroy) {
+    stream.destroy(new Error(QUERY_ABORTED));
+    return true;
+  }
+  return false;
+}
+
+// An aborted client emits 'error' when its socket is destroyed. Keep that from
+// becoming an unhandled EventEmitter error; pg already rejects the query.
+// pg hands a pooled client back to many queries, so attach at most once.
+const errorHandlerClients = new WeakSet<object>();
+function attachClientErrorHandler(client: any): void {
+  if (!client || typeof client.on !== 'function' || errorHandlerClients.has(client)) return;
+  errorHandlerClients.add(client);
+  client.on('error', (err: any) => {
+    if (err?.message !== QUERY_ABORTED) {
+      console.warn('[YUGABYTE_CLIENT_WARN]', err?.message || err);
+    }
+  });
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  onLateResolve?: (value: T) => void
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.then((value) => onLateResolve?.(value)).catch(() => {});
+    return Promise.reject(new Error(QUERY_ABORTED));
+  }
+  return new Promise<T>((resolve, reject) => {
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      reject(new Error(QUERY_ABORTED));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        if (aborted) {
+          try {
+            onLateResolve?.(value);
+          } catch {
+            // The caller already moved on; cleanup is best-effort.
+          }
+          return;
+        }
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!aborted) reject(err);
+      }
+    );
+  });
+}
 
 interface LkgEntry<T> {
   data: T;
@@ -136,9 +210,12 @@ class YugabyteReadSession {
     return this.closed;
   }
 
-  private async acquire(): Promise<{ client: Client; connectDur: number }> {
+  private async acquire(signal?: AbortSignal): Promise<{ client: Client; connectDur: number }> {
     if (this.closed) {
       throw new Error('YUGABYTE_READ_SESSION_CLOSED');
+    }
+    if (signal?.aborted) {
+      throw new Error(QUERY_ABORTED);
     }
     const idle = this.idleClients.pop();
     if (idle) {
@@ -153,12 +230,21 @@ class YugabyteReadSession {
         connectionTimeoutMillis: 5000,
         query_timeout: 8000
       });
+      attachClientErrorHandler(client);
+      const onConnectAbort = () => destroyClientStream(client);
+      if (signal?.aborted) onConnectAbort();
+      else signal?.addEventListener('abort', onConnectAbort, { once: true });
       try {
         await client.connect();
         if (this.closed) {
           await client.end().catch(() => {});
           this.activeOrCreating -= 1;
           throw new Error('YUGABYTE_READ_SESSION_CLOSED');
+        }
+        if (signal?.aborted) {
+          this.activeOrCreating -= 1;
+          await client.end().catch(() => {});
+          throw new Error(QUERY_ABORTED);
         }
         this.allClients.add(client);
         return { client, connectDur: Math.round(performance.now() - connectStart) };
@@ -167,12 +253,48 @@ class YugabyteReadSession {
         await client.end().catch(() => {});
         this.pumpWaitQueue();
         throw err;
+      } finally {
+        signal?.removeEventListener('abort', onConnectAbort);
       }
     }
-    const client = await new Promise<Client>((resolve, reject) => {
-      this.waitQueue.push({ resolve, reject });
+    return new Promise<{ client: Client; connectDur: number }>((resolve, reject) => {
+      let settled = false;
+      let onAbort = () => {};
+      const cleanup = () => signal?.removeEventListener('abort', onAbort);
+      const waiter = {
+        resolve: (client: Client) => {
+          if (settled) {
+            this.activeOrCreating = Math.max(0, this.activeOrCreating - 1);
+            this.allClients.delete(client);
+            void client.end().catch(() => {});
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve({ client, connectDur: 0 });
+        },
+        reject: (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      };
+      onAbort = () => {
+        if (settled) return;
+        settled = true;
+        const index = this.waitQueue.indexOf(waiter);
+        if (index >= 0) this.waitQueue.splice(index, 1);
+        cleanup();
+        reject(new Error(QUERY_ABORTED));
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.waitQueue.push(waiter);
     });
-    return { client, connectDur: 0 };
   }
 
   private release(client: Client, broken = false): void {
@@ -202,6 +324,7 @@ class YugabyteReadSession {
         connectionTimeoutMillis: 5000,
         query_timeout: 8000
       });
+      attachClientErrorHandler(client);
       client
         .connect()
         .then(() => {
@@ -223,9 +346,23 @@ class YugabyteReadSession {
     }
   }
 
-  async query<T = any>(sql: string, params: any[]): Promise<SqlResponse<T>> {
-    const { client, connectDur } = await this.acquire();
+  async query<T = any>(sql: string, params: any[], signal?: AbortSignal): Promise<SqlResponse<T>> {
+    if (signal?.aborted) throw new Error(QUERY_ABORTED);
+    const { client, connectDur } = await this.acquire(signal);
+    // The signal may fire while acquire() is resolving. Never dispatch a query
+    // on a client that was already ended for this abort.
+    if (signal?.aborted) {
+      this.release(client, true);
+      throw new Error(QUERY_ABORTED);
+    }
     let broken = false;
+    const onAbort = () => {
+      broken = true;
+      if (!destroyClientStream(client)) {
+        void client.end().catch(() => {});
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const queryStart = performance.now();
       const res = await client.query(sql, params);
@@ -240,14 +377,10 @@ class YugabyteReadSession {
     } catch (err: any) {
       // Only discard the underlying socket on connection/transport/fatal errors;
       // ordinary SQL errors keep the Hyperdrive session socket warm for sibling queries.
-      const code = String(err?.code || '');
-      const msg = String(err?.message || '');
-      broken =
-        !code ||
-        /^(?:08|57P|53300)/i.test(code) ||
-        /connection|terminated|closed|timeout|ECONN|EPIPE|socket/i.test(msg);
+      broken = broken || brokenConnectionError(err);
       throw err;
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       this.release(client, broken);
     }
   }
@@ -318,7 +451,10 @@ function getSharedPool(connStr: string): Pool {
       connectionString: connStr,
       max: 3,
       connectionTimeoutMillis: 5000,
-      idleTimeoutMillis: 10000
+      idleTimeoutMillis: 10000,
+      // Without a query timeout a hung statement holds one of the three pool
+      // slots forever. Bound it like every other Yugabyte client here.
+      query_timeout: 8000
     });
     sharedPool.on('error', (err: any) => {
       console.warn('[YUGABYTE_SHARED_POOL_WARN]', err?.message);
@@ -333,12 +469,15 @@ function getSharedPool(connStr: string): Pool {
  * Strategy 1: Hyperdrive native connection via platform.env.HYPERDRIVE (sub-millisecond connection in worker)
  * Strategy 2: Internal Cloudflare Worker Gateway when Hyperdrive is not configured.
  * Once a query is attempted, its outcome may be unknown: do not replay it through
- * another connection, since this helper is also used for writes.
+ * another connection, since this helper is also used for writes. An abort signal
+ * cancels the socket after dispatch; for writes the outcome is unknown and must
+ * not be retried.
  */
 export async function executeYugabyteSql<T = any>(
   query: string,
   params: any[] = [],
-  platformEnv?: any
+  platformEnv?: any,
+  signal?: AbortSignal
 ): Promise<SqlResponse<T>> {
   // Enforce permanent architectural storage sieve on write queries
   const sieveCheck = enforceSieveSqlParams(query, params);
@@ -353,7 +492,7 @@ export async function executeYugabyteSql<T = any>(
       // fallback connection after its request-scoped session has been closed.
       throw new Error('YUGABYTE_READ_SESSION_CLOSED');
     }
-    return activeSession.query<T>(query, params);
+    return activeSession.query<T>(query, params, signal);
   }
 
   // Strategy 1: Hyperdrive native pooled connection if available (or Node DATABASE_URL fallback)
@@ -363,17 +502,46 @@ export async function executeYugabyteSql<T = any>(
     (isNode ? process.env?.DATABASE_URL : undefined);
   if (connectionString) {
     if (isNode) {
+      if (signal?.aborted) throw new Error(QUERY_ABORTED);
       const pool = getSharedPool(connectionString);
-      const queryStart = performance.now();
-      const res = await pool.query(query, params);
-      const queryDur = Math.round(performance.now() - queryStart);
-      if (queryDur > 500) {
-        console.warn(`[YUGABYTE_SLOW_QUERY] query=${queryDur}ms`);
+      const client = await raceWithAbort(pool.connect(), signal, (late) => late.release());
+      // The signal may fire while the pool is handing us a connection. Release
+      // it healthy instead of dispatching a query the caller already cancelled.
+      if (signal?.aborted) {
+        client.release();
+        throw new Error(QUERY_ABORTED);
       }
-      return {
-        rows: res.rows || [],
-        rowCount: res.rowCount ?? (res.rows ? res.rows.length : 0)
+      attachClientErrorHandler(client);
+      let broken = false;
+      let released = false;
+      const releaseOnce = (discard: boolean) => {
+        if (released) return;
+        released = true;
+        client.release(discard);
       };
+      const onAbort = () => {
+        broken = true;
+        if (!destroyClientStream(client)) releaseOnce(true);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const queryStart = performance.now();
+      try {
+        const res = await client.query(query, params);
+        const queryDur = Math.round(performance.now() - queryStart);
+        if (queryDur > 500) {
+          console.warn(`[YUGABYTE_SLOW_QUERY] query=${queryDur}ms`);
+        }
+        return {
+          rows: res.rows || [],
+          rowCount: res.rowCount ?? (res.rows ? res.rows.length : 0)
+        };
+      } catch (err) {
+        broken = broken || brokenConnectionError(err);
+        throw err;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
+        releaseOnce(broken);
+      }
     } else {
       const connectStart = performance.now();
       const client = new Client({
@@ -381,8 +549,17 @@ export async function executeYugabyteSql<T = any>(
         connectionTimeoutMillis: 5000,
         query_timeout: 8000
       });
+      attachClientErrorHandler(client);
+      const onAbort = () => {
+        if (!destroyClientStream(client)) {
+          void client.end().catch(() => {});
+        }
+      };
+      if (signal?.aborted) onAbort();
+      else signal?.addEventListener('abort', onAbort, { once: true });
       try {
         await client.connect();
+        if (signal?.aborted) throw new Error(QUERY_ABORTED);
         const connectDur = Math.round(performance.now() - connectStart);
         const queryStart = performance.now();
         const res = await client.query(query, params);
@@ -395,6 +572,7 @@ export async function executeYugabyteSql<T = any>(
           rowCount: res.rowCount ?? (res.rows ? res.rows.length : 0)
         };
       } finally {
+        signal?.removeEventListener('abort', onAbort);
         await client.end().catch(() => {});
       }
     }
@@ -409,6 +587,9 @@ export async function executeYugabyteSql<T = any>(
   const gatewayUrl = platformEnv?.NOX_IMPORTER_GATEWAY_URL || DEFAULT_GATEWAY_URL;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 3000);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
     const res = await fetch(`${gatewayUrl}/api/internal/importer/sql`, {
@@ -437,6 +618,7 @@ export async function executeYugabyteSql<T = any>(
     };
   } finally {
     clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 

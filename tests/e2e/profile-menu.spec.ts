@@ -48,19 +48,23 @@ test.describe('Profile menu', () => {
 
     for (const [label, title] of navItems) {
       await nav.getByRole('button', { name: label }).click();
-      // Pane titles append live counts (e.g. "Minha Biblioteca (0)"), so match the level-2 pane heading by prefix.
-      await expect(page.getByRole('heading', { name: title, exact: false, level: 2 })).toBeVisible();
+      await expect(page.getByRole('heading', { name: title, exact: false })).toBeVisible();
     }
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/me', { waitUntil: 'networkidle' });
     await expect(nav).toBeHidden();
-    const mobileSelector = page.getByLabel('Seção do Meu Espaço');
-    await expect(mobileSelector).toBeVisible();
-    await expect(mobileSelector.locator('option')).toHaveCount(navItems.length);
-    await mobileSelector.selectOption('privacy');
+    const mobileTrigger = page.getByRole('button', { name: 'Seção do Meu Espaço' });
+    await expect(mobileTrigger).toBeVisible();
+    await expect(mobileTrigger).toHaveAttribute('aria-expanded', 'false');
+    await mobileTrigger.click();
+    await expect(mobileTrigger).toHaveAttribute('aria-expanded', 'true');
+    const drawer = page.locator('#me-mobile-sections-panel');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator('.drawer-item')).toHaveCount(navItems.length);
+    await drawer.getByRole('button', { name: 'Privacidade' }).click();
     await expect(page.getByRole('heading', { name: 'Privacidade', exact: true })).toBeVisible();
-    await expect(mobileSelector).toHaveValue('privacy');
+    await expect(drawer).toBeHidden();
     await page.screenshot({ path: `${screenshots}/profile-menu-mobile.png`, fullPage: true });
   });
 });

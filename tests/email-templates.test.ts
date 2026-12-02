@@ -98,4 +98,50 @@ describe('transactional email generator (generateEmailHtml)', () => {
       expect(res.text).toContain('https://projectnox.org/admin/tickets');
     });
   }
+
+  it('renders a plain-text alternative with official identity, metadata and security notice', () => {
+    const res = generateEmailHtml({
+      type: 'SECURITY_EMAIL_CHANGED',
+      title: 'E-mail alterado',
+      body: 'Seu novo e-mail <novo@example.com> foi confirmado & salvo.',
+      deepLink: '/me/settings',
+      recipientName: 'Awerkori',
+      meta: { 'Endereço': 'novo@example.com' },
+      securityNotice: 'Se não foi você, redefina sua senha.'
+    });
+
+    expect(res.text).toContain('PROJECT NOX');
+    expect(res.text).toContain('Project Nox — projectnox.org');
+    expect(res.text).toContain('Awerkori');
+    expect(res.text).toContain('E-mail alterado');
+    expect(res.text).toContain('Endereço: novo@example.com');
+    expect(res.text).toContain('Seu novo e-mail <novo@example.com> foi confirmado & salvo.');
+    expect(res.text).toContain('Acessar: https://projectnox.org/me/settings');
+    expect(res.text).toContain('Se não foi você, redefina sua senha.');
+    // Plain text stays literal while the HTML variant escapes untrusted content.
+    expect(res.html).toContain('&lt;novo@example.com&gt;');
+    expect(res.html).toContain('&amp;');
+    expect(res.text).not.toContain('&lt;');
+  });
+
+  it('meta rows wrap long unbroken e-mail addresses instead of clipping them', () => {
+    const longEmail = 'endereco.novo.muito.extenso.da.conta@subdominio.example.invalid';
+    const res = generateEmailHtml({
+      type: 'SECURITY_EMAIL_CHANGED',
+      title: 'Seu e-mail foi alterado',
+      body: 'O e-mail da conta foi alterado.',
+      deepLink: '/me/settings',
+      recipientName: 'Awerkori',
+      meta: { 'Novo e-mail': longEmail, 'Data': '30/11/2026 19:00' }
+    });
+
+    // Regression: the meta value cell must allow long tokens to wrap; a fixed-layout
+    // table with overflow:hidden otherwise clips an unbreakable address at the edge.
+    expect(res.html).toContain(longEmail);
+    expect(res.html).toMatch(
+      /<td[^>]*overflow-wrap: anywhere; word-break: break-word;[^>]*>\s*endereco\.novo\.muito\.extenso/
+    );
+    // Both the meta value cell and the highlighted body box must wrap long tokens.
+    expect(res.html.match(/overflow-wrap: anywhere; word-break: break-word;/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+  });
 });

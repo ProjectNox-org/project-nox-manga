@@ -357,10 +357,12 @@ describe('home caches, loaders, and endpoints segregation', () => {
           query = runQuery;
           end = vi.fn().mockResolvedValue(undefined);
           on = vi.fn();
+          connect = vi.fn(async () => new MockClient());
         }
         class MockClient {
           connect = vi.fn().mockResolvedValue(undefined);
           query = runQuery;
+          release = vi.fn();
           end = vi.fn().mockResolvedValue(undefined);
         }
         return { default: { Client: MockClient, Pool: MockPool }, Client: MockClient, Pool: MockPool };

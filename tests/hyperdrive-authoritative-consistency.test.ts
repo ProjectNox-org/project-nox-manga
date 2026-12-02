@@ -158,6 +158,11 @@ vi.mock('pg', () => {
       query = vi.fn().mockImplementation((sql: string, params: any[]) => mocks.pgQuery(sql, params));
       on = vi.fn();
       end = vi.fn().mockResolvedValue(undefined);
+      connect = vi.fn(async () => ({
+        query: (sql: string, params: any[]) => mocks.pgQuery(sql, params),
+        release: vi.fn(),
+        on: vi.fn()
+      }));
     }
   };
 });

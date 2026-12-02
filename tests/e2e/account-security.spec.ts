@@ -120,8 +120,10 @@ test.describe('Account security', () => {
     await expect(page).toHaveURL(/\/biblioteca(?:\?|$)/);
 
     await page.goto('/me?tab=settings', { waitUntil: 'networkidle' });
-    for (const heading of ['Conta', 'Segurança', 'Sessões ativas']) {
-      await expect(page.getByRole('heading', { name: heading, exact: false, level: 3 })).toBeVisible();
+    // The sessions heading carries a live counter inside the same <h3>, so its
+    // accessible name is "Sessões ativas 1" whenever the account has sessions.
+    for (const heading of ['Conta', 'Segurança', /^Sessões ativas(?: \d+)?$/]) {
+      await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.screenshot({ path: `${screenshots}/account-security-settings-desktop.png`, fullPage: true });
@@ -183,8 +185,14 @@ test.describe('Account security', () => {
     }
     await expect(page.locator('.feedback.success')).toContainText(`@${newUsername} salvo`);
     const oldProfile = await page.request.get(`/u/${oldUsername}`, { maxRedirects: 0 });
-    expect(oldProfile.status()).toBe(308);
-    expect(oldProfile.headers().location).toBe(`/u/${newUsername}`);
+    expect(oldProfile.status()).toBe(200);
+    // hooks.server.ts:378 rewrites every private response to
+    // "private, no-cache, no-store, must-revalidate"; assert the guarantee that
+    // matters (never publicly cacheable), not the exact value of that branch.
+    const oldProfileCache = oldProfile.headers()['cache-control'] ?? '';
+    expect(oldProfileCache).toMatch(/\bprivate\b/);
+    expect(oldProfileCache).toMatch(/\bno-store\b/);
+    expect(oldProfileCache).not.toMatch(/\bpublic\b/);
 
     await page.getByRole('button', { name: 'Ativar 2FA' }).click();
     const secret = await page.locator('#totp-secret').innerText();

@@ -9,12 +9,21 @@ const mocks = vi.hoisted(() => ({
   registerWithYugabyte: vi.fn(),
   setAuthCookie: vi.fn(),
   sendBrevoEmail: vi.fn(),
-  executeYugabyteSql: vi.fn()
+  executeYugabyteSql: vi.fn(),
+  withYugabyteTransaction: vi.fn(),
+  txQuery: vi.fn()
 }));
 
 vi.mock('$lib/server/invites', () => ({ claimInvite: mocks.claimInvite }));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: mocks.executeYugabyteSql }));
+vi.mock('$lib/server/yugabyte', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+  return {
+    ...actual,
+    executeYugabyteSql: mocks.executeYugabyteSql,
+    withYugabyteTransaction: mocks.withYugabyteTransaction
+  };
+});
 vi.mock('$lib/server/yugabyte-auth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/server/yugabyte-auth')>();
   return {
@@ -26,8 +35,10 @@ vi.mock('$lib/server/yugabyte-auth', async (importOriginal) => {
 });
 
 import { signSessionJwt } from '../src/lib/server/yugabyte-auth';
+import { signEmailChangeToken, verifyEmailChangeToken } from '../src/lib/server/account-security';
 import { actions, load } from '../src/routes/[auth=auth]/+page.server';
 import { GET } from '../src/routes/auth/confirm/+server';
+import { GET as confirmEmailGET, POST as confirmEmailPOST } from '../src/routes/auth/confirm-email/+server';
 
 function event(mode = 'entrar', fields: Record<string, string> = { email: 'reader@example.invalid', password: 'long-password' }) {
   const form = new FormData();
@@ -58,7 +69,16 @@ beforeEach(() => {
     success: true,
     user: { id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', role: 'USER' }
   });
-  mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+  mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    if (String(sql).includes('INSERT INTO public.member_sessions')) {
+      return { rowCount: 1, rows: [{ id: '22222222-2222-2222-2222-222222222222' }] };
+    }
+    return { rows: [] };
+  });
+  mocks.withYugabyteTransaction.mockImplementation(async (_env: any, cb: any) =>
+    cb({ query: mocks.txQuery })
+  );
+  mocks.txQuery.mockResolvedValue({ rowCount: 1, rows: [{ id: '11111111-1111-1111-1111-111111111111' }] });
 });
 
 describe('account actions', () => {
@@ -200,7 +220,7 @@ describe('confirmation callback', () => {
     );
     await expect(GET(e)).rejects.toMatchObject({
       status: 303,
-      location: type === 'recovery' ? '/redefinir' : '/biblioteca'
+      location: type === 'recovery' ? '/redefinir' : '/entrar?confirmado=1'
     });
   });
 
@@ -237,5 +257,210 @@ describe('confirmation callback', () => {
       status: 303,
       location: '/entrar?erro=link-expirado'
     });
+  });
+});
+
+describe('password recovery for accounts without a stored password', () => {
+  const USER_ID = '11111111-1111-1111-1111-111111111111';
+  const updatedAt = new Date('2026-11-29T12:34:56.789Z');
+
+  async function issueRecoveryToken(row: Record<string, unknown>) {
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ id: USER_ID, email: 'reader@example.invalid', ...row }]
+    });
+    expect(await actions.default(event('recuperar'))).toMatchObject({ success: true });
+    const html = String(mocks.sendBrevoEmail.mock.calls[0][0].htmlContent);
+    const match = /[?&]token_hash=([^&"]+)/.exec(html);
+    expect(match).not.toBeNull();
+    return match![1];
+  }
+
+  it('uses a canonical fingerprint so a Date/ISO updated_at still confirms', async () => {
+    const token = await issueRecoveryToken({ encrypted_password: null, updated_at: updatedAt });
+
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ encrypted_password: null, updated_at: updatedAt }]
+    });
+    const e = event();
+    e.url = new URL(`https://nox.invalid/auth/confirm?token_hash=${token}&type=recovery`);
+    await expect(GET(e)).rejects.toMatchObject({ status: 303, location: '/redefinir' });
+  });
+
+  it('invalidates the link once updated_at changed', async () => {
+    const token = await issueRecoveryToken({ encrypted_password: null, updated_at: updatedAt });
+
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ encrypted_password: null, updated_at: new Date('2026-11-29T13:00:00.000Z') }]
+    });
+    const e = event();
+    e.url = new URL(`https://nox.invalid/auth/confirm?token_hash=${token}&type=recovery`);
+    await expect(GET(e)).rejects.toMatchObject({
+      status: 303,
+      location: '/entrar?erro=link-expirado'
+    });
+  });
+
+  it('compares the same canonical fingerprint when resetting the password', async () => {
+    const token = await issueRecoveryToken({ encrypted_password: null, updated_at: updatedAt });
+
+    const e = event('redefinir', { email: 'reader@example.invalid', password: 'new-long-password' });
+    e.cookies.get.mockImplementation((name: string) =>
+      name === 'nox-recovery-pending' ? token : undefined
+    );
+    expect(await actions.default(e)).toMatchObject({ success: true });
+
+    const [sql, params] = mocks.txQuery.mock.calls[0];
+    expect(sql).toContain(`to_char(updated_at AT TIME ZONE 'UTC'`);
+    expect(params).toEqual([USER_ID, 'new-long-password', updatedAt.toISOString()]);
+  });
+});
+
+describe('email-change confirmation links', () => {
+  const USER_ID = '11111111-1111-1111-1111-111111111111';
+  const STATE = { userId: USER_ID, newEmail: 'new@example.invalid', oldEmail: 'old@example.invalid', fingerprint: 'fingerprint-1' };
+
+  it('delegates type=email_change to the side-effect-free confirmation page', async () => {
+    const token = await signEmailChangeToken(STATE, undefined);
+    expect(await verifyEmailChangeToken(token, undefined)).toEqual(STATE);
+    const e = event();
+    e.url = new URL(`https://nox.invalid/auth/confirm?token_hash=${encodeURIComponent(token)}&type=email_change`);
+    const redirectErr = await GET(e).catch((err: any) => err);
+    expect(redirectErr).toMatchObject({ status: 303 });
+    expect(redirectErr.location).toMatch(/^\/auth\/confirm-email\?token=/);
+
+    const delegated = new URL(redirectErr.location, 'https://nox.invalid');
+    expect(delegated.searchParams.get('token')).toBe(token);
+    // The confirmation page trades the URL token for an HttpOnly cookie and
+    // redirects to a clean address, so the bearer value never stays in the URL.
+    const follow = event();
+    follow.url = delegated;
+    const followRedirect = await confirmEmailGET(follow).catch((err: any) => err);
+    expect(followRedirect).toMatchObject({ status: 303, location: '/auth/confirm-email' });
+    expect(followRedirect.location).not.toContain('token');
+    expect(follow.cookies.set).toHaveBeenCalledWith(
+      'nox-email-change',
+      token,
+      expect.objectContaining({ httpOnly: true, sameSite: 'lax', path: '/auth/confirm-email' })
+    );
+
+    const render = event();
+    render.cookies.get.mockReturnValue(token);
+    const page = await confirmEmailGET(render);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('name="token"');
+    // Prefetch/scanning only renders the form: no UPDATE is issued by GET.
+    expect(mocks.withYugabyteTransaction).not.toHaveBeenCalled();
+  });
+
+  it('applies the change only on POST with the bound account state', async () => {
+    const token = await signEmailChangeToken(STATE, undefined);
+    mocks.txQuery.mockResolvedValueOnce({ rowCount: 1, rows: [{ id: USER_ID }] }).mockResolvedValueOnce({ rowCount: 3, rows: [] });
+    const e = event('confirmar', { token });
+    e.url = new URL('https://nox.invalid/auth/confirm-email');
+    await expect(confirmEmailPOST(e)).rejects.toMatchObject({
+      status: 303,
+      location: '/auth/confirm-email?state=done'
+    });
+    expect(mocks.txQuery).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('UPDATE auth.users SET email = $2'),
+      [USER_ID, 'new@example.invalid', 'old@example.invalid', 'fingerprint-1']
+    );
+    expect(mocks.txQuery).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('UPDATE public.member_sessions SET revoked_at = now()'),
+      [USER_ID]
+    );
+  });
+
+  it('rejects a replayed or stale token when the guarded UPDATE touches zero rows', async () => {
+    const token = await signEmailChangeToken(STATE, undefined);
+    mocks.txQuery.mockResolvedValueOnce({ rowCount: 0, rows: [] });
+    const e = event('confirmar', { token });
+    e.url = new URL('https://nox.invalid/auth/confirm-email');
+    await expect(confirmEmailPOST(e)).rejects.toMatchObject({
+      status: 303,
+      location: '/auth/confirm-email?state=error'
+    });
+    expect(mocks.txQuery).not.toHaveBeenCalledWith(
+      expect.stringContaining('member_sessions'),
+      expect.anything()
+    );
+  });
+
+  it('fails closed on a unique-constraint race at confirmation time', async () => {
+    const token = await signEmailChangeToken(STATE, undefined);
+    mocks.txQuery.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }));
+    const e = event('confirmar', { token });
+    e.url = new URL('https://nox.invalid/auth/confirm-email');
+    await expect(confirmEmailPOST(e)).rejects.toMatchObject({
+      status: 303,
+      location: '/auth/confirm-email?state=error'
+    });
+  });
+
+  it('fails closed when the DB transaction is unavailable', async () => {
+    const token = await signEmailChangeToken(STATE, undefined);
+    mocks.withYugabyteTransaction.mockRejectedValueOnce(new Error('YUGABYTE_TRANSACTION_UNAVAILABLE'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const e = event('confirmar', { token });
+    e.url = new URL('https://nox.invalid/auth/confirm-email');
+    await expect(confirmEmailPOST(e)).rejects.toMatchObject({
+      status: 303,
+      location: '/auth/confirm-email?state=error'
+    });
+    // Logs carry a bounded code only: never the token or the addresses.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('new@example.invalid');
+    warn.mockRestore();
+  });
+
+  it('never silently swallows type=email', async () => {
+    const token = await signEmailChangeToken(STATE, undefined);
+    const e = event();
+    e.url = new URL(`https://nox.invalid/auth/confirm?token_hash=${encodeURIComponent(token)}&type=email`);
+    const redirectErr = await GET(e).catch((err: any) => err);
+    expect(redirectErr.location).toMatch(/^\/auth\/confirm-email\?token=/);
+    expect(redirectErr.location).not.toBe('/entrar');
+  });
+});
+
+describe('direct auth emails use the official template identity', () => {
+  it('resend confirmation sends an official subject, HTML and plain-text part with the token link', async () => {
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', email_confirmed_at: null }]
+    });
+
+    await actions.default(
+      event('entrar', { email: 'reader@example.invalid', password: 'long-password', intent: 'resend_confirmation' })
+    );
+
+    const payload = mocks.sendBrevoEmail.mock.calls[0][0];
+    expect(payload.toEmail).toBe('reader@example.invalid');
+    expect(payload.subject).toContain('Project Nox');
+    expect(payload.htmlContent).toContain('Confirmar Minha Conta');
+    expect(payload.htmlContent).toContain('/auth/confirm?token_hash=');
+    expect(payload.htmlContent).toContain('type=signup');
+    expect(payload.textContent).toContain('PROJECT NOX');
+    expect(payload.textContent).toContain('/auth/confirm?token_hash=');
+    expect(payload.textContent).toContain('Se você não solicitou este e-mail, ignore esta mensagem.');
+    expect(payload.textContent).not.toContain('<');
+  });
+
+  it('password recovery sends an official subject, HTML and plain-text part with the token link', async () => {
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', encrypted_password: null, updated_at: new Date() }]
+    });
+
+    await actions.default(event('recuperar'));
+
+    const payload = mocks.sendBrevoEmail.mock.calls[0][0];
+    expect(payload.subject).toContain('Project Nox');
+    expect(payload.htmlContent).toContain('Redefinir Minha Senha');
+    expect(payload.htmlContent).toContain('/auth/confirm?token_hash=');
+    expect(payload.htmlContent).toContain('type=recovery');
+    expect(payload.textContent).toContain('PROJECT NOX');
+    expect(payload.textContent).toContain('/auth/confirm?token_hash=');
+    expect(payload.textContent).not.toContain('<');
   });
 });

@@ -9,10 +9,12 @@ vi.mock('pg', () => {
     query = (...args: any[]) => query(...args);
     end = vi.fn().mockResolvedValue(undefined);
     on = vi.fn();
+    connect = vi.fn(async () => new MockClient());
   }
   class MockClient {
     connect = vi.fn().mockResolvedValue(undefined);
     query = (...args: any[]) => query(...args);
+    release = vi.fn();
     end = vi.fn().mockResolvedValue(undefined);
   }
   return { Client: MockClient, Pool: MockPool };

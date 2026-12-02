@@ -3,14 +3,38 @@ import { normalizeAvatarCrop } from '$lib/avatar';
 import { storeImage, RateLimitError } from '$lib/server/media';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { claimHandleForChange, UsernameError } from '$lib/server/username-window';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
-import { decryptSecret, encryptSecret, generateRecoveryCodes, hashRecoveryCode, listActiveSessions, revokeAllSessions, revokeSession, signEmailChangeToken } from '$lib/server/account-security';
+import { decryptSecret, EMAIL_CHANGE_STATE_SQL, encryptSecret, generateRecoveryCodes, hashRecoveryCode, listActiveSessions, revokeAllSessions, revokeSession, signEmailChangeToken } from '$lib/server/account-security';
+import { clearAllAuthCookies } from '$lib/server/yugabyte-auth';
+import { createNotification } from '$lib/server/notifications';
+import { maskEmail } from '$lib/server/account-email-outbox';
 import { generateTotpSecret, totpUri, verifyTotp } from '$lib/server/totp';
 import { sendBrevoEmail } from '$lib/server/brevo';
+import { generateEmailHtml } from '$lib/server/email-templates';
+import * as authAbuse from '$lib/server/auth-abuse-limit';
 import { validateUsername } from '$lib/usernames';
 import QRCode from 'qrcode';
 import type { PageServerLoad, Actions } from './$types';
+
+const DEFAULT_SITE_ORIGIN = 'https://projectnox.org';
+
+function authOrigin(url: URL): string {
+  if (['localhost', '127.0.0.1', 'nox.invalid', 'nox.example'].includes(url.hostname)) return url.origin;
+  return DEFAULT_SITE_ORIGIN;
+}
+
+const DEFAULT_NOTIFICATION_PREFS = {
+  email_new_chapters: true,
+  email_mentions: true,
+  email_replies: true,
+  email_activity: true,
+  inapp_new_chapters: true,
+  inapp_mentions: true,
+  inapp_replies: true,
+  inapp_activity: true
+};
 
 export const load: PageServerLoad = async ({ locals, platform }: any) => {
   if (!locals.user) {
@@ -27,7 +51,17 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
   let resetBaseline: Record<string, number> | null = null;
   let inventoryData: any[] = [];
   let sessions: any[] = [];
+  let sessionsLoadError = false;
   let totpEnabled = false;
+  let recoveryCodesRemaining = 0;
+  let currentEmail: string = locals.user.email || '';
+  let pendingEmailChange: { newEmailMasked: string; expiresAt: string } | null = null;
+  const usernameMeta: { nextChangeAt: string | null; revertibleHandle: string | null; revertUntil: string | null } = {
+    nextChangeAt: null,
+    revertibleHandle: null,
+    revertUntil: null
+  };
+  let notificationPreferences = { ...DEFAULT_NOTIFICATION_PREFS };
 
   try {
     const [
@@ -151,12 +185,55 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
   };
 
   try {
-    const [activeSessions, totpResult] = await Promise.all([
-      listActiveSessions(locals.user.id, platform?.env),
-      executeYugabyteSql(`SELECT enabled_at FROM public.member_totp WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env)
+    const [activeSessions, totpResult, codesCountRes, emailRes, pendingRes, lastChangeRes, revertRes, prefsRes] = await Promise.all([
+      listActiveSessions(locals.user.id, platform?.env).catch((err) => {
+        console.warn('ME_SESSIONS_LOAD_ERROR', err?.code || err?.name || 'err');
+        sessionsLoadError = true;
+        return [] as any[];
+      }),
+      executeYugabyteSql(`SELECT enabled_at FROM public.member_totp WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
+      executeYugabyteSql(`SELECT count(*)::int AS cnt FROM public.member_recovery_codes WHERE user_id = $1 AND used_at IS NULL;`, [locals.user.id], platform?.env).catch(() => ({ rows: [{ cnt: 0 }] })),
+      executeYugabyteSql(`SELECT email FROM auth.users WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executeYugabyteSql(`SELECT new_email, expires_at FROM public.member_pending_email_changes WHERE user_id = $1 AND expires_at > now() LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executeYugabyteSql(`SELECT max(changed_at) AS last_change FROM public.member_username_changes WHERE user_id = $1 AND recovery = false;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executeYugabyteSql(`SELECT old_username, reserved_until FROM public.member_username_history WHERE user_id = $1 AND reclaimed_at IS NULL AND superseded_at IS NULL AND reserved_until > clock_timestamp() ORDER BY reserved_until DESC LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executeYugabyteSql(`SELECT email_new_chapters, email_mentions, email_replies, email_activity, inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity FROM public.member_notification_preferences WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] }))
     ]);
     sessions = activeSessions || [];
     totpEnabled = Boolean(totpResult.rows?.[0]?.enabled_at);
+    recoveryCodesRemaining = Number(codesCountRes.rows?.[0]?.cnt ?? 0);
+    if (emailRes.rows?.[0]?.email) currentEmail = String(emailRes.rows[0].email);
+    if (pendingRes.rows?.[0]?.new_email) {
+      pendingEmailChange = {
+        newEmailMasked: maskEmail(String(pendingRes.rows[0].new_email)),
+        expiresAt: new Date(pendingRes.rows[0].expires_at).toISOString()
+      };
+    }
+    const lastChange = lastChangeRes.rows?.[0]?.last_change;
+    if (lastChange) {
+      const nextMs = new Date(lastChange).getTime() + 30 * 24 * 60 * 60 * 1000;
+      if (nextMs > Date.now()) {
+        usernameMeta.nextChangeAt = new Date(nextMs).toISOString();
+      }
+    }
+    const revRow = revertRes.rows?.[0];
+    if (revRow?.old_username && revRow?.reserved_until) {
+      usernameMeta.revertibleHandle = String(revRow.old_username);
+      usernameMeta.revertUntil = new Date(revRow.reserved_until).toISOString();
+    }
+    const prefsRow = prefsRes.rows?.[0];
+    if (prefsRow) {
+      notificationPreferences = {
+        email_new_chapters: prefsRow.email_new_chapters ?? true,
+        email_mentions: prefsRow.email_mentions ?? true,
+        email_replies: prefsRow.email_replies ?? true,
+        email_activity: prefsRow.email_activity ?? true,
+        inapp_new_chapters: prefsRow.inapp_new_chapters ?? true,
+        inapp_mentions: prefsRow.inapp_mentions ?? true,
+        inapp_replies: prefsRow.inapp_replies ?? true,
+        inapp_activity: prefsRow.inapp_activity ?? true
+      };
+    }
   } catch (securityLoadError) {
     console.warn('ME_SECURITY_LOAD_ERROR', securityLoadError);
   }
@@ -239,7 +316,13 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     inventory,
     equipped_title_name,
     sessions,
+    sessionsLoadError,
     totpEnabled,
+    recoveryCodesRemaining,
+    currentEmail,
+    pendingEmailChange,
+    usernameMeta,
+    notificationPreferences,
     currentSessionId: locals.sessionCache?.sessionId || null
   };
 };
@@ -268,104 +351,378 @@ export const actions: Actions = {
       return fail(400, { action: 'username', error: 'Este já é o seu @usuário.' });
     }
 
-    const recentChange = await executeYugabyteSql(
-      `SELECT changed_at FROM public.member_username_history WHERE user_id=$1 AND changed_at > now() - interval '30 days' ORDER BY changed_at DESC LIMIT 1`,
-      [locals.user.id],
-      platform?.env
-    );
-    if (recentChange.rows[0]?.changed_at) {
-      const nextAllowed = new Date(recentChange.rows[0].changed_at).getTime() + 30 * 24 * 60 * 60 * 1000;
-      return fail(400, {
-        action: 'username',
-        error: `Você poderá alterar seu @usuário novamente em ${new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(nextAllowed))}.`
-      });
-    }
+    const formatDate = (value: string) =>
+      new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(value));
 
-    const [memberCollision, historyCollision] = await Promise.all([
-      executeYugabyteSql(`SELECT id FROM public.members WHERE LOWER(username)=LOWER($1) AND id<>$2 LIMIT 1`, [validation.username, locals.user.id], platform?.env),
-      executeYugabyteSql(`SELECT user_id FROM public.member_username_history WHERE old_username=LOWER($1) AND user_id<>$2 LIMIT 1`, [validation.username, locals.user.id], platform?.env)
-    ]);
-    if (memberCollision.rows[0] || historyCollision.rows[0]) {
-      return fail(400, { action: 'username', error: 'Este @usuário já está em uso.' });
-    }
-
-    await withYugabyteTransaction(platform?.env, async (client) => {
-      await client.query(
-        `INSERT INTO public.member_username_history (old_username, user_id) VALUES ($1,$2)
-         ON CONFLICT (old_username) DO UPDATE SET user_id=EXCLUDED.user_id, changed_at=now()`,
-        [String(current.rows[0]?.username || '').toLowerCase(), locals.user.id]
+    try {
+      await withYugabyteTransaction(platform?.env, (client) =>
+        claimHandleForChange(client as any, { userId: locals.user.id, newHandle: validation.username })
       );
-      await client.query(`UPDATE public.members SET username=$1 WHERE id=$2`, [validation.username, locals.user.id]);
-    });
+    } catch (err: any) {
+      if (err instanceof UsernameError) {
+        if (err.code === 'SAME') return fail(400, { action: 'username', error: 'Este já é o seu @usuário.' });
+        if (err.code === 'RESERVED' && err.until) {
+          return fail(400, { action: 'username', error: `Este @usuário fica reservado ao dono anterior até ${formatDate(err.until)}.` });
+        }
+        if (err.code === 'TAKEN') {
+          return fail(400, { action: 'username', error: 'Este @usuário acabou de ser usado por outra conta. Escolha outro.' });
+        }
+        if (err.code === 'COOLDOWN' && err.until) {
+          return fail(400, { action: 'username', error: `Você poderá alterar seu @usuário novamente em ${formatDate(err.until)}.` });
+        }
+      }
+      if (err?.code === '55P03' || /lock timeout/i.test(String(err?.message || ''))) {
+        return fail(503, { action: 'username', error: 'Não foi possível alterar agora. Tente novamente em instantes.' });
+      }
+      console.error('[USERNAME_CHANGE_ERROR]', err?.message || err);
+      return fail(500, { action: 'username', error: 'Não foi possível alterar o @usuário agora. Tente novamente.' });
+    }
     invalidateUserSession(locals.user.id);
     return { success: true, action: 'username', username: validation.username };
   },
-  changePassword: async ({ request, locals, platform }: any) => {
-    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+  changePassword: async ({ request, locals, platform, cookies, getClientAddress }: any) => {
+    if (!locals.user) return fail(401, { action: 'password', error: 'Não autenticado.' });
     const data = await request.formData(), current = String(data.get('currentPassword') || ''), password = String(data.get('newPassword') || ''), confirm = String(data.get('confirmPassword') || '');
-    if (password.length < 10) return fail(400, { error: 'A nova senha deve ter pelo menos 10 caracteres.' });
-    if (password !== confirm) return fail(400, { error: 'A confirmação não confere com a nova senha.' });
-    if (password === current) return fail(400, { error: 'A nova senha deve ser diferente da atual.' });
-    const result = await executeYugabyteSql(`UPDATE auth.users SET encrypted_password=crypt($3, gen_salt('bf',10)), updated_at=now() WHERE id=$1 AND encrypted_password=crypt($2, encrypted_password)`, [locals.user.id, current, password], platform?.env);
-    if (!result.rowCount) return fail(400, { error: 'Senha atual incorreta.' });
-    await revokeAllSessions(locals.user.id, undefined, platform?.env);
+    if (password.length < 10) return fail(400, { action: 'password', error: 'A nova senha deve ter pelo menos 10 caracteres.' });
+    if (password.length > 128) return fail(400, { action: 'password', error: 'A nova senha pode ter até 128 caracteres.' });
+    if (password !== confirm) return fail(400, { action: 'password', error: 'A confirmação não confere com a nova senha.' });
+    if (password === current) return fail(400, { action: 'password', error: 'A nova senha deve ser diferente da atual.' });
+
+    if (typeof authAbuse.checkAccountActionAbuse === 'function') {
+      const abuse = await authAbuse.checkAccountActionAbuse({
+        event: { request, getClientAddress },
+        env: platform?.env,
+        scopePrefix: 'password-change',
+        userId: locals.user.id,
+        accountLimit: 10,
+        originLimit: 30
+      });
+      if (abuse === 'limited') return fail(429, { action: 'password', error: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
+      if (abuse !== 'allowed') return fail(503, { action: 'password', error: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
+    }
+
+    let outcome: 'ok' | 'wrong_password';
+    try {
+      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+        const res = await client.query(
+          `UPDATE auth.users
+           SET encrypted_password = crypt($3, gen_salt('bf', 10)), updated_at = now()
+           WHERE id = $1 AND encrypted_password IS NOT NULL AND encrypted_password = crypt($2, encrypted_password)`,
+          [locals.user.id, current, password]
+        );
+        if (res.rowCount !== 1) return 'wrong_password';
+        await client.query(
+          `UPDATE public.member_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [locals.user.id]
+        );
+        return 'ok';
+      });
+    } catch (err: any) {
+      console.error('[PASSWORD_CHANGE_ERROR]', err?.code || err?.name || 'db_err');
+      return fail(503, { action: 'password', error: 'Não foi possível alterar a senha agora. Tente novamente em instantes.' });
+    }
+    if (outcome !== 'ok') return fail(400, { action: 'password', error: 'Senha atual incorreta.' });
     invalidateUserSession(locals.user.id);
-    return { success: true, message: 'Senha alterada com sucesso.' };
+    if (cookies) clearAllAuthCookies(cookies);
+    await createNotification({
+      recipientUserId: locals.user.id,
+      type: 'SECURITY_PASSWORD_CHANGED',
+      title: 'Senha alterada com sucesso',
+      body: 'A senha da sua conta Project Nox foi alterada nas configurações. Por segurança, todas as sessões foram encerradas.',
+      deepLink: '/me?tab=settings',
+      priority: 'URGENT',
+      platform
+    }).catch(() => {});
+    return { success: true, action: 'password', message: 'Senha alterada com sucesso. Entre novamente com sua nova senha.' };
   },
-  requestEmailChange: async ({ request, locals, platform, url }: any) => {
-    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+  requestEmailChange: async ({ request, locals, platform, url, getClientAddress }: any) => {
+    if (!locals.user) return fail(401, { action: 'email', error: 'Não autenticado.' });
     const data = await request.formData(), email = String(data.get('newEmail') || '').trim().toLowerCase(), password = String(data.get('currentPassword') || '');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, { error: 'Informe um e-mail válido.' });
-    const check = await executeYugabyteSql(`SELECT EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1)) AS exists, EXISTS(SELECT 1 FROM auth.users WHERE id=$2 AND encrypted_password=crypt($3, encrypted_password)) AS password_ok`, [email, locals.user.id, password], platform?.env);
-    if (check.rows[0]?.exists || !check.rows[0]?.password_ok) return fail(400, { error: 'E-mail indisponível ou senha atual incorreta.' });
-    const token = await signEmailChangeToken({ userId: locals.user.id, newEmail: email }, platform?.env);
-    await sendBrevoEmail({ toEmail: email, subject: '[Project Nox] Confirme seu novo e-mail', htmlContent: `<p>Confirme seu novo e-mail: <a href="${url.origin}/auth/confirm-email?token=${encodeURIComponent(token)}">Confirmar</a></p>`, tags: ['email-change'] });
-    return { success: true, message: 'Enviamos uma confirmação para o novo e-mail.' };
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, { action: 'email', error: 'Informe um e-mail válido.' });
+    // Persistent, shared counters: bounded password guessing, bounded e-mails.
+    // Keyed on the account and the trusted client IP, never the target address.
+    const abuse = await authAbuse.checkEmailChangeAbuse({
+      event: { request, getClientAddress },
+      env: platform?.env,
+      userId: locals.user.id
+    });
+    if (abuse === 'limited') return fail(429, { action: 'email', error: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
+    // Fail closed: anything that is not an explicit 'allowed' (unavailable, or an
+    // unexpected value) must never let the e-mail change through.
+    if (abuse !== 'allowed') return fail(503, { action: 'email', error: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
+    const check = await executeYugabyteSql(`SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint, EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1)) AS exists, (u.encrypted_password IS NOT NULL AND u.encrypted_password=crypt($3, u.encrypted_password)) AS password_ok FROM auth.users u WHERE u.id=$2`, [email, locals.user.id, password], platform?.env);
+    const row = check.rows[0];
+    if (!row || !row.password_ok || !row.current_email || !row.fingerprint) return fail(400, { action: 'email', error: 'E-mail indisponível ou senha atual incorreta.' });
+    if (String(row.current_email).toLowerCase() === email) return fail(400, { action: 'email', error: 'Este já é o seu e-mail atual.' });
+    if (row.exists) return fail(400, { action: 'email', error: 'E-mail indisponível ou senha atual incorreta.' });
+    const token = await signEmailChangeToken({ userId: locals.user.id, newEmail: email, oldEmail: String(row.current_email), fingerprint: String(row.fingerprint) }, platform?.env);
+    const { subject, html, text } = generateEmailHtml({
+      type: 'AUTH_EMAIL_CHANGE',
+      title: 'Confirme seu novo e-mail',
+      body: 'Recebemos um pedido para alterar o e-mail da sua conta Project Nox para este endereço.',
+      deepLink: `${authOrigin(url)}/auth/confirm-email?token=${encodeURIComponent(token)}`,
+      ctaLabel: 'Confirmar Novo E-mail',
+      securityNotice: 'Se você não solicitou esta alteração, ignore esta mensagem e mantenha seu e-mail atual.'
+    });
+    const confirmation = await sendBrevoEmail({ toEmail: email, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
+    if (!confirmation.success) {
+      // Provider status only: never the target address, the token or the provider message.
+      console.error('[EMAIL_CHANGE_SEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
+      return fail(confirmation.isRateLimit ? 429 : 503, { action: 'email', error: 'Não foi possível enviar a confirmação agora. Tente novamente em instantes.' });
+    }
+    await executeYugabyteSql(
+      `INSERT INTO public.member_pending_email_changes (user_id, new_email, requested_at, expires_at)
+       VALUES ($1, $2, now(), now() + interval '1 hour')
+       ON CONFLICT (user_id) DO UPDATE SET new_email = EXCLUDED.new_email, requested_at = now(), expires_at = now() + interval '1 hour'`,
+      [locals.user.id, email],
+      platform?.env
+    ).catch(() => {});
+    return { success: true, action: 'email', message: 'Enviamos uma confirmação para o novo e-mail.' };
+  },
+  resendEmailChange: async ({ request, locals, platform, url, getClientAddress }: any) => {
+    if (!locals.user) return fail(401, { action: 'email', error: 'Não autenticado.' });
+    const abuse = await authAbuse.checkEmailChangeAbuse({
+      event: { request, getClientAddress },
+      env: platform?.env,
+      userId: locals.user.id
+    });
+    if (abuse === 'limited') return fail(429, { action: 'email', error: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
+    if (abuse !== 'allowed') return fail(503, { action: 'email', error: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
+    const pending = await executeYugabyteSql(
+      `SELECT new_email FROM public.member_pending_email_changes WHERE user_id = $1 AND expires_at > now() LIMIT 1`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as any[] }));
+    const newEmail = String(pending.rows?.[0]?.new_email || '').trim().toLowerCase();
+    if (!newEmail) return fail(400, { action: 'email', error: 'Não há solicitação de troca de e-mail pendente.' });
+    const check = await executeYugabyteSql(
+      `SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint, EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1) AND id <> $2) AS exists
+       FROM auth.users u WHERE u.id = $2`,
+      [newEmail, locals.user.id],
+      platform?.env
+    );
+    const row = check.rows?.[0];
+    if (!row || row.exists || !row.current_email || !row.fingerprint) {
+      return fail(400, { action: 'email', error: 'Não foi possível reenviar para este endereço. Solicite novamente.' });
+    }
+    const token = await signEmailChangeToken({ userId: locals.user.id, newEmail, oldEmail: String(row.current_email), fingerprint: String(row.fingerprint) }, platform?.env);
+    const { subject, html, text } = generateEmailHtml({
+      type: 'AUTH_EMAIL_CHANGE',
+      title: 'Confirme seu novo e-mail',
+      body: 'Você solicitou o reenvio do link para confirmar a troca de e-mail da sua conta Project Nox.',
+      deepLink: `${authOrigin(url)}/auth/confirm-email?token=${encodeURIComponent(token)}`,
+      ctaLabel: 'Confirmar Novo E-mail',
+      securityNotice: 'Se você não solicitou esta alteração, cancele a solicitação pendente nas configurações da sua conta.'
+    });
+    const confirmation = await sendBrevoEmail({ toEmail: newEmail, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
+    if (!confirmation.success) {
+      console.error('[EMAIL_CHANGE_RESEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
+      return fail(confirmation.isRateLimit ? 429 : 503, { action: 'email', error: 'Não foi possível reenviar a confirmação agora. Tente novamente em instantes.' });
+    }
+    await executeYugabyteSql(
+      `UPDATE public.member_pending_email_changes SET requested_at = now(), expires_at = now() + interval '1 hour' WHERE user_id = $1`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => {});
+    return { success: true, action: 'email', message: 'Reenviamos a confirmação para o novo e-mail.' };
+  },
+  cancelEmailChange: async ({ locals, platform }: any) => {
+    if (!locals.user) return fail(401, { action: 'email', error: 'Não autenticado.' });
+    try {
+      await withYugabyteTransaction(platform?.env, async (client) => {
+        const pendingTbl = await client.query(`SELECT to_regclass('public.member_pending_email_changes') AS tbl`).catch(() => ({ rows: [{ tbl: null }] }));
+        if (pendingTbl.rows?.[0]?.tbl) {
+          await client.query(`DELETE FROM public.member_pending_email_changes WHERE user_id = $1`, [locals.user.id]);
+        }
+        // Advancing updated_at invalidates the fingerprint of any outstanding email_change JWT.
+        await client.query(`UPDATE auth.users SET updated_at = now() WHERE id = $1`, [locals.user.id]);
+      });
+    } catch (err: any) {
+      console.error('[EMAIL_CHANGE_CANCEL_ERROR]', err?.code || err?.name || 'db_err');
+      return fail(503, { action: 'email', error: 'Não foi possível cancelar a solicitação agora.' });
+    }
+    return { success: true, action: 'email', message: 'Solicitação de troca de e-mail cancelada e link anterior invalidado.' };
   },
   start2fa: async ({ locals, platform }: any) => {
     if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const existing = (await executeYugabyteSql(`SELECT enabled_at FROM public.member_totp WHERE user_id=$1 LIMIT 1`, [locals.user.id], platform?.env)).rows[0];
+    if (existing?.enabled_at) return fail(400, { error: 'A autenticação em duas etapas já está ativa. Desative-a antes de reconfigurar.' });
     const secret = generateTotpSecret();
     await executeYugabyteSql(`INSERT INTO public.member_totp (user_id,secret,enabled_at,failed_attempts,locked_until) VALUES ($1,$2,NULL,0,NULL) ON CONFLICT (user_id) DO UPDATE SET secret=EXCLUDED.secret,enabled_at=NULL,failed_attempts=0,locked_until=NULL`, [locals.user.id, encryptSecret(secret, platform?.env)], platform?.env);
     const uri = totpUri({ secret, account: locals.user.email, issuer: 'Project Nox' });
     return { success: true, secret, uri, qrSvg: await QRCode.toString(uri, { type: 'svg', margin: 1, width: 220 }) };
   },
   enable2fa: async ({ request, locals, platform }: any) => {
-    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
-    const code = String((await request.formData()).get('code') || ''), row = (await executeYugabyteSql(`SELECT secret FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NULL`, [locals.user.id], platform?.env)).rows[0];
-    const step = row && verifyTotp(decryptSecret(row.secret, platform?.env), code);
-    if (step === null || step === undefined) return fail(400, { error: 'Código inválido.' });
+    if (!locals.user) return fail(401, { action: 'enable2fa', error: 'Não autenticado.' });
+    const code = String((await request.formData()).get('code') || '');
     const codes = generateRecoveryCodes();
-    await executeYugabyteSql(`UPDATE public.member_totp SET enabled_at=now(),last_used_step=$2 WHERE user_id=$1`, [locals.user.id, step], platform?.env);
-    await executeYugabyteSql(`DELETE FROM public.member_recovery_codes WHERE user_id=$1`, [locals.user.id], platform?.env);
-    for (const code of codes) await executeYugabyteSql(`INSERT INTO public.member_recovery_codes(user_id,code_hash) VALUES($1,$2)`, [locals.user.id, hashRecoveryCode(locals.user.id, code)], platform?.env);
-    return { success: true, recoveryCodes: codes };
+    const hashedCodes = codes.map((c) => hashRecoveryCode(locals.user.id, c));
+    let outcome: 'ok' | 'invalid';
+    try {
+      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+        const res = await client.query(
+          `SELECT secret FROM public.member_totp WHERE user_id = $1 AND enabled_at IS NULL FOR UPDATE`,
+          [locals.user.id]
+        );
+        const row = res.rows[0];
+        let step: number | null = null;
+        if (row?.secret) {
+          try {
+            step = verifyTotp(decryptSecret(row.secret, platform?.env), code);
+          } catch {
+            step = null;
+          }
+        }
+        if (step === null || step === undefined) return 'invalid';
+        await client.query(
+          `UPDATE public.member_totp
+           SET enabled_at = now(), last_used_step = $2, failed_attempts = 0, locked_until = NULL
+           WHERE user_id = $1`,
+          [locals.user.id, step]
+        );
+        await client.query(`DELETE FROM public.member_recovery_codes WHERE user_id = $1`, [locals.user.id]);
+        await client.query(
+          `INSERT INTO public.member_recovery_codes (user_id, code_hash)
+           SELECT $1, unnest($2::text[])`,
+          [locals.user.id, hashedCodes]
+        );
+        return 'ok';
+      });
+    } catch (err: any) {
+      console.error('[ENABLE_2FA_ERROR]', err?.code || err?.name || 'db_err');
+      return fail(503, { action: 'enable2fa', error: 'Não foi possível ativar o 2FA agora. Tente novamente.' });
+    }
+    if (outcome !== 'ok') return fail(400, { action: 'enable2fa', error: 'Código inválido.' });
+    await createNotification({
+      recipientUserId: locals.user.id,
+      type: 'SECURITY_2FA_ENABLED',
+      title: 'Autenticação em duas etapas ativada',
+      body: 'O segundo fator (2FA/TOTP) foi ativado na sua conta Project Nox. Guarde seus códigos de recuperação em local seguro.',
+      deepLink: '/me?tab=settings',
+      priority: 'URGENT',
+      platform
+    }).catch(() => {});
+    return { success: true, recoveryCodes: codes, recoveryCodesRemaining: codes.length };
   },
   disable2fa: async ({ request, locals, platform }: any) => {
-    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
-    const data = await request.formData(), password = String(data.get('currentPassword') || ''), code = String(data.get('code') || '');
-    const row = (await executeYugabyteSql(`SELECT t.secret FROM public.member_totp t JOIN auth.users u ON u.id=t.user_id WHERE t.user_id=$1 AND u.encrypted_password=crypt($2,u.encrypted_password)`, [locals.user.id, password], platform?.env)).rows[0];
-    if (!row || verifyTotp(decryptSecret(row.secret, platform?.env), code) === null) return fail(400, { error: 'Senha ou código inválido.' });
-    await executeYugabyteSql(`DELETE FROM public.member_recovery_codes WHERE user_id=$1`, [locals.user.id], platform?.env);
-    await executeYugabyteSql(`DELETE FROM public.member_totp WHERE user_id=$1`, [locals.user.id], platform?.env);
-    return { success: true, message: 'Autenticação em duas etapas desativada.' };
+    if (!locals.user) return fail(401, { action: 'disable2fa', error: 'Não autenticado.' });
+    const data = await request.formData(), password = String(data.get('currentPassword') || ''), code = String(data.get('code') || '').trim();
+    if (!password || !code) return fail(400, { action: 'disable2fa', error: 'Informe a senha atual e um código de verificação ou recuperação.' });
+    let outcome: 'ok' | 'invalid';
+    try {
+      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+        const res = await client.query(
+          `SELECT t.secret, t.last_used_step
+           FROM public.member_totp t
+           JOIN auth.users u ON u.id = t.user_id
+           WHERE t.user_id = $1 AND t.enabled_at IS NOT NULL
+             AND u.encrypted_password IS NOT NULL AND u.encrypted_password = crypt($2, u.encrypted_password)
+           FOR UPDATE OF t`,
+          [locals.user.id, password]
+        );
+        const row = res.rows[0];
+        if (!row) return 'invalid';
+        let validTotp: boolean;
+        try {
+          validTotp = verifyTotp(decryptSecret(row.secret, platform?.env), code, { lastUsedStep: row.last_used_step }) !== null;
+        } catch {
+          validTotp = false;
+        }
+        let validRecovery = false;
+        if (!validTotp) {
+          const recClaim = await client.query(
+            `UPDATE public.member_recovery_codes SET used_at = now()
+             WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+             RETURNING code_hash`,
+            [locals.user.id, hashRecoveryCode(locals.user.id, code)]
+          );
+          validRecovery = Boolean(recClaim.rows?.[0]);
+        }
+        if (!validTotp && !validRecovery) return 'invalid';
+        await client.query(`DELETE FROM public.member_recovery_codes WHERE user_id = $1`, [locals.user.id]);
+        await client.query(`DELETE FROM public.member_totp WHERE user_id = $1`, [locals.user.id]);
+        return 'ok';
+      });
+    } catch (err: any) {
+      console.error('[DISABLE_2FA_ERROR]', err?.code || err?.name || 'db_err');
+      return fail(503, { action: 'disable2fa', error: 'Não foi possível desativar o 2FA agora. Tente novamente.' });
+    }
+    if (outcome !== 'ok') return fail(400, { action: 'disable2fa', error: 'Senha ou código inválido.' });
+    await createNotification({
+      recipientUserId: locals.user.id,
+      type: 'SECURITY_2FA_DISABLED',
+      title: 'Autenticação em duas etapas desativada',
+      body: 'O segundo fator (2FA/TOTP) foi desativado na sua conta Project Nox. Se você não reconhece essa ação, altere sua senha imediatamente.',
+      deepLink: '/me?tab=settings',
+      priority: 'URGENT',
+      platform
+    }).catch(() => {});
+    return { success: true, recoveryCodesRemaining: 0, message: 'Autenticação em duas etapas desativada.' };
   },
   regenerateRecoveryCodes: async ({ request, locals, platform }: any) => {
-    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    if (!locals.user) return fail(401, { action: 'regenerate', error: 'Não autenticado.' });
     const password = String((await request.formData()).get('currentPassword') || '');
-    const valid = (await executeYugabyteSql(`SELECT 1 FROM auth.users WHERE id=$1 AND encrypted_password=crypt($2,encrypted_password)`, [locals.user.id, password], platform?.env)).rows[0];
-    if (!valid) return fail(400, { error: 'Senha atual incorreta.' });
     const codes = generateRecoveryCodes();
-    await executeYugabyteSql(`DELETE FROM public.member_recovery_codes WHERE user_id=$1`, [locals.user.id], platform?.env);
-    for (const code of codes) await executeYugabyteSql(`INSERT INTO public.member_recovery_codes(user_id,code_hash) VALUES($1,$2)`, [locals.user.id, hashRecoveryCode(locals.user.id, code)], platform?.env);
-    return { success: true, recoveryCodes: codes };
+    const hashedCodes = codes.map((c) => hashRecoveryCode(locals.user.id, c));
+    let outcome: 'ok' | 'invalid' | 'not_enabled';
+    try {
+      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+        const res = await client.query(
+          `SELECT t.enabled_at
+           FROM auth.users u
+           LEFT JOIN public.member_totp t ON t.user_id = u.id
+           WHERE u.id = $1 AND u.encrypted_password IS NOT NULL AND u.encrypted_password = crypt($2, u.encrypted_password)`,
+          [locals.user.id, password]
+        );
+        const row = res.rows[0];
+        if (!row) return 'invalid';
+        if (!row.enabled_at) return 'not_enabled';
+        await client.query(`DELETE FROM public.member_recovery_codes WHERE user_id = $1`, [locals.user.id]);
+        await client.query(
+          `INSERT INTO public.member_recovery_codes (user_id, code_hash)
+           SELECT $1, unnest($2::text[])`,
+          [locals.user.id, hashedCodes]
+        );
+        return 'ok';
+      });
+    } catch (err: any) {
+      console.error('[REGEN_2FA_CODES_ERROR]', err?.code || err?.name || 'db_err');
+      return fail(503, { action: 'regenerate', error: 'Não foi possível regenerar os códigos agora.' });
+    }
+    if (outcome === 'not_enabled') return fail(400, { action: 'regenerate', error: 'Ative o 2FA antes de gerar códigos de recuperação.' });
+    if (outcome !== 'ok') return fail(400, { action: 'regenerate', error: 'Senha atual incorreta.' });
+    await createNotification({
+      recipientUserId: locals.user.id,
+      type: 'SECURITY_RECOVERY_CODES_REGENERATED',
+      title: 'Códigos de recuperação do 2FA regenerados',
+      body: 'Novos códigos de recuperação do 2FA foram gerados na sua conta Project Nox. Os códigos anteriores foram invalidados.',
+      deepLink: '/me?tab=settings',
+      priority: 'URGENT',
+      platform
+    }).catch(() => {});
+    return { success: true, recoveryCodes: codes, recoveryCodesRemaining: codes.length };
   },
-  revokeSession: async ({ request, locals, platform }: any) => {
+  revokeSession: async ({ request, locals, platform, cookies }: any) => {
     if (!locals.user) return fail(401, { error: 'Não autenticado.' });
     const id = String((await request.formData()).get('sessionId') || '');
     if (!id) return fail(400, { error: 'Sessão inválida.' });
     await revokeSession(locals.user.id, id, platform?.env);
     invalidateUserSession(locals.user.id);
+    if (locals.sessionCache?.sessionId && id === locals.sessionCache.sessionId) {
+      if (cookies) clearAllAuthCookies(cookies);
+      redirect(303, '/entrar');
+    }
     return { success: true };
+  },
+  logoutCurrentSession: async ({ locals, platform, cookies }: any) => {
+    if (!locals.user) return fail(401, { error: 'Não autenticado.' });
+    const currentSessionId = locals.sessionCache?.sessionId;
+    if (currentSessionId) {
+      await revokeSession(locals.user.id, currentSessionId, platform?.env);
+    }
+    invalidateUserSession(locals.user.id);
+    if (cookies) clearAllAuthCookies(cookies);
+    redirect(303, '/entrar');
   },
   revokeOtherSessions: async ({ locals, platform }: any) => {
     if (!locals.user) return fail(401, { error: 'Não autenticado.' });
@@ -374,6 +731,55 @@ export const actions: Actions = {
     await revokeAllSessions(locals.user.id, currentSessionId, platform?.env);
     invalidateUserSession(locals.user.id);
     return { success: true };
+  },
+  updateNotificationPreferences: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { action: 'notif_prefs', error: 'Não autenticado.' });
+    const formData = await request.formData();
+    const prefs = {
+      email_new_chapters: formData.get('email_new_chapters') === 'on',
+      email_mentions: formData.get('email_mentions') === 'on',
+      email_replies: formData.get('email_replies') === 'on',
+      email_activity: formData.get('email_activity') === 'on',
+      inapp_new_chapters: formData.get('inapp_new_chapters') === 'on',
+      inapp_mentions: formData.get('inapp_mentions') === 'on',
+      inapp_replies: formData.get('inapp_replies') === 'on',
+      inapp_activity: formData.get('inapp_activity') === 'on'
+    };
+    try {
+      await executeYugabyteSql(
+        `INSERT INTO public.member_notification_preferences (
+           user_id, email_new_chapters, email_mentions, email_replies, email_activity,
+           inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+         ON CONFLICT (user_id) DO UPDATE SET
+           email_new_chapters = EXCLUDED.email_new_chapters,
+           email_mentions = EXCLUDED.email_mentions,
+           email_replies = EXCLUDED.email_replies,
+           email_activity = EXCLUDED.email_activity,
+           inapp_new_chapters = EXCLUDED.inapp_new_chapters,
+           inapp_mentions = EXCLUDED.inapp_mentions,
+           inapp_replies = EXCLUDED.inapp_replies,
+           inapp_activity = EXCLUDED.inapp_activity,
+           updated_at = now()`,
+        [
+          locals.user.id,
+          prefs.email_new_chapters,
+          prefs.email_mentions,
+          prefs.email_replies,
+          prefs.email_activity,
+          prefs.inapp_new_chapters,
+          prefs.inapp_mentions,
+          prefs.inapp_replies,
+          prefs.inapp_activity
+        ],
+        platform?.env
+      );
+    } catch (err: any) {
+      console.error('[NOTIF_PREFS_UPDATE_ERROR]', err?.code || err?.name || 'db_err');
+      return fail(500, { action: 'notif_prefs', error: 'Não foi possível salvar suas preferências de notificação.' });
+    }
+    invalidateUserSession(locals.user.id);
+    return { success: true, action: 'notif_prefs', notificationPreferences: prefs, message: 'Preferências de notificação salvas.' };
   },
   updateProfile: async ({ request, locals, platform }: { request: Request; locals: App.Locals; platform?: any }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });

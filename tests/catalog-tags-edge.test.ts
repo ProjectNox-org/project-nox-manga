@@ -6,6 +6,13 @@ vi.mock('pg', () => ({
   Pool: class {
     on() {}
     query(...args: unknown[]) { return mock.query(...args); }
+    connect() {
+      return Promise.resolve({
+        query: (...args: unknown[]) => mock.query(...args),
+        release() {},
+        on() {}
+      });
+    }
     async end() {}
   }
 }));

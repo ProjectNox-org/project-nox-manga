@@ -1,0 +1,276 @@
+// Durable outbox for the "your e-mail address was changed" notice.
+//
+// Wired: applyEmailChange() inserts the row inside the same transaction as the
+// auth.users update and the session revocation, and the internal email-processor
+// endpoint drains it (runAccountOutboxIsolated) alongside the scan queue. The
+// direct best-effort notice was removed from confirm-email, so there is exactly
+// one delivery path.
+//
+// Guarantee: durable row + bounded attempts. Not eventual delivery, not
+// exactly-once. A worker that loses its lease after Brevo accepted the message
+// can resend it; fencing keeps the stored state consistent, it cannot undo the
+// provider-side send. Brevo's /v3/smtp/email has no verified idempotency key, so
+// the custom header below is metadata only and delivery is at-least-once.
+
+import { sendBrevoEmail } from './brevo';
+import { withYugabyteTransaction } from './yugabyte';
+
+export const ACCOUNT_EMAIL_NOTICE_SUBJECT = 'Aviso de segurança: e-mail da sua conta foi alterado';
+export const ACCOUNT_EMAIL_MAX_ATTEMPTS = 5;
+export const ACCOUNT_EMAIL_RETRY_SECONDS = [60, 300, 900, 3600] as const;
+export const ACCOUNT_EMAIL_PURGE_LIMIT = 200;
+export const ACCOUNT_EMAIL_RETENTION_DAYS = 7;
+
+// Mirrors the CHECK constraints in both migrations (length() = characters, not
+// bytes, because that is what PostgreSQL measures).
+const MAX_HTML_CHARS = 2048;
+const MAX_TEXT_CHARS = 2048;
+const MAX_ERROR_CHARS = 300;
+
+type SqlClient = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount: number | null }> };
+
+export function escapeHtmlText(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] as string));
+}
+
+// `a***@dominio` - the local part is never recoverable past its first character.
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return '***';
+  return `${email[0]}***@${email.slice(at + 1)}`;
+}
+
+// Only the masked NEW address is rendered; the raw address never enters the row.
+export function buildAccountEmailNoticeHtml(maskedNewEmail: string): string {
+  const masked = escapeHtmlText(maskedNewEmail);
+  const html =
+    `<!doctype html><html lang="pt-BR"><body style="font-family:system-ui,sans-serif;line-height:1.5">` +
+    `<p>O endereço de e-mail da sua conta Project Nox foi alterado para <strong>${masked}</strong>.</p>` +
+    `<p>Se não foi você, redefina a senha imediatamente: todas as sessões existentes foram encerradas.</p>` +
+    `</body></html>`;
+  // Defensive: callers cannot exceed the DB check through a long masked value.
+  return html.length <= MAX_HTML_CHARS ? html : html.slice(0, MAX_HTML_CHARS);
+}
+
+// Plain-text alternative of the same notice, sent as Brevo textContent. It
+// carries the same masked address as the HTML part; line breaks inside the
+// masked value are collapsed so a hostile newline cannot forge notice lines.
+export function buildAccountEmailNoticeText(maskedNewEmail: string): string {
+  const masked = String(maskedNewEmail).replace(/[\r\n]+/g, ' ');
+  const text =
+    `O endereço de e-mail da sua conta Project Nox foi alterado para ${masked}.\n\n` +
+    `Se não foi você, redefina a senha imediatamente: todas as sessões existentes foram encerradas.`;
+  return text.length <= MAX_TEXT_CHARS ? text : text.slice(0, MAX_TEXT_CHARS);
+}
+
+export function accountEmailIdempotencyKey(userId: string, fingerprint: string): string {
+  return `${userId}:${fingerprint}`;
+}
+
+export function nextRetrySeconds(attempts: number): number {
+  return ACCOUNT_EMAIL_RETRY_SECONDS[Math.min(Math.max(attempts, 1), ACCOUNT_EMAIL_RETRY_SECONDS.length) - 1];
+}
+
+// Must run on the SAME transaction client as the auth.users update and the
+// session revocation: a failed INSERT has to roll back the whole change.
+// ON CONFLICT makes a token replay a no-op instead of a duplicate notice.
+export async function enqueueAccountEmailNotice(
+  client: SqlClient,
+  { userId, oldEmail, newEmail, fingerprint }: { userId: string; oldEmail: string; newEmail: string; fingerprint: string }
+): Promise<boolean> {
+  const maskedNewEmail = maskEmail(newEmail);
+  const res = await client.query(
+    `INSERT INTO public.account_email_outbox (user_id, recipient_email, subject, html_body, text_body, idempotency_key)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (idempotency_key) DO NOTHING
+     RETURNING id`,
+    [
+      userId,
+      oldEmail,
+      ACCOUNT_EMAIL_NOTICE_SUBJECT,
+      buildAccountEmailNoticeHtml(maskedNewEmail),
+      buildAccountEmailNoticeText(maskedNewEmail),
+      accountEmailIdempotencyKey(userId, fingerprint)
+    ]
+  );
+  return (res.rowCount ?? 0) === 1;
+}
+
+export interface ClaimedAccountEmail {
+  id: string;
+  recipient_email: string;
+  subject: string;
+  html_body: string;
+  // Null on rows queued before the text_body migration; those send HTML-only.
+  text_body: string | null;
+  attempts: number;
+  lease_version: number | string;
+}
+
+export async function claimAccountEmailOutbox(env: any, limit: number, workerId: string, leaseSeconds = 120): Promise<ClaimedAccountEmail[]> {
+  return withYugabyteTransaction(env, async (client) => {
+    const res = await client.query(`SELECT * FROM public.claim_account_email_outbox($1, $2, $3)`, [limit, workerId, leaseSeconds]);
+    return res.rows as ClaimedAccountEmail[];
+  });
+}
+
+// Fenced completion: `lease_version = $2 AND status = 'PROCESSING'` is the whole
+// guarantee. rowCount 0 means a newer worker owns the row, so this late result
+// is discarded and cannot overwrite it.
+//
+// scheduled_at is set to `now() + COALESCE($5, 60) seconds` when the row goes
+// back to PENDING. The COALESCE is load-bearing: `NULL || ' seconds'` is NULL,
+// which would write scheduled_at = NULL and violate NOT NULL, turning a normal
+// transient failure into an exception that leaves the row stuck in PROCESSING
+// until its lease expires.
+export async function completeAccountEmailOutbox(
+  env: any,
+  { id, leaseVersion, status, error, retryInSeconds }: { id: string; leaseVersion: number | string; status: 'SENT' | 'FAILED' | 'PENDING'; error?: string | null; retryInSeconds?: number | null }
+): Promise<boolean> {
+  return withYugabyteTransaction(env, async (client) => {
+    const res = await client.query(
+      `UPDATE public.account_email_outbox
+          SET status = $3,
+              sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
+              terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
+              last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
+              scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
+              lease_expires_at = NULL,
+              worker_id = NULL
+        WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
+      [id, leaseVersion, status, error ?? null, retryInSeconds ?? null]
+    );
+    return res.rowCount === 1;
+  });
+}
+
+export async function purgeAccountEmailOutbox(env: any, limit = ACCOUNT_EMAIL_PURGE_LIMIT): Promise<number> {
+  return withYugabyteTransaction(env, async (client) => {
+    const res = await client.query(`SELECT public.purge_account_email_outbox($1) AS removed`, [limit]);
+    return Number(res.rows[0]?.removed ?? 0);
+  });
+}
+
+/**
+ * Counts pre-existing FAILED notice rows so the composed endpoint can keep
+ * signalling a terminal delivery failure from a previous round (this run's
+ * `failed` counter only covers rows it claimed). Returns only a number, never
+ * an address. `error` lets the caller degrade when the read itself fails.
+ */
+export async function countOutstandingAccountEmailFailures(env: any): Promise<{ failed: number; error: boolean }> {
+  try {
+    return await withYugabyteTransaction(env, async (client) => {
+      const res = await client.query(`SELECT count(*)::int AS failed FROM public.account_email_outbox WHERE status = 'FAILED'`);
+      return { failed: Number(res.rows[0]?.failed ?? 0), error: false };
+    });
+  } catch {
+    return { failed: 0, error: true };
+  }
+}
+
+export interface AccountOutboxStats {
+  claimed: number;
+  sent: number;
+  retried: number;
+  failed: number;
+  // Rows whose fenced completion matched no row because a newer worker owns
+  // them now. They are neither counted as sent nor deleted: the stored row keeps
+  // its real state, so a lost lease never hides a delivery or a failure.
+  skipped: number;
+  purged: number;
+  lastError: string | null;
+}
+
+const EMPTY_STATS: AccountOutboxStats = { claimed: 0, sent: 0, retried: 0, failed: 0, skipped: 0, purged: 0, lastError: null };
+
+// Claim -> send (outside the transaction) -> fenced completion, one row at a
+// time so a single bad row cannot abort the batch.
+export async function processAccountEmailOutbox({
+  env,
+  limit = 10,
+  workerId,
+  leaseSeconds = 120,
+  send = sendBrevoEmail
+}: {
+  env?: any;
+  limit?: number;
+  workerId: string;
+  leaseSeconds?: number;
+  send?: typeof sendBrevoEmail;
+}): Promise<AccountOutboxStats> {
+  const stats: AccountOutboxStats = { ...EMPTY_STATS };
+  const claimed = await claimAccountEmailOutbox(env, limit, workerId, leaseSeconds);
+  stats.claimed = claimed.length;
+
+  for (const row of claimed) {
+    let status: 'SENT' | 'FAILED' | 'PENDING';
+    let error: string | null = null;
+    let retryInSeconds: number | null = null;
+
+    try {
+      const result = await send({
+        toEmail: row.recipient_email,
+        subject: row.subject,
+        htmlContent: row.html_body,
+        // Omitted (undefined) for legacy NULL rows so Brevo keeps HTML-only.
+        textContent: row.text_body ?? undefined,
+        customHeaders: { 'X-Provider-Request-Key': `${row.id}:${row.lease_version}` },
+        tags: ['email-change-notice']
+      });
+      if (result.success) {
+        status = 'SENT';
+      } else if (result.isPermanentFailure) {
+        status = 'FAILED';
+        error = result.error || 'permanent_failure';
+      } else if (Number(row.attempts) >= ACCOUNT_EMAIL_MAX_ATTEMPTS) {
+        status = 'FAILED';
+        error = result.error || 'attempts_exhausted';
+      } else {
+        status = 'PENDING';
+        retryInSeconds = nextRetrySeconds(Number(row.attempts));
+        error = result.error || 'transient_failure';
+      }
+    } catch (err: any) {
+      // No payload, no address: only the error class is persisted.
+      error = err?.name || 'send_threw';
+      if (Number(row.attempts) >= ACCOUNT_EMAIL_MAX_ATTEMPTS) {
+        status = 'FAILED';
+      } else {
+        status = 'PENDING';
+        retryInSeconds = nextRetrySeconds(Number(row.attempts));
+      }
+    }
+
+    // A lease lost to another worker lands here as false: the newer worker owns
+    // the row, so this late result is neither a delivery nor a failure of the
+    // stored row. Count it separately instead of inflating `sent`, and leave the
+    // row (and any FAILED evidence) visible in the table.
+    const persisted = await completeAccountEmailOutbox(env, { id: row.id, leaseVersion: row.lease_version, status, error, retryInSeconds });
+    if (!persisted) {
+      stats.skipped += 1;
+      continue;
+    }
+    if (status === 'SENT') stats.sent += 1;
+    else if (status === 'PENDING') stats.retried += 1;
+    else stats.failed += 1;
+  }
+
+  try {
+    stats.purged = await purgeAccountEmailOutbox(env);
+  } catch (err: any) {
+    stats.lastError = err?.name || 'purge_failed';
+  }
+
+  return stats;
+}
+
+// The primitive the internal endpoint must await alongside the scan work:
+// it never rejects, so a broken outbox cannot take the scan round down and a
+// broken scan round cannot hide the account outbox result (use Promise.allSettled).
+export async function runAccountOutboxIsolated(options: Parameters<typeof processAccountEmailOutbox>[0]): Promise<AccountOutboxStats> {
+  try {
+    return await processAccountEmailOutbox(options);
+  } catch (err: any) {
+    return { ...EMPTY_STATS, lastError: err?.name || 'account_outbox_failed' };
+  }
+}

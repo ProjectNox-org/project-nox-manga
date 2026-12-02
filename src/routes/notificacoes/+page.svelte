@@ -26,6 +26,7 @@
 
   // Filter tab: 'todas' | 'nao-lidas' | 'lidas'
   let activeTab = $state<'todas' | 'nao-lidas' | 'lidas'>('todas');
+  let categoryFilter = $state<'todas' | 'capitulos' | 'mencoes' | 'seguranca' | 'outras'>('todas');
   let busyAll = $state(false);
   let busyIds = new SvelteSet<string>();
 
@@ -106,14 +107,27 @@
   const readCount = $derived(localNotifications.filter((n) => n.isRead).length);
 
   // Filtered notifications
+  function classifyNotificationCategory(item: any): 'capitulos' | 'mencoes' | 'seguranca' | 'outras' {
+    const t = String(item?.type || item?.kind || '').toUpperCase();
+    if (t.includes('SECURITY') || t.includes('PASSWORD') || t.includes('2FA') || t.includes('EMAIL_CHANGE') || t.includes('RECOVERY')) {
+      return 'seguranca';
+    }
+    if (t.includes('CHAPTER')) return 'capitulos';
+    if (t.includes('MENTION') || t.includes('REPLY')) return 'mencoes';
+    return 'outras';
+  }
+
   const filteredNotifications = $derived.by(() => {
+    let base = localNotifications;
     if (activeTab === 'nao-lidas') {
-      return localNotifications.filter((n) => !n.isRead);
+      base = base.filter((n) => !n.isRead);
+    } else if (activeTab === 'lidas') {
+      base = base.filter((n) => n.isRead);
     }
-    if (activeTab === 'lidas') {
-      return localNotifications.filter((n) => n.isRead);
+    if (categoryFilter !== 'todas') {
+      base = base.filter((n) => classifyNotificationCategory(n) === categoryFilter);
     }
-    return localNotifications;
+    return base;
   });
 
   // Timeframe grouping
@@ -420,6 +434,15 @@
         badgeColor: '#6ee7b7'
       };
     }
+    if (t.includes('SECURITY') || t.includes('PASSWORD') || t.includes('2FA') || t.includes('EMAIL_CHANGE') || t.includes('RECOVERY')) {
+      return {
+        icon: ShieldAlert,
+        label: 'Segurança da Conta',
+        colorClass: 'type-ticket',
+        badgeBg: 'rgba(139, 92, 246, 0.22)',
+        badgeColor: '#ddd6fe'
+      };
+    }
     if (t.includes('REPORT') || t.includes('MODERAT') || t.includes('QC')) {
       return {
         icon: ShieldAlert,
@@ -477,6 +500,7 @@
 
       <!-- Mark All Read Action -->
       <div class="header-actions">
+        <a href="/me?tab=notifications#preferencias" class="btn-prefs-link">Preferências</a>
         <button
           type="button"
           class="btn-mark-all"
@@ -527,6 +551,14 @@
         <span class="tab-count">{readCount}</span>
       </button>
     </nav>
+
+    <div class="category-chips-bar" role="group" aria-label="Filtrar por categoria">
+      <button type="button" class="category-chip" class:active={categoryFilter === 'todas'} onclick={() => (categoryFilter = 'todas')}>Todas as categorias</button>
+      <button type="button" class="category-chip" class:active={categoryFilter === 'capitulos'} onclick={() => (categoryFilter = 'capitulos')}>Capítulos</button>
+      <button type="button" class="category-chip" class:active={categoryFilter === 'mencoes'} onclick={() => (categoryFilter = 'mencoes')}>Menções e respostas</button>
+      <button type="button" class="category-chip" class:active={categoryFilter === 'seguranca'} onclick={() => (categoryFilter = 'seguranca')}>Segurança</button>
+      <button type="button" class="category-chip" class:active={categoryFilter === 'outras'} onclick={() => (categoryFilter = 'outras')}>Outras</button>
+    </div>
 
     <!-- Content Stage -->
     <div class="notifications-stage">
@@ -806,8 +838,62 @@
   }
 
   .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
     flex-shrink: 0;
     margin-top: 0.5rem;
+  }
+
+  .btn-prefs-link {
+    display: inline-flex;
+    align-items: center;
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.34);
+    border-radius: 12px;
+    padding: 0.65rem 1rem;
+    color: #ddd6fe;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-decoration: none;
+    transition: all 0.2s ease;
+  }
+
+  .btn-prefs-link:hover {
+    background: rgba(139, 92, 246, 0.25);
+    color: #ffffff;
+  }
+
+  .category-chips-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: -1.15rem 0 1.75rem;
+  }
+
+  .category-chip {
+    min-height: 36px;
+    padding: 0.35rem 0.85rem;
+    border-radius: 9999px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .category-chip:hover {
+    border-color: rgba(167, 139, 250, 0.4);
+    color: #ffffff;
+  }
+
+  .category-chip.active {
+    background: rgba(124, 58, 237, 0.28);
+    border-color: rgba(167, 139, 250, 0.6);
+    color: #ffffff;
   }
 
   .btn-mark-all {

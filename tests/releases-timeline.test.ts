@@ -10,6 +10,7 @@ vi.mock('pg', () => {
     query = query;
     end = end;
     on = vi.fn();
+    connect = vi.fn(async () => new MockClient());
   }
   class MockClient {
     connect = vi.fn().mockResolvedValue(undefined);

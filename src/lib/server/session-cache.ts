@@ -9,6 +9,8 @@ export interface DecodedJwt {
   user_metadata?: Record<string, any>;
   app_metadata?: Record<string, any>;
   session_id?: string;
+  token_use?: string;
+  type?: string;
 }
 
 export interface CachedSession {
@@ -30,6 +32,7 @@ export interface CachedSession {
 
 const SESSION_CACHE_TTL_MS = 60_000; // 60s window (invalidated immediately on mutations via invalidateUserSession)
 const VERIFIED_TOKEN_TTL_MS = 300_000; // 5m verified JWT signature cache
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sessionCache = new Map<string, CachedSession>();
 const activeFlights = new Map<string, Promise<CachedSession>>();
 const verifiedTokens = new Map<string, { userId: string; expiresAt: number }>();
@@ -149,6 +152,12 @@ export function decodeSessionJwt(rawCookie: string): { jwt: DecodedJwt | null; a
       return { jwt: null, accessToken: '' };
     }
 
+    // Only tokens explicitly scoped to a session may authenticate. This keeps
+    // signup/recovery/2FA/email-change tokens from being replayed as cookies.
+    if (payload.type || (payload.token_use && payload.token_use !== 'session')) {
+      return { jwt: null, accessToken: '' };
+    }
+
     // Explicitly reject Supabase-issued tokens (Supabase Zero policy)
     const iss = typeof (payload as any).iss === 'string' ? (payload as any).iss.toLowerCase() : '';
     const ref = typeof (payload as any).ref === 'string' ? (payload as any).ref.toLowerCase() : '';
@@ -174,6 +183,29 @@ export function decodeSessionJwt(rawCookie: string): { jwt: DecodedJwt | null; a
 }
 
 /**
+ * Authoritative persisted-session check. Cache hits still call this so a
+ * revocation in another process takes effect on the next request.
+ */
+async function assertSessionActive(userId: string, sessionId: string, platformEnv?: any): Promise<void> {
+  // A malformed id is an invalid credential, not a database outage: casting it
+  // to uuid in SQL would raise and surface as a persistent 503.
+  if (!SESSION_ID_RE.test(sessionId)) throw new Error('SESSION_INVALID');
+  let res: any;
+  try {
+    res = await executeYugabyteSql(
+      `SELECT revoked_at IS NULL AND expires_at > now() AS active
+       FROM public.member_sessions WHERE user_id=$1 AND id=$2::uuid LIMIT 1;`,
+      [userId, sessionId],
+      platformEnv
+    );
+  } catch (err: any) {
+    console.error('[SESSION_YUGABYTE_READ_ERROR]', err?.message || err);
+    throw new Error('SESSION_DB_UNAVAILABLE', { cause: err });
+  }
+  if (!res.rows?.[0] || res.rows[0].active !== true) throw new Error('SESSION_REVOKED');
+}
+
+/**
  * Single-flight session resolver with memory cache and resilient fallback
  */
 export async function resolveSessionData(
@@ -191,7 +223,8 @@ export async function resolveSessionData(
   const now = Date.now();
 
   const cached = sessionCache.get(cacheKey);
-  if (cached && now - cached.cachedAt < SESSION_CACHE_TTL_MS) {
+  if (cached && decoded.session_id && now - cached.cachedAt < SESSION_CACHE_TTL_MS) {
+    await assertSessionActive(decoded.sub, decoded.session_id, platformEnv);
     return cached;
   }
 
@@ -234,6 +267,15 @@ export async function resolveSessionData(
       }
       const userId = decoded.sub;
 
+      // A session token must carry an explicit purpose and a persisted session
+      // id. Legacy session JWTs issued before this control have no `token_use`,
+      // accepted only when a matching member_sessions row proves revocability.
+      // Tokens minted for signup/recovery/2FA/email-change always carry `type`.
+      if (!decoded.session_id || !SESSION_ID_RE.test(decoded.session_id)) throw new Error('SESSION_INVALID');
+      if (decoded.type || (decoded.token_use && decoded.token_use !== 'session')) {
+        throw new Error('SESSION_INVALID');
+      }
+
       // Run profile, role, scans and unread queries from authoritative YugabyteDB
       let profileData: any = null;
       let roleData: any = null;
@@ -252,15 +294,15 @@ export async function resolveSessionData(
                 WHERE sm.user_id = $1 AND s.status = 'ACTIVE'
              ) sc) AS scans,
               (SELECT count(*)::int FROM notifications WHERE user_id = $1 AND read_at IS NULL) AS unread_count,
-              CASE WHEN $2::uuid IS NULL THEN true ELSE COALESCE((SELECT revoked_at IS NULL AND expires_at > now() FROM public.member_sessions WHERE user_id=$1 AND id=$2), true) END AS session_active;`,
-           [userId, decoded.session_id || null],
+              (SELECT revoked_at IS NULL AND expires_at > now() FROM public.member_sessions WHERE user_id=$1 AND id=$2::uuid) AS session_active;`,
+           [userId, decoded.session_id],
           platformEnv
         );
 
          const row = ybRes.rows[0];
-         if (row) {
-           if (decoded.session_id && !row.session_active) throw new Error('SESSION_REVOKED');
-          if (row.profile !== undefined || row.unread_count !== undefined) {
+         // Missing, expired or revoked row: fail closed. No degraded identity.
+         if (!row || row.session_active !== true) throw new Error('SESSION_REVOKED');
+         if (row.profile !== undefined || row.unread_count !== undefined) {
             profileData = row.profile || null;
             roleData = typeof row.role === 'object' && row.role !== null ? row.role : (row.role ? { role: row.role, suspended: Boolean(row.suspended) } : null);
             userScansList = Array.isArray(row.scans) ? row.scans : [];
@@ -273,11 +315,12 @@ export async function resolveSessionData(
               profileData = row;
             }
           }
-        }
       } catch (err: any) {
-        // A revoked session must never be downgraded to a warning.
+        // A revoked session must never be downgraded to a warning; a database
+        // outage must never authorize a protected session either.
         if (err?.message === 'SESSION_REVOKED') throw err;
-        console.warn('[SESSION_YUGABYTE_READ_WARN]', err?.message || err);
+        console.error('[SESSION_YUGABYTE_READ_ERROR]', err?.message || err);
+        throw new Error('SESSION_DB_UNAVAILABLE', { cause: err });
       }
 
 
@@ -364,30 +407,6 @@ export async function resolveSessionData(
       }
 
       return result;
-    } catch (error) {
-      // A revoked session must terminate the session, never fall back to a degraded identity.
-      if ((error as any)?.message === 'SESSION_REVOKED') throw error;
-      if (!identityVerified) throw error;
-      // Degraded fallback without breaking auth
-      const userId = decoded.sub;
-      return {
-        user: {
-          id: userId,
-          email: decoded.email,
-          isPending: false
-        },
-        role: null,
-        profile: {
-          id: userId,
-          display_name: decoded.email ? decoded.email.split('@')[0] : 'Leitor',
-          username: decoded.email ? decoded.email.split('@')[0] : 'leitor',
-          role: 'LEITOR'
-        },
-        userScans: [],
-        unread: 0,
-        cachedAt: now,
-        tokenExp: decoded.exp
-      };
     } finally {
       activeFlights.delete(cacheKey);
     }

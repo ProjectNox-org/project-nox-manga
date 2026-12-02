@@ -185,6 +185,32 @@ function splitSqlStatements(sql) {
   return statements;
 }
 
+// A PostgreSQL-specific migration is recorded in this YSQL ledger as a
+// fail-closed guard by scripts/migrate-postgres-specific.mjs (checksum of the
+// SQL it actually executed). It is honoured ONLY when every proof matches:
+//   1. the guard checksum equals the PostgreSQL ledger checksum;
+//   2. the PostgreSQL ledger source_path is exactly supabase/migrations/<name>;
+//   3. the current supabase/migrations/<name> hash equals that checksum.
+// Any missing table, missing row, mismatch or drift returns false so the
+// caller keeps the original hard failure instead of replaying the YSQL variant.
+async function isProvenPostgresGuard(client, name, guardChecksum) {
+  const ledger = await client.query("SELECT to_regclass('public.nox_pg_migrations') AS name");
+  if (!ledger.rows[0].name) return false;
+  const row = await client.query(
+    'SELECT checksum, source_path FROM public.nox_pg_migrations WHERE filename = $1',
+    [name]
+  );
+  if (!row.rows.length) return false;
+  const { checksum, source_path: sourcePath } = row.rows[0];
+  if (checksum !== guardChecksum) return false;
+  if (typeof sourcePath !== 'string') return false;
+  if (sourcePath.replace(/\\/g, '/') !== `supabase/migrations/${name}`) return false;
+  const file = path.join(root, 'supabase', 'migrations', name);
+  if (!fs.existsSync(file)) return false;
+  const actual = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  return actual === checksum;
+}
+
 async function main() {
   await client.connect();
   try {
@@ -219,15 +245,22 @@ async function main() {
       ? await client.query('SELECT filename, checksum FROM public.nox_schema_migrations ORDER BY filename')
       : { rows: [] };
     const appliedByName = new Map(applied.rows.map((row) => [row.filename, row.checksum]));
-    const pending = migrationFiles().filter((migration) => {
+    const pending = [];
+    for (const migration of migrationFiles()) {
       const existing = appliedByName.get(migration.name);
-      if (existing && existing !== migration.checksum) {
-        throw new Error(
-          `Checksum mismatch for already-applied migration ${migration.name}; create a new migration instead of editing history`
-        );
+      if (!existing) {
+        pending.push(migration);
+        continue;
       }
-      return !existing;
-    });
+      if (existing === migration.checksum) continue;
+      if (await isProvenPostgresGuard(client, migration.name, existing)) {
+        console.log(`skipped ${migration.name} (proven PostgreSQL-specific migration)`);
+        continue;
+      }
+      throw new Error(
+        `Checksum mismatch for already-applied migration ${migration.name}; create a new migration instead of editing history`
+      );
+    }
 
     if (statusOnly) {
       console.log(`YSQL migrations: ${applied.rows.length} applied, ${pending.length} pending`);
