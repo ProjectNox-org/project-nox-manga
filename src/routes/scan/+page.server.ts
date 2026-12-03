@@ -4304,7 +4304,7 @@ export const actions: Actions = {
 
       const hasRawRole = (memberPositions || []).some((p: any) => {
         const name = (p.name || '').toLowerCase();
-        return name.includes('raw');
+        return /\braw\b/.test(name);
       });
 
       if (!hasRawRole) {

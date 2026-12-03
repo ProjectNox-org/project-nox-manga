@@ -55,6 +55,10 @@ function slugMatchesPositionName(stageSlug: string): string[] {
   }
 }
 
+function matchesStageKeyword(posName: string, kw: string): boolean {
+  return kw === 'raw' ? /\braw\b/.test(posName) : posName.includes(kw);
+}
+
 export async function findEligibleUsersForWorkflowStage(
   scanId: string,
   workflowStageId: string,
@@ -99,12 +103,14 @@ export async function findEligibleUsersForWorkflowStage(
     const userPosIds = Array.isArray(row.position_ids) ? row.position_ids : [];
     const userPosNames = Array.isArray(row.position_names) ? row.position_names : [];
 
-    if (allowedPos.length > 0 && userPosIds.some((id) => allowedPos.includes(id))) {
-      recipients.add(row.user_id);
+    if (allowedPos.length > 0) {
+      if (userPosIds.some((id) => allowedPos.includes(id))) {
+        recipients.add(row.user_id);
+      }
       continue;
     }
 
-    if (keywords.length > 0 && userPosNames.some((n) => keywords.some((kw) => n.includes(kw)))) {
+    if (keywords.length > 0 && userPosNames.some((n) => keywords.some((kw) => matchesStageKeyword(n, kw)))) {
       recipients.add(row.user_id);
       continue;
     }
