@@ -23,8 +23,11 @@
     History,
     Check,
     AlertTriangle,
-    ArrowUpDown
+    ArrowUpDown,
+    Trash2
   } from '@lucide/svelte';
+  import DeleteChapterModal from './DeleteChapterModal.svelte';
+  import { submitScanAction } from '$lib/scan-actions';
   import WorkCover from './WorkCover.svelte';
 
   interface Work {
@@ -126,6 +129,31 @@
   // Homologation Fixtures for Testing & Scenarios
   type FixtureMode = 'REAL' | 'MULTI' | 'LONG_TITLE' | 'NO_COVER' | 'PAUSED' | 'EMPTY' | 'MEMBER_VIEW';
   let fixtureMode = $state<FixtureMode>('REAL');
+
+  let canDeletePipeline = $derived(userRole === 'OWNER' || userRole === 'ADMIN');
+  let deletePipelineTarget = $state<any>(null);
+  let deletePipelineBusy = $state(false);
+  let deletePipelineError = $state<string | null>(null);
+
+  async function handleConfirmDeletePipeline(payload: {
+    productionChapterId: string;
+    confirmation: string;
+    reason: string;
+  }) {
+    deletePipelineBusy = true;
+    deletePipelineError = null;
+    const res = await submitScanAction('deleteProductionChapter', {
+      production_chapter_id: payload.productionChapterId,
+      confirmation: payload.confirmation,
+      reason: payload.reason
+    });
+    deletePipelineBusy = false;
+    if (!res.ok) {
+      deletePipelineError = res.message || 'Não foi possível excluir o capítulo da pipeline.';
+      return;
+    }
+    deletePipelineTarget = null;
+  }
   let isScenariosMenuOpen = $state(false);
 
   // Level 1 vs Level 2 View State
@@ -1698,6 +1726,20 @@
                       >
                         <span>Abrir na Área de Produção</span>
                       </button>
+                      {#if canDeletePipeline}
+                        <button
+                          type="button"
+                          class="btn-delete-pipeline-row"
+                          title="Excluir capítulo da pipeline interna"
+                          onclick={() => {
+                            deletePipelineError = null;
+                            deletePipelineTarget = pCh;
+                          }}
+                        >
+                          <Trash2 size={13} />
+                          <span>Excluir</span>
+                        </button>
+                      {/if}
                     </div>
                   </div>
                 {/each}
@@ -1754,9 +1796,40 @@
       {/if}
     </div>
   {/if}
+
+  <DeleteChapterModal
+    open={Boolean(deletePipelineTarget)}
+    productionChapterId={deletePipelineTarget?.id || ''}
+    workTitle={selectedWorkForManage?.title || 'Obra'}
+    chapterNumber={deletePipelineTarget?.chapter_number ?? ''}
+    chapterLabel={deletePipelineTarget?.chapter_label || null}
+    chapterStatus={deletePipelineTarget?.status || null}
+    busy={deletePipelineBusy}
+    errorMessage={deletePipelineError}
+    onCancel={() => { if (!deletePipelineBusy) { deletePipelineTarget = null; deletePipelineError = null; } }}
+    onConfirm={handleConfirmDeletePipeline}
+  />
 </div>
 
 <style>
+  .btn-delete-pipeline-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0.42rem 0.72rem;
+    border-radius: 8px;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .btn-delete-pipeline-row:hover {
+    background: rgba(239, 68, 68, 0.22);
+    color: #ffffff;
+  }
   /* Base Reset & Variables */
   .obras-view-root {
     display: flex;

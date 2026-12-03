@@ -601,15 +601,24 @@
     </div>
   </nav>
 
-  <!-- Sidebar Footer External Link -->
+  <!-- Sidebar Footer External Links -->
   <div class="sidebar-footer">
+    <a
+      href="/"
+      class="public-page-link site-home-link"
+      title="Sair da área interna e voltar ao site principal do Project Nox"
+    >
+      <span>Voltar ao site</span>
+      <Home size={13} />
+    </a>
     <a
       href="/scans/{currentScan?.slug || ''}"
       target="_blank"
       rel="noopener noreferrer"
       class="public-page-link"
+      title="Abrir página pública desta Scan em nova aba"
     >
-      <span>Ver Página Pública</span>
+      <span>Página pública da Scan</span>
       <ExternalLink size={13} />
     </a>
   </div>

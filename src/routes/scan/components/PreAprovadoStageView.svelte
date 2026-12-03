@@ -18,9 +18,12 @@
     Search,
     ShieldAlert,
     ShieldCheck,
+    Trash2,
     X
   } from '@lucide/svelte';
   import WorkCover from './WorkCover.svelte';
+  import DeleteChapterModal from './DeleteChapterModal.svelte';
+  import { submitScanAction } from '$lib/scan-actions';
 
   interface Props {
     stages?: any[];
@@ -76,6 +79,30 @@
   let canPublish = $derived(
     isOwnerOrAdminProp || userRole === 'OWNER' || userRole === 'ADMIN'
   );
+
+  let deleteTargetItem = $state<any>(null);
+  let deleteBusy = $state(false);
+  let deleteError = $state<string | null>(null);
+
+  async function handleConfirmDeletePipeline(payload: {
+    productionChapterId: string;
+    confirmation: string;
+    reason: string;
+  }) {
+    deleteBusy = true;
+    deleteError = null;
+    const res = await submitScanAction('deleteProductionChapter', {
+      production_chapter_id: payload.productionChapterId,
+      confirmation: payload.confirmation,
+      reason: payload.reason
+    });
+    deleteBusy = false;
+    if (!res.ok) {
+      deleteError = res.message || 'Não foi possível excluir o capítulo da pipeline.';
+      return;
+    }
+    deleteTargetItem = null;
+  }
 
   // Canonical stages in strict editorial order
   const CANONICAL_STAGES = [
@@ -681,6 +708,20 @@
                     <span>Aguardando Dono/Gerente</span>
                   </span>
                 {/if}
+                {#if canPublish && item.ch?.id}
+                  <button
+                    type="button"
+                    class="btn-action-delete-pipeline"
+                    title="Excluir capítulo da pipeline interna"
+                    onclick={() => {
+                      deleteError = null;
+                      deleteTargetItem = item;
+                    }}
+                  >
+                    <Trash2 size={13} />
+                    <span>Excluir</span>
+                  </button>
+                {/if}
               </div>
             </div>
 
@@ -1185,9 +1226,42 @@
       </div>
     </div>
   {/if}
+
+  <DeleteChapterModal
+    open={Boolean(deleteTargetItem)}
+    productionChapterId={deleteTargetItem?.ch?.id || ''}
+    workTitle={deleteTargetItem?.work?.title || 'Obra'}
+    chapterNumber={deleteTargetItem?.ch?.chapter_number ?? ''}
+    chapterLabel={deleteTargetItem?.ch?.chapter_label || null}
+    chapterStatus={deleteTargetItem?.ch?.status || null}
+    busy={deleteBusy}
+    errorMessage={deleteError}
+    onCancel={() => { if (!deleteBusy) { deleteTargetItem = null; deleteError = null; } }}
+    onConfirm={handleConfirmDeletePipeline}
+  />
 </div>
 
 <style>
+  .btn-action-delete-pipeline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0.5rem 0.8rem;
+    border-radius: 9px;
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    min-height: 36px;
+    white-space: nowrap;
+  }
+
+  .btn-action-delete-pipeline:hover {
+    background: rgba(239, 68, 68, 0.22);
+    color: #ffffff;
+  }
   /* =====================================================================
      BASE ROOT & TOKENS
      ===================================================================== */
