@@ -200,13 +200,14 @@
   let candidateResults = $state<any[]>([]);
   let searchLoading = $state(false);
   let searchDone = $state(false);
+  let searchError = $state('');
+  let searchAbort: AbortController | null = null;
   let isUrlQuery = $state(false);
   let detectedProvider = $state<string | null>(null);
   let searchDebounceTimeout: any = null;
 
   function detectProvider(val: string): string | null {
     const lower = val.toLowerCase();
-    if (lower.includes('kuro')) return 'kuro';
     if (lower.includes('nexus')) return 'nexus';
     if (lower.includes('mangaflix')) return 'mangaflix';
     if (lower.includes('manhastro')) return 'manhastro';
@@ -221,6 +222,8 @@
     detectedProvider = detectProvider(val);
     isUrlQuery = val.trim().startsWith('http') || val.includes('.com') || val.includes('.org');
 
+    searchAbort?.abort();
+    searchError = '';
     if (val.trim().length < 2) {
       candidateResults = [];
       searchLoading = false;
@@ -231,18 +234,30 @@
     searchLoading = true;
     searchDebounceTimeout = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/internal/importer/search-candidates?q=${encodeURIComponent(val.trim())}`);
+        const controller = new AbortController();
+        searchAbort = controller;
+        const res = await fetch(`/api/internal/importer/search-candidates?q=${encodeURIComponent(val.trim())}`, {
+          signal: controller.signal,
+        });
         if (res.ok) {
           const json = await res.json();
           candidateResults = json.candidates || [];
           isUrlQuery = Boolean(json.isUrl);
+        } else {
+          candidateResults = [];
+          searchError =
+            res.status === 403
+              ? 'Seu cargo não tem permissão para priorizar obras no Importer.'
+              : `Falha na busca (HTTP ${res.status}). Tente novamente.`;
         }
-      } catch {
+      } catch (err: any) {
+        // A newer keystroke aborted this request; its own fetch owns the state now.
+        if (err?.name === 'AbortError') return;
         candidateResults = [];
-      } finally {
-        searchLoading = false;
-        searchDone = true;
+        searchError = 'Sem conexão com o servidor. Tente novamente.';
       }
+      searchLoading = false;
+      searchDone = true;
     }, isUrlQuery ? 100 : 300);
   }
 
@@ -1152,7 +1167,7 @@
         <div>
           <h2 class="priority-entry-heading">Prioridade Absoluta</h2>
           <p class="priority-entry-desc">
-            Cole a URL de qualquer fonte suportada (Nexus, Kuro, MangaFlix, Manhastro, MangoToons) ou busque pelo título para dedicar 100% da capacidade do Importer à obra selecionada.
+            Cole a URL da obra numa fonte suportada (Nexus, MangaFlix, Manhastro, MangoToons) ou busque pelo título. A obra recebe prioridade Staff: passa à frente da fila de rotina (P1/P2) e fica abaixo apenas do P0 de manutenção crítica.
           </p>
         </div>
       </div>
@@ -1267,6 +1282,11 @@
           {/each}
         </div>
       </div>
+    {:else if searchError && !searchLoading}
+      <div class="search-empty-state" role="alert">
+        <AlertTriangle size={18} />
+        <span>{searchError}</span>
+      </div>
     {:else if searchQuery && !searchLoading && searchDone}
       <div class="search-empty-state">
         <AlertTriangle size={18} />
@@ -1347,7 +1367,7 @@
         <div>
           <h2 class="health-title">Saúde do Catálogo & Reconciliação Multi-Fonte</h2>
           <p class="health-subtitle">
-            Auditoria contínua de completude, descoberta cross-provider (Nexus, Kuro, MangaFlix, MangoToons, Manhastro) e eliminação determinística de lacunas sem duplicações.
+            Auditoria contínua de completude, descoberta cross-provider (Nexus, MangaFlix, MangoToons, Manhastro) e eliminação determinística de lacunas sem duplicações.
           </p>
         </div>
       </div>

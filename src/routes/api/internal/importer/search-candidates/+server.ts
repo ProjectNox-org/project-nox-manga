@@ -5,8 +5,16 @@ export const GET = async ({ url, locals, platform }: any) => {
   if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
     return json({ error: 'Não autorizado' }, { status: 403 });
   }
+  try {
+    return await searchCandidates(url.searchParams.get('q')?.trim() || '', platform);
+  } catch (err: any) {
+    // A failed lookup must not render as "no matching work" in the panel.
+    console.error('[IMPORTER_SEARCH_FAIL]', err?.message || err);
+    return json({ error: 'Falha ao consultar o catálogo', candidates: [] }, { status: 500 });
+  }
+};
 
-  const q = url.searchParams.get('q')?.trim() || '';
+async function searchCandidates(q: string, platform: any) {
   if (!q || q.length < 2) {
     return json({ candidates: [], isUrl: false });
   }
@@ -24,7 +32,7 @@ export const GET = async ({ url, locals, platform }: any) => {
       LEFT JOIN works w ON w.id = m.work_id
       WHERE m.source = $1 AND (m.source_slug = $2 OR m.source_work_id = $2)
       LIMIT 5;
-    `, [provider, slug], platform?.env).catch(() => ({ rows: [] }));
+    `, [provider, slug], platform?.env);
 
     const mappings = mapRes.rows || [];
     if (mappings.length > 0) {
@@ -67,6 +75,8 @@ export const GET = async ({ url, locals, platform }: any) => {
   const results: any[] = [];
   const seenKeys = new Set<string>();
   const searchPattern = `%${q}%`;
+  // Slugs are accent-free, so matching the slugified query covers accents/punctuation without unaccent.
+  const querySlug = slugify(q);
 
   // A. Search in existing works
   const worksRes = await executeYugabyteSql(`
@@ -74,9 +84,13 @@ export const GET = async ({ url, locals, platform }: any) => {
            (SELECT json_agg(json_build_object('source', m.source, 'source_work_id', m.source_work_id, 'source_slug', m.source_slug, 'metadata', m.metadata))
             FROM importer_work_mappings m WHERE m.work_id = w.id) AS importer_work_mappings
     FROM works w
-    WHERE w.search_text ILIKE $1 OR w.title ILIKE $1 OR w.slug ILIKE $1
+    WHERE w.search_text ILIKE $1 OR w.title ILIKE $1 OR w.slug ILIKE $1 OR w.slug ILIKE $2
+    ORDER BY (lower(w.slug) = $3 OR lower(w.title) = lower($4)) DESC,
+             (w.slug ILIKE $5) DESC,
+             similarity(coalesce(w.search_text, w.title), $4) DESC,
+             w.title ASC
     LIMIT 10;
-  `, [searchPattern], platform?.env).catch(() => ({ rows: [] }));
+  `, [searchPattern, `%${querySlug || q}%`, querySlug, q, `${querySlug || q}%`], platform?.env);
 
   for (const w of (worksRes.rows || []) as any[]) {
     const primaryMapping = w.importer_work_mappings?.[0];
@@ -104,7 +118,7 @@ export const GET = async ({ url, locals, platform }: any) => {
     LEFT JOIN works w ON w.id = m.work_id
     WHERE m.source_title ILIKE $1 OR m.source_slug ILIKE $1
     LIMIT 10;
-  `, [searchPattern], platform?.env).catch(() => ({ rows: [] }));
+  `, [searchPattern], platform?.env);
 
   for (const m of (mappingsRes.rows || []) as any[]) {
     const key = m.work_id ? `nox:${m.work_id}` : `src:${m.source}:${m.source_work_id}`;
@@ -127,7 +141,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   // C. If staff searched for something not in the catalog, also suggest importing as a new work across sources
   if (results.length < 3) {
     const searchSlug = slugify(q);
-    const supportedProviders = ['nexus', 'kuro', 'mangaflix', 'manhastro', 'mangotoons'];
+    const supportedProviders = Object.values(PROVIDER_HOSTS);
     for (const prov of supportedProviders) {
       const key = `new:${prov}:${searchSlug}`;
       if (!seenKeys.has(key)) {
@@ -149,6 +163,14 @@ export const GET = async ({ url, locals, platform }: any) => {
   }
 
   return json({ isUrl: false, candidates: results.slice(0, 10) });
+}
+
+// Exact hosts of the Importer adapters (project-nox-importer src/sources/*); Kuro was retired on 2026-10-18.
+const PROVIDER_HOSTS: Record<string, string> = {
+  'nexusmangas.com': 'nexus',
+  'mangaflix.net': 'mangaflix',
+  'manhastro.net': 'manhastro',
+  'mangotoons.com': 'mangotoons',
 };
 
 function detectProviderFromUrl(rawUrl: string): { provider: string; slug: string; cleanUrl: string } | null {
@@ -158,12 +180,7 @@ function detectProviderFromUrl(rawUrl: string): { provider: string; slug: string
     const host = u.hostname.toLowerCase();
     const path = u.pathname;
 
-    let provider = '';
-    if (host.includes('kuro')) provider = 'kuro';
-    else if (host.includes('nexus')) provider = 'nexus';
-    else if (host.includes('mangaflix')) provider = 'mangaflix';
-    else if (host.includes('manhastro')) provider = 'manhastro';
-    else if (host.includes('mangotoons')) provider = 'mangotoons';
+    const provider = PROVIDER_HOSTS[host.replace(/^www\./, '')] || '';
 
     if (!provider) return null;
 
