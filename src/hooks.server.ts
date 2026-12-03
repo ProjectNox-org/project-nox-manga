@@ -83,7 +83,9 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
   ensureNodeIpv4Order();
   injectVpsOrDevPlatform(event);
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(event.request.method)) {
-    const isInternal = event.url.pathname.startsWith('/api/internal/');
+    // Only cookie-less internal calls (timers, Bearer bridges) skip Origin: a browser session there would be CSRF-able.
+    const isInternal =
+      event.url.pathname.startsWith('/api/internal/') && !extractFullAuthCookie(event.cookies.getAll());
     const originHeader = event.request.headers.get('origin');
     const isMihonBearerApi =
       event.url.pathname === '/api/mihon/progress' &&

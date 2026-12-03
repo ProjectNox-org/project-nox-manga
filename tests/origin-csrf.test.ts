@@ -17,7 +17,7 @@ import { handle } from '../src/hooks.server';
 const ORIGIN = 'https://nox.invalid';
 const PAGE = '/auth/confirm-email';
 
-function makeEvent(method: string, origin: string | null, path = PAGE) {
+function makeEvent(method: string, origin: string | null, path = PAGE, cookies: Array<{ name: string; value: string }> = []) {
   const headers: Record<string, string> = { accept: 'text/html' };
   if (origin !== null) headers.origin = origin;
   return {
@@ -26,7 +26,7 @@ function makeEvent(method: string, origin: string | null, path = PAGE) {
     platform: { env: {} },
     locals: {} as any,
     cookies: {
-      getAll: () => [],
+      getAll: () => cookies,
       get: () => undefined,
       set: () => {},
       delete: () => {}
@@ -79,6 +79,28 @@ describe('CSRF origin enforcement on the email-confirmation POST', () => {
     const response = await handle({ event: makeEvent('GET', null), resolve });
     expect(response.status).toBe(200);
     expect(resolve).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CSRF origin enforcement on /api/internal', () => {
+  const INTERNAL = '/api/internal/scan-autodrop';
+  // Shape of a real session cookie: header.payload.signature JWT under the canonical name.
+  const jwt = (p: object) => ['e30', Buffer.from(JSON.stringify(p)).toString('base64url'), 'sig'].join('.');
+  const sessionCookie = [{ name: 'nox-auth-token', value: jwt({ sub: 'u1', exp: 4102444800 }) }];
+
+  it('lets a cookie-less internal call (timer/Bearer bridge) through without Origin', async () => {
+    const resolve = vi.fn(async () => new Response('ok', { status: 200 }));
+    const response = await handle({ event: makeEvent('POST', null, INTERNAL), resolve });
+    expect(response.status).toBe(200);
+  });
+
+  it('rejects a cross-site POST to an internal route when a browser session cookie is present', async () => {
+    const resolve = vi.fn(async () => new Response('ok', { status: 200 }));
+    const error = await rejection(() =>
+      handle({ event: makeEvent('POST', 'https://evil.example', INTERNAL, sessionCookie), resolve })
+    );
+    expect(error.status).toBe(403);
+    expect(resolve).not.toHaveBeenCalled();
   });
 });
 
