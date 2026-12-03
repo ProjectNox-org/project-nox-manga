@@ -23,11 +23,30 @@ const intOrNull = (v: unknown) => {
 
 const WORK_KINDS = ['MANGA', 'MANHWA', 'MANHUA', 'WEBTOON', 'UNKNOWN'];
 const WORK_STATUSES = ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED', 'UNKNOWN'];
+// Same rule as the editor input's pattern; every production slug already matches it.
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// B-061: trims, drops empties, case-insensitive duplicates and copies of the main title; keeps the editor's order.
+export function cleanAliases(raw: unknown, title: string): { aliases: string[]; dropped: number } {
+  const list = Array.isArray(raw) ? raw.map((a) => String(a).trim()) : [];
+  const seen = new Set([title.trim().toLocaleLowerCase('pt-BR')]);
+  const aliases = list.filter((a) => {
+    const key = a.toLocaleLowerCase('pt-BR');
+    if (!a || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { aliases, dropped: list.filter(Boolean).length - aliases.length };
+}
 
 async function saveWork(client: Client, d: Data) {
   const title = text(d.title).trim();
   const slug = text(d.slug).trim();
   if (!title || !slug) throw new EditorActionError('Título e slug são obrigatórios.');
+  if (!SLUG_RE.test(slug) || slug.length > 200) {
+    throw new EditorActionError('Slug inválido: use só letras minúsculas sem acento, números e hífens (ex.: torre-de-deus).');
+  }
+  const { aliases, dropped: aliasesDropped } = cleanAliases(d.aliases, title);
   // works.kind/status have no CHECK constraint on PG18; UNKNOWN exists in production (Importer) and must stay saveable.
   if (!WORK_KINDS.includes(d.kind)) throw new EditorActionError('Formato da obra inválido.');
   if (!WORK_STATUSES.includes(d.status)) throw new EditorActionError('Status da obra inválido.');
@@ -49,6 +68,10 @@ async function saveWork(client: Client, d: Data) {
       error(409, 'Esta obra foi alterada em outra aba ou por outra pessoa depois que você a abriu. Recarregue a página para ver a versão atual antes de salvar.');
     }
   }
+  // B-060: the slug before this save goes into the audit entry, so /obra/<old-slug> can redirect.
+  const prev = uuidOrNull(d.id)
+    ? (await client.query(`SELECT slug FROM public.works WHERE id = $1::uuid`, [uuidOrNull(d.id)])).rows[0]?.slug
+    : null;
   const res = await client.query(
     `INSERT INTO public.works (id, slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, content_rating, cover_id)
      VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::uuid)
@@ -62,7 +85,7 @@ async function saveWork(client: Client, d: Data) {
       uuidOrNull(d.id),
       slug,
       title,
-      Array.isArray(d.aliases) ? d.aliases.map(String) : [],
+      aliases,
       text(d.synopsis),
       text(d.description),
       text(d.author),
@@ -123,7 +146,7 @@ async function saveWork(client: Client, d: Data) {
       );
     }
   }
-  return { id };
+  return { id, aliases_dropped: aliasesDropped, ...(prev && prev !== slug ? { previous_slug: prev } : {}) };
 }
 
 async function saveTag(client: Client, d: Data) {
@@ -233,7 +256,7 @@ export async function runEditorAction(action: EditorAction, data: Data, actorId:
     const target = typeof result.id === 'string' && /^[0-9a-f-]{36}$/i.test(result.id) ? result.id : null;
     await client.query(
       `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb)`,
-      [actorId, action, target, JSON.stringify(data)]
+      [actorId, action, target, JSON.stringify(result.previous_slug ? { ...data, previous_slug: result.previous_slug } : data)]
     );
     return { ok: true, ...result };
   });

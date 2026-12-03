@@ -1281,7 +1281,7 @@ export async function fetchFullWorkPageFromYugabyte(
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slugOrId);
   const baseOpKey = `work_full_base_${slugOrId}_${preview}`;
 
-  // 1. Fetch base bundle (cached for 30 seconds across all readers)
+  // 1. Fetch base bundle (cached for 180 s per isolate since d2f6537; editor changes reach the public page within that window)
   const base = await withYugabyteLkg<FullWorkPageBundle | null>(
     baseOpKey,
     async () => {

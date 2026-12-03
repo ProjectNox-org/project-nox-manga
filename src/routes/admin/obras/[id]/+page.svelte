@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { goto, invalidateAll } from '$app/navigation';
+  import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
   import { kindLabels, statusLabels, slugify } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
@@ -163,6 +163,15 @@
     }
   }
 
+  // B-063: leaving with unsaved edits asked nothing and dropped them.
+  let dirty = $state(false);
+  beforeNavigate(({ cancel, type }) => {
+    if (!dirty) return;
+    if (type === 'leave') cancel(); // reload/close: the browser shows its own "leave site?" prompt
+    else if (!confirm('Há alterações não salvas nesta obra. Sair e descartá-las?')) cancel();
+    else dirty = false;
+  });
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     busy = true;
@@ -187,10 +196,15 @@
         apply_to_chapters: applyToExistingChapters
       });
 
+      dirty = false;
       if (!data.work) {
         goto(`/admin/obras/${result.id}`);
       } else {
-        notice = 'Obra salva com sucesso.';
+        notice = result.aliases_dropped
+          ? `Obra salva. ${result.aliases_dropped} título(s) alternativo(s) repetido(s) ou igual(is) ao título foram ignorados.`
+          : result.previous_slug
+            ? `Obra salva. O endereço antigo /obra/${result.previous_slug} continua levando a esta obra.`
+            : 'Obra salva com sucesso.';
         noticeType = 'success';
         saveState = 'saved';
         await invalidateAll();
@@ -299,6 +313,28 @@
     </div>
   {/if}
 
+  {#if data.work}
+    <!-- B-062: who saved what and when, from audit_log -->
+    <details class="provenance-panel history-panel">
+      <summary><h2 class="history-title">Histórico de edição</h2></summary>
+      {#if data.history === null}
+        <p class="history-empty" role="alert">Histórico indisponível agora (falha ao consultar). Isso não significa que a obra não tenha edições.</p>
+      {:else if !data.history.length}
+        <p class="history-empty">Nenhuma edição pelo painel registrada (obras do Importer só aparecem aqui após a primeira edição manual).</p>
+      {:else}
+        <ol class="history-list">
+          {#each data.history as h (h.at)}
+            <li>
+              <time datetime={h.at}>{new Date(h.at).toLocaleString('pt-BR')}</time>
+              <strong>{h.actor}</strong>
+              <span>{h.fields.length ? h.fields.join(', ') : 'Salvou sem alterar campos'}</span>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+    </details>
+  {/if}
+
   {#if data.work && data.provenance}
     <section class="provenance-panel" aria-labelledby="metadata-provenance-title">
       <div class="provenance-heading">
@@ -376,7 +412,7 @@
   {/if}
 
   <!-- Main Work Form -->
-  <form class="editor-panel-form" onsubmit={save}>
+  <form class="editor-panel-form" onsubmit={save} oninput={() => (dirty = true)} onchange={() => (dirty = true)}>
     <!-- Cover Section Studio -->
     <div class="cover-studio-row">
       <div class="cover-preview-box">
@@ -456,13 +492,13 @@
 
       <!-- Synopsis -->
       <label class="field-wrap col-full">
-        <span class="field-label">Sinopse da Obra <strong class="req">*</strong></span>
+        <!-- B-064: optional; 3.8k production works have none, and requiring it blocked fixing any other field. -->
+        <span class="field-label">Sinopse da Obra <span class="field-optional">(opcional)</span></span>
         <textarea
           name="synopsis"
           class="field-textarea"
           rows="4"
           maxlength="5000"
-          required
           placeholder="Apresentação inicial para os leitores..."
         >{data.work?.synopsis || ''}</textarea>
       </label>
@@ -2137,4 +2173,42 @@
   ul.tag-chips-wrap { list-style: none; margin: 0; padding: 0; }
   button.tag-chip-label { font: inherit; min-height: 36px; cursor: pointer; }
   @media (max-width: 480px) { .tag-search-row { grid-template-columns: 1fr; } }
+  .history-panel summary {
+    cursor: pointer;
+    list-style: revert;
+  }
+
+  .history-title {
+    display: inline;
+    font-size: 1rem;
+    margin: 0;
+  }
+
+  .history-empty {
+    color: #98a2b8;
+    font-size: 0.85rem;
+  }
+
+  .history-list {
+    margin: 12px 0 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 8px;
+    font-size: 0.85rem;
+  }
+
+  .history-list li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    overflow-wrap: anywhere;
+  }
+
+  .history-list time {
+    color: #98a2b8;
+  }
+  .field-optional {
+    font-weight: 400;
+    color: #98a2b8;
+  }
 </style>

@@ -65,6 +65,19 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     }
   }
 
+  if (!work && !isTargetUuid) {
+    // B-060: a slug changed in the editor keeps working; the audit entry of that save holds the previous slug.
+    // shortcut: unindexed scan of audit_log (350 rows in production), only on this 404 path; index it if it grows past ~100k.
+    const moved = await executeYugabyteSql(
+      `SELECT w.slug FROM public.audit_log al JOIN public.works w ON w.id = al.target_id
+        WHERE al.action = 'work' AND al.metadata->>'previous_slug' = $1 AND w.published = true AND w.slug <> $1
+        ORDER BY al.created_at DESC LIMIT 1`,
+      [params.slug],
+      platform?.env
+    ).catch(() => ({ rows: [] as any[] }));
+    if (moved.rows[0]?.slug) redirect(301, `/obra/${moved.rows[0].slug}`);
+  }
+
   if (!work) {
     error(404, 'Obra não encontrada');
   }

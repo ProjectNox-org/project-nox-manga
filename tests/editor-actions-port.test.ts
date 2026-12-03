@@ -1,17 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const queries: string[] = [];
+const calls: { sql: string; params: any[] }[] = [];
 let sameVersion = true;
+let storedSlug = 't';
 vi.mock('$lib/server/yugabyte', () => ({
   withYugabyteTransaction: async (_env: any, fn: any) =>
     fn({
-      query: async (sql: string) => (
-        queries.push(sql), { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 }
-      ),
+      query: async (sql: string, params: any[] = []) => {
+        queries.push(sql);
+        calls.push({ sql, params });
+        if (sql.includes('SELECT slug FROM public.works')) return { rows: [{ slug: storedSlug }], rowCount: 1 };
+        return { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 };
+      },
     }),
 }));
 
-import { PUBLIC_SETTING_KEYS, runEditorAction, runOwnerAction } from '../src/lib/server/editor-actions';
+import { PUBLIC_SETTING_KEYS, cleanAliases, runEditorAction, runOwnerAction } from '../src/lib/server/editor-actions';
+import { buildWorkHistory } from '../src/lib/server/work-history';
 
 describe('editor/owner action port (B-044)', () => {
   it('never lets the panel write the Importer control keys stored in settings', async () => {
@@ -53,5 +59,44 @@ describe('editor/owner action port (B-044)', () => {
     queries.length = 0;
     await runEditorAction('work', { ...base, expected_updated_at: undefined }, 'a');
     expect(queries.some((q) => q.includes('FOR UPDATE'))).toBe(false);
+  });
+
+  it('rejects a slug the public URL cannot carry (B04-005)', async () => {
+    const base = { title: 'T', kind: 'MANHWA', status: 'ONGOING' };
+    for (const slug of ['Torre de Deus', 'torre_de_deus', 'ação', 'a--b', '-a', 'a/b']) {
+      await expect(runEditorAction('work', { ...base, slug }, 'a')).rejects.toThrow('Slug inválido');
+    }
+    await expect(runEditorAction('work', { ...base, slug: 'torre-de-deus-2' }, 'a')).resolves.toMatchObject({ ok: true });
+  });
+
+  it('cleans aliases: trims, drops empties, repeats and copies of the title, keeps order (B04-007/008)', () => {
+    expect(cleanAliases([' Tower of God ', '', 'tower of god', 'Sinui Tap', 'Torre de Deus', 'TORRE DE DEUS'], 'Torre de Deus')).toEqual({
+      aliases: ['Tower of God', 'Sinui Tap'],
+      dropped: 3,
+    });
+    expect(cleanAliases(undefined, 'X')).toEqual({ aliases: [], dropped: 0 });
+  });
+
+  it('keeps the previous slug in the audit entry when the slug changes (B04-004)', async () => {
+    const base = { id: '00000000-0000-4000-8000-000000000001', title: 'T', kind: 'MANHWA', status: 'ONGOING' };
+    storedSlug = 'antigo';
+    calls.length = 0;
+    await expect(runEditorAction('work', { ...base, slug: 'novo' }, 'a')).resolves.toMatchObject({ previous_slug: 'antigo' });
+    const audit = calls.find((c) => c.sql.includes('INSERT INTO public.audit_log'))!;
+    expect(JSON.parse(audit.params[3])).toMatchObject({ slug: 'novo', previous_slug: 'antigo' });
+    storedSlug = 'novo';
+    const same = await runEditorAction('work', { ...base, slug: 'novo' }, 'a');
+    expect(same).not.toHaveProperty('previous_slug');
+  });
+
+  it('lists who changed which fields, newest first (B04-022)', () => {
+    const h = buildWorkHistory([
+      { created_at: '2026-12-03T10:00:00Z', actor: 'Ana', metadata: { title: 'B', aliases: ['x', 'y'], tags: ['2', '1'] } },
+      { created_at: '2026-12-02T10:00:00Z', actor: null, metadata: { title: 'A', aliases: ['x', 'y'], tags: ['1', '2'] } },
+    ]);
+    expect(h).toEqual([
+      { at: '2026-12-03T10:00:00Z', actor: 'Ana', fields: ['Título'] },
+      { at: '2026-12-02T10:00:00Z', actor: 'Conta removida', fields: ['Primeiro registro no histórico'] },
+    ]);
   });
 });
