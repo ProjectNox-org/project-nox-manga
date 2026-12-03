@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const queries: string[] = [];
+let sameVersion = true;
 vi.mock('$lib/server/yugabyte', () => ({
   withYugabyteTransaction: async (_env: any, fn: any) =>
-    fn({ query: async (sql: string) => (queries.push(sql), { rows: [{ id: '00000000-0000-4000-8000-000000000001' }], rowCount: 1 }) }),
+    fn({
+      query: async (sql: string) => (
+        queries.push(sql), { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 }
+      ),
+    }),
 }));
 
 import { PUBLIC_SETTING_KEYS, runEditorAction, runOwnerAction } from '../src/lib/server/editor-actions';
@@ -37,5 +42,16 @@ describe('editor/owner action port (B-044)', () => {
     await expect(runEditorAction('work', { ...base, status: 'READING' }, 'a')).rejects.toThrow('Status');
     await expect(runEditorAction('work', { ...base, year: 'abc' }, 'a')).rejects.toThrow('Ano');
     await expect(runEditorAction('work', { ...base, kind: 'UNKNOWN', status: 'UNKNOWN' }, 'a')).resolves.toMatchObject({ ok: true });
+  });
+
+  it('refuses to overwrite a work saved by someone else since it was opened (B-053)', async () => {
+    const base = { id: '00000000-0000-4000-8000-000000000001', title: 'T', slug: 't', kind: 'MANHWA', status: 'ONGOING', expected_updated_at: '2026-12-03T06:00:00.000Z' };
+    sameVersion = false;
+    await expect(runEditorAction('work', base, 'a')).rejects.toMatchObject({ status: 409 });
+    sameVersion = true;
+    await expect(runEditorAction('work', base, 'a')).resolves.toMatchObject({ ok: true });
+    queries.length = 0;
+    await runEditorAction('work', { ...base, expected_updated_at: undefined }, 'a');
+    expect(queries.some((q) => q.includes('FOR UPDATE'))).toBe(false);
   });
 });

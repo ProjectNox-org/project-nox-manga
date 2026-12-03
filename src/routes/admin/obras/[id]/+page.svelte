@@ -173,6 +173,7 @@
       const result = await action('editor', 'work', {
         ...fields,
         id: data.work?.id,
+        expected_updated_at: data.work?.updated_at ?? null,
         aliases: String(fields.aliases)
           .split('\n')
           .map((s) => s.trim())

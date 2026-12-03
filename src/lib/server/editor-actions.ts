@@ -1,3 +1,4 @@
+import { error } from '@sveltejs/kit';
 import { withYugabyteTransaction } from '$lib/server/yugabyte';
 
 // Port of the PL/pgSQL public.editor_action (Supabase era). The supabase-zero change (e094f6f, 2026-11-03)
@@ -36,6 +37,18 @@ async function saveWork(client: Client, d: Data) {
   }
   const rating = d.content_rating === 'ADULT_18' || (intOrNull(d.age_rating) ?? 0) >= 18 ? 'ADULT_18' : 'GENERAL';
   const ageRating = rating === 'ADULT_18' ? 18 : (intOrNull(d.age_rating) ?? 12);
+  // B-053: optimistic check. The editor sends the updated_at it loaded; if someone saved in between (another
+  // tab or person), refuse instead of silently overwriting. Millisecond compare: JSON carries ms, PG has µs.
+  if (uuidOrNull(d.id) && text(d.expected_updated_at).trim()) {
+    const cur = await client.query(
+      `SELECT date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $2::timestamptz) AS same
+       FROM public.works WHERE id = $1::uuid FOR UPDATE`,
+      [uuidOrNull(d.id), text(d.expected_updated_at)]
+    );
+    if (cur.rows[0] && !cur.rows[0].same) {
+      error(409, 'Esta obra foi alterada em outra aba ou por outra pessoa depois que você a abriu. Recarregue a página para ver a versão atual antes de salvar.');
+    }
+  }
   const res = await client.query(
     `INSERT INTO public.works (id, slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, content_rating, cover_id)
      VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::uuid)
