@@ -318,6 +318,15 @@
     border-radius: 8px;
     padding: 6px 10px;
     color: #94a3b8;
+    position: relative;
+    box-sizing: border-box;
+  }
+
+  .wiki-search-box :global(.search-icon) {
+    position: static;
+    left: auto;
+    flex-shrink: 0;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .wiki-search-in {
@@ -327,6 +336,7 @@
     color: #f8fafc;
     font-size: 0.8rem;
     width: 100%;
+    min-width: 0;
   }
 
   .wiki-cat-pills {

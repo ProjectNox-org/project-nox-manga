@@ -198,7 +198,7 @@
   // Auto-scroll active stage switcher pill on mobile
   let stagesScrollContainer = $state<HTMLElement | null>(null);
   $effect(() => {
-    if (stagesScrollContainer) {
+    if (stagesScrollContainer && stagesScrollContainer.scrollWidth > stagesScrollContainer.clientWidth + 2) {
       const activePill = stagesScrollContainer.querySelector('.stage-tab-btn.is-active') as HTMLElement | null;
       if (activePill) {
         const reducedMotion =
@@ -1368,19 +1368,20 @@
   .stages-track {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    overflow-x: visible;
     gap: 0.45rem;
-    overflow-x: auto;
-    scroll-padding-inline: 12px;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
-    -webkit-overflow-scrolling: touch;
     padding: 0.15rem;
   }
 
-  @media (min-width: 900px) {
+  @media (max-width: 640px) {
     .stages-track {
-      flex-wrap: wrap;
-      overflow-x: visible;
+      gap: 0.35rem;
+    }
+    .stage-tab-btn {
+      font-size: 0.74rem;
+      padding: 0.38rem 0.62rem;
+      gap: 0.3rem;
     }
   }
   .stage-tab-btn {

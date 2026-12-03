@@ -537,7 +537,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 12px 16px;
     padding-bottom: 16px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   }
@@ -564,8 +565,9 @@
 
   .btn-create-post {
     all: unset;
-    display: flex;
+    display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 7px;
     padding: 9px 16px;
     background: #8b5cf6;
@@ -576,6 +578,21 @@
     cursor: pointer;
     transition: background 0.15s;
     box-shadow: 0 4px 12px rgba(139, 92, 246, 0.25);
+    white-space: nowrap;
+    flex-shrink: 0;
+    box-sizing: border-box;
+  }
+
+  @media (max-width: 640px) {
+    .mural-header {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .btn-create-post {
+      width: 100%;
+      min-height: 44px;
+    }
   }
 
   .btn-create-post:hover {
@@ -586,8 +603,8 @@
   .mural-filters-bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
-    overflow-x: auto;
     padding-bottom: 4px;
   }
 

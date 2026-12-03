@@ -1348,12 +1348,11 @@
 
   .section-caption {
     font-size: 0.76rem;
-    color: #94a3b8;
+    color: var(--scan-text-muted, #94a3b8);
     display: block;
     margin-top: 0.08rem;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    line-height: 1.35;
   }
 
   .badge-count-active {

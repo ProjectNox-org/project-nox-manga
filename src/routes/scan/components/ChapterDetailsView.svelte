@@ -1627,24 +1627,27 @@
   }
 
   .desktop-pipeline-flow {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
     width: 100%;
     max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: thin;
     box-sizing: border-box;
-    gap: 8px;
-    padding: 22px 20px;
+    gap: 12px;
+    padding: 18px 16px;
     background: rgba(18, 18, 28, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
   }
 
+  .desktop-pipeline-flow > :global(.flow-connector) {
+    display: none;
+  }
+
   .flow-stage-node {
-    flex: 1 0 164px;
-    min-width: 164px;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
     padding: 12px 14px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1656,8 +1659,8 @@
   }
 
   .flow-parallel-column {
-    flex: 1.15 0 180px;
-    min-width: 180px;
+    min-width: 0;
+    width: 100%;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -2754,13 +2757,8 @@
      -------------------------------------------------------------------------- */
   @media (min-width: 1025px) and (max-width: 1280px) {
     .desktop-pipeline-flow {
-      flex-wrap: wrap;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 10px;
-    }
-
-    .flow-stage-node,
-    .flow-parallel-column {
-      flex: 1 1 180px;
     }
   }
 
@@ -2826,6 +2824,16 @@
       padding: 7px 6px;
       font-size: 0.78rem;
       min-height: 38px;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    @media (max-width: 380px) {
+      .details-tab-btn {
+        font-size: 0.71rem;
+        padding: 7px 4px;
+        gap: 4px;
+      }
     }
 
     .tab-label-full {

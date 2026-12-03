@@ -349,7 +349,7 @@
     min-width: 220px;
   }
 
-  :global(.search-icon) {
+  .search-box :global(.search-icon) {
     position: absolute;
     left: 0.75rem;
     color: var(--scan-text-muted, #94a3b8);

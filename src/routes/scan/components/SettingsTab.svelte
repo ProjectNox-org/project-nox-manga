@@ -47,6 +47,11 @@
   let scanDisplayPrep = $state(currentScan?.display_preposition || 'de');
   let logoId = $state(currentScan?.logo_id || '');
   let bannerId = $state(currentScan?.banner_id || '');
+  let logoLoadError = $state(false);
+  $effect(() => {
+    void logoId;
+    logoLoadError = false;
+  });
   let isUploadingLogo = $state(false);
   let isUploadingBanner = $state(false);
   let logoError = $state('');
@@ -412,8 +417,13 @@
                 {#if pendingLogoPreviewUrl}
                   <img src={pendingLogoPreviewUrl} alt="Prévia do novo logo" class="logo-preview-img is-pending-preview" />
                   <span class="preview-badge-pill">PRÉVIA</span>
-                {:else if logoId}
-                  <img src="/media/{logoId}" alt="Logo da {currentScan?.name}" class="logo-preview-img" />
+                {:else if logoId && !logoLoadError}
+                  <img
+                    src="/media/{logoId}"
+                    alt="Logo da {currentScan?.name}"
+                    class="logo-preview-img"
+                    onerror={() => (logoLoadError = true)}
+                  />
                 {:else}
                   <div class="logo-placeholder">
                     <Image size={32} />
@@ -695,9 +705,9 @@
           <div class="form-group">
             <label for="sc-prep" class="form-label">Preposição de Exibição</label>
             <select id="sc-prep" name="display_preposition" bind:value={scanDisplayPrep} class="form-select">
-              <option value="de">de (Ex: Projeto de {scanName || 'Nox'})</option>
-              <option value="da">da (Ex: Projeto da {scanName || 'Nox'})</option>
-              <option value="do">do (Ex: Projeto do {scanName || 'Nox'})</option>
+              <option value="de">de — "... de {scanName || 'Nox'}"</option>
+              <option value="da">da — "... da {scanName || 'Nox'}"</option>
+              <option value="do">do — "... do {scanName || 'Nox'}"</option>
             </select>
           </div>
         </div>
