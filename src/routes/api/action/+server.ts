@@ -891,12 +891,8 @@ export const POST = async ({ request, locals, platform }: any) => {
   } else {
     try {
       if (isCanonicalChapterWrite) {
-        const rpcRes = await executeYugabyteSql(
-          `SELECT public.editor_chapter_identity_action($1::jsonb) AS result;`,
-          [JSON.stringify(body.data)],
-          platform?.env
-        );
-        data = rpcRes.rows[0]?.result;
+        // B-072: was public.editor_chapter_identity_action() (is_editor()/auth.uid(), absent in production).
+        data = await runEditorAction('chapter', body.data, locals.user.id, platform?.env);
         problem = null;
       } else if (body.scope === 'editor' && (EDITOR_ACTIONS as readonly string[]).includes(body.action)) {
         // The scope check matters: member requests also fall into this branch, and line ~37 only vets 'editor'.

@@ -5,7 +5,7 @@ import { withYugabyteTransaction } from '$lib/server/yugabyte';
 // dropped the RPC dispatch, and PG18 production never had the function, so saving works, tags and shop items,
 // publishing and archiving answered 400 (B-044). Role checks stay in /api/action, before this is called.
 // 'scan' is not ported: the admin Scans screen belongs to the Scans rework.
-export const EDITOR_ACTIONS = ['work', 'tag', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item'] as const;
+export const EDITOR_ACTIONS = ['work', 'tag', 'chapter', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item'] as const;
 export type EditorAction = (typeof EDITOR_ACTIONS)[number];
 
 export class EditorActionError extends Error {}
@@ -172,6 +172,62 @@ async function saveTag(client: Client, d: Data) {
   return { id: res.rows[0].id as string };
 }
 
+// B-072: port of public.editor_chapter_identity_action(), which authorized with is_editor()/auth.uid(); production
+// (PG18) has neither, so every chapter save from the panel failed. Same rules; the route checks the role.
+async function saveChapter(client: Client, d: Data) {
+  const t = (k: string) => (typeof d[k] === 'string' ? (d[k] as string).trim() : d[k] == null ? '' : String(d[k]).trim());
+  const id = uuidOrNull(d.id) ?? crypto.randomUUID();
+  const workId = uuidOrNull(d.work_id);
+  if (!workId) throw new EditorActionError('Obra do capítulo não informada');
+  const displayNumber = t('display_number') || t('title');
+  const canonicalKey = t('canonical_chapter_key');
+  const orderKey = t('chapter_order_key');
+  const kind = t('chapter_kind').toLowerCase() || 'chapter';
+  if (!displayNumber || !canonicalKey || !orderKey) throw new EditorActionError('Identidade canônica do capítulo incompleta');
+  if (kind !== 'chapter' && kind !== 'special') throw new EditorActionError('Tipo de capítulo inválido');
+  let num: string | null = null;
+  if (t('number')) {
+    if (!/^[0-9]+(\.[0-9]+)?$/.test(t('number'))) throw new EditorActionError('Número legado inválido');
+    num = t('number');
+  }
+  const cur = await client.query(`SELECT published_at FROM public.chapters WHERE id = $1 FOR UPDATE`, [id]);
+  if (cur.rows[0]?.published_at) throw new EditorActionError('Despublique o capítulo antes de editar suas páginas');
+  await client.query(
+    `INSERT INTO public.chapters (id, work_id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title)
+     VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, $8, $9, $10)
+     ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, display_number = EXCLUDED.display_number,
+       canonical_chapter_key = EXCLUDED.canonical_chapter_key, chapter_order_key = EXCLUDED.chapter_order_key,
+       chapter_kind = EXCLUDED.chapter_kind, edition = EXCLUDED.edition, language = EXCLUDED.language, title = EXCLUDED.title`,
+    [id, workId, num, displayNumber, canonicalKey, orderKey, kind, t('edition') || 'default', t('language') || 'und', d.title == null ? '' : String(d.title)]
+  );
+  if ('pages' in d) {
+    const pages = Array.isArray(d.pages) ? d.pages.map(String) : [];
+    if (pages.length < 1 || pages.length > 500) throw new EditorActionError('Selecione de 1 a 500 páginas');
+    if (pages.some((p) => !uuidOrNull(p))) throw new EditorActionError('Upload incompleto');
+    await client.query(`DELETE FROM public.pages WHERE chapter_id = $1`, [id]);
+    const ins = await client.query(
+      `INSERT INTO public.pages (chapter_id, position, media_id, width, height)
+       SELECT $1, p.ord::integer, m.id, m.width, m.height
+       FROM unnest($2::uuid[]) WITH ORDINALITY p(media_id, ord) JOIN public.media m ON m.id = p.media_id`,
+      [id, pages]
+    );
+    if (ins.rowCount !== pages.length) throw new EditorActionError('Upload incompleto');
+  }
+  if ('scans' in d) {
+    await client.query(`DELETE FROM public.chapter_scans WHERE chapter_id = $1`, [id]);
+    const scans = (Array.isArray(d.scans) ? d.scans : []).map((x) => uuidOrNull(x)).filter(Boolean);
+    if (scans.length) {
+      await client.query(`INSERT INTO public.chapter_scans (chapter_id, scan_id) SELECT $1, unnest($2::uuid[]) ON CONFLICT DO NOTHING`, [id, scans]);
+    }
+  } else {
+    await client.query(
+      `INSERT INTO public.chapter_scans (chapter_id, scan_id) SELECT $1, scan_id FROM public.work_scans WHERE work_id = $2 ON CONFLICT DO NOTHING`,
+      [id, workId]
+    );
+  }
+  return { id };
+}
+
 async function publishChapter(client: Client, d: Data) {
   const id = uuidOrNull(d.id);
   if (!id) throw new EditorActionError('Capítulo inexistente');
@@ -253,6 +309,7 @@ export async function runEditorAction(action: EditorAction, data: Data, actorId:
     let result: Record<string, unknown>;
     if (action === 'work') result = await saveWork(client, data);
     else if (action === 'tag') result = await saveTag(client, data);
+    else if (action === 'chapter') result = await saveChapter(client, data);
     else if (action === 'publish') result = await publishChapter(client, data);
     else if (action === 'unpublish') {
       await client.query(`UPDATE public.chapters SET published_at = NULL WHERE id = $1`, [uuidOrNull(data.id)]);
