@@ -41,6 +41,8 @@
   let selected = $state<string[]>(initial.selected);
   // ~9k tags in production: show selected chips plus a bounded search instead of every checkbox (B-014).
   const TAG_RESULTS_LIMIT = 40;
+  // B-073: set by the age rating field, never picked by hand.
+  const RATING_TAG_SLUGS = ['adulto-18', 'pornhwa'];
   let tagQuery = $state('');
   let tagKind = $state<'ALL' | 'GENRE' | 'TAG'>('ALL');
   const foldTag = (v: string) => (v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -52,7 +54,7 @@
     // B-068: exact name first, then prefix, then substring; cutting at the first 40 alphabetical hid exact matches.
     const rank = (name: string) => (name === q ? 0 : name.startsWith(q) ? 1 : 2);
     return (data.tags || [])
-      .filter((t: any) => (tagKind === 'ALL' || t.kind === tagKind) && !selected.includes(t.id) && foldTag(t.name).includes(q))
+      .filter((t: any) => !RATING_TAG_SLUGS.includes(t.slug) && (tagKind === 'ALL' || t.kind === tagKind) && !selected.includes(t.id) && foldTag(t.name).includes(q))
       .map((t: any) => ({ t, r: rank(foldTag(t.name)) }))
       .sort((a: any, b: any) => a.r - b.r)
       .map((x: any) => x.t);

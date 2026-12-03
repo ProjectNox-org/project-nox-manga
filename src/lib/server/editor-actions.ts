@@ -104,7 +104,10 @@ async function saveWork(client: Client, d: Data) {
   await client.query(`DELETE FROM public.work_tags WHERE work_id = $1 AND NOT system_generated`, [id]);
   await client.query(
     `INSERT INTO public.work_tags (work_id, tag_id, system_generated)
-     SELECT $1, t::uuid, false FROM unnest($2::text[]) AS t ON CONFLICT DO NOTHING`,
+     SELECT $1, t::uuid, false FROM unnest($2::text[]) AS t
+     -- B-073: rating terms follow content_rating only; a hand-picked +18 tag made a GENERAL work look adult.
+     WHERE t::uuid NOT IN (SELECT id FROM public.tags WHERE slug IN ('adulto-18', 'pornhwa'))
+     ON CONFLICT DO NOTHING`,
     [id, Array.isArray(d.tags) ? d.tags.map(String) : []]
   );
   await client.query(

@@ -1,6 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { invalidateAdminCatalogCaches } from '$lib/server/admin-cache';
 import { isSiteAdminRole } from '$lib/role-labels';
 
 const paramsSchema = z.object({ id: z.uuid() });
@@ -34,5 +35,6 @@ export const DELETE = async ({ locals, params, request, platform }: any) => {
     );
     return { ok: true, id, removed_work_associations: removed };
   });
+  invalidateAdminCatalogCaches(); // B-074: the 45 s panel cache kept showing the deleted term
   return json(result, { headers: { 'Cache-Control': 'private, no-store' } });
 };
