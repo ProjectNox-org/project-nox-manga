@@ -24,14 +24,14 @@ describe('admin works list', () => {
   it('orders by updated_at with id as tie-break so pages are stable', async () => {
     answer([30]);
     await run('');
-    expect(sql.mock.calls[1][0]).toContain('ORDER BY updated_at DESC, id DESC');
+    expect(sql.mock.calls[1][0]).toContain('ORDER BY w.updated_at DESC, w.id DESC');
   });
 
   it('falls back to similar spellings only when the exact search finds nothing', async () => {
     answer([0, 4]);
     const r = await run('?q=regresion');
     expect(r).toMatchObject({ fuzzy: true, total: 4, listFailed: false });
-    expect(sql.mock.calls[2][0]).toContain('<% search_text');
+    expect(sql.mock.calls[2][0]).toContain('<% w.search_text');
 
     sql.mockReset();
     answer([7]);
@@ -43,6 +43,25 @@ describe('admin works list', () => {
     answer([0]);
     expect(await run('?q=abc')).toMatchObject({ fuzzy: false, total: 0 });
     expect(sql).toHaveBeenCalledTimes(2);
+  });
+
+  it('applies work status, +18 rule, explicit order and source id lookup', async () => {
+    answer([2]);
+    await run('?q=47246&situacao=completed&idade=adulto&ordem=az');
+    const [countSql, countParams] = sql.mock.calls[0];
+    expect(countSql).toContain('w.status = $1');
+    expect(countParams[0]).toBe('COMPLETED');
+    expect(countSql).toContain("content_rating"); // workIsAdultSql, same rule as the site
+    expect(countSql).toContain('m.source_work_id = $3 OR m.source_slug = $3');
+    expect(countParams[2]).toBe('47246');
+    expect(sql.mock.calls[1][0]).toContain('ORDER BY w.title COLLATE "pt-BR-x-icu" ASC, w.id ASC');
+  });
+
+  it('ignores unknown filter values instead of passing them to SQL', async () => {
+    answer([1]);
+    const r = await run("?situacao=x';drop&idade=foo&ordem=bar");
+    expect(r).toMatchObject({ selectedSituacao: 'ALL', selectedIdade: 'ALL', selectedOrdem: '' });
+    expect(sql.mock.calls[0][1]).toEqual([]);
   });
 
   it('reports a failed query instead of an empty catalog (B-056)', async () => {

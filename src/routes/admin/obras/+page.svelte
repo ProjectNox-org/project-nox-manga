@@ -34,8 +34,14 @@
     selectedStatus = data.selectedStatus || 'ALL';
   });
 
-  function updateUrl(newParams: { q?: string; tipo?: string; status?: string; pagina?: number }) {
+  function updateUrl(newParams: { q?: string; tipo?: string; status?: string; pagina?: number; situacao?: string; idade?: string; ordem?: string }) {
     const url = new URL(page.url);
+    for (const key of ['situacao', 'idade', 'ordem'] as const) {
+      const v = newParams[key];
+      if (v === undefined) continue;
+      if (v && v !== 'ALL') url.searchParams.set(key, v);
+      else url.searchParams.delete(key);
+    }
     if (newParams.q !== undefined) {
       if (newParams.q.trim()) url.searchParams.set('q', newParams.q.trim());
       else url.searchParams.delete('q');
@@ -86,7 +92,7 @@
     search = '';
     selectedKind = 'ALL';
     selectedStatus = 'ALL';
-    updateUrl({ q: '', tipo: 'ALL', status: 'ALL', pagina: 1 });
+    updateUrl({ q: '', tipo: 'ALL', status: 'ALL', situacao: 'ALL', idade: 'ALL', ordem: '', pagina: 1 });
   }
 
   function goToPage(p: number) {
@@ -274,14 +280,54 @@
         >
           Manhua
         </button>
+        <!-- B-058: kinds the editor accepts (WORK_KINDS); 'Novel' matched nothing while Webtoon and unclassified had no filter. -->
         <button
           type="button"
           class="pill-btn"
-          class:active={selectedKind === 'NOVEL'}
-          onclick={() => setKind('NOVEL')}
+          class:active={selectedKind === 'WEBTOON'}
+          onclick={() => setKind('WEBTOON')}
         >
-          Novel
+          Webtoon
         </button>
+        <button
+          type="button"
+          class="pill-btn"
+          class:active={selectedKind === 'UNKNOWN'}
+          onclick={() => setKind('UNKNOWN')}
+        >
+          Não classificado
+        </button>
+      </div>
+
+      <!-- Work status, age and order: selects keep the row compact on phones -->
+      <div class="filter-group">
+        <label class="filter-group-label" for="f-situacao">Situação:</label>
+        <select id="f-situacao" class="pill-select" value={data.selectedSituacao} onchange={(e) => updateUrl({ situacao: e.currentTarget.value, pagina: 1 })}>
+          <option value="ALL">Todas</option>
+          <option value="ONGOING">Em andamento</option>
+          <option value="COMPLETED">Concluída</option>
+          <option value="HIATUS">Em pausa</option>
+          <option value="CANCELLED">Cancelada</option>
+          <option value="UNKNOWN">Não classificada</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label class="filter-group-label" for="f-idade">Classificação:</label>
+        <select id="f-idade" class="pill-select" value={data.selectedIdade} onchange={(e) => updateUrl({ idade: e.currentTarget.value, pagina: 1 })}>
+          <option value="ALL">Todas</option>
+          <option value="livre">Sem +18</option>
+          <option value="adulto">+18</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label class="filter-group-label" for="f-ordem">Ordenar:</label>
+        <select id="f-ordem" class="pill-select" value={data.selectedOrdem} onchange={(e) => updateUrl({ ordem: e.currentTarget.value, pagina: 1 })}>
+          <option value="">{search ? 'Relevância' : 'Mais recentes'}</option>
+          {#if search}<option value="recentes">Mais recentes</option>{/if}
+          <option value="antigas">Mais antigas</option>
+          <option value="az">Título A–Z</option>
+          <option value="za">Título Z–A</option>
+        </select>
       </div>
     </div>
 
@@ -564,7 +610,7 @@
         <h3 role="alert">Não foi possível carregar as obras</h3>
         <p>O banco não respondeu a tempo. Isso não significa que o catálogo esteja vazio.</p>
         <button type="button" class="btn-reset-filters" onclick={() => invalidateAll()}>Tentar novamente</button>
-      {:else if search || selectedKind !== 'ALL' || selectedStatus !== 'ALL'}
+      {:else if search || selectedKind !== 'ALL' || selectedStatus !== 'ALL' || data.selectedSituacao !== 'ALL' || data.selectedIdade !== 'ALL'}
         <h3>Nenhuma obra encontrada</h3>
         <p>Nenhuma história corresponde aos filtros ou busca selecionados.</p>
         <button type="button" class="btn-reset-filters" onclick={clearFilters}>
@@ -827,6 +873,21 @@
     font-size: 11px;
     font-weight: 600;
     color: #6b7280;
+  }
+
+  .pill-select {
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #c8d0e0;
+    font-size: 11.5px;
+    font-weight: 600;
+    max-width: 100%;
+  }
+
+  .pill-select option {
+    background: #11141c;
   }
 
   .pill-btn {
