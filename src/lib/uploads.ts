@@ -1,6 +1,11 @@
 import { Unzip, AsyncUnzipInflate, type UnzipFile } from 'fflate';
 import { inspectImage } from '$lib/media-validation';
-export async function normalizePage(file: File): Promise<Blob> {
+// WebP cannot exceed 16383 px per side; Chromium silently crops taller canvases (an 800x30000 strip came
+// back as 800x16383 on 2026-12-03). Taller pages are split into stacked slices so no pixel is lost.
+export const WEBP_MAX_SIDE = 16383;
+const SLICE_HEIGHT = 16000;
+
+async function decodePage(file: File): Promise<ImageBitmap> {
   if (file.size > 19_000_000) throw new Error(`${file.name}: limite de 19 MB por página.`);
   // Check dimensions before allocating a decoded bitmap, not only after decoding.
   inspectImage(new Uint8Array(await file.arrayBuffer()));
@@ -11,16 +16,16 @@ export async function normalizePage(file: File): Promise<Blob> {
     bitmap.close();
     throw new Error(`${file.name}: dimensões acima do limite.`);
   }
+  return bitmap;
+}
+
+async function encodeWebp(bitmap: ImageBitmap, top: number, height: number): Promise<Blob> {
   const canvas = document.createElement('canvas');
   canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
+  canvas.height = height;
   const context = canvas.getContext('2d');
-  if (!context) {
-    bitmap.close();
-    throw new Error('Não foi possível processar a imagem.');
-  }
-  context.drawImage(bitmap, 0, 0);
-  bitmap.close();
+  if (!context) throw new Error('Não foi possível processar a imagem.');
+  context.drawImage(bitmap, 0, top, bitmap.width, height, 0, 0, bitmap.width, height);
   // Re-encode pixels to strip executable metadata and normalize the uploaded MIME.
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(
@@ -32,6 +37,33 @@ export async function normalizePage(file: File): Promise<Blob> {
   canvas.width = 1;
   canvas.height = 1;
   return blob;
+}
+
+/** One WebP per page; refuses pages WebP cannot hold instead of cropping them. */
+export async function normalizePage(file: File): Promise<Blob> {
+  const bitmap = await decodePage(file);
+  try {
+    if (bitmap.height > WEBP_MAX_SIDE) {
+      throw new Error(`${file.name}: ${bitmap.height}px de altura excede o limite do WebP (${WEBP_MAX_SIDE}px).`);
+    }
+    return await encodeWebp(bitmap, 0, bitmap.height);
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** Chapter pages: tall webtoon strips become consecutive slices of at most SLICE_HEIGHT px. */
+export async function normalizePageSlices(file: File): Promise<Blob[]> {
+  const bitmap = await decodePage(file);
+  try {
+    const slices: Blob[] = [];
+    for (let top = 0; top < bitmap.height; top += SLICE_HEIGHT) {
+      slices.push(await encodeWebp(bitmap, top, Math.min(SLICE_HEIGHT, bitmap.height - top)));
+    }
+    return slices;
+  } finally {
+    bitmap.close();
+  }
 }
 
 /**

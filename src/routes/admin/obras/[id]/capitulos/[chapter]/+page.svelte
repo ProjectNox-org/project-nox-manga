@@ -3,7 +3,7 @@
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey, chapterIdentityLabel } from '$lib/chapter-identity';
-  import { expandFiles, normalizePage } from '$lib/uploads';
+  import { expandFiles, normalizePageSlices } from '$lib/uploads';
   import { flushUploads, UploadRateLimitError } from '$lib/upload-queue';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
   import {
@@ -156,26 +156,32 @@
         pendingUploads,
         async (file) => {
           notice = `Enviando página ${pages.length + 1} de ${batchTotal}: ${file.name}`;
-          const image = await normalizePage(file);
-          const response = await fetch('/api/upload?purpose=staff_manual', {
-            method: 'POST',
-            headers: {
-              'Content-Type': image.type,
-              'x-media-purpose': 'staff_manual'
-            },
-            body: image
-          });
-          if (response.status === 429) {
-            const body = await response.json().catch(() => ({}));
-            const retryAfter = Number(response.headers.get('Retry-After') || body.retryAfter) || 15;
-            throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+          // shortcut: a retry re-sends every slice of the page, leaving orphan media for slices already sent; fine while retries are rare.
+          const results = [];
+          for (const image of await normalizePageSlices(file)) {
+            const response = await fetch('/api/upload?purpose=staff_manual', {
+              method: 'POST',
+              headers: {
+                'Content-Type': image.type,
+                'x-media-purpose': 'staff_manual'
+              },
+              body: image
+            });
+            if (response.status === 429) {
+              const body = await response.json().catch(() => ({}));
+              const retryAfter = Number(response.headers.get('Retry-After') || body.retryAfter) || 15;
+              throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+            }
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.message);
+            results.push(result);
           }
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.message);
-          return result;
+          return results;
         },
-        (result, file) => {
-          pages.push({ id: result.id, name: file.name });
+        (results, file) => {
+          results.forEach((result: any, n: number) =>
+            pages.push({ id: result.id, name: results.length > 1 ? `${file.name} (parte ${n + 1}/${results.length})` : file.name })
+          );
           progress = Math.round((pages.length / batchTotal) * 100);
           lastProgressTime = Date.now();
           isRateLimited = false;

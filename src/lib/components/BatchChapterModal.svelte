@@ -1,6 +1,6 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { extractChaptersFromZip, normalizePage, type DetectedChapter } from '$lib/uploads';
+  import { extractChaptersFromZip, normalizePageSlices, type DetectedChapter } from '$lib/uploads';
   import { flushUploads, UploadRateLimitError } from '$lib/upload-queue';
   import {
     FolderArchive,
@@ -43,7 +43,6 @@
   let cancelRequested = $state(false);
 
   // Overall import state
-  let currentIdx = $state(0);
   let currentProgressText = $state('');
   let currentRetryNotice = $state('');
   let currentChapterPageTotal = $state(0);
@@ -100,7 +99,6 @@
       const ch = chapters[i];
       if (!ch.selected || ch.status === 'done') continue;
 
-      currentIdx = i;
       ch.status = 'uploading';
       currentChapterPageTotal = ch.files.length;
       currentChapterPageDone = 0;
@@ -128,27 +126,29 @@
           pendingFiles,
           async (file) => {
             currentProgressText = `Capítulo ${ch.number}: enviando ${file.name} (${uploadedMediaIds.length + 1}/${ch.files.length})…`;
-            const blob = await normalizePage(file);
-            const res = await fetch('/api/upload?purpose=staff_manual', {
-              method: 'POST',
-              headers: {
-                'Content-Type': blob.type,
-                'x-media-purpose': 'staff_manual'
-              },
-              body: blob
-            });
-            if (res.status === 429) {
-              const retryAfter = Number(res.headers.get('Retry-After') || 5);
-              const body = await res.json().catch(() => ({}));
-              throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+            const results = [];
+            for (const blob of await normalizePageSlices(file)) {
+              const res = await fetch('/api/upload?purpose=staff_manual', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': blob.type,
+                  'x-media-purpose': 'staff_manual'
+                },
+                body: blob
+              });
+              if (res.status === 429) {
+                const retryAfter = Number(res.headers.get('Retry-After') || 5);
+                const body = await res.json().catch(() => ({}));
+                throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+              }
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.message || 'Falha no upload da página');
+              results.push(data);
             }
-
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Falha no upload da página');
-            return data;
+            return results;
           },
-          (result) => {
-            uploadedMediaIds.push(result.id);
+          (results) => {
+            for (const result of results) uploadedMediaIds.push(result.id);
             currentChapterPageDone = uploadedMediaIds.length;
             ch.uploadedCount = uploadedMediaIds.length;
           },
