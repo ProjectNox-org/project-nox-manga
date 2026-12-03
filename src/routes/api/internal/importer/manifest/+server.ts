@@ -7,8 +7,8 @@ export const GET = async ({ url, locals, platform }: any) => {
     return json({ error: 'Missing workId' }, { status: 400 });
   }
 
-  // Ensure user is staff
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR', 'MODERATOR', 'SCAN_LEADER'].includes(locals.role || '')) {
+  // Same roles as the other importer endpoints (gaps, search-candidates); MODERATOR/SCAN_LEADER have no importer role.
+  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
     return json({ error: 'Unauthorized' }, { status: 403 });
   }
 
@@ -22,6 +22,8 @@ export const GET = async ({ url, locals, platform }: any) => {
 
     return json({ chapters: res.rows || [] });
   } catch (err: any) {
-    return json({ error: err?.message || 'Database error' }, { status: 500 });
+    // The raw driver message can expose schema details; it goes to the log only.
+    console.error('[IMPORTER_MANIFEST_SQL_FAIL]', err?.message || err);
+    return json({ error: 'Falha ao consultar o manifesto de capítulos' }, { status: 500 });
   }
 };
