@@ -159,7 +159,8 @@ export async function setMemberSiteRoleAndAudit(params: {
          FROM public.members m
          LEFT JOIN public.access_roles ar ON ar.user_id = m.id
          WHERE m.id = $1::uuid
-         LIMIT 1;`,
+         LIMIT 1
+         FOR UPDATE OF m;`, // serializes concurrent role changes: the role checked is the role changed
         [targetUserId]
       );
 
@@ -266,7 +267,8 @@ export async function setMemberSuspensionAndAudit(params: {
          FROM public.members m
          LEFT JOIN public.access_roles ar ON ar.user_id = m.id
          WHERE m.id = $1::uuid
-         LIMIT 1;`,
+         LIMIT 1
+         FOR UPDATE OF m;`, // same lock as role changes, so suspension and role edits serialize
         [targetUserId]
       );
 
