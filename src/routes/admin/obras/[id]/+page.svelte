@@ -38,6 +38,28 @@
   let showBatchModal = $state(false);
   let saveState = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
   let selected = $state<string[]>(initial.selected);
+  // ~9k tags in production: show selected chips plus a bounded search instead of every checkbox (B-014).
+  const TAG_RESULTS_LIMIT = 40;
+  let tagQuery = $state('');
+  let tagKind = $state<'ALL' | 'GENRE' | 'TAG'>('ALL');
+  const foldTag = (v: string) => (v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let tagsById = $derived(new Map((data.tags || []).map((t: any) => [t.id, t])));
+  let selectedTags = $derived(selected.map((id) => tagsById.get(id)).filter(Boolean) as any[]);
+  let tagMatches = $derived.by(() => {
+    const q = foldTag(tagQuery.trim());
+    if (!q) return [];
+    const out: any[] = [];
+    for (const t of data.tags || []) {
+      if (tagKind !== 'ALL' && t.kind !== tagKind) continue;
+      if (selected.includes(t.id) || !foldTag(t.name).includes(q)) continue;
+      out.push(t);
+      if (out.length > TAG_RESULTS_LIMIT) break;
+    }
+    return out;
+  });
+  const toggleTag = (id: string) => {
+    selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+  };
   let prioritizing = $state(false);
 
   let selectedScanIds = $state<string[]>((initial.workScans || []).map((ws: any) => ws.scan_id));
@@ -229,6 +251,10 @@
 
     {#if data.work}
       <div class="header-actions">
+        <!-- Chapters live below the long metadata form; reach them directly (B-015). -->
+        <a href="#capitulos" class="btn-view-public">
+          <span>Capítulos ({data.chapters.length})</span>
+        </a>
         <button
           type="button"
           class="btn-prioritize-importer"
@@ -533,16 +559,47 @@
 
     <!-- Tags & Gêneros Selector -->
     <fieldset class="tags-fieldset">
-      <legend class="tags-legend">Gêneros e Categorias Associadas</legend>
-      <div class="tag-chips-wrap">
-        {#each data.tags as tag (tag?.id)}
-          <label class="tag-chip-label" class:active={selected.includes(tag.id)}>
-            <input type="checkbox" bind:group={selected} value={tag.id} class="tag-checkbox" />
-            <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
-            <span class="tag-name">{tag.name}</span>
-          </label>
-        {/each}
+      <legend class="tags-legend">Gêneros e Categorias Associadas ({selectedTags.length})</legend>
+      {#if selectedTags.length}
+        <ul class="tag-chips-wrap" aria-label="Selecionadas">
+          {#each selectedTags as tag (tag.id)}
+            <li>
+              <button type="button" class="tag-chip-label active" onclick={() => toggleTag(tag.id)} aria-label={`Remover ${tag.name}`}>
+                <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
+                <span class="tag-name">{tag.name}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="field-hint">Nenhuma tag selecionada.</p>
+      {/if}
+      <div class="tag-search-row">
+        <input type="search" class="field-input" placeholder="Buscar gênero ou tag para adicionar…" bind:value={tagQuery} aria-label="Buscar tag" />
+        <select class="field-select" bind:value={tagKind} aria-label="Tipo de tag">
+          <option value="ALL">Todos os tipos</option>
+          <option value="GENRE">Gêneros</option>
+          <option value="TAG">Tags</option>
+        </select>
       </div>
+      {#if tagQuery.trim()}
+        {#if tagMatches.length}
+          <div class="tag-chips-wrap" role="list" aria-label="Resultados">
+            {#each tagMatches.slice(0, TAG_RESULTS_LIMIT) as tag (tag.id)}
+              <button type="button" role="listitem" class="tag-chip-label" onclick={() => toggleTag(tag.id)}>
+                <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
+                <span class="tag-name">{tag.name}</span>
+              </button>
+            {/each}
+          </div>
+          {#if tagMatches.length > TAG_RESULTS_LIMIT}
+            <p class="field-hint">Mostrando {TAG_RESULTS_LIMIT} resultados — refine a busca.</p>
+          {/if}
+        {:else}
+          <p class="field-hint">Nenhuma tag encontrada para “{tagQuery}”.</p>
+        {/if}
+      {/if}
     </fieldset>
 
     <!-- Scans / Tradução Selector -->
@@ -660,7 +717,7 @@
 
   <!-- Chapters Section -->
   {#if data.work}
-    <section class="chapters-section">
+    <section class="chapters-section" id="capitulos">
       <div class="chapters-header">
         <div class="chapters-title-cluster">
           <div class="chapters-title-row">
@@ -1458,6 +1515,7 @@
 
   /* Chapters Section */
   .chapters-section {
+    scroll-margin-top: 96px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -2071,4 +2129,8 @@
       box-sizing: border-box;
     }
   }
+  .tag-search-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 12px 0 8px; }
+  ul.tag-chips-wrap { list-style: none; margin: 0; padding: 0; }
+  button.tag-chip-label { font: inherit; min-height: 36px; cursor: pointer; }
+  @media (max-width: 480px) { .tag-search-row { grid-template-columns: 1fr; } }
 </style>
