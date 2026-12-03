@@ -615,9 +615,26 @@
     return { byId, byUsernameLower };
   });
 
+  let effectivePositions = $derived.by(() => {
+    const merged: Array<{ id: string; name: string }> = [];
+    const seen: Record<string, boolean> = {};
+    const pushPos = (p: any) => {
+      const name = String(p?.name || '').trim();
+      const key = name.toLowerCase();
+      if (!name || seen[key]) return;
+      seen[key] = true;
+      merged.push({ id: String(p?.id || key), name });
+    };
+    for (const p of positions || []) pushPos(p);
+    for (const m of team || []) {
+      for (const p of m?.positions || []) pushPos(p);
+    }
+    return merged;
+  });
+
   let roleNamesLower = $derived.by(() => {
     const set: Record<string, boolean> = { todos: true, everyone: true };
-    for (const p of positions || []) {
+    for (const p of effectivePositions) {
       if (p?.name) set[String(p.name).toLowerCase()] = true;
     }
     return set;
@@ -740,7 +757,7 @@
       res.push({ type: 'all', id: 'all', label: '@todos', sub: 'Notifica todos os membros da Scan' });
     }
 
-    for (const p of positions) {
+    for (const p of effectivePositions) {
       if (p.name.toLowerCase().includes(q)) {
         res.push({ type: 'position', id: p.id, label: '@' + p.name, sub: 'Notifica todos os ' + p.name + 's da Scan' });
       }

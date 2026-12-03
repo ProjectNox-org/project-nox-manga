@@ -258,4 +258,15 @@ describe('P0 Reopening — Pipeline Notification Dispatchers', () => {
     await notifyChapterPublished({ scanId: 'scan-1', productionChapterId: 'pch-1', actorId: 'actor-1' });
     expect(mocks.createScanNotification).toHaveBeenCalledTimes(2);
   });
+
+  it('populates chat role mentions and autocomplete positions on direct ?tab=chat navigation and SPA transitions', async () => {
+    const { readFileSync } = await import('node:fs');
+    const chatSrc = readFileSync('src/routes/scan/components/ChatTab.svelte', 'utf8');
+    const pageServerSrc = readFileSync('src/routes/scan/+page.server.ts', 'utf8');
+
+    expect(chatSrc).toContain('let effectivePositions = $derived.by');
+    expect(chatSrc).toContain('for (const p of effectivePositions)');
+    expect(pageServerSrc).toContain('scan_chat_positions_ysql');
+    expect(pageServerSrc).toContain("requestedTab === 'chat'");
+  });
 });

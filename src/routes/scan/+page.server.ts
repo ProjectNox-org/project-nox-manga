@@ -561,6 +561,21 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       )
     : Promise.resolve(null);
 
+  const chatPositionsPromise = (!needsRecruitment && requestedTab === 'chat')
+    ? withTimeout(
+        executeYugabyteSql<any>(`
+          SELECT position.*
+          FROM public.scan_positions position
+          WHERE position.scan_id = $1
+            AND (position.is_active = true OR $2::boolean)
+          ORDER BY position.display_order ASC
+        `, [currentScan.id, canManageRecruitment], platform?.env),
+        5_000,
+        { rows: [], rowCount: 0 },
+        'scan_chat_positions_ysql'
+      )
+    : Promise.resolve(null);
+
   const pendingAppsCountPromise = (!needsRecruitment && canManageRecruitment)
     ? withTimeout(
         executeYugabyteSql<{ count: number }>(`
@@ -1096,7 +1111,8 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     recruitmentQuestions = questionsResult.rows;
     applicationAnswers = answersResult.rows;
   } else {
-    positions = [];
+    const chatPositionsRes = await chatPositionsPromise;
+    positions = chatPositionsRes?.rows || [];
     recruitmentOpenings = [];
     applications = [];
     recruitmentQuestions = [];
