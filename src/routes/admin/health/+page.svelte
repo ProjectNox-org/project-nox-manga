@@ -66,6 +66,7 @@
   }
 
   async function handleRefresh() {
+    if (refreshing) return;
     refreshing = true;
     try {
       await invalidateAll();
@@ -73,6 +74,19 @@
       refreshing = false;
     }
   }
+
+  // B-025: refresh while the tab is visible; the loader's own 2 min cache bounds DB load.
+  const AUTO_REFRESH_MS = 60_000;
+  const STALE_AFTER_MS = 180_000;
+  let now = $state(Date.now());
+  const dataAgeMs = $derived(now - new Date(data.fetchedAt).getTime());
+  $effect(() => {
+    const tick = setInterval(() => {
+      now = Date.now();
+      if (document.visibilityState === 'visible' && dataAgeMs >= AUTO_REFRESH_MS) void handleRefresh();
+    }, 15_000);
+    return () => clearInterval(tick);
+  });
 </script>
 
 <svelte:head>
@@ -100,7 +114,9 @@
           </span>
           <span class="trend-chip">24h: {data.overall.trend24h}</span>
           <span class="trend-chip">7d: {data.overall.trend7d}</span>
-          <span class="timestamp-label">Atualizado: {new Date(data.fetchedAt).toLocaleTimeString()}</span>
+          <span class="timestamp-label" class:stale={dataAgeMs > STALE_AFTER_MS}>
+            Atualizado: {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')}{dataAgeMs > STALE_AFTER_MS ? ` — desatualizado há ${Math.round(dataAgeMs / 60_000)} min` : ''}
+          </span>
         </div>
         <h1 class="health-title">Saúde do Sistema</h1>
         <p class="health-subtitle">{data.overall.message}</p>
@@ -1020,4 +1036,5 @@
       background: rgba(14, 17, 28, 0.95) !important;
     }
   }
+  .timestamp-label.stale { color: #fbbf24; }
 </style>
