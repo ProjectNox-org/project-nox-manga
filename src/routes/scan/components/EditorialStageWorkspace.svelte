@@ -4221,6 +4221,12 @@
       gap: 8px;
     }
 
+    @media (max-width: 359px) {
+      .secondary-actions-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
     .secondary-actions-row.is-single {
       grid-template-columns: 1fr;
     }
@@ -4229,8 +4235,12 @@
     .secondary-actions-row .btn-action-secondary,
     .secondary-actions-row .btn-action-view-details {
       width: 100%;
+      min-width: 0;
+      padding: 0 8px;
+      font-size: 12px;
       justify-content: center;
       min-height: 44px;
+      box-sizing: border-box;
     }
 
     .btn-editorial-claim {

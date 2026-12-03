@@ -3719,13 +3719,8 @@
     .status-pills-strip {
       display: flex;
       align-items: center;
-      gap: 0.35rem;
-      overflow-x: auto;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-      white-space: nowrap;
-      flex-wrap: nowrap;
-      padding-bottom: 2px;
+      gap: 0.4rem;
+      flex-wrap: wrap;
       width: 100%;
     }
 
