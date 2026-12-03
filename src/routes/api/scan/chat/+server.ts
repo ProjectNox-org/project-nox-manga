@@ -1,6 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
-import { canUserAccessChannel, isScanLeaderRole } from '$lib/server/scan-chat-admin';
+import {
+  canUserAccessChannel,
+  canUserPostInChannel,
+  isScanLeaderRole,
+  resolveEffectiveChannelPermissions
+} from '$lib/server/scan-chat-admin';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -110,9 +115,26 @@ export const GET = async ({ locals, url, platform }) => {
         `, [scanId, locals.user!.id], sessionEnv)
       ]);
 
-      const visibleChannels = channelsResult.rows.filter((ch: any) =>
-        canUserAccessChannel(ch, callerRole, callerPositionIds)
-      );
+      const catById = new Map<string, any>();
+      for (const cat of categoriesResult.rows || []) {
+        if (cat?.id) catById.set(String(cat.id), cat);
+      }
+
+      const visibleChannels = channelsResult.rows
+        .map((ch: any) => {
+          const cat = ch.category_id ? catById.get(String(ch.category_id)) : null;
+          const effective = resolveEffectiveChannelPermissions(ch, cat);
+          if (!canUserAccessChannel(effective, callerRole, callerPositionIds, locals.user!.id)) {
+            return null;
+          }
+          return {
+            ...ch,
+            can_post: canUserPostInChannel(effective, callerRole, callerPositionIds, locals.user!.id),
+            effective_is_private: Boolean(effective.is_private),
+            effective_write_mode: effective.write_mode
+          };
+        })
+        .filter(Boolean);
       const allowedChannelIds = new Set(visibleChannels.map((c: any) => String(c.id)));
       const visibleCategoryIds = new Set(
         visibleChannels.map((c: any) => (c.category_id ? String(c.category_id) : '')).filter(Boolean)

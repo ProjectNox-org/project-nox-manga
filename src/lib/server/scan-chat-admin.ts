@@ -1,9 +1,39 @@
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 
 export const CHAT_LEADER_ROLES = ['OWNER', 'ADMIN', 'MANAGER'] as const;
+export const VALID_WRITE_MODES = ['ALL', 'READ_ONLY', 'CUSTOM'] as const;
+export type ChannelWriteMode = (typeof VALID_WRITE_MODES)[number];
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isScanLeaderRole(role: string | null | undefined): boolean {
   return CHAT_LEADER_ROLES.includes(String(role || '').toUpperCase() as any);
+}
+
+export function normalizeUuidArray(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const out = new Set<string>();
+  for (const v of values) {
+    const s = String(v || '').trim();
+    if (UUID_REGEX.test(s)) out.add(s);
+  }
+  return Array.from(out);
+}
+
+export function normalizeRoleArray(values: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(values) || values.length === 0) return [...fallback];
+  const out = new Set<string>();
+  for (const v of values) {
+    const s = String(v || '').trim().toUpperCase();
+    if (['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER'].includes(s)) out.add(s);
+  }
+  return out.size > 0 ? Array.from(out) : [...fallback];
+}
+
+export function normalizeWriteMode(raw: unknown): ChannelWriteMode {
+  const val = String(raw || 'ALL').trim().toUpperCase();
+  if (val === 'READ_ONLY' || val === 'CUSTOM') return val;
+  return 'ALL';
 }
 
 /**
@@ -59,19 +89,76 @@ export async function resolveUniqueChannelSlug(
   return `${base}-${suffix}`;
 }
 
+export interface ChannelPermissionConfig {
+  type?: string | null;
+  inherit_category_permissions?: boolean | null;
+  is_private?: boolean | null;
+  allowed_roles?: string[] | null;
+  allowed_position_ids?: string[] | null;
+  allowed_user_ids?: string[] | null;
+  denied_user_ids?: string[] | null;
+  write_mode?: string | null;
+  write_roles?: string[] | null;
+  write_position_ids?: string[] | null;
+  write_user_ids?: string[] | null;
+  denied_write_user_ids?: string[] | null;
+}
+
+/**
+ * Resolves effective Read + Write rules for a channel, inheriting its category's
+ * permissions when `inherit_category_permissions !== false` and a category record is present.
+ */
+export function resolveEffectiveChannelPermissions(
+  channel: ChannelPermissionConfig | null | undefined,
+  category?: ChannelPermissionConfig | null
+): ChannelPermissionConfig {
+  if (!channel) return { is_private: false, write_mode: 'ALL' };
+  const inherit = channel.inherit_category_permissions !== false && Boolean(category);
+  const src = inherit && category ? category : channel;
+  return {
+    type: channel.type ?? 'CHAT',
+    inherit_category_permissions: inherit,
+    is_private: Boolean(src.is_private),
+    allowed_roles: Array.isArray(src.allowed_roles) ? src.allowed_roles : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER'],
+    allowed_position_ids: normalizeUuidArray(src.allowed_position_ids),
+    allowed_user_ids: normalizeUuidArray(src.allowed_user_ids),
+    denied_user_ids: normalizeUuidArray(src.denied_user_ids),
+    write_mode: normalizeWriteMode(src.write_mode),
+    write_roles: Array.isArray(src.write_roles) ? src.write_roles : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER'],
+    write_position_ids: normalizeUuidArray(src.write_position_ids),
+    write_user_ids: normalizeUuidArray(src.write_user_ids),
+    denied_write_user_ids: normalizeUuidArray(src.denied_write_user_ids)
+  };
+}
+
+/**
+ * View permission check with strict precedence:
+ * 1) Non-member -> false
+ * 2) Scan OWNER / ADMIN / MANAGER -> true
+ * 3) Explicit user block (`denied_user_ids`) -> false
+ * 4) Explicit user exception (`allowed_user_ids`) -> true
+ * 5) Public (`!is_private`) -> true
+ * 6) Private: `allowed_roles` or `allowed_position_ids` match -> true, else false
+ */
 export function canUserAccessChannel(
-  channel: {
-    is_private?: boolean | null;
-    allowed_roles?: string[] | null;
-    allowed_position_ids?: string[] | null;
-  },
+  channel: ChannelPermissionConfig,
   callerRole: string | null | undefined,
-  callerPositionIds: ReadonlySet<string> | string[] = []
+  callerPositionIds: ReadonlySet<string> | string[] = [],
+  callerUserId?: string | null
 ): boolean {
-  if (!channel?.is_private) return true;
   const normalizedRole = String(callerRole || '').toUpperCase();
   if (!normalizedRole) return false;
   if (isScanLeaderRole(normalizedRole)) return true;
+
+  const uid = callerUserId ? String(callerUserId) : '';
+  if (uid && Array.isArray(channel?.denied_user_ids) && channel.denied_user_ids.map(String).includes(uid)) {
+    return false;
+  }
+  if (uid && Array.isArray(channel?.allowed_user_ids) && channel.allowed_user_ids.map(String).includes(uid)) {
+    return true;
+  }
+
+  if (!channel?.is_private) return true;
 
   const allowedRoles =
     Array.isArray(channel.allowed_roles) && channel.allowed_roles.length > 0
@@ -83,6 +170,54 @@ export function canUserAccessChannel(
   if (allowedPos.length === 0) return false;
   const posSet = callerPositionIds instanceof Set ? callerPositionIds : new Set(callerPositionIds);
   return allowedPos.some((pid) => posSet.has(String(pid)));
+}
+
+/**
+ * Write permission check with strict precedence:
+ * 1) Must have view access (`canUserAccessChannel`)
+ * 2) Scan OWNER / ADMIN / MANAGER -> true
+ * 3) Explicit user write block (`denied_write_user_ids`) -> false
+ * 4) Explicit user write exception (`write_user_ids`) -> true
+ * 5) Channel type ANNOUNCEMENT or write_mode READ_ONLY -> false
+ * 6) write_mode CUSTOM -> `write_roles` or `write_position_ids` match
+ * 7) Default write_mode ALL -> true
+ */
+export function canUserPostInChannel(
+  channel: ChannelPermissionConfig,
+  callerRole: string | null | undefined,
+  callerPositionIds: ReadonlySet<string> | string[] = [],
+  callerUserId?: string | null
+): boolean {
+  if (!canUserAccessChannel(channel, callerRole, callerPositionIds, callerUserId)) return false;
+  const normalizedRole = String(callerRole || '').toUpperCase();
+  if (isScanLeaderRole(normalizedRole)) return true;
+
+  const uid = callerUserId ? String(callerUserId) : '';
+  if (uid && Array.isArray(channel?.denied_write_user_ids) && channel.denied_write_user_ids.map(String).includes(uid)) {
+    return false;
+  }
+  if (uid && Array.isArray(channel?.write_user_ids) && channel.write_user_ids.map(String).includes(uid)) {
+    return true;
+  }
+
+  const upperType = String(channel?.type || 'CHAT').toUpperCase();
+  const mode = normalizeWriteMode(channel?.write_mode);
+  if (upperType === 'ANNOUNCEMENT' || upperType === 'ANNOUNCEMENTS' || mode === 'READ_ONLY') {
+    return false;
+  }
+  if (mode === 'CUSTOM') {
+    const writeRoles =
+      Array.isArray(channel.write_roles) && channel.write_roles.length > 0
+        ? channel.write_roles.map((r) => String(r).toUpperCase())
+        : ['OWNER', 'ADMIN', 'MANAGER'];
+    if (writeRoles.includes(normalizedRole)) return true;
+    const writePos = Array.isArray(channel.write_position_ids) ? channel.write_position_ids : [];
+    if (writePos.length === 0) return false;
+    const posSet = callerPositionIds instanceof Set ? callerPositionIds : new Set(callerPositionIds);
+    return writePos.some((pid) => posSet.has(String(pid)));
+  }
+
+  return true;
 }
 
 export async function ensureChatCategoryByName(

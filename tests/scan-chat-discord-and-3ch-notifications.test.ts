@@ -34,7 +34,9 @@ vi.mock('$lib/server/immediate-outbox', () => ({
 import {
   assertScanChatManager,
   canUserAccessChannel,
+  canUserPostInChannel,
   isScanLeaderRole,
+  resolveEffectiveChannelPermissions,
   slugifyChannelName
 } from '../src/lib/server/scan-chat-admin';
 import { createScanNotification } from '../src/lib/server/scan-notifications';
@@ -375,5 +377,215 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
 
     expect(res.notifiedUserIds).toEqual([allowedUserUuid, roleMemberUuid]);
     expect(mocks.processPendingEmailOutbox).toHaveBeenCalledTimes(2);
+  });
+
+  it('enforces category inheritance, per-channel override (#typeset-privado) and Read vs Write precedence', () => {
+    const posTrad = '50000000-0000-4000-8000-000000000001';
+    const posTypeset = '50000000-0000-4000-8000-000000000002';
+    const posClean = '50000000-0000-4000-8000-000000000003';
+    const userSpecial = '60000000-0000-4000-8000-000000000011';
+    const userDeniedWrite = '60000000-0000-4000-8000-000000000012';
+    const userClean = '60000000-0000-4000-8000-000000000013';
+
+    const categoryProd = {
+      is_private: true,
+      allowed_roles: ['OWNER', 'ADMIN', 'MANAGER'],
+      allowed_position_ids: [posTrad, posTypeset],
+      allowed_user_ids: [],
+      denied_user_ids: [],
+      write_mode: 'CUSTOM',
+      write_roles: ['OWNER', 'ADMIN', 'MANAGER'],
+      write_position_ids: [posTrad, posTypeset],
+      write_user_ids: [],
+      denied_write_user_ids: [userDeniedWrite]
+    };
+
+    const inheritedCh = {
+      type: 'CHAT',
+      inherit_category_permissions: true,
+      is_private: false,
+      allowed_roles: [],
+      allowed_position_ids: []
+    };
+    const effInherited = resolveEffectiveChannelPermissions(inheritedCh, categoryProd);
+    expect(effInherited.is_private).toBe(true);
+    expect(canUserAccessChannel(effInherited, 'MEMBER', [posTrad], userSpecial)).toBe(true);
+    expect(canUserPostInChannel(effInherited, 'MEMBER', [posTrad], userSpecial)).toBe(true);
+    expect(canUserAccessChannel(effInherited, 'MEMBER', [posClean], userClean)).toBe(false);
+    // Write denial overrides position write permission
+    expect(canUserAccessChannel(effInherited, 'MEMBER', [posTrad], userDeniedWrite)).toBe(true);
+    expect(canUserPostInChannel(effInherited, 'MEMBER', [posTrad], userDeniedWrite)).toBe(false);
+    // Leaders retain write despite denied_write_user_ids
+    expect(canUserPostInChannel(effInherited, 'MANAGER', [posTrad], userDeniedWrite)).toBe(true);
+
+    // Per-channel override: #typeset-privado blocks Tradução/Clean, allows Typeset + individual userSpecial (even though userSpecial only has Clean position)
+    const typesetOverrideCh = {
+      type: 'CHAT',
+      inherit_category_permissions: false,
+      is_private: true,
+      allowed_roles: ['OWNER', 'ADMIN', 'MANAGER'],
+      allowed_position_ids: [posTypeset],
+      allowed_user_ids: [userSpecial],
+      denied_user_ids: [],
+      write_mode: 'CUSTOM',
+      write_roles: ['OWNER', 'ADMIN', 'MANAGER'],
+      write_position_ids: [posTypeset],
+      write_user_ids: [userSpecial],
+      denied_write_user_ids: []
+    };
+    const effOverride = resolveEffectiveChannelPermissions(typesetOverrideCh, categoryProd);
+    expect(canUserAccessChannel(effOverride, 'MEMBER', [posTrad], 'other-trad')).toBe(false);
+    expect(canUserAccessChannel(effOverride, 'MEMBER', [posTypeset], 'other-ts')).toBe(true);
+    expect(canUserPostInChannel(effOverride, 'MEMBER', [posTypeset], 'other-ts')).toBe(true);
+    expect(canUserAccessChannel(effOverride, 'MEMBER', [posClean], userSpecial)).toBe(true);
+    expect(canUserPostInChannel(effOverride, 'MEMBER', [posClean], userSpecial)).toBe(true);
+
+    // Read-only channel allowing everyone to read, but only leaders + write_user_ids to write
+    const readOnlyCh = {
+      type: 'CHAT',
+      inherit_category_permissions: false,
+      is_private: false,
+      write_mode: 'READ_ONLY',
+      write_roles: ['OWNER', 'ADMIN', 'MANAGER'],
+      write_position_ids: [],
+      write_user_ids: [userSpecial],
+      denied_write_user_ids: []
+    };
+    const effRo = resolveEffectiveChannelPermissions(readOnlyCh);
+    expect(canUserAccessChannel(effRo, 'MEMBER', [], userClean)).toBe(true);
+    expect(canUserPostInChannel(effRo, 'MEMBER', [], userClean)).toBe(false);
+    expect(canUserPostInChannel(effRo, 'MEMBER', [], userSpecial)).toBe(true);
+    expect(canUserPostInChannel(effRo, 'OWNER', [], 'owner-1')).toBe(true);
+  });
+
+  it('prevents @everyone / mention leaks when channel inherits a restricted category', async () => {
+    mocks.processPendingEmailOutbox.mockClear();
+    const typesetUser = '70000000-0000-4000-8000-000000000001';
+    const outsiderMember = '70000000-0000-4000-8000-000000000002';
+    const posTypeset = '70000000-0000-4000-8000-000000000099';
+    const catId = '70000000-0000-4000-8000-000000000050';
+
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params?: any[]) => {
+      if (sql.includes('FROM public.scan_channels WHERE id=$1')) {
+        return {
+          rows: [{
+            is_private: false,
+            allowed_roles: ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER'],
+            allowed_position_ids: [],
+            allowed_user_ids: [],
+            denied_user_ids: [],
+            inherit_category_permissions: true,
+            category_id: catId,
+            name: 'herdado-privado'
+          }],
+          rowCount: 1
+        };
+      }
+      if (sql.includes('FROM public.scan_chat_categories WHERE id=$1')) {
+        return {
+          rows: [{
+            id: catId,
+            is_private: true,
+            allowed_roles: ['OWNER', 'ADMIN', 'MANAGER'],
+            allowed_position_ids: [posTypeset],
+            allowed_user_ids: [],
+            denied_user_ids: []
+          }],
+          rowCount: 1
+        };
+      }
+      if (sql.includes('SELECT user_id FROM public.scan_member_positions WHERE scan_id=$1')) {
+        return { rows: [{ user_id: typesetUser }], rowCount: 1 };
+      }
+      if (sql.includes('SELECT user_id FROM public.scan_members WHERE scan_id=$1')) {
+        return { rows: [{ user_id: typesetUser }, { user_id: outsiderMember }], rowCount: 2 };
+      }
+      if (sql.includes('SELECT user_id FROM public.scan_members') && sql.includes('user_id = ANY($2::uuid[])')) {
+        return { rows: [{ user_id: typesetUser }, { user_id: outsiderMember }], rowCount: 2 };
+      }
+      if (sql.includes('FROM public.scan_members sm') && sql.includes('cardinality($4::uuid[])')) {
+        expect(params?.[3]).toEqual([posTypeset]);
+        expect(params?.[4]).toEqual([]);
+        expect(params?.[5]).toEqual([]);
+        return { rows: [{ user_id: typesetUser }], rowCount: 1 };
+      }
+      if (sql.includes('FROM public.scans WHERE id=$1')) {
+        return { rows: [{ name: 'Scan Teste' }], rowCount: 1 };
+      }
+      if (sql.includes('create_scan_notification_ysql')) {
+        return { rows: [{ result: { notification_id: 'sc-1', idempotent: false } }], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO public.notifications')) {
+        return { rows: [{ id: 'gl-1' }], rowCount: 1 };
+      }
+      if (sql.includes('FROM public.scan_email_outbox_ysql')) {
+        return { rows: [{ cnt: 0 }], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO public.scan_email_outbox_ysql')) {
+        return { rows: [{ id: 'out-1' }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    });
+
+    const res = await dispatchScanMentions({
+      text: '@Typeset @outsider chequem',
+      messageId: 'msg-101',
+      scanId: 'scan-1',
+      channelId: 'ch-inherited',
+      authorId: 'u-leader',
+      deepLink: '/scan/test-scan?tab=chat&channelId=ch-inherited#msg-101',
+      contextType: 'CHAT',
+      mentionsData: [
+        { type: 'position', id: posTypeset, label: '@Typeset' },
+        { type: 'user', id: outsiderMember, label: '@outsider' }
+      ]
+    });
+
+    expect(res.notifiedUserIds).toEqual([typesetUser]);
+    expect(res.notifiedUserIds).not.toContain(outsiderMember);
+    expect(mocks.processPendingEmailOutbox).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies 20261203190000_scan_channel_granular_permissions migration cleanly on PGlite', async () => {
+    const db = new PGlite();
+    await db.exec(`
+      CREATE TABLE public.members (id uuid PRIMARY KEY);
+      CREATE TABLE public.scans (id uuid PRIMARY KEY, name text NOT NULL);
+      CREATE TABLE public.scan_channels (
+        id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        scan_id uuid NOT NULL,
+        name text NOT NULL,
+        slug text,
+        category text DEFAULT 'GERAL',
+        type text DEFAULT 'CHAT',
+        display_order integer DEFAULT 0,
+        is_private boolean DEFAULT false,
+        allowed_roles text[] DEFAULT '{}',
+        allowed_position_ids uuid[] DEFAULT '{}',
+        is_archived boolean DEFAULT false,
+        created_at timestamptz DEFAULT now()
+      );
+      INSERT INTO public.scans (id, name) VALUES ('40000000-0000-4000-8000-000000000001', 'Scan Mig');
+      INSERT INTO public.scan_channels (scan_id, name, category, type, is_private, allowed_roles)
+      VALUES
+        ('40000000-0000-4000-8000-000000000001', 'avisos', 'GERAL', 'ANNOUNCEMENT', false, '{}'),
+        ('40000000-0000-4000-8000-000000000001', 'priv', 'GERAL', 'CHAT', true, '{}');
+    `);
+
+    await db.exec(readRepo('yugabyte/migrations/20261203170000_scan_chat_categories.sql'));
+    await db.exec(readRepo('yugabyte/migrations/20261203190000_scan_channel_granular_permissions.sql'));
+
+    const chs = await db.query<{ name: string; write_mode: string; is_private: boolean; inherit_category_permissions: boolean }>(
+      `SELECT name, write_mode, is_private, inherit_category_permissions FROM public.scan_channels ORDER BY name`
+    );
+    expect(chs.rows).toHaveLength(2);
+    const avisos = chs.rows.find((r) => r.name === 'avisos')!;
+    const priv = chs.rows.find((r) => r.name === 'priv')!;
+    expect(avisos.write_mode).toBe('READ_ONLY');
+    expect(avisos.inherit_category_permissions).toBe(false);
+    expect(priv.is_private).toBe(true);
+    expect(priv.inherit_category_permissions).toBe(false);
+    const cats = await db.query<{ name: string; write_mode: string }>(`SELECT name, write_mode FROM public.scan_chat_categories`);
+    expect(cats.rows.some((c) => c.name === 'GERAL' && c.write_mode === 'ALL')).toBe(true);
   });
 });

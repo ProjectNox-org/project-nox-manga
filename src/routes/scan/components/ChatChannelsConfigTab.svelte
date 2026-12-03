@@ -21,12 +21,19 @@
     X,
     Users
   } from '@lucide/svelte';
+  import ChatPermissionsEditor from './ChatPermissionsEditor.svelte';
+  import {
+    appendGranularPermissionsToFormData,
+    createPermissionStateFromRecord,
+    type GranularPermissionState
+  } from '$lib/scan-chat-permissions-form';
 
   let {
     currentScan,
     channels = [],
     categories = [],
     positions = [],
+    members = [],
     loading = false,
     onRefresh = async () => {},
     onOpenChat
@@ -35,6 +42,7 @@
     channels?: any[];
     categories?: any[];
     positions?: any[];
+    members?: any[];
     loading?: boolean;
     onRefresh?: () => Promise<void>;
     onOpenChat?: (channelId?: string) => void;
@@ -60,13 +68,14 @@
   let formCustomCategory = $state('');
   let formType = $state<'CHAT' | 'ANNOUNCEMENT'>('CHAT');
   let formDescription = $state('');
-  let formIsPrivate = $state(false);
-  let formAllowedRoles = $state<string[]>(['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER']);
-  let formAllowedPositions = $state<string[]>([]);
+  let formInheritCategory = $state(true);
+  let formPerms = $state<GranularPermissionState>(createPermissionStateFromRecord());
 
   // Category CRUD modals & inline state
   let categoryModalOpen = $state(false);
-  let newCategoryName = $state('');
+  let editingCategoryObj = $state<any | null>(null);
+  let categoryFormName = $state('');
+  let categoryFormPerms = $state<GranularPermissionState>(createPermissionStateFromRecord());
   let renamingCategoryId = $state<string | null>(null);
   let renameCategoryValue = $state('');
   let deletingCategory = $state<any | null>(null);
@@ -87,7 +96,7 @@
   );
 
   let orderedCategories = $derived.by(() => {
-    const list: Array<{ id: string; name: string; display_order: number; persisted: boolean }> = [];
+    const list: Array<any> = [];
     const seenIds = new SvelteSet<string>();
     const sortedCats = [...(categories || [])].sort(
       (a: any, b: any) =>
@@ -99,7 +108,7 @@
       const name = String(c.name || '').trim();
       if (!id || !name || seenIds.has(id)) continue;
       seenIds.add(id);
-      list.push({ id, name, display_order: Number(c.display_order ?? 0), persisted: true });
+      list.push({ ...c, id, name, display_order: Number(c.display_order ?? 0), persisted: true });
     }
     return list;
   });
@@ -173,6 +182,24 @@
     return ROLE_OPTIONS.find((r) => r.id === role)?.label || role;
   }
 
+  function openCreateCategoryModal() {
+    editingCategoryObj = null;
+    categoryFormName = '';
+    categoryFormPerms = createPermissionStateFromRecord();
+    feedback = null;
+    categoryModalOpen = true;
+  }
+
+  function openEditCategoryModal(catId: string) {
+    const cat = orderedCategories.find((c) => c.id === catId);
+    if (!cat) return;
+    editingCategoryObj = cat;
+    categoryFormName = cat.name || '';
+    categoryFormPerms = createPermissionStateFromRecord(cat);
+    feedback = null;
+    categoryModalOpen = true;
+  }
+
   function openCreateModal(presetCategoryId?: string) {
     editingChannel = null;
     formName = '';
@@ -188,9 +215,8 @@
     }
     formType = 'CHAT';
     formDescription = '';
-    formIsPrivate = false;
-    formAllowedRoles = ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER'];
-    formAllowedPositions = [];
+    formInheritCategory = formCategory !== 'NONE';
+    formPerms = createPermissionStateFromRecord();
     feedback = null;
     modalOpen = true;
   }
@@ -208,35 +234,10 @@
     }
     formType = ch.type === 'ANNOUNCEMENT' || ch.type === 'ANNOUNCEMENTS' ? 'ANNOUNCEMENT' : 'CHAT';
     formDescription = ch.description || '';
-    formIsPrivate = Boolean(ch.is_private);
-    formAllowedRoles = Array.isArray(ch.allowed_roles) && ch.allowed_roles.length > 0
-      ? [...ch.allowed_roles]
-      : ['OWNER', 'ADMIN', 'MANAGER'];
-    formAllowedPositions = Array.isArray(ch.allowed_position_ids)
-      ? [...ch.allowed_position_ids]
-      : [];
+    formInheritCategory = formCategory !== 'NONE' && ch.inherit_category_permissions !== false;
+    formPerms = createPermissionStateFromRecord(ch);
     feedback = null;
     modalOpen = true;
-  }
-
-  function toggleRole(roleId: string) {
-    if (formAllowedRoles.includes(roleId)) {
-      if (roleId === 'OWNER' && formAllowedRoles.length === 1) return;
-      const next = formAllowedRoles.filter((r) => r !== roleId && !(roleId === 'ADMIN' && r === 'MANAGER'));
-      formAllowedRoles = next;
-    } else {
-      const next = new SvelteSet([...formAllowedRoles, roleId]);
-      if (roleId === 'ADMIN') next.add('MANAGER');
-      formAllowedRoles = Array.from(next);
-    }
-  }
-
-  function togglePosition(posId: string) {
-    if (formAllowedPositions.includes(posId)) {
-      formAllowedPositions = formAllowedPositions.filter((id) => id !== posId);
-    } else {
-      formAllowedPositions = [...formAllowedPositions, posId];
-    }
   }
 
   async function postAction(
@@ -258,9 +259,9 @@
     return { ok: true, status: res.status, data: payload };
   }
 
-  async function handleCreateCategory(e: SubmitEvent) {
+  async function handleSaveCategory(e: SubmitEvent) {
     e.preventDefault();
-    const trimmed = newCategoryName.trim();
+    const trimmed = categoryFormName.trim();
     if (!trimmed || !currentScan?.id || busy) {
       feedback = { type: 'error', text: 'Informe um nome válido para a categoria.' };
       return;
@@ -270,15 +271,25 @@
     try {
       const fd = new FormData();
       fd.set('scan_id', currentScan.id);
+      if (editingCategoryObj) {
+        fd.set('category_id', editingCategoryObj.id);
+      }
       fd.set('name', trimmed);
-      const res = await postAction('createCategory', fd);
+      appendGranularPermissionsToFormData(fd, categoryFormPerms, Boolean(editingCategoryObj));
+      if (editingCategoryObj) {
+        fd.set('clear_roles', '1');
+        fd.set('clear_write_roles', '1');
+      }
+      const res = await postAction(editingCategoryObj ? 'updateCategory' : 'createCategory', fd);
       if (!res.ok) {
-        feedback = { type: 'error', text: res.message || 'Falha ao criar categoria.' };
+        feedback = { type: 'error', text: res.message || 'Falha ao salvar categoria.' };
         return;
       }
       categoryModalOpen = false;
-      newCategoryName = '';
-      feedback = { type: 'success', text: `Categoria "${trimmed}" criada.` };
+      feedback = {
+        type: 'success',
+        text: editingCategoryObj ? `Categoria "${trimmed}" atualizada.` : `Categoria "${trimmed}" criada.`
+      };
       await onRefresh();
       await invalidateAll();
     } finally {
@@ -318,20 +329,12 @@
       }
       fd.set('type', formType);
       fd.set('description', formDescription.trim());
-      fd.set('is_private', formIsPrivate ? 'true' : 'false');
-
-      const rolesToSend = formIsPrivate
-        ? (formAllowedRoles.length > 0 ? formAllowedRoles : ['OWNER', 'ADMIN', 'MANAGER'])
-        : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER'];
-      for (const r of rolesToSend) {
-        fd.append('allowed_roles', r);
-      }
-      if (formIsPrivate && formAllowedPositions.length > 0) {
-        for (const p of formAllowedPositions) {
-          fd.append('allowed_position_ids', p);
-        }
+      const effectiveInherit = formCategory !== 'NONE' && formInheritCategory;
+      fd.set('inherit_category_permissions', effectiveInherit ? 'true' : 'false');
+      if (!effectiveInherit) {
+        appendGranularPermissionsToFormData(fd, formPerms, Boolean(editingChannel));
       } else if (editingChannel) {
-        fd.set('clear_positions', '1');
+        appendGranularPermissionsToFormData(fd, createPermissionStateFromRecord({ type: formType }), true);
       }
 
       const result = await postAction(editingChannel ? 'updateChannel' : 'createChannel', fd);
@@ -566,11 +569,7 @@
         type="button"
         class="btn-secondary-nav"
         data-testid="config-btn-new-category"
-        onclick={() => {
-          newCategoryName = '';
-          feedback = null;
-          categoryModalOpen = true;
-        }}
+        onclick={() => openCreateCategoryModal()}
       >
         <FolderPlus size={15} />
         <span>Nova Categoria</span>
@@ -667,8 +666,15 @@
                 </button>
               </div>
             {:else}
+              {@const catObj = cat.persisted ? orderedCategories.find((c) => c.id === cat.id) : null}
               <div class="category-title-cluster">
                 <span class="category-pill-name">{cat.name}</span>
+                {#if catObj?.is_private}
+                  <span class="badge-type private"><Lock size={10} /> Privada</span>
+                {/if}
+                {#if catObj?.write_mode && catObj.write_mode !== 'ALL'}
+                  <span class="badge-type announcements">{catObj.write_mode === 'READ_ONLY' ? 'Somente leitura' : 'Escrita restrita'}</span>
+                {/if}
                 <span class="category-count">{cat.channels.length} {cat.channels.length === 1 ? 'canal' : 'canais'}</span>
               </div>
               <div class="category-header-actions">
@@ -692,6 +698,14 @@
                     onclick={() => handleMoveCategory(cat.id, 1)}
                   >
                     <ArrowDown size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost-sm"
+                    onclick={() => openEditCategoryModal(cat.id)}
+                  >
+                    <Shield size={14} />
+                    <span>Permissões</span>
                   </button>
                 {/if}
                 {#if cat.id !== 'NONE'}
@@ -748,7 +762,9 @@
                         {#if ch.type === 'ANNOUNCEMENT' || ch.type === 'ANNOUNCEMENTS'}
                           <span class="badge-type announcements">Anúncios</span>
                         {/if}
-                        {#if ch.is_private}
+                        {#if ch.category_id && ch.inherit_category_permissions !== false}
+                          <span class="badge-type public">Herda da categoria</span>
+                        {:else if ch.is_private}
                           <span class="badge-type private">
                             <Shield size={11} />
                             Privado
@@ -759,6 +775,11 @@
                             Equipe Toda
                           </span>
                         {/if}
+                        {#if ch.inherit_category_permissions === false && ch.write_mode === 'READ_ONLY'}
+                          <span class="badge-type announcements">Somente leitura</span>
+                        {:else if ch.inherit_category_permissions === false && ch.write_mode === 'CUSTOM'}
+                          <span class="badge-type announcements">Escrita restrita</span>
+                        {/if}
                         {#if typeof ch.message_count === 'number'}
                           <span class="badge-msgs">{ch.message_count} msgs</span>
                         {/if}
@@ -768,7 +789,7 @@
                         <p class="channel-desc">{ch.description}</p>
                       {/if}
 
-                      {#if ch.is_private}
+                      {#if ch.is_private || (ch.allowed_user_ids?.length || 0) > 0 || (ch.write_user_ids?.length || 0) > 0}
                         <div class="permissions-preview">
                           {#each ch.allowed_roles || [] as role (role)}
                             <span class="perm-chip role">{roleLabel(role)}</span>
@@ -776,6 +797,12 @@
                           {#each ch.allowed_position_ids || [] as pid (pid)}
                             <span class="perm-chip pos">{positionName(pid)}</span>
                           {/each}
+                          {#if (ch.allowed_user_ids?.length || 0) > 0}
+                            <span class="perm-chip pos">+{ch.allowed_user_ids.length} usuário(s)</span>
+                          {/if}
+                          {#if (ch.write_user_ids?.length || 0) > 0}
+                            <span class="perm-chip pos">Escrita: +{ch.write_user_ids.length}</span>
+                          {/if}
                         </div>
                       {/if}
                     </div>
@@ -935,50 +962,24 @@
           ></textarea>
         </div>
 
-        <label class="private-toggle-card">
-          <input type="checkbox" bind:checked={formIsPrivate} />
-          <div>
-            <strong>Canal Privado</strong>
-            <span>Restringe visualização e envio apenas para papéis ou funções selecionadas abaixo.</span>
-          </div>
-        </label>
-
-        {#if formIsPrivate}
-          <div class="permissions-box">
-            <div class="perm-group">
-              <span class="perm-label">Papéis Administrativos Permitidos</span>
-              <div class="perm-checks">
-                {#each ROLE_OPTIONS as r (r.id)}
-                  <label class="check-chip" class:checked={formAllowedRoles.includes(r.id)}>
-                    <input
-                      type="checkbox"
-                      checked={formAllowedRoles.includes(r.id)}
-                      onchange={() => toggleRole(r.id)}
-                    />
-                    <span>{r.label}</span>
-                  </label>
-                {/each}
-              </div>
+        {#if formCategory !== 'NONE'}
+          <label class="private-toggle-card">
+            <input type="checkbox" bind:checked={formInheritCategory} />
+            <div>
+              <strong>Herdar permissões da categoria</strong>
+              <span>Quando ativo, este canal aplica automaticamente quem pode ver/escrever configurado na categoria.</span>
             </div>
+          </label>
+        {/if}
 
-            {#if positions.length > 0}
-              <div class="perm-group">
-                <span class="perm-label">Cargos Editoriais Permitidos</span>
-                <div class="perm-checks">
-                  {#each positions as pos (pos.id)}
-                    <label class="check-chip" class:checked={formAllowedPositions.includes(pos.id)}>
-                      <input
-                        type="checkbox"
-                        checked={formAllowedPositions.includes(pos.id)}
-                        onchange={() => togglePosition(pos.id)}
-                      />
-                      <span>{pos.name}</span>
-                    </label>
-                  {/each}
-                </div>
-              </div>
-            {/if}
-          </div>
+        {#if !formInheritCategory || formCategory === 'NONE'}
+          <ChatPermissionsEditor
+            bind:value={formPerms}
+            {positions}
+            {members}
+            subjectLabel="canal"
+            idPrefix="cfg-ch"
+          />
         {/if}
 
         <div class="modal-foot">
@@ -1000,7 +1001,7 @@
       class="channel-modal-dialog"
       role="dialog"
       aria-modal="true"
-      aria-label="Criar Nova Categoria"
+      aria-label={editingCategoryObj ? 'Editar Categoria' : 'Criar Nova Categoria'}
       tabindex="-1"
       onclick={(e) => e.stopPropagation()}
       onkeydown={(e) => {
@@ -1008,29 +1009,36 @@
       }}
     >
       <div class="modal-head">
-        <h3>Criar Categoria Livre</h3>
+        <h3>{editingCategoryObj ? `Editar "${editingCategoryObj.name}"` : 'Criar Categoria e Permissões'}</h3>
         <button type="button" class="modal-close-btn" aria-label="Fechar" onclick={() => (categoryModalOpen = false)}>
           <X size={18} />
         </button>
       </div>
-      <form class="channel-modal-form" onsubmit={handleCreateCategory}>
+      <form class="channel-modal-form" onsubmit={handleSaveCategory}>
         <div class="field">
           <label for="cfg-new-category-name">Nome da Categoria</label>
           <input
             id="cfg-new-category-name"
             type="text"
-            bind:value={newCategoryName}
+            bind:value={categoryFormName}
             maxlength="60"
             required
-            placeholder="ex: Equipe de Tradução, Projetos Especiais..."
+            placeholder="ex: Produção, Equipe de Tradução..."
           />
         </div>
+        <ChatPermissionsEditor
+          bind:value={categoryFormPerms}
+          {positions}
+          {members}
+          subjectLabel="categoria"
+          idPrefix="cfg-cat"
+        />
         <div class="modal-foot">
           <button type="button" class="btn-secondary-nav" onclick={() => (categoryModalOpen = false)}>
             Cancelar
           </button>
           <button type="submit" class="btn-primary-create" disabled={busy}>
-            {busy ? 'Criando...' : 'Criar Categoria'}
+            {busy ? 'Salvando...' : editingCategoryObj ? 'Salvar Categoria' : 'Criar Categoria'}
           </button>
         </div>
       </form>
