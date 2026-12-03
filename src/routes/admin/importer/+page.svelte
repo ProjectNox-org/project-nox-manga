@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coverFallback } from '$lib/cover-fallback';
   /* eslint-disable */
   import { onMount } from 'svelte';
   import { page } from '$app/state';
@@ -1006,7 +1007,7 @@
         <div class="hero-work-row">
           <div class="hero-cover-wrap">
             {#if data.activeFocus.works?.cover_id}
-              <img src="/media/{data.activeFocus.works.cover_id}?size=thumb&v=3" alt="" loading="lazy" decoding="async" class="hero-cover-img" />
+              <img onerror={coverFallback} src="/media/{data.activeFocus.works.cover_id}?size=thumb&v=3" alt="" loading="lazy" decoding="async" class="hero-cover-img" />
             {:else}
               <div class="hero-cover-placeholder">NOX</div>
             {/if}
@@ -1583,7 +1584,7 @@
                   <div class="health-work-info">
                     <div class="health-cover-box">
                       {#if item.work?.cover_id}
-                        <img src="/media/{item.work.cover_id}?size=thumb&v=3" alt="" width="34" height="48" loading="lazy" decoding="async" class="health-cover-img" />
+                        <img onerror={coverFallback} src="/media/{item.work.cover_id}?size=thumb&v=3" alt="" width="34" height="48" loading="lazy" decoding="async" class="health-cover-img" />
                       {:else}
                         <div class="health-cover-fallback">NOX</div>
                       {/if}
@@ -1787,7 +1788,7 @@
           <div class="work-pipeline-card">
             <div class="work-pipeline-thumb">
               {#if work.cover_id}
-                <img src="/media/{work.cover_id}?size=thumb&v=3" alt={work.title} loading="lazy" decoding="async" class="work-pipe-img" />
+                <img onerror={coverFallback} src="/media/{work.cover_id}?size=thumb&v=3" alt={work.title} loading="lazy" decoding="async" class="work-pipe-img" />
               {:else}
                 <div class="thumb-placeholder">NOX</div>
               {/if}
@@ -1835,7 +1836,7 @@
                 <!-- Work Thumb -->
                 <div class="job-thumb">
                   {#if job.work?.cover_id}
-                    <img src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -2089,7 +2090,7 @@
                 <!-- Work Thumb -->
                 <div class="job-thumb">
                   {#if job.work?.cover_id}
-                    <img src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -2263,7 +2264,7 @@
               <div class="active-job-card" style="border-left: 3px solid #fbbf24;">
                 <div class="job-thumb">
                   {#if job.work?.cover_id}
-                    <img src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -2369,7 +2370,7 @@
               <div class="staff-request-row">
                 <div class="req-work-thumb">
                   {#if req.works?.cover_id}
-                    <img src="/media/{req.works.cover_id}?size=thumb&v=3" alt="" width="34" height="46" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{req.works.cover_id}?size=thumb&v=3" alt="" width="34" height="46" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}

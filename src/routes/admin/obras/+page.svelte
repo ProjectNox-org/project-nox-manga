@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coverFallback } from '$lib/cover-fallback';
   import { page } from '$app/state';
   import { goto, invalidateAll } from '$app/navigation';
   import {
@@ -325,6 +326,7 @@
                 <a href="/admin/obras/{work.id}" class="cover-mini-frame" tabindex="-1">
                   {#if work.cover_id}
                     <img
+                      onerror={coverFallback}
                       src="/media/{work.cover_id}?size=thumb&v=3"
                       alt=""
                       width="44"
@@ -416,6 +418,7 @@
           <a href="/admin/obras/{work.id}" class="mobile-cover-wrap" tabindex="-1">
             {#if work.cover_id}
               <img
+                onerror={coverFallback}
                 src="/media/{work.cover_id}?size=thumb&v=3"
                 alt=""
                 width="56"

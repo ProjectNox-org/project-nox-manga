@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coverFallback } from '$lib/cover-fallback';
   import {
     BookOpen,
     Sparkles,
@@ -249,6 +250,7 @@
               >
                 {#if draft.works?.cover_id}
                   <img
+                    onerror={coverFallback}
                     src="/media/{draft.works.cover_id}"
                     alt=""
                     width="44"
@@ -375,7 +377,7 @@
               <a href="/admin/obras/{work.id}" class="mini-work-card">
                 <div class="mini-work-thumb">
                   {#if work.cover_id}
-                    <img src="/media/{work.cover_id}?size=thumb&v=3" alt="" width="36" height="50" loading="lazy" decoding="async" class="mini-work-img" />
+                    <img onerror={coverFallback} src="/media/{work.cover_id}?size=thumb&v=3" alt="" width="36" height="50" loading="lazy" decoding="async" class="mini-work-img" />
                   {:else}
                     <div class="mini-work-placeholder">NOX</div>
                   {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coverFallback } from '$lib/cover-fallback';
   import { goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import {
@@ -1929,7 +1930,7 @@
                 <div class="target-work-detail-card">
                   <div class="target-work-cover-wrap">
                     {#if req.work?.cover_id}
-                      <img src="/media/{req.work.cover_id}" alt="Capa de {req.work.title}" class="target-work-cover" />
+                      <img onerror={coverFallback} src="/media/{req.work.cover_id}" alt="Capa de {req.work.title}" class="target-work-cover" />
                     {:else}
                       <div class="target-work-cover-fallback">
                         <BookOpen size={24} />
