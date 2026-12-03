@@ -62,4 +62,46 @@ describe('health requires evidence', () => {
     expect(data.components.importer.status).toBe('CRITICO');
     expect(data.overall.status).toBe('CRITICO');
   });
+
+  const loadWith = async (connRow: any, hb: any = null) => {
+    vi.resetModules();
+    mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(hb);
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string) =>
+      sql.includes('max_connections') ? { rows: connRow ? [connRow] : [] } : { rows: [] },
+    );
+    const { load } = await import('../src/routes/admin/health/+page.server');
+    return load({ locals: { user: { id: 'admin' }, role: 'ADMIN' }, platform: { env: {} } } as any);
+  };
+
+  it('uses the real connection budget (PG18 on 2026-12-03: 3 of 30-3) instead of a hard-coded 13 (B-001)', async () => {
+    const data = await loadWith({ total_conn: 3, max_conn: 27, waiting_locks: 0, deadlocks: 0 });
+    expect(data.components.database.status).toBe('BOM');
+    expect(data.components.database.summary).toContain('3/27');
+  });
+
+  it('derives the database summary from its status instead of always saying "estáveis"', async () => {
+    const data = await loadWith({ total_conn: 25, max_conn: 27, waiting_locks: 0, deadlocks: 0 });
+    expect(data.components.database.status).toBe('CRITICO');
+    expect(data.components.database.summary).toContain('quase esgotado');
+    const locked = await loadWith({ total_conn: 3, max_conn: 27, waiting_locks: 2, deadlocks: 0 });
+    expect(locked.components.database.status).toBe('ATENCAO');
+    expect(locked.components.database.summary).toContain('2 lock(s)');
+  });
+
+  it('never pairs "Sem dados" with a stable trend, nor fabricates reader metrics (B-002, B-003)', async () => {
+    const data = await loadWith({ total_conn: 3, max_conn: 27, waiting_locks: 0, deadlocks: 0 });
+    for (const c of Object.values<any>(data.components)) {
+      if (c.status === 'SEM_DADOS') expect(c.trend24h).not.toBe('Estável');
+    }
+    expect(data.overall.trend24h).toBe('Sem histórico');
+    expect(data.components.reader.status).toBe('SEM_DADOS');
+    expect(JSON.stringify(data.components.reader)).not.toContain('66ms');
+    expect(data.overall.unmeasuredCount).toBeGreaterThan(0);
+  });
+
+  it('does not treat a heartbeat without timestamp as online', async () => {
+    const data = await loadWith(null, { telemetry: { rss_mb: 200 } });
+    expect(data.components.importer.status).toBe('SEM_DADOS');
+    expect(data.components.importer.statusLabel).not.toBe('Online');
+  });
 });

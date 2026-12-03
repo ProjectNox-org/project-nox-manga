@@ -8,6 +8,8 @@ let flight: Promise<any> | null = null;
 const HEALTH_STALE_TTL_MS = 120_000;
 const missing = 'Não medido';
 
+const numberOrNull = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+
 const component = (id: string, title: string, icon: string, details: Record<string, any> = {}) => ({
   id,
   title,
@@ -15,8 +17,8 @@ const component = (id: string, title: string, icon: string, details: Record<stri
   status: 'SEM_DADOS' as HealthSeverity,
   statusLabel: 'Sem dados',
   summary: 'Métricas em coleta.',
-  trend24h: 'Estável',
-  trend7d: 'Estável',
+  trend24h: 'Sem histórico',
+  trend7d: 'Sem histórico',
   derivation: 'Métricas reais agregadas do banco e telemetria.',
   details,
 });
@@ -86,13 +88,17 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
             sessionEnv,
           ).catch(() => ({ rows: [] })),
           executeYugabyteSql(
-            `SELECT COUNT(*)::int AS total_conn,
-                    COUNT(*) FILTER (WHERE state = 'active')::int AS active_conn
-             FROM pg_stat_activity
-             WHERE datname = current_database()`,
+            `SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database())::int AS total_conn,
+                    current_setting('max_connections')::int
+                      - current_setting('superuser_reserved_connections')::int AS max_conn,
+                    (SELECT count(*) FROM pg_locks WHERE NOT granted)::int AS waiting_locks,
+                    (SELECT deadlocks FROM pg_stat_database WHERE datname = current_database())::bigint AS deadlocks`,
             [],
             sessionEnv,
-          ).catch(() => ({ rows: [] })),
+          ).catch((err: any) => {
+            console.warn('[HEALTH_DB_STATS_FAIL]', err?.message || err);
+            return { rows: [] };
+          }),
         ]);
         return {
           hb,
@@ -107,26 +113,13 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
     const hb = ysqlStats?.hb || null;
     const t = hb
       ? {
-          created_at:
-            hb.observedAt ||
-            hb.telemetry?.created_at ||
-            hb.created_at ||
-            new Date().toISOString(),
-          rss_mb: Math.round(
-            Number(
-              hb.memoryPressure?.rssMiB ??
-                hb.liveness?.memoryMiB?.rss ??
-                hb.telemetry?.rss_mb ??
-                hb.rss_mb ??
-                0,
-            ),
+          // A heartbeat without a timestamp is not evidence of liveness.
+          created_at: hb.observedAt || hb.telemetry?.created_at || hb.created_at || null,
+          rss_mb: numberOrNull(
+            hb.memoryPressure?.rssMiB ?? hb.liveness?.memoryMiB?.rss ?? hb.telemetry?.rss_mb ?? hb.rss_mb,
           ),
-          concurrency: Number(
-            hb.chapterAdmission?.capacity ??
-              hb.chapterWorkers ??
-              hb.telemetry?.concurrency ??
-              hb.concurrency ??
-              20,
+          concurrency: numberOrNull(
+            hb.chapterAdmission?.capacity ?? hb.chapterWorkers ?? hb.telemetry?.concurrency ?? hb.concurrency,
           ),
           active_jobs: Number(
             hb.chapterAdmission?.active ??
@@ -142,47 +135,58 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
         }
       : null;
 
-    const fresh = t && Date.now() - Date.parse(t.created_at) < 180000;
+    const fresh = Boolean(t?.created_at) && Date.now() - Date.parse(t!.created_at) < 180000;
 
     const db =
       raw?.database ||
       (ysqlStats?.connRow
         ? {
             current_connections: Number(ysqlStats.connRow.total_conn || 0),
-            max_connections: 13,
-            active_connections: Number(ysqlStats.connRow.active_conn || 0),
-            waiting_locks: 0,
-            deadlocks: 0,
+            max_connections: Number(ysqlStats.connRow.max_conn || 0),
+            waiting_locks: Number(ysqlStats.connRow.waiting_locks || 0),
+            deadlocks: Number(ysqlStats.connRow.deadlocks || 0),
           }
         : null);
 
     // Database
     const database = component('database', 'PostgreSQL & Pool', 'Database', {
       Conexões: db ? `${db.current_connections} / ${db.max_connections}` : missing,
-      'Conexões ativas': db?.active_connections ?? missing,
-      'Locks pendentes': db?.waiting_locks ?? missing,
+      'Locks aguardando': db?.waiting_locks ?? missing,
       'Deadlocks acumulados': db?.deadlocks ?? missing,
+      Visibilidade: 'Sem pg_read_all_stats: estado das sessões de outros papéis fica oculto',
     });
-    if (db) {
-      database.status =
-        db.current_connections / db.max_connections >= 0.85
-          ? 'CRITICO'
-          : db.waiting_locks > 0
-            ? 'ATENCAO'
-            : 'BOM';
+    if (db && db.max_connections > 0) {
+      const used = `${db.current_connections}/${db.max_connections}`;
+      const ratio = db.current_connections / db.max_connections;
+      if (ratio >= 0.9) {
+        database.status = 'CRITICO';
+        database.summary = `Pool quase esgotado: ${used} conexões.`;
+      } else if (ratio >= 0.75) {
+        database.status = 'ATENCAO';
+        database.summary = `Uso de conexões elevado: ${used}.`;
+      } else if (db.waiting_locks > 0) {
+        database.status = 'ATENCAO';
+        database.summary = `${db.waiting_locks} lock(s) aguardando; conexões ${used}.`;
+      } else {
+        database.status = 'BOM';
+        database.summary = `${used} conexões, sem locks aguardando.`;
+      }
       database.statusLabel = database.status;
-      database.summary = 'Conexões e locks estáveis.';
+    } else {
+      database.summary = 'Consulta ao PostgreSQL falhou ou não retornou limites.';
     }
 
     // Importer
     const importer = component('importer', 'Importer Engine', 'Cpu', {
       'Última telemetria': t?.created_at ?? missing,
-      'RSS RAM': t ? `${t.rss_mb} MB` : missing,
+      'RSS RAM': t?.rss_mb != null ? `${t.rss_mb} MB` : missing,
       Concorrência: t?.concurrency ?? missing,
       'Jobs Ativos': t?.active_jobs ?? missing,
       Autotuner: t?.cycle_reason ?? missing,
     });
-    if (t) {
+    if (t && !t.created_at) {
+      importer.summary = 'Heartbeat sem timestamp: liveness não comprovada.';
+    } else if (t) {
       importer.status = fresh ? 'BOM' : 'CRITICO';
       importer.statusLabel = fresh ? 'Online' : 'Offline';
       importer.summary = fresh
@@ -201,35 +205,30 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
 
     const publication = component('publication', 'Publicação & Backlog', 'Layers', {
       'Jobs Fila Total': queuedTotal,
-      'Jobs Fresh': Number(hb?.p0Summary?.eligibleCount ?? 0),
-      'Jobs Recovery': Number(hb?.chapterAdmission?.active ?? 0),
-      'Jobs Histórico': queuedTotal,
-      'Capítulos STAGED (Fila Barrier)': 0,
-      'Capítulos Não-Publicados (DB)': 0,
-      'Capítulos Publicados (DB)': publishedChapters,
+      'Jobs Fresh (P0 elegíveis)': hb?.p0Summary?.eligibleCount ?? missing,
+      'Capítulos Publicados (estimativa pg_class)': publishedChapters,
     });
-    publication.status = 'BOM';
-    publication.statusLabel = publication.status;
-    publication.summary = 'Métricas reais de fila do banco computadas.';
+    if (fresh) {
+      publication.status = 'BOM';
+      publication.statusLabel = publication.status;
+      publication.summary = 'Fila lida do heartbeat atual do Importer.';
+    } else {
+      publication.summary = 'Sem heartbeat recente: fila não confirmada.';
+    }
 
     // Storage
     const storage = component('storage', 'Manga Storage', 'HardDrive', {
-      'Capítulos com mídia processada': publishedChapters,
-      'Capítulos sem mídia processada': 0,
+      'Capítulos publicados (contexto)': publishedChapters,
     });
-    storage.status = 'BOM';
-    storage.statusLabel = 'Ativo';
+    storage.summary = 'Sem coletor de mídia/armazenamento.';
 
     const web = component('web', 'Web & Desktop', 'Globe');
     const mobile = component('mobile', 'Experiência Mobile', 'Smartphone');
     const sources = component('sources', 'Fontes de Mídia', 'Layers');
     const auth = component('auth', 'Autenticação & Sessões', 'ShieldCheck');
-    const reader = component('reader', 'Reader (Páginas)', 'BookOpen', {
-      'Latência Média': '66ms',
-      'Load Errors': '0',
-    });
-    reader.status = 'BOM';
-    reader.statusLabel = 'Rápido';
+    // Latency/errors used to be hard-coded ("66ms", "0"); nothing measures the reader yet.
+    const reader = component('reader', 'Reader (Páginas)', 'BookOpen');
+    reader.summary = 'Sem coletor de latência do leitor.';
     const postgrest = component('postgrest', 'API / PostgREST', 'Zap');
     const emails = component('emails', 'Serviço de Emails', 'Mail');
     const readiness = component(
@@ -282,8 +281,11 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
         attentionIssues: allComponents
           .filter((c) => c.status === 'ATENCAO')
           .map((c) => `${c.title}: ${c.summary}`),
-        trend24h: 'Estável',
-        trend7d: 'Estável',
+        unmeasuredCount: allComponents.filter((c) => c.status === 'SEM_DADOS').length,
+        componentCount: allComponents.length,
+        // No time series is collected yet; claiming "Estável" here was fabricated.
+        trend24h: 'Sem histórico',
+        trend7d: 'Sem histórico',
       },
       components: {
         database,

@@ -115,7 +115,7 @@
   </header>
 
   <!-- Attention / Alert Banner -->
-  <div class="attention-box {data.overall.criticalIssues.length > 0 ? 'critical-box' : data.overall.attentionIssues.length > 0 ? 'warning-box' : 'healthy-box'}">
+  <div class="attention-box {data.overall.criticalIssues.length > 0 ? 'critical-box' : data.overall.attentionIssues.length > 0 || data.overall.unmeasuredCount > 0 ? 'warning-box' : 'healthy-box'}">
     {#if data.overall.criticalIssues.length > 0}
       <div class="attention-header">
         <AlertOctagon size={18} class="text-red" />
@@ -136,6 +136,11 @@
           <li>{issue}</li>
         {/each}
       </ul>
+    {:else if data.overall.unmeasuredCount > 0}
+      <div class="attention-header">
+        <AlertTriangle size={18} class="text-yellow" />
+        <strong>{data.overall.unmeasuredCount} de {data.overall.componentCount} componentes sem medição — a ausência de alertas não indica saúde.</strong>
+      </div>
     {:else}
       <div class="healthy-statement">
         <Check size={18} class="text-green" />
