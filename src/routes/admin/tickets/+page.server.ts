@@ -19,6 +19,14 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
     throw redirect(303, '/entrar?redirect=/admin/tickets');
   }
 
+  // Failed queries used to become empty lists, so a schema mismatch showed every counter as 0 (B-032).
+  const sqlFailures: string[] = [];
+  const failed = (err: any) => {
+    sqlFailures.push(String(err?.message || err));
+    console.error('[TICKETS_SQL_FAIL]', err?.message || err);
+    return { rows: [] as any[] };
+  };
+
   const isAdmin = locals.role === 'ADMIN';
   const canModerate = canModerateCommunity(locals.role);
   const isSiteManager = locals.role === 'ADMIN' || locals.role === 'GERENTE';
@@ -89,7 +97,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           query += ` AND r.target_type = $${params.length}`;
         }
         query += ` ORDER BY r.created_at DESC LIMIT 120;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawReports = res.rows;
       }
 
@@ -120,7 +128,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           }
         }
         query += ` ORDER BY p.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawScans = res.rows;
       }
 
@@ -160,7 +168,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           query += ` AND r.status = $${params.length}`;
         }
         query += ` ORDER BY r.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawModeration = res.rows;
       }
 
@@ -235,15 +243,15 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           query += ` AND (s.name ILIKE $${params.length} OR w.title ILIKE $${params.length} OR m.username ILIKE $${params.length} OR m.display_name ILIKE $${params.length})`;
         }
         query += ` ORDER BY r.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawWorkRequests = res.rows || [];
       }
 
       // 5. Overall counts for badges and stats
       const [allReportsRes, allScansRes, allWorkRequestsRes] = await Promise.all([
-        executeYugabyteSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(() => ({ rows: [] })),
-        isAdmin ? executeYugabyteSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] }),
-        isSiteManager ? executeYugabyteSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] })
+        executeYugabyteSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed),
+        isAdmin ? executeYugabyteSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] }),
+        isSiteManager ? executeYugabyteSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] })
       ]);
 
       const allReportsMeta = allReportsRes.rows || [];
@@ -428,7 +436,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
            WHERE c.id = ANY($1::uuid[]);`,
           [parentCommentIds],
           platform?.env
-        ).catch(() => ({ rows: [] }));
+        ).catch(failed);
         for (const p of parentRes.rows) {
           parentCommentsMap.set(p.id, p);
         }
@@ -445,7 +453,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           `SELECT user_id, suspended FROM public.access_roles WHERE user_id = ANY($1::uuid[]);`,
           [userIdsToCheck],
           platform?.env
-        ).catch(() => ({ rows: [] }));
+        ).catch(failed);
         for (const role of roleRes.rows) {
           suspendedMap.set(role.user_id, Boolean(role.suspended));
         }
@@ -517,6 +525,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
       const totalTicketsCount = pendingReportsCount + (isAdmin ? pendingScansCount : 0) + (canModerate ? pendingModerationCount : 0) + (isSiteManager ? pendingWorkRequestsCount : 0);
 
       return {
+        ticketsQueryFailed: sqlFailures.length > 0,
         isAdmin,
         canModerate,
         isSiteManager,

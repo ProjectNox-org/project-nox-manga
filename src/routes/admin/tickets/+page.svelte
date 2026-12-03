@@ -474,6 +474,11 @@
   </header>
 
   <!-- In-page Navigation Tabs -->
+  {#if data.ticketsQueryFailed}
+    <p class="tickets-sql-alert" role="alert">
+      Falha ao consultar os tickets no banco. Os números e listas abaixo podem estar incompletos ou zerados — não indicam ausência de pendências.
+    </p>
+  {/if}
   <nav class="tabs-nav-bar" aria-label="Categorias da Central de Tickets">
     <div class="tabs-cluster">
       <a
@@ -5103,4 +5108,5 @@
       width: 100%;
     }
   }
+  .tickets-sql-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fca5a5; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); font-size: 0.9rem; }
 </style>
