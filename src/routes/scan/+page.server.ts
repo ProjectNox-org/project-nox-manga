@@ -4976,6 +4976,12 @@ export const actions: Actions = {
     } catch (pubErr: any) {
       const msg = String(pubErr?.message || pubErr);
       console.error('publish_production_chapter_webp_failed:', msg);
+      if (msg.includes('CHAPTER_PUBLISH_IN_PROGRESS')) {
+        return fail(409, {
+          duplicate: true,
+          message: 'Uma publicação para este capítulo já está em andamento. Aguarde alguns instantes.'
+        });
+      }
       if (msg.includes('CHAPTER_DUPLICATE_REQUIRES_CONFIRMATION')) {
         return fail(409, {
           duplicate: true,
