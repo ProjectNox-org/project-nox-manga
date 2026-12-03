@@ -376,13 +376,6 @@
 </script>
 
 <div class="settings-tab">
-  <div class="tab-header">
-    <div>
-      <h2 class="title">Configurações & Modos da Scan</h2>
-      <p class="subtitle">Controle de manutenção, integrações e dados de equipe da {currentScan?.name}.</p>
-    </div>
-  </div>
-
   <!-- Visual Identity & Branding Section -->
   {#if isOwnerOrAdmin}
     <div class="settings-section">
@@ -1058,41 +1051,22 @@
   .settings-tab {
     display: flex;
     flex-direction: column;
-    gap: 2rem;
-  }
-
-  .tab-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-  }
-
-  .title {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: #f8fafc;
-    margin: 0;
-  }
-
-  .subtitle {
-    font-size: 0.875rem;
-    color: #94a3b8;
-    margin: 0.25rem 0 0;
+    gap: 1.5rem;
   }
 
   .settings-section {
-    background: rgba(15, 23, 42, 0.5);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 1rem;
-    padding: 1.5rem;
+    border-radius: 14px;
+    padding: 1.35rem;
     display: flex;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: 1.15rem;
   }
 
   .settings-section.danger-zone {
-    border-color: rgba(239, 68, 68, 0.2);
-    background: rgba(239, 68, 68, 0.03);
+    border-color: rgba(239, 68, 68, 0.25);
+    background: rgba(38, 14, 18, 0.55);
   }
 
   .section-title-row {

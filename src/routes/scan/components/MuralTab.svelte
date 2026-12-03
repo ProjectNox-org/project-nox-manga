@@ -389,7 +389,13 @@
       <div class="empty-mural-state">
         <Pin size={36} class="text-rose-400" />
         <h3>Nenhum aviso encontrado no Mural</h3>
-        <p>Utilize o botão acima para publicar diretrizes, comunicados oficiais ou padrões de produção com arquivos anexos.</p>
+        <p>Publique diretrizes, comunicados oficiais ou padrões de produção com arquivos anexos para a equipe.</p>
+        {#if filterType === 'ALL'}
+          <button type="button" class="btn-create-post" onclick={() => (showCreateModal = true)}>
+            <Plus size={15} />
+            <span>Novo Post no Mural</span>
+          </button>
+        {/if}
       </div>
     {/if}
   </div>

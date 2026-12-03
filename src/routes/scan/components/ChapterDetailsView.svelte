@@ -7,7 +7,6 @@
     AlertTriangle,
     Eye,
     ExternalLink,
-    BookOpen,
     Send,
     Pin,
     Pencil,
@@ -26,6 +25,7 @@
   import { relativeTime } from '$lib/types';
   import { chapterReaderHref } from '$lib/chapter-identity';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import WorkCover from './WorkCover.svelte';
 
   interface Props {
     chapterId: any;
@@ -221,18 +221,6 @@
     return isProductionCompleted && chapterData.status === 'PUBLISHED';
   });
 
-  // Work cover resolution
-  let coverUrl = $derived(
-    workData.cover_id
-      ? `/media/${workData.cover_id}?size=thumb&v=3`
-      : workData.cover_url || ''
-  );
-  let coverLoadError = $state(false);
-  $effect(() => {
-    void coverUrl;
-    coverLoadError = false;
-  });
-
   // Human stage label for back button
   let fromStageLabel = $derived(() => {
     if (fromStage === 'traducao') return 'Tradução';
@@ -396,19 +384,14 @@
   <!-- Chapter Hero Banner -->
   <section class="chapter-hero-card">
     <div class="hero-cover-wrap">
-      {#if coverUrl && !coverLoadError}
-        <img
-          src={coverUrl}
-          alt={workData.title || 'Capa'}
-          class="hero-cover-img"
-          loading="eager"
-          onerror={() => (coverLoadError = true)}
-        />
-      {:else}
-        <div class="hero-cover-fallback">
-          <BookOpen size={28} class="text-purple-400" />
-        </div>
-      {/if}
+      <WorkCover
+        coverId={workData.cover_id}
+        coverUrl={workData.cover_url || ''}
+        title={workData.title || 'Capa'}
+        width={82}
+        height={116}
+        radius={10}
+      />
     </div>
 
     <div class="hero-info-stack">
@@ -660,7 +643,6 @@
         <div class="mobile-timeline-card status-{rawStage?.status?.toLowerCase() || 'waiting'}">
           <div class="card-timeline-left">
             <span class="timeline-step-bubble">1</span>
-            <div class="timeline-vertical-spine"></div>
           </div>
           <div class="card-timeline-content">
             <div class="timeline-card-top">
@@ -1635,13 +1617,13 @@
   .desktop-pipeline-flow {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    align-items: stretch;
+    align-items: center;
     width: 100%;
     max-width: 100%;
     box-sizing: border-box;
-    gap: 12px;
+    gap: 14px;
     padding: 18px 16px;
-    background: rgba(18, 18, 28, 0.75);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
   }
@@ -1654,8 +1636,8 @@
     min-width: 0;
     width: 100%;
     box-sizing: border-box;
-    padding: 12px 14px;
-    background: rgba(255, 255, 255, 0.03);
+    padding: 13px 14px;
+    background: #151825;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 10px;
     display: flex;
@@ -1670,6 +1652,10 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px dashed rgba(139, 92, 246, 0.35);
+    background: rgba(139, 92, 246, 0.04);
     position: relative;
   }
 
@@ -1830,16 +1816,12 @@
   }
 
   .parallel-block-label {
-    position: absolute;
-    top: -18px;
-    left: 50%;
-    transform: translateX(-50%);
-    font-size: 0.65rem;
+    font-size: 0.68rem;
     font-weight: 700;
-    color: #c084fc;
+    color: #c4b5fd;
     letter-spacing: 0.05em;
     text-transform: uppercase;
-    white-space: nowrap;
+    align-self: center;
   }
 
   /* --------------------------------------------------------------------------

@@ -207,37 +207,10 @@
       <div class="inbox-icon-wrap">
         <Inbox size={20} />
       </div>
-      <div>
+      <div class="inbox-heading-copy">
         <h2 class="inbox-main-title">Inbox da Scan & Triagem</h2>
         <p class="inbox-subtitle">Demandas urgentes, menções à sua função e itens que exigem ação direta da equipe.</p>
       </div>
-    </div>
-
-    <div class="inbox-filter-strip">
-      <button
-        type="button"
-        class="filter-tab-btn"
-        class:active={selectedFilter === 'ALL'}
-        onclick={() => (selectedFilter = 'ALL')}
-      >
-        Tudo ({attentionItems().length + updateItems().length})
-      </button>
-      <button
-        type="button"
-        class="filter-tab-btn"
-        class:active={selectedFilter === 'ATTENTION'}
-        onclick={() => (selectedFilter = 'ATTENTION')}
-      >
-        Atenção Requerida ({attentionItems().length})
-      </button>
-      <button
-        type="button"
-        class="filter-tab-btn"
-        class:active={selectedFilter === 'UPDATES'}
-        onclick={() => (selectedFilter = 'UPDATES')}
-      >
-        Atualizações Gerais ({updateItems().length})
-      </button>
     </div>
 
     {#if scanId && unreadNotifications.length > 0}
@@ -248,9 +221,38 @@
         onclick={() => markNotificationRead()}
       >
         <CheckCheck size={14} />
-        <span>{markingAll ? 'Marcando...' : `Marcar todas como lidas (${unreadNotifications.length})`}</span>
+        <span>{markingAll ? 'Marcando...' : `Marcar todas (${unreadNotifications.length})`}</span>
       </button>
     {/if}
+  </div>
+
+  <div class="inbox-toolbar-row">
+    <div class="inbox-filter-strip">
+      <button
+        type="button"
+        class="filter-tab-btn"
+        class:active={selectedFilter === 'ALL'}
+        onclick={() => (selectedFilter = 'ALL')}
+      >
+        Todas ({attentionItems().length + updateItems().length})
+      </button>
+      <button
+        type="button"
+        class="filter-tab-btn"
+        class:active={selectedFilter === 'ATTENTION'}
+        onclick={() => (selectedFilter = 'ATTENTION')}
+      >
+        <span class="tab-lbl-desktop">Atenção Requerida</span><span class="tab-lbl-mobile">Urgentes</span> ({attentionItems().length})
+      </button>
+      <button
+        type="button"
+        class="filter-tab-btn"
+        class:active={selectedFilter === 'UPDATES'}
+        onclick={() => (selectedFilter = 'UPDATES')}
+      >
+        <span class="tab-lbl-desktop">Atualizações Gerais</span><span class="tab-lbl-mobile">Gerais</span> ({updateItems().length})
+      </button>
+    </div>
   </div>
 
   {#if readError}
@@ -358,7 +360,8 @@
   .inbox-module-root {
     display: flex;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: 1.1rem;
+    max-width: 980px;
   }
 
   .inbox-header-bar {
@@ -366,60 +369,93 @@
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 1rem;
-    padding: 1.25rem;
-    background: #111115;
-    border: 1px solid #27272a;
-    border-radius: 12px;
+    gap: 0.9rem;
+    padding-bottom: 1rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .inbox-title-cluster {
     display: flex;
-    align-items: center;
-    gap: 0.875rem;
+    align-items: flex-start;
+    gap: 0.85rem;
+    min-width: 0;
+    flex: 1 1 280px;
+  }
+
+  .inbox-heading-copy {
+    min-width: 0;
   }
 
   .inbox-icon-wrap {
-    width: 42px;
-    height: 42px;
-    border-radius: 10px;
-    background: rgba(99, 102, 241, 0.15);
-    color: #818cf8;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: rgba(139, 92, 246, 0.16);
+    border: 1px solid rgba(139, 92, 246, 0.35);
+    color: #c4b5fd;
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
   }
 
   .inbox-main-title {
-    font-size: 1.125rem;
+    margin: 0;
+    font-size: 1.25rem;
     font-weight: 700;
-    color: #f4f4f5;
+    color: #f8fafc;
+    letter-spacing: -0.01em;
+    word-spacing: 0.03em;
   }
 
   .inbox-subtitle {
-    font-size: 0.8125rem;
-    color: #a1a1aa;
-    margin-top: 0.15rem;
+    font-size: 0.84rem;
+    color: #94a3b8;
+    margin: 0.25rem 0 0;
+  }
+
+  .inbox-toolbar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
   }
 
   .inbox-filter-strip {
     display: flex;
-    gap: 0.5rem;
-    background: #18181b;
-    padding: 0.25rem;
-    border-radius: 8px;
-    border: 1px solid #27272a;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    background: #10121b;
+    padding: 0.28rem;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .tab-lbl-mobile {
+    display: none;
+  }
+
+  @media (max-width: 560px) {
+    .tab-lbl-desktop {
+      display: none;
+    }
+
+    .tab-lbl-mobile {
+      display: inline;
+    }
   }
 
   .filter-tab-btn {
     background: transparent;
     border: none;
-    color: #a1a1aa;
-    padding: 0.4rem 0.75rem;
-    border-radius: 6px;
-    font-size: 0.75rem;
+    color: #94a3b8;
+    padding: 0.42rem 0.78rem;
+    border-radius: 7px;
+    font-size: 0.78rem;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
     transition: all 0.15s ease;
   }
 
@@ -428,31 +464,31 @@
   }
 
   .filter-tab-btn.active {
-    background: #27272a;
-    color: #ffffff;
+    background: rgba(139, 92, 246, 0.2);
+    color: #ede9fe;
   }
 
   .inbox-sections-scroll {
     display: flex;
     flex-direction: column;
-    gap: 1.5rem;
+    gap: 1.35rem;
   }
 
   .inbox-section {
     display: flex;
     flex-direction: column;
-    gap: 0.875rem;
+    gap: 0.75rem;
   }
 
   .section-title-strip {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    color: #a1a1aa;
+    color: #94a3b8;
   }
 
   .section-title-strip.attention {
-    color: #f59e0b;
+    color: #fbbf24;
   }
 
   .section-label {
@@ -460,14 +496,15 @@
     font-weight: 700;
     letter-spacing: 0.05em;
     text-transform: uppercase;
+    margin: 0;
   }
 
   .inbox-zero-state {
-    padding: 2.5rem;
+    padding: 2rem;
     text-align: center;
-    background: #09090b;
-    border: 1px dashed #27272a;
-    border-radius: 10px;
+    background: #10121b;
+    border: 1px dashed rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -475,44 +512,47 @@
   }
 
   .zero-icon {
-    color: #10b981;
+    color: #4ade80;
   }
 
   .zero-text {
     font-size: 0.875rem;
-    color: #71717a;
+    color: #94a3b8;
   }
 
+  /* Vertical triage feed replacing ragged 3-col cards */
   .inbox-cards-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
-    gap: 0.875rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
   }
 
   .inbox-item-card {
-    background: #111115;
-    border: 1px solid #27272a;
-    border-radius: 10px;
-    padding: 1rem;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 0.95rem 1.1rem;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    transition: border-color 0.15s ease;
+    gap: 0.45rem;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
   }
 
   .inbox-item-card:hover {
-    border-color: #3f3f46;
+    border-color: rgba(139, 92, 246, 0.35);
+    background: #141724;
   }
 
   .inbox-item-card.prio-urgent {
-    border-left: 3px solid #ef4444;
+    border-left: 3px solid #f87171;
   }
 
   .item-badge-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 0.5rem;
+    gap: 0.5rem;
+    margin-bottom: 0.1rem;
   }
 
   .item-type-badge {

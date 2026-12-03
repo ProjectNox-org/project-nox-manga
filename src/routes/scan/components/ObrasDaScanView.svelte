@@ -25,6 +25,7 @@
     AlertTriangle,
     ArrowUpDown
   } from '@lucide/svelte';
+  import WorkCover from './WorkCover.svelte';
 
   interface Work {
     id: string;
@@ -890,23 +891,13 @@
               {@const managed = getWorkScanManagedCount(work)}
               <article class="work-card-panel">
                 <div class="work-card-inner">
-                  <!-- Cover Thumbnail -->
-                  <div class="work-cover-wrapper">
-                    {#if work.cover_id && work.cover_id !== 'cover-mock'}
-                      <img
-                        src="/media/{work.cover_id}?size=thumb&v=3"
-                        alt="Capa de {work.title}"
-                        class="work-cover-img"
-                        loading="lazy"
-                        decoding="async"
-                      />
-                    {:else}
-                      <div class="work-cover-fallback">
-                        <BookOpen size={20} class="fallback-icon" />
-                        <span class="fallback-brand">NOX</span>
-                      </div>
-                    {/if}
-                  </div>
+                  <WorkCover
+                    coverId={work.cover_id && work.cover_id !== 'cover-mock' ? work.cover_id : null}
+                    title={work.title || 'Obra'}
+                    width={60}
+                    height={86}
+                    radius={8}
+                  />
 
                   <!-- Work Meta Info -->
                   <div class="work-info-col">
@@ -2136,28 +2127,32 @@
   .dot-completed { background: #3b82f6; }
 
   .sorter-select-box {
-    position: relative;
     display: inline-flex;
     align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    padding: 0 0.7rem;
+    height: 38px;
+  }
+
+  .sorter-select-box :global(.sort-ico) {
+    position: static;
+    color: var(--scan-text-muted, #94a3b8);
+    pointer-events: none;
     flex-shrink: 0;
   }
 
-  .sort-ico {
-    position: absolute;
-    left: 0.6rem;
-    color: var(--scan-text-muted, #94a3b8);
-    pointer-events: none;
-  }
-
   .sorter-select {
-    appearance: none;
-    background: #020617;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 6px;
-    padding: 0.35rem 0.9rem 0.35rem 1.8rem;
-    font-size: 0.75rem;
+    background: transparent;
+    border: none;
+    outline: none;
+    padding: 0;
+    font-size: 0.78rem;
     font-weight: 600;
-    color: #cbd5e1;
+    color: #e2e8f0;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -2202,7 +2197,7 @@
   }
 
   .work-card-panel {
-    background: #0f172a;
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 1rem 1.25rem;

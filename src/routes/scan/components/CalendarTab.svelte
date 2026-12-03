@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
   import {
     Clock,
     CheckCircle2,
@@ -37,12 +38,53 @@
     }
   }
 
-  // Upcoming items with deadlines
+  function formatPriorityLabel(p: string | undefined): string {
+    const key = String(p || 'NORMAL').toUpperCase();
+    if (key === 'URGENT') return 'Urgente';
+    if (key === 'HIGH') return 'Alta';
+    if (key === 'MEDIUM') return 'Média';
+    if (key === 'LOW') return 'Baixa';
+    return 'Normal';
+  }
+
+  // Real month grid computation (Sunday-first offset + real day count)
   let tasksWithDeadlines = $derived(
     tasks
       .filter((t: any) => t.due_at && t.status !== 'DONE' && t.status !== 'CANCELLED')
       .sort((a: any, b: any) => new Date(a.due_at).getTime() - new Date(b.due_at).getTime())
   );
+
+  let monthGrid = $derived.by(() => {
+    const firstWeekday = new Date(currentYear, currentMonth, 1).getDay();
+    const totalDays = new Date(currentYear, currentMonth + 1, 0).getDate();
+    const dueDays = new SvelteSet<number>();
+    const pubDays = new SvelteSet<number>();
+    for (const t of tasksWithDeadlines) {
+      const d = new Date(t.due_at);
+      if (d.getFullYear() === currentYear && d.getMonth() === currentMonth) {
+        dueDays.add(d.getDate());
+      }
+    }
+    for (const ch of chapters || []) {
+      if (!ch.published_at) continue;
+      const d = new Date(ch.published_at);
+      if (d.getFullYear() === currentYear && d.getMonth() === currentMonth) {
+        pubDays.add(d.getDate());
+      }
+    }
+    return {
+      offset: Array.from({ length: firstWeekday }, (_, i) => i),
+      days: Array.from({ length: totalDays }, (_, i) => {
+        const day = i + 1;
+        return {
+          day,
+          isToday: day === today.getDate() && currentMonth === today.getMonth() && currentYear === today.getFullYear(),
+          hasDue: dueDays.has(day),
+          hasPub: pubDays.has(day)
+        };
+      })
+    };
+  });
 
   let recentChapters = $derived(
     chapters
@@ -86,7 +128,7 @@
                 <div class="item-details">
                   <span class="item-title">{task.title}</span>
                   <div class="item-meta">
-                    <span class="prio-tag {task.priority.toLowerCase()}">{task.priority}</span>
+                    <span class="prio-tag {task.priority.toLowerCase()}">{formatPriorityLabel(task.priority)}</span>
                     {#if assignee}
                       <span class="assignee-tag">
                         <User size={12} /> {assignee.display_name || assignee.username}
@@ -146,12 +188,25 @@
           <div class="day-names">
             <span>D</span><span>S</span><span>T</span><span>Q</span><span>Q</span><span>S</span><span>S</span>
           </div>
-          <!-- Visual month grid placeholder -->
+          <!-- Real calendar month grid with weekday offset & event dots -->
           <div class="days-grid">
-            {#each Array(31) as _, i (i)}
-              {@const isToday = i + 1 === today.getDate() && currentMonth === today.getMonth() && currentYear === today.getFullYear()}
-              <div class="day-cell {isToday ? 'is-today' : ''}">
-                {i + 1}
+            {#each monthGrid.offset as slot (slot)}
+              <div class="day-cell empty" aria-hidden="true"></div>
+            {/each}
+            {#each monthGrid.days as cell (cell.day)}
+              <div
+                class="day-cell"
+                class:is-today={cell.isToday}
+                class:has-event={cell.hasDue || cell.hasPub}
+                title={cell.hasDue ? 'Prazo de tarefa neste dia' : cell.hasPub ? 'Capítulo publicado neste dia' : undefined}
+              >
+                <span>{cell.day}</span>
+                {#if cell.hasDue || cell.hasPub}
+                  <span class="day-dots">
+                    {#if cell.hasDue}<i class="dot due"></i>{/if}
+                    {#if cell.hasPub}<i class="dot pub"></i>{/if}
+                  </span>
+                {/if}
               </div>
             {/each}
           </div>
@@ -219,14 +274,15 @@
 
   @media (min-width: 900px) {
     .calendar-layout {
-      grid-template-columns: 1.6fr 1fr;
+      grid-template-columns: 1.45fr 1fr;
+      align-items: start;
     }
   }
 
   .section-card {
-    background: rgba(15, 23, 42, 0.5);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 1rem;
+    border-radius: 14px;
     padding: 1.25rem;
     display: flex;
     flex-direction: column;
@@ -426,17 +482,51 @@
   .day-cell {
     aspect-ratio: 1;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 2px;
     font-size: 0.8125rem;
     color: #94a3b8;
-    border-radius: 0.375rem;
+    border-radius: 0.45rem;
+    position: relative;
+  }
+
+  .day-cell.empty {
+    pointer-events: none;
+  }
+
+  .day-cell.has-event {
+    background: rgba(139, 92, 246, 0.08);
+    color: #e2e8f0;
   }
 
   .day-cell.is-today {
-    background: #6366f1;
-    color: #fff;
+    background: #7c3aed;
+    color: #ffffff;
     font-weight: 700;
+  }
+
+  .day-dots {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    line-height: 1;
+  }
+
+  .day-dots .dot {
+    display: inline-block;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+  }
+
+  .day-dots .dot.due {
+    background: #fbbf24;
+  }
+
+  .day-dots .dot.pub {
+    background: #38bdf8;
   }
 
   /* Availability List */

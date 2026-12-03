@@ -7,7 +7,8 @@
     Edit3,
     Trash2,
     X,
-    FileText
+    FileText,
+    ArrowLeft
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
 
@@ -16,6 +17,7 @@
   let search = $state('');
   let categoryFilter = $state('ALL');
   let selectedPage = $state<any>(null);
+  let mobileShowReader = $state(false);
   let showEditorModal = $state(false);
   let editingPage = $state<any>(null);
 
@@ -40,7 +42,11 @@
   );
 
   $effect(() => {
-    if (!selectedPage && filteredPages.length > 0) {
+    if (filteredPages.length === 0) {
+      mobileShowReader = false;
+      return;
+    }
+    if (!selectedPage) {
       selectedPage = filteredPages[0];
     }
   });
@@ -93,7 +99,22 @@
     {/if}
   </div>
 
-  <div class="wiki-layout-grid">
+  {#if wikiPages.length === 0}
+    <div class="wiki-empty-single-card">
+      <div class="wiki-empty-icon-wrap">
+        <BookOpen size={36} />
+      </div>
+      <h3>Nenhum artigo na Wiki ainda</h3>
+      <p>Centralize padrões de tradução, glossários de termos e guias de estilo para toda a equipe da Scan.</p>
+      {#if isOwnerOrAdmin}
+        <button type="button" class="btn-primary-sm" onclick={openCreate}>
+          <Plus size={14} />
+          <span>Criar Primeiro Artigo</span>
+        </button>
+      {/if}
+    </div>
+  {:else}
+  <div class="wiki-layout-grid" class:mobile-reader-open={mobileShowReader}>
     <!-- Left Navigation Sidebar -->
     <div class="wiki-sidebar">
       <div class="wiki-search-box">
@@ -133,7 +154,10 @@
             type="button"
             class="wiki-page-nav-item"
             class:active={selectedPage?.id === page.id}
-            onclick={() => (selectedPage = page)}
+            onclick={() => {
+              selectedPage = page;
+              mobileShowReader = true;
+            }}
           >
             {#if page.is_pinned}
               <Pin size={12} class="pin-icon" />
@@ -153,6 +177,15 @@
 
     <!-- Right Reader Content Area -->
     <div class="wiki-content-card">
+      <button
+        type="button"
+        class="btn-mobile-back-list"
+        onclick={() => (mobileShowReader = false)}
+      >
+        <ArrowLeft size={15} />
+        <span>Voltar para Artigos</span>
+      </button>
+
       {#if selectedPage}
         <div class="article-header">
           <div class="article-title-cluster">
@@ -193,6 +226,7 @@
       {/if}
     </div>
   </div>
+  {/if}
 </div>
 
 <!-- Editor Modal -->
@@ -293,14 +327,80 @@
     align-items: flex-start;
   }
 
-  @media (max-width: 860px) {
+  .btn-mobile-back-list {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    margin-bottom: 14px;
+    background: rgba(139, 92, 246, 0.12);
+    border: 1px solid rgba(139, 92, 246, 0.3);
+    border-radius: 8px;
+    color: #c4b5fd;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .wiki-empty-single-card {
+    background: #10121b;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    padding: 48px 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 10px;
+  }
+
+  .wiki-empty-icon-wrap {
+    width: 60px;
+    height: 60px;
+    border-radius: 14px;
+    background: rgba(139, 92, 246, 0.12);
+    color: #c4b5fd;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 4px;
+  }
+
+  .wiki-empty-single-card h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .wiki-empty-single-card p {
+    margin: 0 0 8px;
+    font-size: 0.84rem;
+    color: #94a3b8;
+    max-width: 440px;
+    line-height: 1.5;
+  }
+
+  @media (max-width: 1023px) {
     .wiki-layout-grid {
       grid-template-columns: 1fr;
+    }
+
+    .wiki-layout-grid:not(.mobile-reader-open) .wiki-content-card {
+      display: none;
+    }
+
+    .wiki-layout-grid.mobile-reader-open .wiki-sidebar {
+      display: none;
+    }
+
+    .btn-mobile-back-list {
+      display: inline-flex;
     }
   }
 
   .wiki-sidebar {
-    background: rgba(19, 18, 31, 0.8);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 14px;
@@ -407,7 +507,7 @@
   }
 
   .wiki-content-card {
-    background: rgba(19, 18, 31, 0.85);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 24px;

@@ -390,12 +390,21 @@
 
   .filter-select {
     padding: 0.5rem 0.75rem;
-    background: rgba(0, 0, 0, 0.3);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 0.5rem;
     color: #cbd5e1;
     font-size: 0.875rem;
     outline: none;
+  }
+
+  @media (max-width: 640px) {
+    .select-group {
+      width: 100%;
+    }
+    .filter-select {
+      width: 100%;
+    }
   }
 
   .terms-grid {
