@@ -204,7 +204,7 @@
           ? `Obra salva. ${result.aliases_dropped} título(s) alternativo(s) repetido(s) ou igual(is) ao título foram ignorados.`
           : result.previous_slug
             ? `Obra salva. O endereço antigo /obra/${result.previous_slug} continua levando a esta obra.`
-            : 'Obra salva com sucesso.';
+            : 'Obra salva. Leitores do site veem a mudança em até 3 minutos; “Ver no site público” mostra a versão atual.';
         noticeType = 'success';
         saveState = 'saved';
         await invalidateAll();
@@ -283,7 +283,8 @@
 
         {#if data.work.published}
           <a
-            href="/obra/{data.work.slug}"
+            href="/obra/{data.work.slug}?preview=1"
+            title="Abre a versão atual (prévia da equipe). Leitores veem as mudanças em até 3 minutos."
             target="_blank"
             rel="noopener noreferrer"
             class="btn-view-public"

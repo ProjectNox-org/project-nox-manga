@@ -1369,7 +1369,9 @@ export async function fetchFullWorkPageFromYugabyte(
       };
     },
     null,
-    180_000
+    // B-065: readers keep the 180 s window (heavy single round trip, per isolate); the team's preview
+    // (?preview=1, staff only, tiny traffic) always reads fresh so an editor sees what was just saved.
+    preview ? 0 : 180_000
   );
 
   if (!base || !base.work) return null;
