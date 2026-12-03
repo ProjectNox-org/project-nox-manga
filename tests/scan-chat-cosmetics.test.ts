@@ -56,7 +56,9 @@ describe('official scan chat cosmetics integration', () => {
     expect(chatTabSrc).toContain('frameId={authorProfile.avatar_frame_id}');
     expect(chatTabSrc).toContain('chat-banner-backdrop-wrap');
 
-    expect(detailsSrc).toContain('resolveEquippedCommentBanner(note.author)');
+    expect(detailsSrc).toContain('noteAuthorProfile');
+    expect(detailsSrc).toContain('resolveEquippedCommentBanner(noteAuthorProfile)');
+    expect(detailsSrc).toContain('frameId={noteAuthorProfile?.avatar_frame_id ?? null}');
     expect(detailsSrc).toContain('note-banner-backdrop-wrap');
     expect(avatarSrc).toContain('prefers-reduced-motion: reduce');
   });
