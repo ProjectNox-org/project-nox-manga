@@ -750,9 +750,10 @@
   /* Category pills */
   .category-pills-bar {
     display: flex;
-    gap: 0.5rem;
-    overflow-x: auto;
-    padding-bottom: 0.35rem;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    overflow-x: visible;
+    padding-bottom: 0.25rem;
   }
 
   .cat-pill {

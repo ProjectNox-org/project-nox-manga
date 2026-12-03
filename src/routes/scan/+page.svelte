@@ -3712,9 +3712,7 @@
     right: 0;
     height: calc(56px + env(safe-area-inset-bottom, 0px));
     padding-bottom: env(safe-area-inset-bottom, 0px);
-    background: rgba(8, 9, 15, 0.96);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    background: #08090f;
     border-top: 1px solid rgba(255, 255, 255, 0.08);
     z-index: 45;
     justify-content: space-around;
