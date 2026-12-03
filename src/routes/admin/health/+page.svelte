@@ -731,7 +731,7 @@
   /* Subsystems Grid */
   .subsystems-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
     gap: 18px;
     margin-bottom: 28px;
   }
@@ -909,6 +909,8 @@
 
   .section-title-row {
     display: flex;
+    flex-wrap: wrap;
+    row-gap: 8px;
     justify-content: space-between;
     align-items: center;
     margin-bottom: 14px;

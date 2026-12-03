@@ -1220,15 +1220,21 @@
     white-space: nowrap;
   }
 
+  /* Shrinkable so a long section chip ellipsizes instead of pushing the menu 3px off a 390px screen. */
   .mobile-header-actions {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .mobile-header-actions > :not(.mobile-section-badge) {
     flex-shrink: 0;
   }
 
   .mobile-section-badge {
     display: inline-block;
+    min-width: 0;
     max-width: 110px;
     padding: 3px 8px;
     border-radius: 6px;

@@ -1665,7 +1665,7 @@
     border-radius: 8px;
     background: rgba(0, 0, 0, 0.3);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    min-width: 280px;
+    min-width: min(280px, 100%);
   }
 
   .search-input {
@@ -1713,7 +1713,7 @@
   /* Grid */
   .items-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr));
     gap: 16px;
   }
 
@@ -2253,7 +2253,7 @@
 
   .framing-sliders-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
     gap: 14px;
   }
 

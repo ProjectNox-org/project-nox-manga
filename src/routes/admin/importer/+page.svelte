@@ -2606,7 +2606,7 @@
           <div class="policy-sources-wrapper" style="margin-top: 20px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 16px;">
             <div style="display: flex; gap: 16px; flex-wrap: wrap;">
               {#if data.upstreamBlockedSources && data.upstreamBlockedSources.length > 0}
-                <div class="policy-group" style="flex: 1; min-width: 280px;">
+                <div class="policy-group" style="flex: 1; min-width: min(280px, 100%);">
                   <h4 style="font-size: 0.8rem; color: #f59e0b; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
                     <AlertTriangle size={13} />
                     Fontes Bloqueadas Upstream ({data.upstreamBlockedSources.length})
@@ -2631,7 +2631,7 @@
               {/if}
 
               {#if data.excludedByPolicySources && data.excludedByPolicySources.length > 0}
-                <div class="policy-group" style="flex: 1; min-width: 280px;">
+                <div class="policy-group" style="flex: 1; min-width: min(280px, 100%);">
                   <h4 style="font-size: 0.8rem; color: #ef4444; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
                     <Shield size={13} />
                     Fontes Excluídas por Diretriz do Projeto ({data.excludedByPolicySources.length})
@@ -3391,7 +3391,7 @@
 
   /* Single Column Mode for Focused Tabs */
   .importer-grid.single-col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .importer-grid.single-col .grid-primary-col,
   .importer-grid.single-col .grid-secondary-col {
@@ -3815,7 +3815,7 @@
   /* Próximas Obras Grid */
   .proximas-obras-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
     gap: 14px;
     margin-top: 16px;
   }
@@ -4073,7 +4073,7 @@
 
   .retry-details-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
     gap: 10px 16px;
   }
 
@@ -4607,7 +4607,7 @@
 
   .adaptive-cards-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
     gap: 16px;
   }
 
@@ -4871,7 +4871,7 @@
   /* Importer Layout Grid */
   .importer-grid {
     display: grid;
-    grid-template-columns: 1.6fr 1fr;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
     gap: 28px;
     align-items: flex-start;
     min-width: 0;
@@ -4880,7 +4880,7 @@
 
   @media (max-width: 1024px) {
     .importer-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -6073,6 +6073,7 @@
 
   .queued-sub {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     font-size: 11px;
@@ -6563,7 +6564,7 @@
 
   .diag-meta-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
     gap: 10px;
   }
 
@@ -6616,6 +6617,7 @@
 
   .fail-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     font-size: 11.5px;
@@ -6836,7 +6838,7 @@
 
   .candidates-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
     gap: 12px;
   }
 
@@ -7790,7 +7792,7 @@
   .lite-gaps-head p, .lite-gaps-muted { color: var(--text-muted, #9aa0b4); font-size: .85rem; margin: 0; max-width: 60ch; }
   .lite-gaps-refresh { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; padding: 0 1rem; border-radius: .6rem; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04); color: inherit; }
   .lite-gaps-alert { color: #fca5a5; background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.35); padding: .75rem 1rem; border-radius: .6rem; margin: 0; }
-  .lite-gaps-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .75rem; }
+  .lite-gaps-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: .75rem; }
   .lite-gaps-kpis div { display: grid; padding: .9rem 1rem; border-radius: .8rem; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08); }
   .lite-gaps-kpis strong { font-size: 1.5rem; }
   .lite-gaps-kpis span { font-size: .8rem; color: var(--text-muted, #9aa0b4); }
