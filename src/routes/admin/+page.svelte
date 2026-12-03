@@ -458,6 +458,8 @@
 
   .dash-title {
     margin: 0;
+    /* B-054: a single long first name (production has 20-char ones, no DB limit) overflowed at 320px. */
+    overflow-wrap: anywhere;
     font-family: var(--font-heading, 'Manrope', sans-serif);
     font-size: clamp(1.8rem, 3.2vw, 2.3rem);
     font-weight: 800;
