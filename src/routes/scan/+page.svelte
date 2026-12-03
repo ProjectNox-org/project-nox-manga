@@ -6448,6 +6448,24 @@
     }
   }
 
+  @media (max-width: 389px) {
+    .opening-dash-card {
+      padding: 1rem;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    .op-card-actions-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.4rem;
+    }
+
+    .op-card-actions-bar > .inline-form:last-child {
+      grid-column: 1 / -1;
+    }
+  }
+
   /* Filter Pills */
   .filter-pills-row {
     display: flex;
