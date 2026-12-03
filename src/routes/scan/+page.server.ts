@@ -3987,7 +3987,7 @@ export const actions: Actions = {
     const postResult = await executeYugabyteSql<any>(
       `INSERT INTO public.scan_mural_posts
        (scan_id, author_id, title, content, post_type, is_pinned, pinned_at, pinned_by)
-       SELECT $1,$2,$3,$4,$5,$6,CASE WHEN $6 THEN now() ELSE NULL END,CASE WHEN $6 THEN $2 ELSE NULL END
+       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, CASE WHEN $6::boolean THEN now() ELSE NULL END, CASE WHEN $6::boolean THEN $2::uuid ELSE NULL END)
        RETURNING *`,
       [scanId, locals.user.id, title, content, postType, isPinned], platform?.env
     );
