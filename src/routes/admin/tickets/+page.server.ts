@@ -840,7 +840,8 @@ export const actions: Actions = {
         } catch { /* best effort */ }
       }
     } catch (e: any) {
-      return fail(500, { message: 'Erro ao avaliar parceria: ' + (e?.message || e) });
+      console.error('[TICKETS_PARTNER_REVIEW_FAIL]', e?.message || e);
+      return fail(500, { message: e?.code ? 'Erro ao avaliar parceria. Tente novamente.' : 'Erro ao avaliar parceria: ' + (e?.message || e) });
     }
 
     invalidateAdminTicketsCache();
@@ -1409,7 +1410,8 @@ export const actions: Actions = {
       }
     } catch (err: any) {
       console.error('Error reviewing work request:', err);
-      return fail(500, { message: err?.message || 'Falha ao processar avaliação do pedido de obra.' });
+      console.error('[TICKETS_WORK_REQUEST_FAIL]', err?.message || err);
+      return fail(500, { message: (!err?.code && err?.message) || 'Falha ao processar avaliação do pedido de obra.' });
     }
   }
 };
