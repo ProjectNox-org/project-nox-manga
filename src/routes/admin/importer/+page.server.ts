@@ -324,7 +324,7 @@ const importerActions = {
     }
 
     const res = await executeYugabyteSql(
-      `UPDATE public.importer_work_health SET status = 'FROZEN', updated_at = now() WHERE work_id = $1;`,
+      `UPDATE public.importer_work_health SET health_status = 'FROZEN', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
     );
@@ -342,7 +342,7 @@ const importerActions = {
     }
 
     const res = await executeYugabyteSql(
-      `UPDATE public.importer_work_health SET status = 'HEALTHY', updated_at = now() WHERE work_id = $1;`,
+      `UPDATE public.importer_work_health SET health_status = 'HEALTHY', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
     );
