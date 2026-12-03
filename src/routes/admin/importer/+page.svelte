@@ -2530,7 +2530,7 @@
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Próximos da Fila</h2>
-            <p class="panel-sub">Ordenados por prioridade operacional e sort key canônica</p>
+            <p class="panel-sub">Na ordem em que o Importer escolhe: prioridade (P0, Staff, P1, P2) e horário previsto</p>
           </div>
         </div>
 

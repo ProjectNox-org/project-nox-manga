@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 // B-005: a failed read must be named in unavailableParts instead of silently becoming zeros.
+const seen: string[] = [];
 vi.mock('$lib/server/yugabyte', () => ({
   executeYugabyteSql: async (sql: string) => {
+    seen.push(sql);
     if (/importer_lite_tasks/.test(sql) && /RETRY/.test(sql)) throw new Error('canceling statement due to statement timeout');
     if (/importer_heartbeat|importer_runtime_state|key\s*=/.test(sql)) return { rows: [] };
     return { rows: [] };
@@ -18,5 +20,12 @@ describe('importer snapshot reports what it could not read (B-005)', () => {
     expect(Array.isArray(snap.unavailableParts)).toBe(true);
     expect(snap.unavailableParts).toContain('heartbeat');
     expect(snap.unavailableParts.some((p: string) => p.endsWith('_tasks'))).toBe(true);
+  });
+
+  it('lists the upcoming queue in the order the Importer claims it (priority, then due time)', async () => {
+    seen.length = 0;
+    await loadSnapshot({ locals: { user: { id: 'u' }, role: 'ADMIN' }, platform: { env: {} } }, { forceRefresh: true });
+    const ready = seen.find((q) => /state = 'READY'/.test(q) && /IMPORT_CHAPTER/.test(q));
+    expect(ready).toMatch(/ORDER BY priority ASC, next_run_at ASC/);
   });
 });
