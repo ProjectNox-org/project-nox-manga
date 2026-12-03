@@ -3,6 +3,7 @@
   import { invalidateAll } from '$app/navigation';
   import { slugify } from '$lib/types';
   import { Search, Plus, X, Pencil, Trash2, AlertTriangle, ShieldCheck } from '@lucide/svelte';
+  import { isSiteAdminRole } from '$lib/role-labels';
 
   let { data } = $props();
 
@@ -25,7 +26,7 @@
     searchQuery = $state('');
 
   let generatedSlug = $derived(slugify(name));
-  let canDelete = $derived(data.role === 'ADMIN');
+  let canDelete = $derived(isSiteAdminRole(data.role)); // same rule as DELETE /api/admin/tags/[id]
   let selectedTerm = $derived(
     (data.tags || []).find((tag: TaxonomyTerm) => tag.id === id) as TaxonomyTerm | undefined
   );
