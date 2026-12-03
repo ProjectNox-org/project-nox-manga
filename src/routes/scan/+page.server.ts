@@ -26,8 +26,13 @@ import {
 import {
   assertScanChatManager,
   canUserAccessChannel,
+  canUserPostInChannel,
   ensureChatCategoryByName,
   isScanLeaderRole,
+  normalizeRoleArray,
+  normalizeUuidArray,
+  normalizeWriteMode,
+  resolveEffectiveChannelPermissions,
   resolveUniqueChannelSlug
 } from '$lib/server/scan-chat-admin';
 import type { PageServerLoad, Actions } from './$types';
@@ -779,12 +784,21 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
              ORDER BY cat.display_order ASC, cat.created_at ASC`,
             [currentScan.id],
             platform?.env
+          ).catch(() => ({ rows: [], rowCount: 0 })),
+          executeYugabyteSql<any>(
+            `SELECT sm.user_id AS id, sm.role, m.username, m.display_name
+             FROM public.scan_members sm
+             JOIN public.members m ON m.id = sm.user_id
+             WHERE sm.scan_id = $1 AND COALESCE(sm.hidden_by_admin, false) = false
+             ORDER BY COALESCE(m.display_name, m.username) ASC`,
+            [currentScan.id],
+            platform?.env
           ).catch(() => ({ rows: [], rowCount: 0 }))
         ]),
         3_000,
-        [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }],
+        [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }],
         'scan_channels_admin_ysql'
-      ).catch(() => [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }])
+      ).catch(() => [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }])
     : Promise.resolve(null);
 
   const emptyScanBatchFallback = Array.from({ length: 42 }, () => ({ data: [] }));
@@ -1392,6 +1406,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     ? adminChannelsSnapshot[1].rows
     : positions;
   const adminCategories = adminChannelsSnapshot ? (adminChannelsSnapshot[2]?.rows || []) : [];
+  const adminMembers = adminChannelsSnapshot ? (adminChannelsSnapshot[3]?.rows || []) : [];
 
   return {
     authenticated: true,
@@ -1428,6 +1443,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     channels: chatChannels,
     adminChannels,
     adminCategories,
+    adminMembers,
     messages: chatMessages,
     channelReadStates,
     applicationAnswers,
@@ -3119,14 +3135,27 @@ export const actions: Actions = {
       scan_id: string;
       name: string;
       type: string;
+      category_id?: string | null;
+      inherit_category_permissions?: boolean | null;
       is_archived?: boolean;
       is_private?: boolean;
       allowed_roles?: string[] | null;
       allowed_position_ids?: string[] | null;
+      allowed_user_ids?: string[] | null;
+      denied_user_ids?: string[] | null;
+      write_mode?: string | null;
+      write_roles?: string[] | null;
+      write_position_ids?: string[] | null;
+      write_user_ids?: string[] | null;
+      denied_write_user_ids?: string[] | null;
       member_role?: string | null;
     }>(
-      `SELECT channel.scan_id, channel.name, channel.type, channel.is_archived,
+      `SELECT channel.scan_id, channel.name, channel.type, channel.category_id,
+              channel.inherit_category_permissions, channel.is_archived,
               channel.is_private, channel.allowed_roles, channel.allowed_position_ids,
+              channel.allowed_user_ids, channel.denied_user_ids,
+              channel.write_mode, channel.write_roles, channel.write_position_ids,
+              channel.write_user_ids, channel.denied_write_user_ids,
               member.role AS member_role
        FROM public.scan_channels channel
        JOIN public.scan_members member
@@ -3140,6 +3169,17 @@ export const actions: Actions = {
     const ch = channelResult.rows[0] || null;
     if (!ch || ch.is_archived) return fail(404, { message: 'Canal não encontrado' });
 
+    let catRow: any = null;
+    if (ch.inherit_category_permissions !== false && ch.category_id) {
+      const catRes = await executeYugabyteSql<any>(
+        'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
+        [ch.category_id, ch.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as any[] }));
+      catRow = catRes.rows[0] || null;
+    }
+    const effective = resolveEffectiveChannelPermissions(ch, catRow);
+
     const callerPosRes = await executeYugabyteSql<{ position_id: string }>(
       `SELECT position_id FROM public.scan_member_positions
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
@@ -3148,12 +3188,12 @@ export const actions: Actions = {
     ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
     const callerPosIds = new Set(callerPosRes.rows.map((r) => String(r.position_id)));
 
-    if (!canUserAccessChannel(ch, ch.member_role, callerPosIds)) {
-      return fail(403, { message: 'Você não tem permissão para postar neste canal privado.' });
+    if (!canUserAccessChannel(effective, ch.member_role, callerPosIds, locals.user.id)) {
+      return fail(403, { message: 'Você não tem permissão para visualizar ou postar neste canal privado.' });
     }
 
-    if (ch.type === 'ANNOUNCEMENT' && !isScanLeaderRole(ch.member_role)) {
-      return fail(403, { message: 'Apenas Dono e Gerente da Scan podem postar em canais de avisos.' });
+    if (!canUserPostInChannel(effective, ch.member_role, callerPosIds, locals.user.id)) {
+      return fail(403, { message: 'Este canal está em modo somente leitura ou restrito para envio.' });
     }
 
     const messageResult = await executeYugabyteSql<any>(
@@ -3230,7 +3270,7 @@ export const actions: Actions = {
           );
           const targetRole = targetMemberRes.rows[0]?.role;
           if (targetRole) {
-            const targetPosRes = ch.is_private
+            const targetPosRes = effective.is_private
               ? await executeYugabyteSql<{ position_id: string }>(
                   `SELECT position_id FROM public.scan_member_positions
                    WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
@@ -3239,7 +3279,7 @@ export const actions: Actions = {
                 ).catch(() => ({ rows: [] as Array<{ position_id: string }> }))
               : { rows: [] as Array<{ position_id: string }> };
             const targetPosIds = new Set(targetPosRes.rows.map((r) => String(r.position_id)));
-            if (canUserAccessChannel(ch, targetRole, targetPosIds)) {
+            if (canUserAccessChannel(effective, targetRole, targetPosIds, origMsg.user_id)) {
               const preview = !origMsg.deleted_at && origMsg.content ? `"${origMsg.content.slice(0, 50)}..."` : 'sua mensagem';
               await createScanNotification({
                 recipientUserId: origMsg.user_id,
@@ -3379,11 +3419,26 @@ export const actions: Actions = {
       scan_name: string | null;
       scan_slug: string | null;
       channel_name: string | null;
+      type?: string | null;
+      category_id?: string | null;
+      inherit_category_permissions?: boolean | null;
       is_private?: boolean;
       allowed_roles?: string[] | null;
       allowed_position_ids?: string[] | null;
+      allowed_user_ids?: string[] | null;
+      denied_user_ids?: string[] | null;
+      write_mode?: string | null;
+      write_roles?: string[] | null;
+      write_position_ids?: string[] | null;
+      write_user_ids?: string[] | null;
+      denied_write_user_ids?: string[] | null;
     }>(
-      `SELECT s.name AS scan_name, s.slug AS scan_slug, c.name AS channel_name, c.is_private, c.allowed_roles, c.allowed_position_ids
+      `SELECT s.name AS scan_name, s.slug AS scan_slug, c.name AS channel_name,
+              c.type, c.category_id, c.inherit_category_permissions,
+              c.is_private, c.allowed_roles, c.allowed_position_ids,
+              c.allowed_user_ids, c.denied_user_ids,
+              c.write_mode, c.write_roles, c.write_position_ids,
+              c.write_user_ids, c.denied_write_user_ids
        FROM public.scans s
        LEFT JOIN public.scan_channels c ON c.id = $2 AND c.scan_id = $1
        WHERE s.id = $1
@@ -3392,7 +3447,17 @@ export const actions: Actions = {
       platform?.env
     );
     const metaRow = metaRes.rows[0] || null;
-    const callerPosRes = metaRow?.is_private
+    let threadCatRow: any = null;
+    if (metaRow && metaRow.inherit_category_permissions !== false && metaRow.category_id) {
+      const catRes = await executeYugabyteSql<any>(
+        'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
+        [metaRow.category_id, parent.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as any[] }));
+      threadCatRow = catRes.rows[0] || null;
+    }
+    const effectiveThread = metaRow ? resolveEffectiveChannelPermissions(metaRow, threadCatRow) : null;
+    const callerPosRes = effectiveThread
       ? await executeYugabyteSql<{ position_id: string }>(
           `SELECT position_id FROM public.scan_member_positions
            WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
@@ -3401,8 +3466,11 @@ export const actions: Actions = {
         ).catch(() => ({ rows: [] as Array<{ position_id: string }> }))
       : { rows: [] as Array<{ position_id: string }> };
     const callerPosIds = new Set(callerPosRes.rows.map((r) => String(r.position_id)));
-    if (metaRow && !canUserAccessChannel(metaRow, callerMember.role, callerPosIds)) {
+    if (effectiveThread && !canUserAccessChannel(effectiveThread, callerMember.role, callerPosIds, locals.user.id)) {
       return fail(403, { message: 'Você não tem permissão para responder neste canal privado.' });
+    }
+    if (effectiveThread && !canUserPostInChannel(effectiveThread, callerMember.role, callerPosIds, locals.user.id)) {
+      return fail(403, { message: 'Este canal está em modo somente leitura ou restrito para envio.' });
     }
 
     const threadResult = await executeYugabyteSql<{ id: string }>(
@@ -3451,7 +3519,7 @@ export const actions: Actions = {
       ).catch(() => ({ rows: [] as Array<{ role: string }> }));
       const targetRole = targetMemberRes.rows[0]?.role;
       if (targetRole) {
-        const targetPosRes = metaRow?.is_private
+        const targetPosRes = effectiveThread?.is_private
           ? await executeYugabyteSql<{ position_id: string }>(
               `SELECT position_id FROM public.scan_member_positions
                WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
@@ -3460,7 +3528,7 @@ export const actions: Actions = {
             ).catch(() => ({ rows: [] as Array<{ position_id: string }> }))
           : { rows: [] as Array<{ position_id: string }> };
         const targetPosIds = new Set(targetPosRes.rows.map((r) => String(r.position_id)));
-        if (!metaRow || canUserAccessChannel(metaRow, targetRole, targetPosIds)) {
+        if (!effectiveThread || canUserAccessChannel(effectiveThread, targetRole, targetPosIds, parent.user_id)) {
           const preview = parent.content ? `"${parent.content.slice(0, 50)}..."` : 'sua mensagem';
           await createScanNotification({
             recipientUserId: parent.user_id,
@@ -3514,6 +3582,39 @@ export const actions: Actions = {
     const messageId = String(formData.get('messageId') || '');
     const emoji = String(formData.get('emoji') || '').trim();
     if (!messageId || !emoji) return fail(400, { message: 'Dados inválidos' });
+
+    const msgAccessRes = await executeYugabyteSql<any>(
+      `SELECT m.scan_id, ch.*, member.role AS member_role
+       FROM public.scan_messages m
+       JOIN public.scan_channels ch ON ch.id = m.channel_id
+       JOIN public.scan_members member
+         ON member.scan_id = m.scan_id AND member.user_id = $2 AND COALESCE(member.hidden_by_admin, false) = false
+       WHERE m.id = $1 LIMIT 1`,
+      [messageId, locals.user.id],
+      platform?.env
+    );
+    const accessRow = msgAccessRes.rows[0];
+    if (!accessRow) return fail(403, { message: 'Sem permissão para reagir nesta mensagem.' });
+    let reactCat: any = null;
+    if (accessRow.inherit_category_permissions !== false && accessRow.category_id) {
+      const cr = await executeYugabyteSql<any>(
+        'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
+        [accessRow.category_id, accessRow.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as any[] }));
+      reactCat = cr.rows[0] || null;
+    }
+    const reactPosRes = await executeYugabyteSql<{ position_id: string }>(
+      `SELECT position_id FROM public.scan_member_positions
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+      [accessRow.scan_id, locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
+    const reactPosIds = new Set(reactPosRes.rows.map((r) => String(r.position_id)));
+    const effectiveReact = resolveEffectiveChannelPermissions(accessRow, reactCat);
+    if (!canUserAccessChannel(effectiveReact, accessRow.member_role, reactPosIds, locals.user.id)) {
+      return fail(403, { message: 'Você não tem acesso a este canal privado.' });
+    }
 
     const existing = await executeYugabyteSql<{ id: string }>(
       `SELECT reaction.id FROM public.scan_message_reactions reaction
@@ -3589,6 +3690,17 @@ export const actions: Actions = {
       return fail(409, { message: `Já existe uma categoria chamada "${name}".` });
     }
 
+    const isPrivate = String(formData.get('is_private') || '') === 'true';
+    const allowedRoles = normalizeRoleArray(formData.getAll('allowed_roles'), isPrivate ? ['OWNER', 'ADMIN', 'MANAGER'] : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER']);
+    const allowedPosIds = normalizeUuidArray(formData.getAll('allowed_position_ids'));
+    const allowedUserIds = normalizeUuidArray(formData.getAll('allowed_user_ids'));
+    const deniedUserIds = normalizeUuidArray(formData.getAll('denied_user_ids'));
+    const writeMode = normalizeWriteMode(formData.get('write_mode'));
+    const writeRoles = normalizeRoleArray(formData.getAll('write_roles'), writeMode === 'READ_ONLY' ? ['OWNER', 'ADMIN', 'MANAGER'] : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER']);
+    const writePosIds = normalizeUuidArray(formData.getAll('write_position_ids'));
+    const writeUserIds = normalizeUuidArray(formData.getAll('write_user_ids'));
+    const deniedWriteUserIds = normalizeUuidArray(formData.getAll('denied_write_user_ids'));
+
     const orderRes = await executeYugabyteSql<{ next_order: number }>(
       `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_chat_categories WHERE scan_id = $1`,
       [scanId],
@@ -3597,13 +3709,108 @@ export const actions: Actions = {
     const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
 
     const inserted = await executeYugabyteSql(
-      `INSERT INTO public.scan_chat_categories (scan_id, name, display_order, created_by)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO public.scan_chat_categories
+         (scan_id, name, display_order, created_by,
+          is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids,
+          write_mode, write_roles, write_position_ids, write_user_ids, denied_write_user_ids)
+       VALUES ($1,$2,$3,$4,$5,$6::text[],$7::uuid[],$8::uuid[],$9::uuid[],$10,$11::text[],$12::uuid[],$13::uuid[],$14::uuid[])
        RETURNING *`,
-      [scanId, name, nextOrder, locals.user.id],
+      [
+        scanId, name, nextOrder, locals.user.id,
+        isPrivate, allowedRoles, allowedPosIds, allowedUserIds, deniedUserIds,
+        writeMode, writeRoles, writePosIds, writeUserIds, deniedWriteUserIds
+      ],
       platform?.env
     );
     return { success: true, categoryCreated: true, category: inserted.rows[0] };
+  },
+
+  updateCategory: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    let categoryId = String(formData.get('category_id') || '').trim();
+    const oldCategory = String(formData.get('old_category') || '').trim();
+    const name = formData.get('name') !== null ? String(formData.get('name')).trim().slice(0, 60) : null;
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || (!categoryId && !oldCategory)) return fail(400, { message: 'Categoria inválida.' });
+    if (name !== null && (!name || name.toLowerCase() === 'sem categoria')) {
+      return fail(400, { message: 'Nome inválido para a categoria.' });
+    }
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem editar categorias.' });
+
+    if (!categoryId && oldCategory) {
+      const catRow = await ensureChatCategoryByName(scanId, oldCategory, locals.user.id, platform?.env);
+      if (catRow) categoryId = catRow.id;
+    }
+    if (!categoryId) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
+
+    if (name) {
+      const collision = await executeYugabyteSql<{ id: string }>(
+        `SELECT id FROM public.scan_chat_categories
+         WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND id <> $3 LIMIT 1`,
+        [scanId, name, categoryId],
+        platform?.env
+      );
+      if (collision.rows[0]) {
+        return fail(409, { message: `Já existe outra categoria chamada "${name}".` });
+      }
+    }
+
+    const isPrivate = formData.get('is_private') !== null ? String(formData.get('is_private')) === 'true' : null;
+    const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
+    const allowedPosIds = normalizeUuidArray(formData.getAll('allowed_position_ids'));
+    const allowedUserIds = normalizeUuidArray(formData.getAll('allowed_user_ids'));
+    const deniedUserIds = normalizeUuidArray(formData.getAll('denied_user_ids'));
+    const writeMode = formData.has('write_mode') ? normalizeWriteMode(formData.get('write_mode')) : null;
+    const writeRolesRaw = formData.getAll('write_roles').map((r) => String(r).trim()).filter(Boolean);
+    const writePosIds = normalizeUuidArray(formData.getAll('write_position_ids'));
+    const writeUserIds = normalizeUuidArray(formData.getAll('write_user_ids'));
+    const deniedWriteUserIds = normalizeUuidArray(formData.getAll('denied_write_user_ids'));
+
+    const updated = await executeYugabyteSql(
+      `UPDATE public.scan_chat_categories
+       SET name = COALESCE(NULLIF($3, ''), name),
+           is_private = COALESCE($4, is_private),
+           allowed_roles = CASE WHEN $5::text[] IS NOT NULL THEN $5::text[] ELSE allowed_roles END,
+           allowed_position_ids = CASE WHEN $6::uuid[] IS NOT NULL THEN $6::uuid[] ELSE allowed_position_ids END,
+           allowed_user_ids = CASE WHEN $7::uuid[] IS NOT NULL THEN $7::uuid[] ELSE allowed_user_ids END,
+           denied_user_ids = CASE WHEN $8::uuid[] IS NOT NULL THEN $8::uuid[] ELSE denied_user_ids END,
+           write_mode = COALESCE($9, write_mode),
+           write_roles = CASE WHEN $10::text[] IS NOT NULL THEN $10::text[] ELSE write_roles END,
+           write_position_ids = CASE WHEN $11::uuid[] IS NOT NULL THEN $11::uuid[] ELSE write_position_ids END,
+           write_user_ids = CASE WHEN $12::uuid[] IS NOT NULL THEN $12::uuid[] ELSE write_user_ids END,
+           denied_write_user_ids = CASE WHEN $13::uuid[] IS NOT NULL THEN $13::uuid[] ELSE denied_write_user_ids END,
+           updated_at = now()
+       WHERE id = $1 AND scan_id = $2
+       RETURNING *`,
+      [
+        categoryId,
+        scanId,
+        name,
+        isPrivate,
+        allowedRolesRaw.length > 0 || formData.has('clear_roles') ? normalizeRoleArray(allowedRolesRaw, ['OWNER', 'ADMIN', 'MANAGER']) : null,
+        formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null,
+        formData.has('allowed_user_ids') || formData.has('clear_users') ? allowedUserIds : null,
+        formData.has('denied_user_ids') || formData.has('clear_denied_users') ? deniedUserIds : null,
+        writeMode,
+        writeRolesRaw.length > 0 || formData.has('clear_write_roles') ? normalizeRoleArray(writeRolesRaw, ['OWNER', 'ADMIN', 'MANAGER']) : null,
+        formData.has('write_position_ids') || formData.has('clear_write_positions') ? writePosIds : null,
+        formData.has('write_user_ids') || formData.has('clear_write_users') ? writeUserIds : null,
+        formData.has('denied_write_user_ids') || formData.has('clear_denied_write_users') ? deniedWriteUserIds : null
+      ],
+      platform?.env
+    );
+    if (updated.rowCount === 0) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
+
+    if (name) {
+      await executeYugabyteSql(
+        `UPDATE public.scan_channels SET category = $3 WHERE scan_id = $1 AND category_id = $2`,
+        [scanId, categoryId, name],
+        platform?.env
+      );
+    }
+    return { success: true, categoryUpdated: true, category: updated.rows[0] };
   },
 
   createChannel: async ({ request, locals, url, params, platform }) => {
@@ -3616,12 +3823,16 @@ export const actions: Actions = {
     const type = rawType === 'ANNOUNCEMENTS' || rawType === 'ANNOUNCEMENT' ? 'ANNOUNCEMENT' : 'CHAT';
     const description = String(formData.get('description') || '').trim().slice(0, 240);
     const isPrivate = String(formData.get('is_private') || '') === 'true';
+    const allowedUserIds = normalizeUuidArray(formData.getAll('allowed_user_ids'));
+    const deniedUserIds = normalizeUuidArray(formData.getAll('denied_user_ids'));
+    const explicitWriteMode = formData.has('write_mode') ? normalizeWriteMode(formData.get('write_mode')) : (type === 'ANNOUNCEMENT' ? 'READ_ONLY' : 'ALL');
+    const writeRoles = normalizeRoleArray(formData.getAll('write_roles'), explicitWriteMode === 'READ_ONLY' ? ['OWNER', 'ADMIN', 'MANAGER'] : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER']);
+    const writePosIds = normalizeUuidArray(formData.getAll('write_position_ids'));
+    const writeUserIds = normalizeUuidArray(formData.getAll('write_user_ids'));
+    const deniedWriteUserIds = normalizeUuidArray(formData.getAll('denied_write_user_ids'));
     const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
-    const allowedRoles = allowedRolesRaw.length > 0 ? allowedRolesRaw : ['OWNER', 'ADMIN', 'MANAGER'];
-    const allowedPosIds = formData
-      .getAll('allowed_position_ids')
-      .map((id) => String(id).trim())
-      .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    const allowedRoles = allowedRolesRaw.length > 0 ? allowedRolesRaw : (isPrivate ? ['OWNER', 'ADMIN', 'MANAGER'] : ['OWNER', 'ADMIN', 'MANAGER', 'UPLOADER', 'MEMBER']);
+    const allowedPosIds = normalizeUuidArray(formData.getAll('allowed_position_ids'));
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !name) return fail(400, { message: 'Nome obrigatório' });
 
@@ -3648,6 +3859,19 @@ export const actions: Actions = {
       }
     }
 
+    const hasExplicitCustomPerms =
+      isPrivate ||
+      explicitWriteMode !== 'ALL' ||
+      allowedPosIds.length > 0 ||
+      allowedUserIds.length > 0 ||
+      deniedUserIds.length > 0 ||
+      writePosIds.length > 0 ||
+      writeUserIds.length > 0 ||
+      deniedWriteUserIds.length > 0;
+    const inheritCategoryPermissions = formData.has('inherit_category_permissions')
+      ? String(formData.get('inherit_category_permissions')) !== 'false' && Boolean(resolvedCategoryId)
+      : Boolean(resolvedCategoryId) && !hasExplicitCustomPerms;
+
     const orderRes = await executeYugabyteSql<{ next_order: number }>(
       `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_channels WHERE scan_id = $1`,
       [scanId],
@@ -3658,8 +3882,10 @@ export const actions: Actions = {
 
     const result = await executeYugabyteSql(
       `INSERT INTO public.scan_channels
-         (scan_id, name, slug, category, category_id, type, description, display_order, is_private, allowed_roles, allowed_position_ids, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text[],$11::uuid[],$12)
+         (scan_id, name, slug, category, category_id, type, description, display_order,
+          inherit_category_permissions, is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids,
+          write_mode, write_roles, write_position_ids, write_user_ids, denied_write_user_ids, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::text[],$12::uuid[],$13::uuid[],$14::uuid[],$15,$16::text[],$17::uuid[],$18::uuid[],$19::uuid[],$20)
        RETURNING *`,
       [
         scanId,
@@ -3670,9 +3896,17 @@ export const actions: Actions = {
         type,
         description,
         nextOrder,
+        inheritCategoryPermissions,
         isPrivate,
         allowedRoles,
         allowedPosIds,
+        allowedUserIds,
+        deniedUserIds,
+        explicitWriteMode,
+        writeRoles,
+        writePosIds,
+        writeUserIds,
+        deniedWriteUserIds,
         locals.user.id
       ],
       platform?.env
@@ -3694,12 +3928,19 @@ export const actions: Actions = {
       ? (rawType === 'ANNOUNCEMENTS' || rawType === 'ANNOUNCEMENT' ? 'ANNOUNCEMENT' : 'CHAT')
       : null;
     const description = formData.get('description') !== null ? String(formData.get('description')).trim().slice(0, 240) : null;
+    const inheritCatPerms = formData.has('inherit_category_permissions')
+      ? String(formData.get('inherit_category_permissions')) !== 'false'
+      : null;
     const isPrivate = formData.get('is_private') !== null ? String(formData.get('is_private')) === 'true' : null;
     const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
-    const allowedPosIds = formData
-      .getAll('allowed_position_ids')
-      .map((id) => String(id).trim())
-      .filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+    const allowedPosIds = normalizeUuidArray(formData.getAll('allowed_position_ids'));
+    const allowedUserIds = normalizeUuidArray(formData.getAll('allowed_user_ids'));
+    const deniedUserIds = normalizeUuidArray(formData.getAll('denied_user_ids'));
+    const writeMode = formData.has('write_mode') ? normalizeWriteMode(formData.get('write_mode')) : null;
+    const writeRolesRaw = formData.getAll('write_roles').map((r) => String(r).trim()).filter(Boolean);
+    const writePosIds = normalizeUuidArray(formData.getAll('write_position_ids'));
+    const writeUserIds = normalizeUuidArray(formData.getAll('write_user_ids'));
+    const deniedWriteUserIds = normalizeUuidArray(formData.getAll('denied_write_user_ids'));
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !channelId) return fail(400, { message: 'Dados do canal ausentes.' });
 
@@ -3757,9 +3998,17 @@ export const actions: Actions = {
            category_id = CASE WHEN $4 THEN $6::uuid ELSE c.category_id END,
            type = COALESCE($7, c.type),
            description = COALESCE($8, c.description),
-           is_private = COALESCE($9, c.is_private),
-           allowed_roles = CASE WHEN $10::text[] IS NOT NULL AND array_length($10::text[], 1) > 0 THEN $10::text[] ELSE c.allowed_roles END,
-           allowed_position_ids = CASE WHEN $11::uuid[] IS NOT NULL THEN $11::uuid[] ELSE c.allowed_position_ids END
+           inherit_category_permissions = COALESCE($9, c.inherit_category_permissions),
+           is_private = COALESCE($10, c.is_private),
+           allowed_roles = CASE WHEN $11::text[] IS NOT NULL AND array_length($11::text[], 1) > 0 THEN $11::text[] ELSE c.allowed_roles END,
+           allowed_position_ids = CASE WHEN $12::uuid[] IS NOT NULL THEN $12::uuid[] ELSE c.allowed_position_ids END,
+           allowed_user_ids = CASE WHEN $13::uuid[] IS NOT NULL THEN $13::uuid[] ELSE c.allowed_user_ids END,
+           denied_user_ids = CASE WHEN $14::uuid[] IS NOT NULL THEN $14::uuid[] ELSE c.denied_user_ids END,
+           write_mode = COALESCE($15, c.write_mode),
+           write_roles = CASE WHEN $16::text[] IS NOT NULL AND array_length($16::text[], 1) > 0 THEN $16::text[] ELSE c.write_roles END,
+           write_position_ids = CASE WHEN $17::uuid[] IS NOT NULL THEN $17::uuid[] ELSE c.write_position_ids END,
+           write_user_ids = CASE WHEN $18::uuid[] IS NOT NULL THEN $18::uuid[] ELSE c.write_user_ids END,
+           denied_write_user_ids = CASE WHEN $19::uuid[] IS NOT NULL THEN $19::uuid[] ELSE c.denied_write_user_ids END
        WHERE c.id = $1 AND c.scan_id = $2
        RETURNING *`,
       [
@@ -3771,9 +4020,17 @@ export const actions: Actions = {
         nextCategoryId,
         normalizedType,
         description,
+        inheritCatPerms,
         isPrivate,
         allowedRolesRaw.length > 0 ? allowedRolesRaw : null,
-        formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null
+        formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null,
+        formData.has('allowed_user_ids') || formData.has('clear_users') ? allowedUserIds : null,
+        formData.has('denied_user_ids') || formData.has('clear_denied_users') ? deniedUserIds : null,
+        writeMode,
+        writeRolesRaw.length > 0 ? writeRolesRaw : null,
+        formData.has('write_position_ids') || formData.has('clear_write_positions') ? writePosIds : null,
+        formData.has('write_user_ids') || formData.has('clear_write_users') ? writeUserIds : null,
+        formData.has('denied_write_user_ids') || formData.has('clear_denied_write_users') ? deniedWriteUserIds : null
       ],
       platform?.env
     );
@@ -3903,16 +4160,23 @@ export const actions: Actions = {
   deleteCategory: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const categoryId = String(formData.get('category_id') || '').trim();
+    let categoryId = String(formData.get('category_id') || '').trim();
+    const oldCategory = String(formData.get('old_category') || '').trim();
     const confirmDelete = String(formData.get('confirm_delete') || '') === 'true';
     const strategy = String(formData.get('channel_strategy') || 'uncategorized').trim();
     const targetCategoryId = String(formData.get('target_category_id') || '').trim();
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
-    if (!scanId || !categoryId) return fail(400, { message: 'Categoria inválida.' });
+    if (!scanId || (!categoryId && !oldCategory)) return fail(400, { message: 'Categoria inválida.' });
     if (!confirmDelete) return fail(400, { message: 'Confirmação explícita obrigatória.' });
 
     const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
     if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem excluir categorias.' });
+
+    if (!categoryId && oldCategory) {
+      const catRow = await ensureChatCategoryByName(scanId, oldCategory, locals.user.id, platform?.env);
+      if (catRow) categoryId = catRow.id;
+    }
+    if (!categoryId) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
 
     const chCountRes = await executeYugabyteSql<{ cnt: number }>(
       `SELECT count(*)::int AS cnt FROM public.scan_channels WHERE scan_id = $1 AND category_id = $2`,

@@ -257,7 +257,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       if (!isScanLeader) {
         return json({ error: 'Forbidden' }, { status: 403 });
       }
-      const [categoriesRes, channelsRes, posRes] = await Promise.all([
+      const [categoriesRes, channelsRes, posRes, membersRes] = await Promise.all([
         executeYugabyteSql(
           `SELECT cat.*,
              (SELECT count(*)::int FROM public.scan_channels ch WHERE ch.category_id = cat.id AND COALESCE(ch.is_archived, false) = false) AS channel_count
@@ -283,12 +283,22 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
            ORDER BY position.display_order ASC, position.name ASC`,
           [scanId],
           sessionEnv
-        )
+        ),
+        executeYugabyteSql(
+          `SELECT sm.user_id AS id, sm.role, m.username, m.display_name
+           FROM public.scan_members sm
+           JOIN public.members m ON m.id = sm.user_id
+           WHERE sm.scan_id = $1 AND COALESCE(sm.hidden_by_admin, false) = false
+           ORDER BY COALESCE(m.display_name, m.username) ASC`,
+          [scanId],
+          sessionEnv
+        ).catch(() => ({ rows: [] as any[] }))
       ]);
       return json({
         adminCategories: categoriesRes.rows,
         adminChannels: channelsRes.rows,
-        positions: posRes.rows
+        positions: posRes.rows,
+        adminMembers: membersRes.rows
       });
     }
 

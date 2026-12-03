@@ -152,6 +152,7 @@
   );
   let adminChannels = $derived(dynamicModuleData.channels_admin?.adminChannels ?? data.adminChannels ?? []);
   let adminCategories = $derived(dynamicModuleData.channels_admin?.adminCategories ?? data.adminCategories ?? []);
+  let adminMembers = $derived(dynamicModuleData.channels_admin?.adminMembers ?? data.adminMembers ?? team ?? []);
   let openings = $derived(dynamicModuleData.recruitment?.openings || data.openings || []);
   let applications = $derived(dynamicModuleData.recruitment?.applications || data.applications || []);
   let applicationAnswers = $derived(dynamicModuleData.recruitment?.applicationAnswers || data.applicationAnswers || []);
@@ -2502,6 +2503,7 @@
           channels={adminChannels}
           categories={adminCategories}
           positions={positions}
+          members={adminMembers}
           loading={!dynamicModuleData.channels_admin && (!data.adminChannels || data.adminChannels.length === 0)}
           onRefresh={() => ensureModuleLoaded('channels_admin', true)}
           onOpenChat={() => handleSelectTab('chat')}
@@ -2716,8 +2718,10 @@
       {:else if currentWorkspaceTab === 'chat' || activeDashTab === 'chat'}
         <ChatTab
           channels={data.channels || []}
+          categories={adminCategories}
           messages={data.messages || []}
           team={team}
+          adminMembers={adminMembers}
           positions={positions}
           channelReadStates={data.channelReadStates || []}
           currentUserId={data.userId}
