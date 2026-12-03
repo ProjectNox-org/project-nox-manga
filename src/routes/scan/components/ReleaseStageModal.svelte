@@ -4,6 +4,7 @@
   interface Props {
     open: boolean;
     stageId: string;
+    targetType?: 'stage' | 'task';
     workTitle: string;
     chapterLabel: string;
     stageLabel: string;
@@ -16,6 +17,7 @@
   let {
     open,
     stageId,
+    targetType = 'stage',
     workTitle,
     chapterLabel,
     stageLabel,
@@ -67,8 +69,10 @@
             <RotateCcw size={18} />
           </div>
           <div>
-            <h3 id="release-stage-modal-title">Devolver etapa à fila</h3>
-            <p class="p0-modal-sub">{workTitle} · {chapterLabel} · {stageLabel}</p>
+            <h3 id="release-stage-modal-title">
+              {targetType === 'task' ? 'Devolver tarefa à fila' : 'Devolver etapa à fila'}
+            </h3>
+            <p class="p0-modal-sub">{workTitle}{chapterLabel ? ` · ${chapterLabel}` : ''} · {stageLabel}</p>
           </div>
         </div>
         <button
@@ -85,7 +89,11 @@
       <div class="p0-rule-notice">
         <Info size={15} />
         <span>
-          A etapa volta imediatamente para <strong>Aguardando</strong> para outro membro elegível assumir. Arquivos enviados, histórico e etapas paralelas de outros colegas permanecem intactos.
+          {#if targetType === 'task'}
+            A tarefa volta imediatamente para <strong>Disponível</strong> para outro membro elegível assumir. Comentários e histórico permanecem intactos.
+          {:else}
+            A etapa volta imediatamente para <strong>Aguardando</strong> para outro membro elegível assumir. Arquivos enviados, histórico e etapas paralelas de outros colegas permanecem intactos.
+          {/if}
         </span>
       </div>
 

@@ -22,6 +22,7 @@
   import ExtendStageModal from './ExtendStageModal.svelte';
   import ReleaseStageModal from './ReleaseStageModal.svelte';
   import DeleteChapterModal from './DeleteChapterModal.svelte';
+  import DeleteTaskModal from './DeleteTaskModal.svelte';
 
   let {
     userProfile,
@@ -44,6 +45,7 @@
   let extendTarget = $state<any>(null);
   let releaseTarget = $state<any>(null);
   let deleteTarget = $state<any>(null);
+  let deleteTaskTarget = $state<any>(null);
   let actionBusy = $state(false);
   let actionError = $state<string | null>(null);
 
@@ -65,16 +67,34 @@
   async function handleConfirmRelease(payload: { stageId: string; reason: string }) {
     actionBusy = true;
     actionError = null;
-    const res = await submitScanAction('releaseStage', {
-      chapter_stage_id: payload.stageId,
-      reason: payload.reason
-    });
+    const isTask = releaseTarget?.type !== 'stage';
+    const res = isTask
+      ? await submitScanAction('releaseTask', {
+          task_id: payload.stageId,
+          reason: payload.reason
+        })
+      : await submitScanAction('releaseStage', {
+          chapter_stage_id: payload.stageId,
+          reason: payload.reason
+        });
     actionBusy = false;
     if (!res.ok) {
-      actionError = res.message || 'Não foi possível devolver a etapa à fila.';
+      actionError = res.message || (isTask ? 'Não foi possível devolver a tarefa à fila.' : 'Não foi possível devolver a etapa à fila.');
       return;
     }
     releaseTarget = null;
+  }
+
+  async function handleConfirmDeleteTask(payload: { taskId: string }) {
+    actionBusy = true;
+    actionError = null;
+    const res = await submitScanAction('deleteTask', { task_id: payload.taskId });
+    actionBusy = false;
+    if (!res.ok) {
+      actionError = res.message || 'Não foi possível excluir a tarefa geral.';
+      return;
+    }
+    deleteTaskTarget = null;
   }
 
   async function handleConfirmDelete(payload: {
@@ -234,7 +254,7 @@
     // B) Legacy tasks assigned to user
     if (tasks && tasks.length > 0) {
       for (const t of tasks) {
-        if (t.assigned_to === myId && t.status !== 'DONE') {
+        if (t.assigned_to === myId && t.status !== 'DONE' && t.status !== 'CANCELLED') {
           // Resolve linked chapter and work if present
           const ch = t.chapter_id ? (chapters.find((c: any) => c.id === t.chapter_id) || null) : null;
           const work = ch ? (ch.work || works.find((w: any) => w.id === ch.work_id)) : (t.work_id ? works.find((w: any) => w.id === t.work_id) : null);
@@ -257,7 +277,7 @@
             coverId: isGeneralTask ? null : (work?.cover_id || null),
             chapterNumber: chNum,
             chapterLabel: ch?.chapter_label || (isGeneralTask ? '' : t.title),
-            stageName: t.stage_name || (isGeneralTask ? 'Limpeza & Redraw' : 'Tarefa Geral'),
+            stageName: t.stage_name || (isGeneralTask ? 'Tarefa Geral' : 'Limpeza & Redraw'),
             stageSlug: sSlug,
             stageIcon: getStageIcon(sSlug),
             stageColor: t.stage_color || getStageColor(sSlug),
@@ -658,6 +678,35 @@
                         </button>
                       {/if}
                     </div>
+                  {:else}
+                    <div class="task-secondary-actions">
+                      <button
+                        type="button"
+                        class="btn-home-card-action is-release"
+                        title="Devolver tarefa geral à fila para outro membro"
+                        onclick={() => {
+                          actionError = null;
+                          releaseTarget = task;
+                        }}
+                      >
+                        <RotateCcw size={12} />
+                        <span>Devolver</span>
+                      </button>
+                      {#if isOwnerOrAdmin}
+                        <button
+                          type="button"
+                          class="btn-home-card-action is-delete"
+                          title="Excluir tarefa geral"
+                          onclick={() => {
+                            actionError = null;
+                            deleteTaskTarget = task;
+                          }}
+                        >
+                          <Trash2 size={12} />
+                          <span>Excluir</span>
+                        </button>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
               </article>
@@ -1010,8 +1059,9 @@
   <ReleaseStageModal
     open={Boolean(releaseTarget)}
     stageId={releaseTarget?.chapterStage?.id || releaseTarget?.id || ''}
+    targetType={releaseTarget?.type === 'stage' ? 'stage' : 'task'}
     workTitle={releaseTarget?.workTitle || 'Obra'}
-    chapterLabel={releaseTarget?.chapterNumber ? `Cap. #${releaseTarget.chapterNumber}` : (releaseTarget?.chapterLabel || 'Capítulo')}
+    chapterLabel={releaseTarget?.chapterNumber ? `Cap. #${releaseTarget.chapterNumber}` : (releaseTarget?.chapterLabel || '')}
     stageLabel={releaseTarget?.stageName || 'Etapa'}
     busy={actionBusy}
     errorMessage={actionError}
@@ -1030,6 +1080,17 @@
     errorMessage={actionError}
     onCancel={() => { if (!actionBusy) { deleteTarget = null; actionError = null; } }}
     onConfirm={handleConfirmDelete}
+  />
+
+  <DeleteTaskModal
+    open={Boolean(deleteTaskTarget)}
+    taskId={deleteTaskTarget?.id || ''}
+    taskTitle={deleteTaskTarget?.workTitle || deleteTaskTarget?.task?.title || 'Tarefa Geral'}
+    stageLabel={deleteTaskTarget?.stageName || null}
+    busy={actionBusy}
+    errorMessage={actionError}
+    onCancel={() => { if (!actionBusy) { deleteTaskTarget = null; actionError = null; } }}
+    onConfirm={handleConfirmDeleteTask}
   />
 </div>
 

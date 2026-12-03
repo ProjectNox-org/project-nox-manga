@@ -365,9 +365,10 @@ export async function extractArchiveImages(
     return { pages, format: 'zip' };
   }
 
-  // RAR / 7z extraction using system 7z/bsdtar when available on host
-  const extractor = commandExists('7z') ? '7z' : commandExists('7za') ? '7za' : null;
-  if (!extractor) {
+  // RAR / 7z extraction using system 7z/7za, with bsdtar fallback when needed
+  const sevenZipBin = commandExists('7z') ? '7z' : commandExists('7za') ? '7za' : commandExists('7zz') ? '7zz' : null;
+  const bsdtarBin = commandExists('bsdtar') ? 'bsdtar' : null;
+  if (!sevenZipBin && !bsdtarBin) {
     throw new Error('ARCHIVE_FORMAT_EXTRACTOR_UNAVAILABLE');
   }
 
@@ -376,49 +377,93 @@ export async function extractArchiveImages(
     const ext = magic === 'rar' ? '.rar' : '.7z';
     const archivePath = path.join(tmpDir, `payload${ext}`);
     await fsp.writeFile(archivePath, bytes);
-
-    // 1. List archive contents with -slt before extracting
-    const { stdout: listOut } = await execFileAsync(extractor, ['l', '-slt', '-p-', archivePath], {
-      timeout: 20_000,
-      maxBuffer: 10 * 1024 * 1024
-    }).catch(() => {
-      throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
-    });
-
-    const blocks = listOut.split(/\r?\n\r?\n+/);
-    let totalSize = 0;
-    let entryCount = 0;
-    for (const blk of blocks) {
-      const pathMatch = /^Path = (.+)$/m.exec(blk);
-      if (!pathMatch) continue;
-      const entryPath = pathMatch[1].trim();
-      if (entryPath === archivePath) continue;
-      entryCount++;
-      if (entryCount > MAX_ARCHIVE_ENTRIES) throw new Error('ARCHIVE_TOO_MANY_ENTRIES');
-      if (isUnsafeArchivePath(entryPath)) throw new Error('ARCHIVE_UNSAFE_PATH');
-      const attrMatch = /^Attributes = (.+)$/m.exec(blk);
-      if (attrMatch && attrMatch[1].includes('L')) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
-      if (/^Symbolic Link = /m.test(blk)) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
-      const sizeMatch = /^Size = (\d+)$/m.exec(blk);
-      const sz = sizeMatch ? Number(sizeMatch[1]) : 0;
-      totalSize += sz;
-      if (totalSize > MAX_ARCHIVE_UNCOMPRESSED_BYTES) throw new Error('ARCHIVE_UNCOMPRESSED_LIMIT_EXCEEDED');
-      if (!isIgnoredArchiveJunk(entryPath) && BLOCKED_EXTENSIONS.has(getExtension(entryPath))) {
-        throw new Error('ARCHIVE_BLOCKED_FILE_INSIDE');
-      }
-    }
-    if (bytes.byteLength > 65536 && totalSize / Math.max(1, bytes.byteLength) > MAX_COMPRESSION_RATIO) {
-      throw new Error('ARCHIVE_ZIP_BOMB_DETECTED');
-    }
-
     const extractDir = path.join(tmpDir, 'out');
     await fsp.mkdir(extractDir, { recursive: true });
-    await execFileAsync(extractor, ['x', '-y', '-p-', `-o${extractDir}`, archivePath], {
-      timeout: 30_000,
-      maxBuffer: 10 * 1024 * 1024
-    }).catch(() => {
-      throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
-    });
+
+    let extractedWith7z = false;
+    if (sevenZipBin) {
+      try {
+        // 1. List archive contents with -slt before extracting
+        const { stdout: listOut } = await execFileAsync(sevenZipBin, ['l', '-slt', '-p-', archivePath], {
+          timeout: 20_000,
+          maxBuffer: 10 * 1024 * 1024
+        });
+
+        const blocks = listOut.split(/\r?\n\r?\n+/);
+        let totalSize = 0;
+        let entryCount = 0;
+        for (const blk of blocks) {
+          const pathMatch = /^Path = (.+)$/m.exec(blk);
+          if (!pathMatch) continue;
+          const entryPath = pathMatch[1].trim();
+          if (entryPath === archivePath) continue;
+          entryCount++;
+          if (entryCount > MAX_ARCHIVE_ENTRIES) throw new Error('ARCHIVE_TOO_MANY_ENTRIES');
+          if (isUnsafeArchivePath(entryPath)) throw new Error('ARCHIVE_UNSAFE_PATH');
+          const attrMatch = /^Attributes = (.+)$/m.exec(blk);
+          if (attrMatch && attrMatch[1].includes('L')) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
+          if (/^Symbolic Link = /m.test(blk)) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
+          const sizeMatch = /^Size = (\d+)$/m.exec(blk);
+          const sz = sizeMatch ? Number(sizeMatch[1]) : 0;
+          totalSize += sz;
+          if (totalSize > MAX_ARCHIVE_UNCOMPRESSED_BYTES) throw new Error('ARCHIVE_UNCOMPRESSED_LIMIT_EXCEEDED');
+          if (!isIgnoredArchiveJunk(entryPath) && BLOCKED_EXTENSIONS.has(getExtension(entryPath))) {
+            throw new Error('ARCHIVE_BLOCKED_FILE_INSIDE');
+          }
+        }
+        if (bytes.byteLength > 65536 && totalSize / Math.max(1, bytes.byteLength) > MAX_COMPRESSION_RATIO) {
+          throw new Error('ARCHIVE_ZIP_BOMB_DETECTED');
+        }
+
+        await execFileAsync(sevenZipBin, ['x', '-y', '-p-', `-o${extractDir}`, archivePath], {
+          timeout: 30_000,
+          maxBuffer: 10 * 1024 * 1024
+        });
+        extractedWith7z = true;
+      } catch (err: any) {
+        if (typeof err?.message === 'string' && err.message.startsWith('ARCHIVE_')) throw err;
+        if (!bsdtarBin) throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE', { cause: err });
+      }
+    }
+
+    if (!extractedWith7z) {
+      if (!bsdtarBin) throw new Error('ARCHIVE_FORMAT_EXTRACTOR_UNAVAILABLE');
+      const { stdout: tarList } = await execFileAsync(bsdtarBin, ['-tvf', archivePath], {
+        timeout: 20_000,
+        maxBuffer: 10 * 1024 * 1024
+      }).catch(() => {
+        throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
+      });
+
+      let totalSize = 0;
+      let entryCount = 0;
+      for (const rawLine of tarList.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        entryCount++;
+        if (entryCount > MAX_ARCHIVE_ENTRIES) throw new Error('ARCHIVE_TOO_MANY_ENTRIES');
+        if (line.startsWith('l')) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
+        const m = /\s(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line);
+        const sz = m ? Number(m[1]) : 0;
+        const entryPath = m ? m[2].trim() : line.split(/\s+/).pop() || '';
+        if (isUnsafeArchivePath(entryPath)) throw new Error('ARCHIVE_UNSAFE_PATH');
+        totalSize += Number.isFinite(sz) ? sz : 0;
+        if (totalSize > MAX_ARCHIVE_UNCOMPRESSED_BYTES) throw new Error('ARCHIVE_UNCOMPRESSED_LIMIT_EXCEEDED');
+        if (!isIgnoredArchiveJunk(entryPath) && BLOCKED_EXTENSIONS.has(getExtension(entryPath))) {
+          throw new Error('ARCHIVE_BLOCKED_FILE_INSIDE');
+        }
+      }
+      if (bytes.byteLength > 65536 && totalSize / Math.max(1, bytes.byteLength) > MAX_COMPRESSION_RATIO) {
+        throw new Error('ARCHIVE_ZIP_BOMB_DETECTED');
+      }
+
+      await execFileAsync(bsdtarBin, ['-xf', archivePath, '-C', extractDir], {
+        timeout: 30_000,
+        maxBuffer: 10 * 1024 * 1024
+      }).catch(() => {
+        throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
+      });
+    }
 
     const foundFiles: string[] = [];
     async function walk(dir: string, relBase: string) {

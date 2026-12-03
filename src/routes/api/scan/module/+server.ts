@@ -449,7 +449,14 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
         ),
         executeYugabyteSql(
           `SELECT n.*,
-                  jsonb_build_object('id', a.id, 'username', a.username, 'display_name', a.display_name, 'avatar_id', a.avatar_id) AS author
+                  jsonb_build_object(
+                    'id', a.id, 'username', a.username, 'display_name', a.display_name,
+                    'avatar_id', a.avatar_id, 'avatar_crop', a.avatar_crop,
+                    'avatar_frame_id', a.avatar_frame_id,
+                    'equipped_comment_banner_id', a.equipped_comment_banner_id,
+                    'name_color', a.name_color,
+                    'privacy_show_cosmetics', a.privacy_show_cosmetics
+                  ) AS author
            FROM public.scan_chapter_notes n
            LEFT JOIN public.members a ON a.id = n.author_id
            WHERE n.scan_id = $1 AND n.deleted_at IS NULL

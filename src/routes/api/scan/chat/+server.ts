@@ -46,7 +46,11 @@ export const GET = async ({ locals, url, platform }) => {
           SELECT message.*,
             CASE WHEN author.id IS NULL THEN NULL ELSE jsonb_build_object(
               'id', author.id, 'username', author.username,
-              'display_name', author.display_name, 'avatar_id', author.avatar_id
+              'display_name', author.display_name, 'avatar_id', author.avatar_id,
+              'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
+              'equipped_comment_banner_id', author.equipped_comment_banner_id,
+              'name_color', author.name_color,
+              'privacy_show_cosmetics', author.privacy_show_cosmetics
             ) END AS user,
             CASE WHEN reply.id IS NULL THEN NULL ELSE jsonb_build_object(
               'id', reply.id, 'content', reply.content, 'deleted_at', reply.deleted_at,

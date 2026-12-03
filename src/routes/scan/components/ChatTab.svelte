@@ -21,6 +21,8 @@
   import { onMount, onDestroy } from 'svelte';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import { resolveEquippedCommentBanner } from '$lib/comment-banner';
+  import { getNameColorInfo } from '$lib/name-colors';
 
   let {
     channels = [],
@@ -606,7 +608,17 @@
       const uid = m?.user_id || m?.id || u?.id;
       const username = m?.username || u?.username || '';
       const displayName = m?.display_name || u?.display_name || username || 'Membro';
-      const normalized = { id: uid, username, displayName };
+      const normalized = {
+        id: uid,
+        username,
+        displayName,
+        avatar_id: m?.avatar_id ?? u?.avatar_id ?? null,
+        avatar_crop: m?.avatar_crop ?? u?.avatar_crop ?? null,
+        avatar_frame_id: m?.avatar_frame_id ?? u?.avatar_frame_id ?? null,
+        equipped_comment_banner_id: m?.equipped_comment_banner_id ?? u?.equipped_comment_banner_id ?? null,
+        name_color: m?.name_color ?? u?.name_color ?? null,
+        privacy_show_cosmetics: m?.privacy_show_cosmetics ?? u?.privacy_show_cosmetics ?? true
+      };
       if (uid) byId[String(uid)] = normalized;
       if (username) {
         byUsernameLower[username.toLowerCase()] = { username, displayName };
@@ -614,6 +626,33 @@
     }
     return { byId, byUsernameLower };
   });
+
+  function resolveMessageAuthorProfile(msg: any, fallbackUser?: any) {
+    const u = fallbackUser || msg?.user || {};
+    const uid = msg?.user_id || u?.id;
+    const teamMember = uid ? teamLookup.byId[String(uid)] : null;
+    const privacyAllowed =
+      'privacy_show_cosmetics' in u
+        ? u.privacy_show_cosmetics !== false
+        : teamMember?.privacy_show_cosmetics !== false;
+    const rawFrame = 'avatar_frame_id' in u ? u.avatar_frame_id : (teamMember?.avatar_frame_id ?? null);
+    const rawBanner =
+      'equipped_comment_banner_id' in u
+        ? u.equipped_comment_banner_id
+        : (teamMember?.equipped_comment_banner_id ?? null);
+    const rawColor = 'name_color' in u ? u.name_color : (teamMember?.name_color ?? null);
+    return {
+      id: uid || null,
+      username: u?.username || teamMember?.username || null,
+      display_name: u?.display_name || teamMember?.displayName || null,
+      avatar_id: 'avatar_id' in u ? u.avatar_id : (teamMember?.avatar_id ?? null),
+      avatar_crop: 'avatar_crop' in u ? u.avatar_crop : (teamMember?.avatar_crop ?? null),
+      avatar_frame_id: privacyAllowed ? rawFrame : null,
+      equipped_comment_banner_id: privacyAllowed ? rawBanner : null,
+      name_color: privacyAllowed ? rawColor : null,
+      privacy_show_cosmetics: privacyAllowed
+    };
+  }
 
   let effectivePositions = $derived.by(() => {
     const merged: Array<{ id: string; name: string }> = [];
@@ -770,6 +809,10 @@
       const displayName = m.display_name || m.members?.display_name || m.member?.display_name;
       const memberId = m.id || m.members?.id || m.member?.id;
       const avatarId = m.avatar_id || m.members?.avatar_id || m.member?.avatar_id;
+      const avatarCrop = m.avatar_crop ?? m.members?.avatar_crop ?? m.member?.avatar_crop ?? null;
+      const avatarFrameId = m.privacy_show_cosmetics === false
+        ? null
+        : (m.avatar_frame_id || m.members?.avatar_frame_id || m.member?.avatar_frame_id || null);
       if (username) {
         const matchName = (displayName || '').toLowerCase().includes(q) || username.toLowerCase().includes(q);
         if (matchName) {
@@ -779,6 +822,8 @@
             label: '@' + username,
             sub: displayName || m.role || '',
             avatar_id: avatarId,
+            avatar_crop: avatarCrop,
+            avatar_frame_id: avatarFrameId,
             display_name: displayName,
             username: username
           });
@@ -1060,7 +1105,22 @@
             {:else}
               {@const authorUsername = resolveMessageAuthorUsername(msg)}
               {@const authorDisplay = msg.user?.display_name || msg.user?.username || 'Membro'}
-              <div class="message-card" id="msg-{msg.id}" class:pinned={msg.pinned} class:is-grouped={isGrouped}>
+              {@const authorProfile = resolveMessageAuthorProfile(msg)}
+              {@const authorCommentBanner = !isGrouped ? resolveEquippedCommentBanner(authorProfile) : null}
+              {@const authorColor = getNameColorInfo(authorProfile.name_color)}
+              <div
+                class="message-card"
+                id="msg-{msg.id}"
+                class:pinned={msg.pinned}
+                class:is-grouped={isGrouped}
+                class:has-comment-banner={!!authorCommentBanner}
+              >
+                {#if authorCommentBanner}
+                  <div class="chat-banner-backdrop-wrap" aria-hidden="true">
+                    <div class="chat-comment-banner-bg" style="background: {authorCommentBanner};"></div>
+                    <div class="chat-comment-banner-mask"></div>
+                  </div>
+                {/if}
                 {#if msg.reply_to_id}
                   <button
                     type="button"
@@ -1090,16 +1150,24 @@
                   {:else if authorUsername}
                     <a href="/u/{authorUsername}" class="chat-author-avatar-link" title="Ver perfil de {authorDisplay}">
                       <UserAvatar
+                        user={authorProfile}
                         displayName={authorDisplay}
-                        avatarId={msg.user?.avatar_id}
+                        avatarId={authorProfile.avatar_id}
+                        crop={authorProfile.avatar_crop}
+                        frameId={authorProfile.avatar_frame_id}
                         size={36}
+                        loading="eager"
                       />
                     </a>
                   {:else}
                     <UserAvatar
+                      user={authorProfile}
                       displayName={authorDisplay}
-                      avatarId={msg.user?.avatar_id}
+                      avatarId={authorProfile.avatar_id}
+                      crop={authorProfile.avatar_crop}
+                      frameId={authorProfile.avatar_frame_id}
                       size={36}
+                      loading="eager"
                     />
                   {/if}
                 </div>
@@ -1108,11 +1176,11 @@
                   {#if !isGrouped}
                     <div class="message-meta-row">
                       {#if authorUsername}
-                        <a href="/u/{authorUsername}" class="author-name author-name-link" title="Abrir perfil de {authorDisplay}">
+                        <a href="/u/{authorUsername}" class="author-name author-name-link {authorColor.className}" style={authorColor.style} title="Abrir perfil de {authorDisplay}">
                           {authorDisplay}
                         </a>
                       {:else}
-                        <span class="author-name">{authorDisplay}</span>
+                        <span class="author-name {authorColor.className}" style={authorColor.style}>{authorDisplay}</span>
                       {/if}
                       <span class="msg-timestamp">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
                       {#if msg.is_edited}
@@ -1365,6 +1433,8 @@
                 {#if cand.type === 'user'}
                   <UserAvatar
                     avatarId={cand.avatar_id}
+                    crop={cand.avatar_crop}
+                    frameId={cand.avatar_frame_id}
                     displayName={cand.display_name || cand.label.replace(/^@/, '')}
                     size={28}
                   />
@@ -1548,6 +1618,7 @@
   {#if activeThreadMessage}
     {@const threadAuthorUsername = resolveMessageAuthorUsername(activeThreadMessage)}
     {@const threadAuthorDisplay = activeThreadMessage.user?.display_name || activeThreadMessage.user?.username || 'Membro'}
+    {@const threadAuthorProfile = resolveMessageAuthorProfile(activeThreadMessage)}
     <aside class="chat-thread-drawer">
       <div class="thread-header">
         <div class="thread-header-title">
@@ -1568,8 +1639,11 @@
         {#if threadAuthorUsername}
           <a href="/u/{threadAuthorUsername}" class="chat-author-avatar-link">
             <UserAvatar
+              user={threadAuthorProfile}
               displayName={threadAuthorDisplay}
-              avatarId={activeThreadMessage.user?.avatar_id}
+              avatarId={threadAuthorProfile.avatar_id}
+              crop={threadAuthorProfile.avatar_crop}
+              frameId={threadAuthorProfile.avatar_frame_id}
               size={30}
             />
           </a>
@@ -1579,8 +1653,11 @@
           </div>
         {:else}
           <UserAvatar
+            user={threadAuthorProfile}
             displayName={threadAuthorDisplay}
-            avatarId={activeThreadMessage.user?.avatar_id}
+            avatarId={threadAuthorProfile.avatar_id}
+            crop={threadAuthorProfile.avatar_crop}
+            frameId={threadAuthorProfile.avatar_frame_id}
             size={30}
           />
           <div class="thread-parent-body">
@@ -2005,11 +2082,48 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    padding: 0.35rem 0.65rem;
-    border-radius: 8px;
+    padding: 0.45rem 0.7rem;
+    border-radius: 10px;
     transition: background 0.15s ease;
     user-select: text;
     -webkit-user-select: text;
+    border: 1px solid transparent;
+  }
+
+  .message-card:not(.is-grouped) {
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+  }
+
+  .message-card.has-comment-banner {
+    border-color: rgba(139, 92, 246, 0.24);
+    margin: 2px 0;
+    padding: 0.65rem 0.85rem;
+  }
+
+  .chat-banner-backdrop-wrap {
+    position: absolute;
+    inset: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .chat-comment-banner-bg {
+    position: absolute;
+    inset: 0;
+    background-size: cover !important;
+    background-position: center !important;
+    opacity: 0.22;
+    pointer-events: none;
+  }
+
+  .chat-comment-banner-mask {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(12, 14, 24, 0.36) 0%, rgba(12, 14, 24, 0.9) 100%);
+    pointer-events: none;
   }
 
   .message-card.is-grouped {
@@ -2019,6 +2133,10 @@
 
   .message-card:hover {
     background: #111115;
+  }
+
+  .message-card.has-comment-banner:hover {
+    border-color: rgba(168, 85, 247, 0.42);
   }
 
   .message-card.pinned {
@@ -2038,10 +2156,12 @@
 
   /* Quoted Reply Row */
   .reply-quote-row {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    margin-left: 32px;
+    margin-left: 38px;
     margin-bottom: 3px;
     padding: 2px 6px;
     border: none;
@@ -2082,17 +2202,28 @@
 
   .message-card-inner {
     display: flex;
-    gap: 0.875rem;
+    gap: 0.8rem;
     width: 100%;
     position: relative;
+    z-index: 1;
   }
 
   .message-avatar-col {
     flex-shrink: 0;
-    width: 36px;
+    width: 44px;
+    padding-top: 2px;
     display: flex;
     align-items: flex-start;
     justify-content: center;
+    overflow: visible;
+  }
+
+  .chat-author-avatar-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: visible;
+    text-decoration: none;
   }
 
   .grouped-hover-time {

@@ -37,6 +37,7 @@
   import ExtendStageModal from './ExtendStageModal.svelte';
   import ReleaseStageModal from './ReleaseStageModal.svelte';
   import DeleteChapterModal from './DeleteChapterModal.svelte';
+  import DeleteTaskModal from './DeleteTaskModal.svelte';
 
   let {
     tasks = [],
@@ -117,8 +118,12 @@
   let extendTargetItem = $state<QueueItem | null>(null);
   let releaseTargetItem = $state<QueueItem | null>(null);
   let deleteTargetItem = $state<QueueItem | null>(null);
+  let deleteTaskTargetItem = $state<QueueItem | null>(null);
   let p0ModalBusy = $state(false);
   let p0ModalError = $state<string | null>(null);
+  let taskActionBusyId = $state<string | null>(null);
+  let taskActionError = $state<string | null>(null);
+  let overrideTaskError = $state<string | null>(null);
 
   function getStageObjForModal(item: QueueItem) {
     if (item.chapterStage) return item.chapterStage;
@@ -151,20 +156,41 @@
     deleteTargetItem = item;
   }
 
+  function openDeleteTaskModal(item: QueueItem) {
+    p0ModalError = null;
+    deleteTaskTargetItem = item;
+  }
+
   async function handleConfirmClaim(payload: { stageId: string; dueAt: string; notes: string }) {
     p0ModalBusy = true;
     p0ModalError = null;
-    const res = await submitScanAction('claimStage', {
-      chapter_stage_id: payload.stageId,
-      due_at: payload.dueAt,
-      notes: payload.notes || null
-    });
+    const isTask = claimTargetItem && claimTargetItem.type !== 'stage';
+    const res = isTask
+      ? await submitScanAction('claimTask', { task_id: payload.stageId })
+      : await submitScanAction('claimStage', {
+          chapter_stage_id: payload.stageId,
+          due_at: payload.dueAt,
+          notes: payload.notes || null
+        });
     p0ModalBusy = false;
     if (!res.ok) {
-      p0ModalError = res.message || 'Não foi possível assumir esta etapa.';
+      p0ModalError = res.message || (isTask ? 'Não foi possível assumir esta tarefa.' : 'Não foi possível assumir esta etapa.');
       return;
     }
     claimTargetItem = null;
+    activeView = 'MINE';
+  }
+
+  async function handleClaimGeneralTask(item: QueueItem) {
+    if (taskActionBusyId === item.id) return;
+    taskActionBusyId = item.id;
+    taskActionError = null;
+    const res = await submitScanAction('claimTask', { task_id: item.id });
+    taskActionBusyId = null;
+    if (!res.ok) {
+      taskActionError = res.message || 'Não foi possível assumir esta tarefa.';
+      return;
+    }
     activeView = 'MINE';
   }
 
@@ -186,16 +212,48 @@
   async function handleConfirmRelease(payload: { stageId: string; reason: string }) {
     p0ModalBusy = true;
     p0ModalError = null;
-    const res = await submitScanAction('releaseStage', {
-      chapter_stage_id: payload.stageId,
-      reason: payload.reason
-    });
+    const isTask = releaseTargetItem && releaseTargetItem.type !== 'stage';
+    const res = isTask
+      ? await submitScanAction('releaseTask', {
+          task_id: payload.stageId,
+          reason: payload.reason
+        })
+      : await submitScanAction('releaseStage', {
+          chapter_stage_id: payload.stageId,
+          reason: payload.reason
+        });
     p0ModalBusy = false;
     if (!res.ok) {
       p0ModalError = res.message || 'Não foi possível devolver esta tarefa à fila.';
       return;
     }
     releaseTargetItem = null;
+  }
+
+  async function handleTaskStatusAction(item: QueueItem, status: 'DONE' | 'CANCELLED') {
+    if (taskActionBusyId === item.id) return;
+    taskActionBusyId = item.id;
+    taskActionError = null;
+    const res = await submitScanAction('updateTaskStatus', {
+      task_id: item.id,
+      status
+    });
+    taskActionBusyId = null;
+    if (!res.ok) {
+      taskActionError = res.message || 'Não foi possível atualizar o status da tarefa.';
+    }
+  }
+
+  async function handleConfirmDeleteTask(payload: { taskId: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('deleteTask', { task_id: payload.taskId });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível excluir a tarefa geral.';
+      return;
+    }
+    deleteTaskTargetItem = null;
   }
 
   async function handleConfirmDelete(payload: {
@@ -423,17 +481,23 @@
       });
     }
 
-    // 2. Process legacy tasks assigned to user
+    // 2. Process legacy / general tasks
     for (const t of tasks) {
       const ch = t.chapter_id ? (productionChapters.find((c: any) => c.id === t.chapter_id) || null) : null;
       const work = ch ? (ch.work || works.find((w: any) => w.id === ch.work_id)) : (t.work_id ? works.find((w: any) => w.id === t.work_id) : null);
+      const linkedStage = t.stage_id ? (stages.find((s: any) => s.id === t.stage_id) || null) : null;
       const chNum = ch?.chapter_number || ch?.number || t.chapter_number || null;
-      const sSlug = t.stage_slug || 'minha_fila';
+      const sSlug = t.stage_slug || linkedStage?.slug || 'minha_fila';
       const isGeneral = !chNum;
       const displayTitle = isGeneral ? (t.title || work?.title || 'Tarefa Geral') : (work?.title || t.title || 'Obra em Produção');
       const due = t.due_date || t.due_at || null;
       const formattedDue = formatDueDate(due);
       const isOverdue = formattedDue ? formattedDue.includes('Atrasado') : false;
+
+      let taskEligible = true;
+      if (!isOwnerOrAdmin && linkedStage && Array.isArray(linkedStage.allowed_position_ids) && linkedStage.allowed_position_ids.length > 0) {
+        taskEligible = userPositionIds.some((pid: string) => linkedStage.allowed_position_ids.includes(pid));
+      }
 
       items.push({
         id: t.id,
@@ -444,10 +508,10 @@
         workId: work?.id || t.work_id || null,
         workTitle: displayTitle,
         coverId: isGeneral ? null : (work?.cover_id || null),
-        stageName: t.stage_name || (isGeneral ? 'Tarefa Geral' : 'Limpeza & Redraw'),
+        stageName: t.stage_name || linkedStage?.name || (isGeneral ? 'Tarefa Geral' : 'Limpeza & Redraw'),
         stageSlug: sSlug,
         stageIcon: getStageIcon(sSlug),
-        stageColor: t.stage_color || getStageColor(sSlug),
+        stageColor: t.stage_color || linkedStage?.color || getStageColor(sSlug),
         priority: t.priority || 'NORMAL',
         dueDate: due,
         originalDueAt: null,
@@ -463,7 +527,7 @@
         lastActivityAt: t.updated_at || null,
         isStale: false,
         staleDays: 0,
-        eligible: true,
+        eligible: taskEligible,
         chapter: ch,
         stage: null,
         chapterStage: null,
@@ -511,7 +575,7 @@
         if (item.type === 'stage') {
           return item.assignedTo === currentUserId && (item.status === 'IN_PROGRESS' || item.status === 'REWORK');
         } else {
-          return item.assignedTo === currentUserId && item.status !== 'DONE';
+          return item.assignedTo === currentUserId && item.status !== 'DONE' && item.status !== 'CANCELLED';
         }
       })
       .sort((a, b) => {
@@ -522,13 +586,15 @@
       })
   );
 
-  // 2. DISPONÍVEIS PARA MIM: Stages matching user positions that can be claimed
+  // 2. DISPONÍVEIS PARA MIM: Eligible editorial stages and unclaimed general tasks
   let rawAvailableItems = $derived(
     allQueueItems.filter((item) => {
-      if (item.type !== 'stage') return false;
-      if (item.status === 'AVAILABLE' && item.eligible) return true;
-      if (item.status === 'REWORK' && !item.assignedTo && item.eligible) return true;
-      return false;
+      if (item.type === 'stage') {
+        if (item.status === 'AVAILABLE' && item.eligible) return true;
+        if (item.status === 'REWORK' && !item.assignedTo && item.eligible) return true;
+        return false;
+      }
+      return item.status === 'TODO' && !item.assignedTo && item.eligible;
     })
   );
 
@@ -640,7 +706,40 @@
     overrideAction = 'FORCE_COMPLETE';
     overrideReason = '';
     overrideTargetUserId = '';
+    overrideTaskError = null;
     showOverrideModal = true;
+  }
+
+  async function handleOverrideTaskSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    if (!overrideTargetStage || p0ModalBusy) return;
+    p0ModalBusy = true;
+    overrideTaskError = null;
+    const tid = overrideTargetStage.id;
+    let res: { ok: boolean; message?: string } = { ok: false, message: 'Ação inválida.' };
+
+    if (overrideAction === 'FORCE_COMPLETE') {
+      res = await submitScanAction('updateTaskStatus', { task_id: tid, status: 'DONE' });
+    } else if (overrideAction === 'REOPEN' || overrideAction === 'RECLAIM') {
+      res = await submitScanAction('releaseTask', { task_id: tid, reason: overrideReason });
+    } else if (overrideAction === 'TRANSFER') {
+      res = await submitScanAction('handoffTask', {
+        task_id: tid,
+        target_user_id: overrideTargetUserId,
+        reason: overrideReason
+      });
+    } else if (overrideAction === 'CANCEL') {
+      res = await submitScanAction('updateTaskStatus', { task_id: tid, status: 'CANCELLED' });
+    } else if (overrideAction === 'DELETE') {
+      res = await submitScanAction('deleteTask', { task_id: tid });
+    }
+
+    p0ModalBusy = false;
+    if (!res.ok) {
+      overrideTaskError = res.message || 'Não foi possível aplicar a intervenção na tarefa.';
+      return;
+    }
+    showOverrideModal = false;
   }
 </script>
 
@@ -1024,13 +1123,33 @@
                         <span>Prorrogar</span>
                       </button>
                     {/if}
+                  {:else}
+                    <button
+                      type="button"
+                      class="btn-card-inline-op"
+                      onclick={() => openReleaseModal(item)}
+                      title="Devolver tarefa geral à fila para outro membro"
+                    >
+                      <RotateCcw size={12} />
+                      <span>Devolver</span>
+                    </button>
                   {/if}
-                  {#if isOwnerOrAdmin && item.chapter?.id}
+                  {#if isOwnerOrAdmin && item.chapter?.id && item.type === 'stage'}
                     <button
                       type="button"
                       class="btn-card-inline-op is-delete"
                       onclick={() => openDeleteModal(item)}
                       title="Excluir capítulo da pipeline interna"
+                    >
+                      <Trash2 size={12} />
+                      <span>Excluir</span>
+                    </button>
+                  {:else if isOwnerOrAdmin && item.type !== 'stage'}
+                    <button
+                      type="button"
+                      class="btn-card-inline-op is-delete"
+                      onclick={() => openDeleteTaskModal(item)}
+                      title="Excluir tarefa geral"
                     >
                       <Trash2 size={12} />
                       <span>Excluir</span>
@@ -1154,9 +1273,48 @@
                             <span>Concluir Etapa</span>
                           </button>
                         </form>
+                      {:else}
+                        {#if isOwnerOrAdmin}
+                          <button
+                            type="button"
+                            class="btn-ghost-sm text-amber-400"
+                            disabled={taskActionBusyId === item.id}
+                            onclick={() => handleTaskStatusAction(item, 'CANCELLED')}
+                            title="Cancelar esta tarefa geral"
+                          >
+                            <X size={12} />
+                            <span>Cancelar</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="btn-card-inline-op is-delete"
+                            disabled={taskActionBusyId === item.id}
+                            onclick={() => openDeleteTaskModal(item)}
+                            title="Excluir tarefa geral"
+                          >
+                            <Trash2 size={12} />
+                            <span>Excluir</span>
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          class="btn-complete-task"
+                          disabled={taskActionBusyId === item.id}
+                          onclick={() => handleTaskStatusAction(item, 'DONE')}
+                          title="Marcar tarefa geral como concluída"
+                        >
+                          <CheckCircle2 size={13} />
+                          <span>Concluir Tarefa</span>
+                        </button>
                       {/if}
                     </div>
                   </div>
+                  {#if taskActionError}
+                    <div class="rework-alert-banner" role="alert">
+                      <AlertCircle size={15} />
+                      <span>{taskActionError}</span>
+                    </div>
+                  {/if}
                 </div>
               {/if}
             </article>
@@ -1237,29 +1395,42 @@
                   <button
                     type="button"
                     class="btn-action-claim"
-                    onclick={() => openClaimModal(item)}
-                    title="Escolher prazo (Hoje até +3 dias) e assumir tarefa"
+                    disabled={taskActionBusyId === item.id}
+                    onclick={() => (item.type === 'stage' ? openClaimModal(item) : handleClaimGeneralTask(item))}
+                    title={item.type === 'stage' ? 'Escolher prazo (Hoje até +3 dias) e assumir tarefa' : 'Assumir esta tarefa geral para sua fila'}
                   >
                     <Zap size={14} />
-                    <span>Pegar Tarefa</span>
+                    <span>{taskActionBusyId === item.id ? 'Assumindo...' : 'Pegar Tarefa'}</span>
                   </button>
 
-                  <button
-                    type="button"
-                    class="btn-timeline-ghost"
-                    onclick={() => openChapterTimeline(item.chapter)}
-                    title="Ver histórico do capítulo"
-                  >
-                    <History size={14} />
-                    <span>Histórico</span>
-                  </button>
+                  {#if item.chapter}
+                    <button
+                      type="button"
+                      class="btn-timeline-ghost"
+                      onclick={() => openChapterTimeline(item.chapter)}
+                      title="Ver histórico do capítulo"
+                    >
+                      <History size={14} />
+                      <span>Histórico</span>
+                    </button>
+                  {/if}
 
-                  {#if isOwnerOrAdmin && item.chapter?.id}
+                  {#if isOwnerOrAdmin && item.type === 'stage' && item.chapter?.id}
                     <button
                       type="button"
                       class="btn-card-inline-op is-delete"
                       onclick={() => openDeleteModal(item)}
                       title="Excluir capítulo da pipeline interna"
+                    >
+                      <Trash2 size={12} />
+                      <span>Excluir</span>
+                    </button>
+                  {:else if isOwnerOrAdmin && item.type !== 'stage'}
+                    <button
+                      type="button"
+                      class="btn-card-inline-op is-delete"
+                      onclick={() => openDeleteTaskModal(item)}
+                      title="Excluir tarefa geral"
                     >
                       <Trash2 size={12} />
                       <span>Excluir</span>
@@ -1614,6 +1785,7 @@
           </button>
         </header>
 
+        {#if overrideTargetStage.type === 'stage'}
         <form method="POST" action="?/adminOverrideStage" use:enhance={() => {
           return async ({ result }) => {
             if (result.type === 'success') {
@@ -1669,6 +1841,59 @@
             </button>
           </footer>
         </form>
+        {:else}
+        <form onsubmit={handleOverrideTaskSubmit}>
+          <div class="modal-body">
+            {#if overrideTaskError}
+              <div class="rework-alert-banner" role="alert">
+                <AlertCircle size={15} />
+                <span>{overrideTaskError}</span>
+              </div>
+            {/if}
+            <div class="modal-field">
+              <label for="override-task-action-select">Ação Administrativa (Tarefa Geral)</label>
+              <select id="override-task-action-select" bind:value={overrideAction} class="modal-select">
+                <option value="FORCE_COMPLETE">Concluir Tarefa (DONE)</option>
+                <option value="REOPEN">Devolver para Fila (TODO)</option>
+                <option value="TRANSFER">Transferir para Outro Membro</option>
+                <option value="CANCEL">Cancelar Tarefa (CANCELLED)</option>
+                <option value="DELETE">Excluir Tarefa Permanentemente</option>
+              </select>
+            </div>
+
+            {#if overrideAction === 'TRANSFER'}
+              <div class="modal-field">
+                <label for="target-task-user-select">Novo Membro Responsável</label>
+                <select id="target-task-user-select" bind:value={overrideTargetUserId} class="modal-select" required>
+                  <option value="">Selecione um membro...</option>
+                  {#each team as m (m.id)}
+                    <option value={m.id}>{m.display_name || m.username}</option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+
+            <div class="modal-field">
+              <label for="override-task-reason">Motivo / Auditoria *</label>
+              <textarea
+                id="override-task-reason"
+                bind:value={overrideReason}
+                rows="3"
+                class="modal-textarea"
+                placeholder="Informe o motivo desta ação na tarefa geral..."
+                required
+              ></textarea>
+            </div>
+          </div>
+
+          <footer class="modal-footer">
+            <button type="button" class="btn-cancel" disabled={p0ModalBusy} onclick={() => (showOverrideModal = false)}>Cancelar</button>
+            <button type="submit" class="btn-primary-action" disabled={p0ModalBusy || overrideReason.trim().length < 3}>
+              <span>{p0ModalBusy ? 'Aplicando...' : 'Confirmar Ação'}</span>
+            </button>
+          </footer>
+        </form>
+        {/if}
       </div>
     </div>
   {/if}
@@ -1700,8 +1925,9 @@
   <ReleaseStageModal
     open={Boolean(releaseTargetItem)}
     stageId={releaseTargetItem?.id || ''}
+    targetType={releaseTargetItem?.type === 'stage' ? 'stage' : 'task'}
     workTitle={releaseTargetItem?.workTitle || 'Obra'}
-    chapterLabel={releaseTargetItem?.chapterNumber ? `Cap. #${releaseTargetItem.chapterNumber}` : (releaseTargetItem?.chapterLabel || 'Capítulo')}
+    chapterLabel={releaseTargetItem?.chapterNumber ? `Cap. #${releaseTargetItem.chapterNumber}` : (releaseTargetItem?.chapterLabel || '')}
     stageLabel={releaseTargetItem?.stageName || 'Etapa'}
     busy={p0ModalBusy}
     errorMessage={p0ModalError}
@@ -1720,6 +1946,17 @@
     errorMessage={p0ModalError}
     onCancel={() => { if (!p0ModalBusy) { deleteTargetItem = null; p0ModalError = null; } }}
     onConfirm={handleConfirmDelete}
+  />
+
+  <DeleteTaskModal
+    open={Boolean(deleteTaskTargetItem)}
+    taskId={deleteTaskTargetItem?.id || ''}
+    taskTitle={deleteTaskTargetItem?.workTitle || deleteTaskTargetItem?.title || 'Tarefa Geral'}
+    stageLabel={deleteTaskTargetItem?.stageName || null}
+    busy={p0ModalBusy}
+    errorMessage={p0ModalError}
+    onCancel={() => { if (!p0ModalBusy) { deleteTaskTargetItem = null; p0ModalError = null; } }}
+    onConfirm={handleConfirmDeleteTask}
   />
 
   <!-- 8. MODAL: TIMELINE & VERSIONS HISTORY -->
