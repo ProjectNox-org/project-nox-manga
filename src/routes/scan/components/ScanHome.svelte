@@ -482,7 +482,7 @@
                 <div class="task-details-col">
                   <div class="task-title-row">
                     <h3 class="task-work-name" title={task.workTitle}>
-                      {task.workTitle}
+                      {String(task.workTitle || '').replace(/(\d+)-(\d+)/g, '$1\u2011$2')}
                     </h3>
                   </div>
 
@@ -1487,7 +1487,7 @@
 
   /* Support up to 2 full lines of title with zero premature clipping */
   .task-work-name {
-    font-size: 0.92rem;
+    font-size: 0.85rem;
     font-weight: 700;
     color: #ffffff;
     margin: 0;

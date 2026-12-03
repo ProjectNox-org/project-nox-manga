@@ -191,7 +191,7 @@
           <!-- Real calendar month grid with weekday offset & event dots -->
           <div class="days-grid">
             {#each monthGrid.offset as slot (slot)}
-              <div class="day-cell empty" aria-hidden="true"></div>
+              <div class="day-cell is-empty" aria-hidden="true"></div>
             {/each}
             {#each monthGrid.days as cell (cell.day)}
               <div
@@ -492,7 +492,7 @@
     position: relative;
   }
 
-  .day-cell.empty {
+  .day-cell.is-empty {
     pointer-events: none;
   }
 

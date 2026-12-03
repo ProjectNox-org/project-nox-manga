@@ -48,10 +48,22 @@
   let logoId = $state(currentScan?.logo_id || '');
   let bannerId = $state(currentScan?.banner_id || '');
   let logoLoadError = $state(false);
+  let bannerLoadError = $state(false);
   $effect(() => {
     void logoId;
     logoLoadError = false;
   });
+  $effect(() => {
+    void bannerId;
+    bannerLoadError = false;
+  });
+  function onMediaError(node: HTMLImageElement, onFail: () => void) {
+    if (node.complete && node.naturalWidth === 0) onFail();
+    node.addEventListener('error', onFail);
+    return {
+      destroy: () => node.removeEventListener('error', onFail)
+    };
+  }
   let isUploadingLogo = $state(false);
   let isUploadingBanner = $state(false);
   let logoError = $state('');
@@ -415,7 +427,7 @@
                     src="/media/{logoId}"
                     alt="Logo da {currentScan?.name}"
                     class="logo-preview-img"
-                    onerror={() => (logoLoadError = true)}
+                    use:onMediaError={() => (logoLoadError = true)}
                   />
                 {:else}
                   <div class="logo-placeholder">
@@ -542,12 +554,13 @@
                   {/if}
                 </div>
                 <span class="preview-badge-pill">PRÉVIA EM EDIÇÃO</span>
-              {:else if bannerId}
+              {:else if bannerId && !bannerLoadError}
                 <img
                   src="/media/{bannerId}"
                   alt="Banner da {currentScan?.name}"
                   class="banner-preview-img"
                   class:img-contain={bannerViewMode === 'contain'}
+                  use:onMediaError={() => (bannerLoadError = true)}
                 />
               {:else}
                 <div class="banner-placeholder">

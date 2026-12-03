@@ -1301,7 +1301,7 @@
     display: flex;
     align-items: center;
   }
-  :global(.search-ico) {
+  .search-input-shell :global(.search-ico) {
     position: absolute;
     left: 0.75rem;
     color: var(--scan-text-muted, #94a3b8);

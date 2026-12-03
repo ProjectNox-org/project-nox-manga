@@ -521,6 +521,10 @@
   }
 
   .search-wrap :global(.search-ico) {
+    position: static;
+    left: auto;
+    top: auto;
+    transform: none;
     color: #94a3b8;
     flex-shrink: 0;
   }

@@ -3631,8 +3631,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    height: 100dvh;
-    overflow-y: auto;
+    min-height: 100dvh;
     overflow-x: clip;
   }
 
@@ -4273,7 +4272,8 @@
   .section-top {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     margin-bottom: 1.25rem;
     color: #dfc28d;
   }
@@ -6428,7 +6428,7 @@
     .op-card-actions-bar {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0.45rem;
+      gap: 0.35rem;
     }
 
     .op-card-actions-bar > .btn-op-action:first-child {
@@ -6439,7 +6439,12 @@
     .op-card-actions-bar .inline-form,
     .op-card-actions-bar .btn-op-action {
       width: 100%;
+      min-width: 0;
       margin-left: 0;
+      padding: 0.45rem 0.35rem;
+      font-size: 0.74rem;
+      white-space: nowrap;
+      box-sizing: border-box;
     }
   }
 
@@ -6477,31 +6482,35 @@
   /* Applications Grid */
   .applications-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
     gap: 1.25rem;
     margin-top: 1rem;
   }
 
   .app-card {
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 16px;
-    padding: 1.5rem;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 1.25rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
-    transition: all 0.2s ease;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    transition: border-color 0.2s ease, background 0.2s ease;
   }
 
   .app-card:hover {
-    border-color: rgba(139, 92, 246, 0.3);
-    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(139, 92, 246, 0.35);
+    background: #141724;
   }
 
   .app-card-header {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 0.5rem;
   }
 
@@ -6509,12 +6518,15 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
   }
 
   .applicant-names {
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .applicant-link {
@@ -6591,6 +6603,7 @@
     color: #cbd5e1;
     line-height: 1.5;
     margin: 0;
+    overflow-wrap: anywhere;
   }
 
   .portfolio-link-btn {
