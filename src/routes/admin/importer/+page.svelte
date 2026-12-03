@@ -77,6 +77,9 @@
     if (currentTab === 'capitulos-faltando' && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
   });
   let snapshotUpdatedAt = $state(Date.now());
+  // B-043: these job controls write to importer_queue/importer_work_health, tables of the retired engine that the
+  // Importer V3 (importer_lite_tasks) never reads, so they could only fail. Hidden until V3 controls exist.
+  const LEGACY_QUEUE_CONTROLS = false;
   const UNAVAILABLE_PART_LABELS: Record<string, string> = {
     cap_min: 'Cap/min (telemetria de publicação)',
     heartbeat: 'heartbeat do worker',
@@ -1728,6 +1731,7 @@
                 <!-- Ações -->
                 <td class="td-actions">
                   <div class="action-btn-group">
+                    {#if LEGACY_QUEUE_CONTROLS}
                     <form
                       method="POST"
                       action="?/reconcile"
@@ -1750,6 +1754,7 @@
                         <span>{reconcilingWorkId === item.work_id ? 'Reconciliando...' : 'Reconciliar'}</span>
                       </button>
                     </form>
+                    {/if}
 
                     <button
                       type="button"
@@ -1958,6 +1963,7 @@
                       </button>
 
                       {#if job.status === 'PAUSED_BY_STAFF'}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item item-success">
@@ -1965,7 +1971,9 @@
                             <span>Retomar job</span>
                           </button>
                         </form>
+                        {/if}
                       {:else}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/pauseJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item">
@@ -1973,27 +1981,35 @@
                             <span>Pausar (Staff)</span>
                           </button>
                         </form>
+                        {/if}
                       {/if}
 
                       <div class="dropdown-submenu-header">Adiar execução:</div>
                       <div class="dropdown-btn-group">
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <input type="hidden" name="hours" value="1" />
                           <button type="submit" class="dropdown-mini-btn" title="Adiar por 1 hora">+1h</button>
                         </form>
+                        {/if}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <input type="hidden" name="hours" value="6" />
                           <button type="submit" class="dropdown-mini-btn" title="Adiar por 6 horas">+6h</button>
                         </form>
+                        {/if}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <input type="hidden" name="hours" value="24" />
                           <button type="submit" class="dropdown-mini-btn" title="Adiar por 24 horas">+24h</button>
                         </form>
+                        {/if}
                       </div>
 
+                      {#if LEGACY_QUEUE_CONTROLS}
                       <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
                         <input type="hidden" name="job_id" value={job.id} />
                         <button type="submit" class="dropdown-item item-danger">
@@ -2001,6 +2017,7 @@
                           <span>Cancelar job</span>
                         </button>
                       </form>
+                      {/if}
 
                       {#if (job.payload as any)?.workId}
                         <div class="dropdown-divider"></div>
@@ -2012,6 +2029,7 @@
                           </button>
                         </form>
 
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/freezeWork" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="work_id" value={(job.payload as any).workId} />
                           <button type="submit" class="dropdown-item item-warning">
@@ -2019,6 +2037,7 @@
                             <span>Congelar obra</span>
                           </button>
                         </form>
+                        {/if}
                       {/if}
                     </div>
                   {/if}
@@ -2049,6 +2068,7 @@
             </p>
           </div>
           {#if (data.retryJobs || []).length > 0}
+            {#if LEGACY_QUEUE_CONTROLS}
             <form method="POST" action="?/retryAll" use:enhance>
               <input type="hidden" name="source" value="ALL" />
               <button type="submit" class="btn-retry-all-header" title="Reenfileirar todos os jobs em retry para agora">
@@ -2056,6 +2076,9 @@
                 <span>Retry todos ({(data.retryJobs || []).length})</span>
               </button>
             </form>
+            {:else}
+              <span class="legacy-controls-note" title="Retry, pausa, adiamento e cancelamento por job ainda não existem para o Importer V3; o Importer reprocessa os retries automaticamente.">Retry automático pelo Importer V3</span>
+            {/if}
           {/if}
         </div>
 
@@ -2147,6 +2170,7 @@
 
                 <!-- Card Actions -->
                 <div class="retry-card-actions">
+                  {#if LEGACY_QUEUE_CONTROLS}
                   <form method="POST" action="?/retryJob" use:enhance>
                     <input type="hidden" name="job_id" value={job.id} />
                     <button type="submit" class="btn-action-retry-now" title="Executar retry agora">
@@ -2154,6 +2178,7 @@
                       <span>Retry agora</span>
                     </button>
                   </form>
+                  {/if}
 
                   <button
                     type="button"
@@ -2196,6 +2221,7 @@
                           <span>Ver detalhes</span>
                         </button>
 
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/pauseJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item">
@@ -2203,26 +2229,34 @@
                             <span>Pausar (Staff)</span>
                           </button>
                         </form>
+                        {/if}
 
                         <div class="dropdown-submenu-header">Adiar execução:</div>
                         <div class="dropdown-btn-group">
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="job_id" value={job.id} />
                             <input type="hidden" name="hours" value="1" />
                             <button type="submit" class="dropdown-mini-btn" title="Adiar por 1 hora">+1h</button>
                           </form>
+                          {/if}
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="job_id" value={job.id} />
                             <input type="hidden" name="hours" value="6" />
                             <button type="submit" class="dropdown-mini-btn" title="Adiar por 6 horas">+6h</button>
                           </form>
+                          {/if}
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="job_id" value={job.id} />
                             <input type="hidden" name="hours" value="24" />
                             <button type="submit" class="dropdown-mini-btn" title="Adiar por 24 horas">+24h</button>
                           </form>
+                          {/if}
                         </div>
 
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item item-danger">
@@ -2230,6 +2264,7 @@
                             <span>Cancelar job</span>
                           </button>
                         </form>
+                        {/if}
 
                         {#if (job.payload as any)?.workId}
                           <div class="dropdown-divider"></div>
@@ -2241,6 +2276,7 @@
                             </button>
                           </form>
 
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/freezeWork" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="work_id" value={(job.payload as any).workId} />
                             <button type="submit" class="dropdown-item item-warning">
@@ -2248,6 +2284,7 @@
                               <span>Congelar obra</span>
                             </button>
                           </form>
+                          {/if}
                         {/if}
                       </div>
                     {/if}
@@ -2311,6 +2348,7 @@
                 </div>
 
                 <div class="job-actions-wrap" style="display: flex; align-items: center; gap: 8px;">
+                  {#if LEGACY_QUEUE_CONTROLS}
                   <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
                     <input type="hidden" name="job_id" value={job.id} />
                     <button type="submit" class="btn-action-retry" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3);">
@@ -2318,6 +2356,7 @@
                       <span>Retomar</span>
                     </button>
                   </form>
+                  {/if}
 
                   <button
                     type="button"
@@ -2346,6 +2385,7 @@
                         <span>Ver detalhes</span>
                       </button>
 
+                      {#if LEGACY_QUEUE_CONTROLS}
                       <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
                         <input type="hidden" name="job_id" value={job.id} />
                         <button type="submit" class="dropdown-item item-success">
@@ -2353,7 +2393,9 @@
                           <span>Retomar job</span>
                         </button>
                       </form>
+                      {/if}
 
+                      {#if LEGACY_QUEUE_CONTROLS}
                       <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
                         <input type="hidden" name="job_id" value={job.id} />
                         <button type="submit" class="dropdown-item item-danger">
@@ -2361,6 +2403,7 @@
                           <span>Cancelar job</span>
                         </button>
                       </form>
+                      {/if}
                     </div>
                   {/if}
                 </div>
@@ -2894,6 +2937,7 @@
       <!-- Modal Actions -->
       <div class="modal-actions">
         {#if selectedJobForDetails.status === 'RETRY'}
+          {#if LEGACY_QUEUE_CONTROLS}
           <form method="POST" action="?/retryJob" use:enhance={() => { selectedJobForDetails = null; }}>
             <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
             <button type="submit" class="btn-modal-submit">
@@ -2901,9 +2945,11 @@
               <span>Retry Agora</span>
             </button>
           </form>
+          {/if}
         {/if}
 
         {#if selectedJobForDetails.status === 'PAUSED_BY_STAFF'}
+          {#if LEGACY_QUEUE_CONTROLS}
           <form method="POST" action="?/resumeJob" use:enhance={() => { selectedJobForDetails = null; }}>
             <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
             <button type="submit" class="btn-modal-submit">
@@ -2911,7 +2957,9 @@
               <span>Retomar Job</span>
             </button>
           </form>
+          {/if}
         {:else}
+          {#if LEGACY_QUEUE_CONTROLS}
           <form method="POST" action="?/pauseJob" use:enhance={() => { selectedJobForDetails = null; }}>
             <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
             <button type="submit" class="btn-modal-cancel">
@@ -2919,8 +2967,10 @@
               <span>Pausar (Staff)</span>
             </button>
           </form>
+          {/if}
         {/if}
 
+        {#if LEGACY_QUEUE_CONTROLS}
         <form method="POST" action="?/postponeJob" use:enhance={() => { selectedJobForDetails = null; }}>
           <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
           <input type="hidden" name="hours" value="6" />
@@ -2929,7 +2979,9 @@
             <span>Adiar (+6h)</span>
           </button>
         </form>
+        {/if}
 
+        {#if LEGACY_QUEUE_CONTROLS}
         <form method="POST" action="?/cancelJob" use:enhance={() => { selectedJobForDetails = null; }}>
           <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
           <button type="submit" class="btn-modal-danger">
@@ -2937,6 +2989,7 @@
             <span>Cancelar Job</span>
           </button>
         </form>
+        {/if}
 
         <button
           type="button"
@@ -7829,4 +7882,5 @@
   .lite-gaps-states .st-queued { color: #93c5fd; background: rgba(59,130,246,.12); }
   .lite-gaps-reason, .lite-gaps-first { margin: 0; font-size: .78rem; color: var(--text-muted, #9aa0b4); overflow-wrap: anywhere; }
   .snapshot-partial-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fcd34d; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 0.9rem; }
+  .legacy-controls-note { font-size: 0.75rem; color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); border-radius: 8px; padding: 4px 10px; }
 </style>
