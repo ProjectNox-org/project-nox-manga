@@ -80,7 +80,8 @@
   let canManageWorks = $derived(true);
   let canManageTags = $derived(true);
   let canManageShop = $derived(isOwnerOrAdmin);
-  let canViewImporter = $derived(true);
+  // Same roles as the Importer page guard (SEC-002); showing it to MODERATOR only led to 403s.
+  let canViewImporter = $derived(['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(role ?? ''));
   let canManageMembers = $derived(isAdmin);
   // Global Scan Management is an ADMIN-only route.
   let canManageScans = $derived(isAdmin);
@@ -345,6 +346,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('geral')}
+            aria-expanded={isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
           >
             <span class="category-label">GERAL</span>
             {#if isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
@@ -398,6 +400,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('tickets')}
+            aria-expanded={isCategoryOpen('tickets', ['/admin/tickets', '/admin/reports', '/admin/relatorios'])}
           >
             <div class="category-title-group">
               <span class="category-label">TICKETS</span>
@@ -483,6 +486,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('conteudo')}
+            aria-expanded={isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
           >
             <span class="category-label">CONTEÚDO</span>
             {#if isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
@@ -528,6 +532,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('loja')}
+            aria-expanded={isCategoryOpen('loja', ['/admin/loja'])}
           >
             <span class="category-label">LOJA</span>
             {#if isCategoryOpen('loja', ['/admin/loja'])}
@@ -596,6 +601,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('importer')}
+            aria-expanded={isCategoryOpen('importer', ['/admin/importer'])}
           >
             <span class="category-label">IMPORTER</span>
             {#if isCategoryOpen('importer', ['/admin/importer'])}
@@ -700,6 +706,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('administracao')}
+            aria-expanded={isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
           >
             <span class="category-label">ADMINISTRAÇÃO 🔒</span>
             {#if isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}

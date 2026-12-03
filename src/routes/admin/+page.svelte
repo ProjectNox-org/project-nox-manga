@@ -176,6 +176,8 @@
       {/if}
 
       <!-- Preserved Features: Central do Importer, Saúde do Sistema, Scan Workspaces -->
+      <!-- Same roles as the page guards (importer/+page.server.ts, health/+page.server.ts): no shortcut into a 403. -->
+      {#if ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(data.role ?? '')}
       <a href="/admin/importer" class="action-btn">
         <div class="action-btn-icon icon-importer">
           <Activity size={16} />
@@ -185,7 +187,9 @@
           <span>Vazão & capacidade</span>
         </div>
       </a>
+      {/if}
 
+      {#if data.role === 'ADMIN'}
       <a href="/admin/health" class="action-btn">
         <div class="action-btn-icon icon-health">
           <HeartPulse size={16} />
@@ -195,6 +199,7 @@
           <span>Telemetria & status</span>
         </div>
       </a>
+      {/if}
 
       <a href="/scan" class="action-btn">
         <div class="action-btn-icon icon-scan">
