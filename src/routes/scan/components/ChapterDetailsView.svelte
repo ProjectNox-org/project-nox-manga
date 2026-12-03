@@ -227,6 +227,11 @@
       ? `/media/${workData.cover_id}?size=thumb&v=3`
       : workData.cover_url || ''
   );
+  let coverLoadError = $state(false);
+  $effect(() => {
+    void coverUrl;
+    coverLoadError = false;
+  });
 
   // Human stage label for back button
   let fromStageLabel = $derived(() => {
@@ -391,12 +396,13 @@
   <!-- Chapter Hero Banner -->
   <section class="chapter-hero-card">
     <div class="hero-cover-wrap">
-      {#if coverUrl}
+      {#if coverUrl && !coverLoadError}
         <img
           src={coverUrl}
           alt={workData.title || 'Capa'}
           class="hero-cover-img"
           loading="eager"
+          onerror={() => (coverLoadError = true)}
         />
       {:else}
         <div class="hero-cover-fallback">
@@ -2829,10 +2835,22 @@
     }
 
     @media (max-width: 380px) {
+      .chapter-details-tabs {
+        gap: 2px;
+        padding: 2px;
+        box-sizing: border-box;
+      }
+
       .details-tab-btn {
-        font-size: 0.71rem;
-        padding: 7px 4px;
-        gap: 4px;
+        font-size: 0.67rem;
+        padding: 6px 3px;
+        gap: 3px;
+      }
+
+      .details-tab-btn :global(svg) {
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
       }
     }
 

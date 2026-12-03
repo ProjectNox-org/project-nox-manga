@@ -112,6 +112,7 @@
               displayName={member.displayName}
               avatarId={member.avatarId}
               size={42}
+              loading="eager"
             />
             <span class="avail-dot" style="background: {meta.color}" title={meta.label}></span>
           </div>
