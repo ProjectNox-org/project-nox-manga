@@ -382,7 +382,8 @@
                   <Scan size={16} class="nav-icon" />
                   <span>Minha Scan</span>
                 </a>
-              {:else if isOwnerOrAdmin}
+              {:else if isAdmin || role === 'GERENTE'}
+                <!-- /admin/scans stays Líder-only (Scans area), so the Moderador does not get this fallback link. -->
                 <a
                   href="/admin/scans"
                   class="nav-link"
