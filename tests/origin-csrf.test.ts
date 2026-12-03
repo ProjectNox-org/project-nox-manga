@@ -96,7 +96,7 @@ describe('CSRF origin enforcement on /api/internal', () => {
 
   it('rejects a cross-site POST to an internal route when a browser session cookie is present', async () => {
     const resolve = vi.fn(async () => new Response('ok', { status: 200 }));
-    const error = await rejection(() =>
+    const error = await rejection(async () =>
       handle({ event: makeEvent('POST', 'https://evil.example', INTERNAL, sessionCookie), resolve })
     );
     expect(error.status).toBe(403);
