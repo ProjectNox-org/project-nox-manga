@@ -66,6 +66,7 @@
   import QcReaderView from './components/QcReaderView.svelte';
   import PipelineConfigTab from './components/PipelineConfigTab.svelte';
   import ObrasDaScanView from './components/ObrasDaScanView.svelte';
+  import ChatChannelsConfigTab from './components/ChatChannelsConfigTab.svelte';
   import './scan-design-system.css';
   import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -120,6 +121,8 @@
       if (!data.staffNotes || data.staffNotes.length === 0) ensureModuleLoaded('staff_notes');
     } else if (tab === 'settings') {
       if (!data.integrations || data.integrations.length === 0) ensureModuleLoaded('settings');
+    } else if (tab === 'canais_config') {
+      ensureModuleLoaded('channels_admin');
     } else if (tab === 'membros') {
       if (!data.invites || data.invites.length === 0) ensureModuleLoaded('team_invites');
     } else if (tab === 'obras' || tab === 'capitulos') {
@@ -137,7 +140,13 @@
     }
   }
 
-  let positions = $derived(dynamicModuleData.recruitment?.positions || data.positions || []);
+  let positions = $derived(
+    dynamicModuleData.recruitment?.positions ||
+      dynamicModuleData.channels_admin?.positions ||
+      data.positions ||
+      []
+  );
+  let adminChannels = $derived(dynamicModuleData.channels_admin?.adminChannels ?? data.adminChannels ?? []);
   let openings = $derived(dynamicModuleData.recruitment?.openings || data.openings || []);
   let applications = $derived(dynamicModuleData.recruitment?.applications || data.applications || []);
   let applicationAnswers = $derived(dynamicModuleData.recruitment?.applicationAnswers || data.applicationAnswers || []);
@@ -166,6 +175,22 @@
       data.unreadNotificationsCount ??
       notifications.filter((n: any) => !n.is_read).length
   );
+  let sidebarOpenQueueCount = $derived.by(() => {
+    const activeGeneral = (data.tasks || []).filter(
+      (t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)
+    ).length;
+    const activeChapters = (data.chapterStages || []).filter((cs: any) => {
+      const ch = (data.productionChapters || []).find(
+        (c: any) => c.id === (cs.production_chapter_id || cs.chapter_id)
+      );
+      if (!ch || ['PUBLISHED', 'CANCELLED', 'ARCHIVED', 'INACTIVE'].includes(ch.status)) return false;
+      return (
+        cs.status === 'IN_PROGRESS' &&
+        (cs.assigned_to === data.userId || cs.qc_assignee_id === data.userId)
+      );
+    }).length;
+    return activeGeneral + activeChapters;
+  });
 
   let previousDataRef: any = data;
   $effect(() => {
@@ -1211,7 +1236,7 @@
           unreadNotifications={unreadNotificationsCount}
           unreadMessages={0}
           pendingAppsCount={pendingAppsCount}
-          openTasksCount={(data.tasks || []).filter((t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)).length}
+          openTasksCount={sidebarOpenQueueCount}
           mobileOpen={sidebarMobileOpen}
           onCloseMobile={() => (sidebarMobileOpen = false)}
           onOpenCommandPalette={() => (showCommandPalette = true)}
@@ -2232,8 +2257,19 @@
           {/if}
         </section>
 
+      <!-- TAB PANE: CANAIS DE CHAT -->
+      {:else if currentWorkspaceTab === 'canais_config' && ['OWNER', 'ADMIN'].includes(data.userRole)}
+        <ChatChannelsConfigTab
+          currentScan={data.currentScan}
+          channels={adminChannels}
+          positions={positions}
+          loading={!dynamicModuleData.channels_admin && (!data.adminChannels || data.adminChannels.length === 0)}
+          onRefresh={() => ensureModuleLoaded('channels_admin', true)}
+          onOpenChat={() => handleSelectTab('chat')}
+        />
+
       <!-- TAB PANE: CONFIGURAÇÕES -->
-      {:else if (currentWorkspaceTab === 'settings' || currentWorkspaceTab === 'canais_config' || activeDashTab === 'settings') && ['OWNER', 'ADMIN'].includes(data.userRole)}
+      {:else if (currentWorkspaceTab === 'settings' || activeDashTab === 'settings') && ['OWNER', 'ADMIN'].includes(data.userRole)}
         <section class="card-section">
           <div class="section-top">
             <Settings size={18} />
@@ -2471,9 +2507,13 @@
         <WorkloadTab
           team={team}
           tasks={data.tasks || []}
+          chapterStages={data.chapterStages || []}
+          productionChapters={data.productionChapters || []}
+          works={works}
           memberPositions={data.memberPositions || []}
           currentUserId={data.userId}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          onOpenChapter={handleOpenChapter}
         />
 
       <!-- TAB PANE: ACADEMIA -->
@@ -3604,7 +3644,7 @@
     box-sizing: border-box;
   }
 
-  @media (max-width: 1024px) {
+  @media (max-width: 767px) {
     .workspace-app-shell,
     .workspace-main-area {
       touch-action: manipulation;
@@ -3693,13 +3733,22 @@
 
   .workspace-view-content {
     flex: 1;
+    width: 100%;
+    max-width: 1360px;
+    margin: 0 auto;
     min-width: 0;
-    padding: 24px 32px 32px 28px;
+    padding: 24px 28px 36px;
   }
 
-  @media (max-width: 1024px) {
+  @media (max-width: 1024px) and (min-width: 768px) {
     .workspace-view-content {
-      padding: 10px 14px calc(100px + env(safe-area-inset-bottom, 24px)) 14px;
+      padding: 18px 20px 28px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .workspace-view-content {
+      padding: 12px 14px calc(96px + env(safe-area-inset-bottom, 20px)) 14px;
     }
   }
 
@@ -3720,7 +3769,7 @@
     box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.5);
   }
 
-  @media (max-width: 1024px) {
+  @media (max-width: 767px) {
     .scan-mobile-bottom-bar {
       display: flex;
     }
@@ -4717,13 +4766,15 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    padding: 0.45rem 0.9rem;
-    background: rgba(139, 92, 246, 0.15);
-    border: 1px solid rgba(139, 92, 246, 0.35);
-    color: #c4b5fd;
+    padding: 0.48rem 0.95rem;
+    background: rgba(139, 92, 246, 0.16);
+    border: 1px solid rgba(139, 92, 246, 0.38);
+    color: #ddd6fe;
     border-radius: 8px;
     font-size: 0.8rem;
     font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     transition: all 0.15s ease;
   }
@@ -5993,28 +6044,30 @@
     animation: pulse 2s infinite;
   }
 
-  /* Team Detailed Grid */
+  /* Team Detailed Grid — balanced 2-col desktop grid with aligned card footers */
   .team-detailed-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-    gap: 1.25rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
     margin-top: 1rem;
+    align-items: stretch;
   }
 
   .member-card {
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    border-radius: 14px;
-    padding: 1.25rem;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 1.15rem;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    transition: all 0.2s ease;
+    gap: 0.9rem;
+    height: 100%;
+    transition: border-color 0.16s ease, background-color 0.16s ease;
   }
 
   .member-card:hover {
-    border-color: rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(139, 92, 246, 0.35);
+    background: #141724;
   }
 
   .member-card-header {
@@ -7117,10 +7170,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.65rem 0;
-    margin: 0.65rem 0;
-    border-top: 1px solid rgba(255, 255, 255, 0.05);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+    padding-top: 0.7rem;
+    margin-top: auto;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
     flex-wrap: wrap;
   }
 

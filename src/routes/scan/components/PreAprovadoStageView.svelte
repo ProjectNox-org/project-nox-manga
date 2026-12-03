@@ -20,6 +20,7 @@
     ShieldCheck,
     X
   } from '@lucide/svelte';
+  import WorkCover from './WorkCover.svelte';
 
   interface Props {
     stages?: any[];
@@ -587,13 +588,13 @@
             <div class="pub-card-header-bar">
               <!-- 1. Capa e identificação da obra + 2. Título sem duplicações + 3. Status principal -->
               <div class="card-left-identity">
-                <div class="work-cover-box">
-                  {#if item.work?.cover_id}
-                    <img src="/media/{item.work.cover_id}?size=thumb&v=3" alt={item.work.title} class="cover-image" loading="lazy" />
-                  {:else}
-                    <div class="cover-placeholder">NOX</div>
-                  {/if}
-                </div>
+                <WorkCover
+                  coverId={item.work?.cover_id}
+                  coverUrl={item.work?.cover_url}
+                  title={item.work?.title || 'Obra'}
+                  width={52}
+                  height={74}
+                />
 
                 <div class="chapter-info-cluster">
                   <span class="work-title" title={item.work?.title}>{item.work?.title || 'Obra'}</span>
@@ -1357,21 +1358,35 @@
     border-color: #06b6d4;
   }
 
-  /* 2. STAGES NAV STRIP */
+  /* 2. STAGES NAV STRIP (hidden on desktop >=768px; horizontal compact strip on mobile <768px) */
   .stages-nav-strip {
+    display: none;
     width: 100%;
-    background: #111522;
-    border: 1px solid #1e2436;
-    border-radius: 12px;
-    padding: 0.45rem;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    padding: 0.35rem;
   }
+
+  @media (max-width: 767px) {
+    .stages-nav-strip {
+      display: block;
+    }
+  }
+
   .stages-track {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    overflow-x: visible;
-    gap: 0.45rem;
-    padding: 0.15rem;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 0.35rem;
+    padding: 0.1rem;
+  }
+
+  .stages-track::-webkit-scrollbar {
+    display: none;
   }
 
   @media (max-width: 640px) {

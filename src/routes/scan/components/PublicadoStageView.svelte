@@ -20,8 +20,10 @@
     Info,
     Sparkles,
     Check,
-    Copy
+    Copy,
+    MoreVertical
   } from '@lucide/svelte';
+  import WorkCover from './WorkCover.svelte';
 
   interface Props {
     stages?: any[];
@@ -79,6 +81,7 @@
   });
 
   // Canonical stages in editorial pipeline order
+  let openActionMenuId = $state<string | null>(null);
   const CANONICAL_STAGES = [
     { slug: 'raw', name: 'Raw Provider', icon: '📦', aliases: ['raw', 'raw provider'] },
     { slug: 'traducao', name: 'Tradução', icon: '🌐', aliases: ['traducao', 'translation'] },
@@ -976,20 +979,12 @@
               <!-- Main Info Group (Cover Thumbnail + Title & Meta) -->
               <div class="card-main-info-group">
                 <!-- Cover image thumbnail (Desktop 52×74, Mobile 44×62) -->
-                <div class="cover-thumb-wrapper">
-                  {#if item.coverId && item.coverId !== 'cover-mock'}
-                    <img
-                      src="/media/{item.coverId}"
-                      alt="Capa de {item.workTitle}"
-                      class="cover-thumb-img"
-                      loading="lazy"
-                    />
-                  {:else}
-                    <div class="cover-thumb-fallback">
-                      <BookOpen size={18} class="fallback-book-ico" />
-                    </div>
-                  {/if}
-                </div>
+                <WorkCover
+                  coverId={item.coverId && item.coverId !== 'cover-mock' ? item.coverId : null}
+                  title={item.workTitle || 'Obra'}
+                  width={52}
+                  height={74}
+                />
 
                 <!-- Main Card Information -->
                 <div class="card-body-col">
@@ -1020,7 +1015,6 @@
                     <span class="meta-item meta-date-item" title="Data da publicação">
                       <Calendar size={12} class="meta-ico" />
                       <span>{formatDateTime(item.publishedAt)}</span>
-                      <span class="meta-rel-time">({formatRelativeDate(item.publishedAt)})</span>
                     </span>
                     {#if item.publishedBy}
                       <span class="meta-item" title="Responsável pela publicação">
@@ -1037,38 +1031,6 @@
 
               <!-- Action Cluster -->
               <div class="card-actions-cluster">
-              {#if canManagePublished}
-                <button
-                  type="button"
-                  class="btn-read-chapter pub-manage-btn"
-                  style="background:rgba(223,194,141,.12);color:#dfc28d;border:1px solid rgba(223,194,141,.35)"
-                  onclick={() => openPubAction(item, 'unpublish')}
-                  title="Retirar do catálogo e devolver para Pré-aprovado"
-                >
-                  Despublicar
-                </button>
-                {#if item.productionChapterId}
-                  <button
-                    type="button"
-                    class="btn-read-chapter pub-manage-btn"
-                    style="background:rgba(148,163,184,.12);color:#cbd5e1;border:1px solid rgba(148,163,184,.35)"
-                    onclick={() => openPubAction(item, 'delete_production')}
-                    title="Remove apenas o registro da pipeline interna, mantendo o capítulo publicado no site"
-                  >
-                    Remover da Pipeline
-                  </button>
-                {/if}
-                <button
-                  type="button"
-                  class="btn-read-chapter pub-manage-btn"
-                  style="background:rgba(248,113,113,.12);color:#fca5a5;border:1px solid rgba(248,113,113,.4)"
-                  onclick={() => openPubAction(item, 'delete')}
-                  title="Remover do catálogo público e do leitor do site"
-                >
-                  Excluir do Site
-                </button>
-              {/if}
-
                 <!-- Primary Action: Ler no site oficial (projectnox.org) -->
                 {#if getOfficialReaderUrl(item)}
                   <a
@@ -1103,13 +1065,66 @@
                   aria-expanded={isExpanded}
                   aria-controls="details-{item.id}"
                 >
-                  <span>{isExpanded ? 'Ocultar' : 'Ver detalhes'}</span>
+                  <span>{isExpanded ? 'Ocultar' : 'Detalhes'}</span>
                   {#if isExpanded}
                     <ChevronUp size={14} />
                   {:else}
                     <ChevronDown size={14} />
                   {/if}
                 </button>
+
+                {#if canManagePublished}
+                  <div class="pub-overflow-wrap">
+                    <button
+                      type="button"
+                      class="btn-pub-overflow"
+                      aria-label="Mais ações administrativas"
+                      aria-expanded={openActionMenuId === item.id}
+                      onclick={() => (openActionMenuId = openActionMenuId === item.id ? null : item.id)}
+                    >
+                      <MoreVertical size={16} />
+                    </button>
+                    {#if openActionMenuId === item.id}
+                      <div class="pub-overflow-menu" role="menu">
+                        <button
+                          type="button"
+                          class="pub-menu-item warn"
+                          role="menuitem"
+                          onclick={() => {
+                            openActionMenuId = null;
+                            openPubAction(item, 'unpublish');
+                          }}
+                        >
+                          Despublicar do catálogo
+                        </button>
+                        {#if item.productionChapterId}
+                          <button
+                            type="button"
+                            class="pub-menu-item"
+                            role="menuitem"
+                            onclick={() => {
+                              openActionMenuId = null;
+                              openPubAction(item, 'delete_production');
+                            }}
+                          >
+                            Remover da Pipeline
+                          </button>
+                        {/if}
+                        <button
+                          type="button"
+                          class="pub-menu-item danger"
+                          role="menuitem"
+                          onclick={() => {
+                            openActionMenuId = null;
+                            openPubAction(item, 'delete');
+                          }}
+                        >
+                          Excluir do Site
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
               </div>
             </div>
 
@@ -1894,29 +1909,31 @@
   }
 
   .stages-nav-strip {
+    display: none;
     width: 100%;
-    border-bottom: 1px solid rgba(51, 65, 85, 0.6);
-    padding-bottom: 0.5rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding-bottom: 0.4rem;
+  }
+
+  @media (max-width: 767px) {
+    .stages-nav-strip {
+      display: block;
+    }
   }
 
   .stages-track {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    overflow-x: visible;
-    gap: 0.45rem;
-    padding: 0.2rem;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 0.35rem;
+    padding: 0.15rem;
   }
 
-  @media (max-width: 640px) {
-    .stages-track {
-      gap: 0.35rem;
-    }
-    .stage-tab-btn {
-      font-size: 0.74rem;
-      padding: 0.38rem 0.62rem;
-      gap: 0.3rem;
-    }
+  .stages-track::-webkit-scrollbar {
+    display: none;
   }
 
   .stages-track-end-spacer {
@@ -2045,16 +2062,17 @@
   }
 
   .published-card {
-    background: #0f172a;
-    border: 1px solid #1e293b;
-    border-radius: 10px;
-    overflow: hidden;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    overflow: visible;
+    position: relative;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
 
   .published-card:hover {
-    border-color: rgba(59, 130, 246, 0.4);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    border-color: rgba(139, 92, 246, 0.35);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
   }
 
   .published-card.is-expanded {
@@ -2307,6 +2325,69 @@
     background: #334155;
     border-color: #64748b;
     color: #ffffff;
+  }
+
+  .pub-overflow-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .btn-pub-overflow {
+    width: 38px;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    background: #171a27;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .btn-pub-overflow:hover {
+    background: #23283d;
+    color: #ffffff;
+  }
+
+  .pub-overflow-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    min-width: 196px;
+    background: #141724;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    padding: 4px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 30;
+  }
+
+  .pub-menu-item {
+    all: unset;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #e2e8f0;
+    cursor: pointer;
+  }
+
+  .pub-menu-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .pub-menu-item.warn {
+    color: #fcd34d;
+  }
+
+  .pub-menu-item.danger {
+    color: #fca5a5;
   }
 
   /* -------------------------------------------------------------

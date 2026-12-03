@@ -56,7 +56,7 @@
 
   // 7 Canonical stages for editorial workflow in strict order
   const CANONICAL_STAGES = [
-    { slug: 'raw', name: 'Raw Provider', icon: '📦', color: '#94a3b8', aliases: ['raw', 'raw provider'] },
+    { slug: 'raw', name: 'Raw Provider', icon: '📦', color: '#94a3b8', aliases: ['raw', 'raw_provider', 'raw provider'] },
     { slug: 'traducao', name: 'Tradução', icon: '🌐', color: '#3b82f6', aliases: ['traducao', 'translation', 'tradutor'] },
     { slug: 'clean_redraw', name: 'Clean/Redraw', icon: '🎨', color: '#ec4899', aliases: ['clean', 'clean_redraw', 'clean/redraw', 'redraw'] },
     { slug: 'typeset', name: 'Typeset', icon: '✒️', color: '#eab308', aliases: ['typeset', 'typer'] },
@@ -69,6 +69,9 @@
     const s = (typeof candidate === 'string' ? candidate : candidate?.slug || '').toLowerCase().trim();
     const t = target.toLowerCase().trim();
     if (s === t) return true;
+    if (t === 'raw' || t === 'raw_provider' || t === 'raw provider') {
+      return s === 'raw' || s === 'raw_provider' || s === 'raw provider';
+    }
     if (t === 'clean' || t === 'clean_redraw' || t === 'clean/redraw') {
       return s === 'clean' || s === 'clean_redraw' || s === 'clean/redraw';
     }
@@ -404,8 +407,8 @@
                   {/if}
                 {:else if matchesStageSlug(st.slug, 'publicado')}
                   <!-- Publicado is historic deliveries - strictly no notification badge -->
-                {:else if personalNew > 0}
-                  <span class="nav-sub-personal-badge" title="{personalNew} capítulos novos para você">{personalNew}</span>
+                {:else if personalNew > 0 && availCount > 0}
+                  <span class="nav-sub-personal-badge" title="{availCount} disponíveis ({personalNew} novos para você)">{availCount}</span>
                 {:else if availCount > 0}
                   <span class="nav-sub-badge">{availCount}</span>
                 {/if}
@@ -1085,8 +1088,15 @@
     color: #dfc28d;
   }
 
-  /* Responsive Mobile & 200% Zoom Collapse (matches workspace-mobile-topbar at 1024px) */
-  @media (max-width: 1024px) {
+  /* Compact sidebar on tablet screens */
+  @media (min-width: 768px) and (max-width: 1120px) {
+    .workspace-sidebar {
+      width: 224px;
+    }
+  }
+
+  /* Responsive Mobile & 200% Zoom Collapse (<768px) */
+  @media (max-width: 767px) {
     .sidebar-header {
       padding-top: calc(14px + env(safe-area-inset-top, 0px));
       padding-bottom: 14px;

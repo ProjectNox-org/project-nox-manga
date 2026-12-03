@@ -7,7 +7,6 @@
     ChevronUp,
     Clock,
     ExternalLink,
-    FileArchive,
     Filter,
     FolderKanban,
     Layers,
@@ -28,6 +27,7 @@
     isStageDueOverdue,
     sanitizeSafeHttpUrl
   } from '$lib/scan-deadlines';
+  import WorkCover from './WorkCover.svelte';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
 
   interface Props {
@@ -300,15 +300,13 @@
       {#each availableItems as item (item.cs.id)}
         {@const priorityMeta = formatPriority(item.ch.priority)}
         <article class="raw-card available-card">
-          <div class="raw-card-cover-wrap">
-            {#if item.work?.cover_url}
-              <img src={item.work.cover_url} alt={item.work.title} class="raw-card-cover" loading="lazy" />
-            {:else}
-              <div class="raw-card-cover-fallback">
-                <FileArchive size={20} class="text-slate-500" />
-              </div>
-            {/if}
-          </div>
+          <WorkCover
+            coverId={item.work?.cover_id}
+            coverUrl={item.work?.cover_url}
+            title={item.work?.title || 'Obra'}
+            width={52}
+            height={74}
+          />
 
           <div class="raw-card-info">
             <div class="card-meta-top">
@@ -329,67 +327,68 @@
                 <span class="chapter-sublabel" title={item.ch.chapter_label}>{item.ch.chapter_label}</span>
               {/if}
             </div>
+          </div>
 
-            <div class="card-footer-action">
-              <form
-                method="POST"
-                action="?/claimStage"
-                use:enhance={() => {
-                  isClaimingStageId = item.cs.id;
-                  claimFeedback = null;
-                  return async ({ result, update }) => {
-                    isClaimingStageId = null;
-                    if (result.type === 'failure') {
-                      claimFeedback = {
-                        stageId: item.cs.id,
-                        type: 'error',
-                        text: result.data?.message || 'Não foi possível assumir o capítulo.'
-                      };
-                    } else {
-                      await update();
-                      activeCategory = 'mine';
-                    }
-                  };
-                }}
+          <div class="card-footer-action">
+            <form
+              class="raw-claim-form"
+              method="POST"
+              action="?/claimStage"
+              use:enhance={() => {
+                isClaimingStageId = item.cs.id;
+                claimFeedback = null;
+                return async ({ result, update }) => {
+                  isClaimingStageId = null;
+                  if (result.type === 'failure') {
+                    claimFeedback = {
+                      stageId: item.cs.id,
+                      type: 'error',
+                      text: result.data?.message || 'Não foi possível assumir o capítulo.'
+                    };
+                  } else {
+                    await update();
+                    activeCategory = 'mine';
+                  }
+                };
+              }}
+            >
+              <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
+              {#if claimEvaluation.canClaim}
+                <div class="claim-deadline-row">
+                  <label class="claim-deadline-label" for={`raw-due-${item.cs.id}`}>Prazo (BRT):</label>
+                  <select
+                    id={`raw-due-${item.cs.id}`}
+                    name="due_at"
+                    class="claim-deadline-select"
+                    aria-label="Escolher prazo em BRT"
+                  >
+                    {#each claimDeadlineOptions as opt (opt.offset)}
+                      <option value={opt.dueIso} selected={opt.offset === 2}>
+                        {opt.label} · {opt.shortDate}
+                      </option>
+                    {/each}
+                  </select>
+                </div>
+              {/if}
+              <button
+                type="submit"
+                class="btn-pegar-capitulo"
+                class:btn-disabled={!claimEvaluation.canClaim}
+                disabled={!claimEvaluation.canClaim || isClaimingStageId === item.cs.id}
+                title={!claimEvaluation.canClaim ? 'Requer o cargo Raw Provider' : 'Pegar este capítulo para produzir o RAW'}
               >
-                <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
-                {#if claimEvaluation.canClaim}
-                  <div class="claim-deadline-row">
-                    <label class="claim-deadline-label" for={`raw-due-${item.cs.id}`}>Prazo (BRT):</label>
-                    <select
-                      id={`raw-due-${item.cs.id}`}
-                      name="due_at"
-                      class="claim-deadline-select"
-                      aria-label="Escolher prazo em BRT"
-                    >
-                      {#each claimDeadlineOptions as opt (opt.offset)}
-                        <option value={opt.dueIso} selected={opt.offset === 2}>
-                          {opt.label} · {opt.shortDate}
-                        </option>
-                      {/each}
-                    </select>
-                  </div>
+                {#if isClaimingStageId === item.cs.id}
+                  <span class="spinner-xs"></span>
+                  <span>Pegando...</span>
+                {:else if !claimEvaluation.canClaim}
+                  <Lock size={13} />
+                  <span>Cargo RAW necessário</span>
+                {:else}
+                  <Zap size={14} class="btn-zap-icon" />
+                  <span>Pegar capítulo</span>
                 {/if}
-                <button
-                  type="submit"
-                  class="btn-pegar-capitulo"
-                  class:btn-disabled={!claimEvaluation.canClaim}
-                  disabled={!claimEvaluation.canClaim || isClaimingStageId === item.cs.id}
-                  title={!claimEvaluation.canClaim ? 'Requer o cargo Raw Provider' : 'Pegar este capítulo para produzir o RAW'}
-                >
-                  {#if isClaimingStageId === item.cs.id}
-                    <span class="spinner-xs"></span>
-                    <span>Pegando...</span>
-                  {:else if !claimEvaluation.canClaim}
-                    <Lock size={13} />
-                    <span>Cargo RAW necessário</span>
-                  {:else}
-                    <Zap size={14} class="btn-zap-icon" />
-                    <span>Pegar capítulo</span>
-                  {/if}
-                </button>
-              </form>
-            </div>
+              </button>
+            </form>
           </div>
         </article>
       {/each}
@@ -420,15 +419,13 @@
 
         <article class="raw-card my-card" class:is-expanded={isExpanded}>
           <div class="raw-card-top-row">
-            <div class="raw-card-cover-wrap">
-              {#if item.work?.cover_url}
-                <img src={item.work.cover_url} alt={item.work.title} class="raw-card-cover" loading="lazy" />
-              {:else}
-                <div class="raw-card-cover-fallback">
-                  <FileArchive size={20} class="text-slate-500" />
-                </div>
-              {/if}
-            </div>
+            <WorkCover
+              coverId={item.work?.cover_id}
+              coverUrl={item.work?.cover_url}
+              title={item.work?.title || 'Obra'}
+              width={52}
+              height={74}
+            />
 
             <div class="raw-card-info">
               <div class="card-meta-top">
@@ -1699,10 +1696,11 @@
 
   .raw-card {
     display: flex;
-    background: #0e111d;
+    align-items: center;
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
-    padding: 12px 14px;
+    border-radius: 12px;
+    padding: 14px 16px;
     gap: 14px;
     transition: border-color 0.15s ease, background-color 0.15s ease;
     width: 100%;
@@ -1710,8 +1708,21 @@
   }
 
   .raw-card:hover {
-    border-color: rgba(255, 255, 255, 0.15);
-    background: #111524;
+    border-color: rgba(139, 92, 246, 0.35);
+    background: #141826;
+  }
+
+  @media (max-width: 860px) {
+    .raw-card.available-card {
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
+
+    .raw-card.available-card .card-footer-action {
+      width: 100%;
+      justify-content: flex-end;
+      margin-top: 6px;
+    }
   }
 
   .raw-card-top-row {
@@ -1864,7 +1875,16 @@
   .card-footer-action {
     display: flex;
     align-items: center;
-    margin-top: 4px;
+    margin-top: 0;
+    flex-shrink: 0;
+  }
+
+  .raw-claim-form {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .btn-pegar-capitulo {
@@ -2645,7 +2665,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-bottom: 6px;
+    margin-bottom: 0;
     flex-wrap: wrap;
   }
 

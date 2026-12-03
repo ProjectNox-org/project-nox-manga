@@ -226,6 +226,9 @@
 
   function handleImgError(node: HTMLImageElement) {
     const fn = () => { failedSrc = resolvedSrc; };
+    if (node.complete && node.naturalWidth === 0) {
+      fn();
+    }
     node.addEventListener('error', fn);
     return {
       destroy() {
