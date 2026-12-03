@@ -1258,7 +1258,7 @@
 
   .slug-prefix {
     font-size: 0.8125rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     user-select: none;
   }
 
@@ -1331,7 +1331,7 @@
 
   .wh-url {
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-family: monospace;
   }
 
@@ -1669,7 +1669,7 @@
     flex-direction: column;
     align-items: center;
     gap: 0.4rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.75rem;
     text-align: center;
   }

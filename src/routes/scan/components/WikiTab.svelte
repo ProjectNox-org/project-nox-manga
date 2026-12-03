@@ -393,7 +393,7 @@
 
   .cat-tag {
     font-size: 0.65rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .wiki-content-card {
@@ -435,7 +435,7 @@
     display: flex;
     gap: 14px;
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .article-actions {
@@ -471,7 +471,7 @@
   .empty-article {
     text-align: center;
     padding: 80px 20px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   /* Modals */
@@ -572,5 +572,11 @@
     padding: 8px 18px;
     border-radius: 8px;
     cursor: pointer;
+  }
+
+  @media (max-width: 640px) {
+    .form-row-2 {
+      grid-template-columns: 1fr;
+    }
   }
 </style>

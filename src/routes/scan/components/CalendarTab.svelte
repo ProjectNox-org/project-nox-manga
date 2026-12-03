@@ -1,8 +1,6 @@
 <script lang="ts">
   import {
-    Calendar as CalendarIcon,
     Clock,
-    AlertCircle,
     CheckCircle2,
     User,
     ChevronLeft,
@@ -77,7 +75,7 @@
           </div>
         {:else}
           <div class="deadline-list">
-            {#each tasksWithDeadlines as task}
+            {#each tasksWithDeadlines as task (task.id)}
               {@const assignee = team.find((m: any) => m.id === task.assigned_to)}
               {@const isOverdue = new Date(task.due_at) < new Date()}
               <div class="deadline-item {isOverdue ? 'overdue' : ''}">
@@ -113,7 +111,7 @@
         </div>
 
         <div class="deadline-list">
-          {#each recentChapters as chapter}
+          {#each recentChapters as chapter (chapter.id)}
             <div class="deadline-item done">
               <div class="item-date">
                 <span class="day">{new Date(chapter.published_at).getDate()}</span>
@@ -150,7 +148,7 @@
           </div>
           <!-- Visual month grid placeholder -->
           <div class="days-grid">
-            {#each Array(31) as _, i}
+            {#each Array(31) as _, i (i)}
               {@const isToday = i + 1 === today.getDate() && currentMonth === today.getMonth() && currentYear === today.getFullYear()}
               <div class="day-cell {isToday ? 'is-today' : ''}">
                 {i + 1}
@@ -168,7 +166,7 @@
         </div>
 
         <div class="availability-list">
-          {#each team as member}
+          {#each team as member (member.id || member.user_id || member.username)}
             <div class="avail-row">
               <div class="avail-user">
                 <span class="status-dot {member.availability_status?.toLowerCase() || 'active'}"></span>
@@ -412,16 +410,16 @@
 
   .day-names {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     text-align: center;
     font-size: 0.75rem;
     font-weight: 700;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .days-grid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
+    grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 0.25rem;
   }
 
@@ -482,6 +480,6 @@
 
   .status-label.active { color: #10b981; }
   .status-label.busy { color: #f59e0b; }
-  .status-label.away { color: #64748b; }
+  .status-label.away { color: var(--scan-text-muted, #94a3b8); }
   .status-label.hiatus { color: #ef4444; }
 </style>

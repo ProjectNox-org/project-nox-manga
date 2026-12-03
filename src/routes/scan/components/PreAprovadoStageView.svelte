@@ -1370,10 +1370,18 @@
     align-items: center;
     gap: 0.45rem;
     overflow-x: auto;
+    scroll-padding-inline: 12px;
     scrollbar-width: thin;
     scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
     -webkit-overflow-scrolling: touch;
     padding: 0.15rem;
+  }
+
+  @media (min-width: 900px) {
+    .stages-track {
+      flex-wrap: wrap;
+      overflow-x: visible;
+    }
   }
   .stage-tab-btn {
     display: inline-flex;

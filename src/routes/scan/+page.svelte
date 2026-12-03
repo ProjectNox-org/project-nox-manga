@@ -2445,7 +2445,14 @@
           applications={applications}
           qcIssues={qcIssues}
           currentUserId={data.userId}
+          scanId={data.currentScan?.id || ''}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          onUnreadCountChange={(count: number) => {
+            dynamicModuleData = {
+              ...dynamicModuleData,
+              inbox: { ...(dynamicModuleData.inbox || {}), unreadNotificationsCount: count }
+            };
+          }}
         />
 
       <!-- TAB PANE: QC -->
@@ -3727,16 +3734,28 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 6px;
     color: #94a3b8;
     font-size: 0.68rem;
     font-weight: 500;
     cursor: pointer;
-    padding: 6px 8px;
+    padding: 6px 6px;
     border-radius: 8px;
     transition: color 0.15s ease, transform 0.1s ease;
-    min-width: 52px;
+    min-width: 48px;
     position: relative;
+  }
+
+  .scan-nav-item > span {
+    white-space: nowrap;
+  }
+
+  @media (max-width: 360px) {
+    .scan-nav-item {
+      min-width: 0;
+      padding: 6px 3px;
+      font-size: 0.6rem;
+    }
   }
 
   .scan-nav-item:active {
@@ -3757,7 +3776,7 @@
 
   .active-nav-dot {
     position: absolute;
-    bottom: -6px;
+    bottom: -4px;
     left: 50%;
     transform: translateX(-50%);
     width: 4px;

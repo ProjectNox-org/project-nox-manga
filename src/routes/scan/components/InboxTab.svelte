@@ -1,23 +1,16 @@
 <script lang="ts">
   import {
     Inbox,
-    AlertTriangle,
-    Bell,
     CheckCircle2,
     Clock,
-    UserPlus,
-    FileText,
     ArrowRight,
     Check,
-    Archive,
-    ShieldAlert,
-    ExternalLink,
-    Filter,
-    Layers,
-    MessageSquare,
-    AlertCircle
+    AlertCircle,
+    CheckCheck
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
+  import { invalidateAll } from '$app/navigation';
+  import { sanitizeSafeHttpUrl } from '$lib/scan-deadlines';
 
   let {
     notifications = [],
@@ -25,10 +18,74 @@
     applications = [],
     qcIssues = [],
     currentUserId = '',
-    isOwnerOrAdmin = false
+    scanId = '',
+    isOwnerOrAdmin = false,
+    onUnreadCountChange = (_count: number) => {}
   } = $props();
+  $effect(() => {
+    void currentUserId;
+  });
 
   let selectedFilter = $state<'ALL' | 'ATTENTION' | 'UPDATES'>('ALL');
+  let locallyReadIds = $state<Record<string, boolean>>({});
+  let busyNotifId = $state<string | null>(null);
+  let markingAll = $state(false);
+  let readError = $state('');
+
+  function isSafeDeepLink(rawLink?: string | null): string | null {
+    if (!rawLink || typeof rawLink !== 'string') return null;
+    const trimmed = rawLink.trim();
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+    return sanitizeSafeHttpUrl(trimmed);
+  }
+
+  let unreadNotifications = $derived(
+    (notifications || []).filter((n: any) => !n.is_read && !locallyReadIds[n.id])
+  );
+
+  async function markNotificationRead(notificationId?: string) {
+    if (!scanId) return;
+    readError = '';
+    if (notificationId) {
+      busyNotifId = notificationId;
+    } else {
+      markingAll = true;
+    }
+    try {
+      const payload = notificationId
+        ? { scanId, notificationId }
+        : { scanId, markAll: true };
+      const res = await fetch('/api/scan/notifications/read', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.ok) {
+        readError = resData?.error || 'Não foi possível marcar como lida.';
+        return;
+      }
+      if (notificationId) {
+        locallyReadIds = { ...locallyReadIds, [notificationId]: true };
+      } else {
+        const nextMap: Record<string, boolean> = { ...locallyReadIds };
+        for (const n of notifications || []) {
+          if (n?.id) nextMap[n.id] = true;
+        }
+        locallyReadIds = nextMap;
+      }
+      const nextUnread = typeof resData.unreadCount === 'number'
+        ? resData.unreadCount
+        : (notifications || []).filter((n: any) => !n.is_read && !locallyReadIds[n.id]).length;
+      onUnreadCountChange(nextUnread);
+      await invalidateAll();
+    } catch {
+      readError = 'Falha de rede ao atualizar notificações.';
+    } finally {
+      busyNotifId = null;
+      markingAll = false;
+    }
+  }
 
   // Derive Attention items:
   // 1. Unassigned tasks
@@ -86,18 +143,31 @@
       });
     }
 
-    // Direct & Role Mentions in Notifications
-    for (const notif of notifications.filter((n: any) => !n.is_read && ['MENTION', 'ROLE_MENTION', 'TASK_ASSIGNED'].includes(n.type))) {
+    // All unread notifications in this scan
+    for (const notif of unreadNotifications) {
+      const badge =
+        notif.type === 'ROLE_MENTION'
+          ? 'Cargo'
+          : notif.type === 'MENTION'
+            ? 'Menção'
+            : notif.type === 'CHAPTER_CHAT'
+              ? 'Chat'
+              : notif.type === 'QC_REWORK'
+                ? 'Correção'
+                : notif.type === 'DEADLINE_EXPIRED' || notif.type === 'DEADLINE_REMINDER'
+                  ? 'Prazo'
+                  : 'Aviso';
       list.push({
         id: `notif-${notif.id}`,
+        notificationId: notif.id,
         type: notif.type,
-        priority: 'NORMAL',
+        priority: notif.type === 'QC_REWORK' || notif.type === 'DEADLINE_EXPIRED' ? 'HIGH' : 'NORMAL',
         title: notif.title,
         desc: notif.body,
         date: notif.created_at,
         actionLabel: 'Abrir',
-        deepLink: notif.deep_link,
-        badge: notif.type === 'ROLE_MENTION' ? 'Cargo' : 'Menção'
+        deepLink: isSafeDeepLink(notif.deep_link),
+        badge
       });
     }
 
@@ -107,13 +177,13 @@
   // Other updates: completed tasks, read notices
   let updateItems = $derived(() => {
     const list: any[] = [];
-    for (const notif of notifications.filter((n: any) => n.is_read || !['MENTION', 'ROLE_MENTION', 'TASK_ASSIGNED'].includes(n.type))) {
+    for (const notif of notifications.filter((n: any) => n.is_read || locallyReadIds[n.id])) {
       list.push({
         id: `notif-update-${notif.id}`,
         title: notif.title,
         desc: notif.body,
         date: notif.created_at,
-        badge: 'Informativo'
+        badge: 'Lida'
       });
     }
 
@@ -169,7 +239,26 @@
         Atualizações Gerais ({updateItems().length})
       </button>
     </div>
+
+    {#if scanId && unreadNotifications.length > 0}
+      <button
+        type="button"
+        class="btn-mark-all-read"
+        disabled={markingAll}
+        onclick={() => markNotificationRead()}
+      >
+        <CheckCheck size={14} />
+        <span>{markingAll ? 'Marcando...' : `Marcar todas como lidas (${unreadNotifications.length})`}</span>
+      </button>
+    {/if}
   </div>
+
+  {#if readError}
+    <div class="inbox-read-error" role="alert">
+      <AlertCircle size={15} />
+      <span>{readError}</span>
+    </div>
+  {/if}
 
   <div class="inbox-sections-scroll">
     <!-- SECTION: PRECISA DA SUA ATENÇÃO -->
@@ -212,6 +301,17 @@
                       <span>{item.actionLabel}</span>
                       <ArrowRight size={13} />
                     </a>
+                  {/if}
+                  {#if scanId && item.notificationId}
+                    <button
+                      type="button"
+                      class="btn-mark-one-read"
+                      disabled={busyNotifId === item.notificationId || markingAll}
+                      onclick={() => markNotificationRead(item.notificationId)}
+                    >
+                      <Check size={13} />
+                      <span>{busyNotifId === item.notificationId ? 'Salvando...' : 'Marcar lida'}</span>
+                    </button>
                   {/if}
                 </div>
               </div>
@@ -517,5 +617,69 @@
     font-size: 0.75rem;
     color: #a1a1aa;
     margin-top: 0.15rem;
+  }
+
+  .btn-mark-all-read {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.85rem;
+    border-radius: 8px;
+    border: 1px solid rgba(99, 102, 241, 0.4);
+    background: rgba(99, 102, 241, 0.14);
+    color: #c7d2fe;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    min-height: 36px;
+  }
+
+  .btn-mark-all-read:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .inbox-read-error {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: 8px;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+    font-size: 0.8rem;
+  }
+
+  .btn-mark-one-read {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.35rem 0.7rem;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    color: #e4e4e7;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-mark-one-read:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 640px) {
+    .inbox-filter-strip {
+      flex-wrap: wrap;
+      width: 100%;
+    }
+    .filter-tab-btn,
+    .btn-mark-all-read,
+    .btn-mark-one-read,
+    .btn-action-primary {
+      min-height: 44px;
+    }
   }
 </style>

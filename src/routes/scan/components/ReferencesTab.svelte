@@ -8,6 +8,7 @@
     X,
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
+  import { sanitizeSafeHttpUrl } from '$lib/scan-deadlines';
 
   let { references = [], works = [], scanId = '', isOwnerOrAdmin = false, isUploader = false } = $props();
 
@@ -152,10 +153,15 @@
 
           <div class="ref-body">
             {#if ref.ref_type === 'LINK'}
-              <a href={ref.content} target="_blank" rel="noopener noreferrer" class="link-target">
-                <ExternalLink size={14} />
-                <span class="link-url">{ref.content}</span>
-              </a>
+              {@const safeHref = sanitizeSafeHttpUrl(ref.content)}
+              {#if safeHref}
+                <a href={safeHref} target="_blank" rel="noopener noreferrer" class="link-target">
+                  <ExternalLink size={14} />
+                  <span class="link-url">{ref.content}</span>
+                </a>
+              {:else}
+                <div class="text-content">{ref.content}</div>
+              {/if}
             {:else}
               <div class="text-content">
                 {ref.content}
@@ -314,7 +320,7 @@
   :global(.search-icon) {
     position: absolute;
     left: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
   }
 
@@ -338,7 +344,7 @@
     right: 0.5rem;
     background: transparent;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -356,7 +362,7 @@
 
   .refs-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
     gap: 1rem;
   }
 
@@ -497,7 +503,7 @@
     display: flex;
     justify-content: flex-end;
     font-size: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .empty-state {
@@ -513,7 +519,7 @@
   }
 
   :global(.empty-icon) {
-    color: #475569;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .empty-state h3 {

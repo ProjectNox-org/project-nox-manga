@@ -1,15 +1,7 @@
 <script lang="ts">
   import {
     Activity,
-    Users,
-    CheckCircle2,
-    Clock,
-    AlertCircle,
-    UserCheck,
-    Briefcase,
-    Shield,
-    Sparkles,
-    Calendar
+    AlertCircle
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
 
@@ -20,12 +12,16 @@
     currentUserId = '',
     isOwnerOrAdmin = false
   } = $props();
+  $effect(() => {
+    void currentUserId;
+    void isOwnerOrAdmin;
+  });
 
   // Availability statuses definition
   const AVAILABILITY_META: Record<string, { label: string; color: string; bg: string }> = {
     ACTIVE: { label: 'Disponível / Ativo', color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)' },
     BUSY: { label: 'Ocupado', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.15)' },
-    AWAY: { label: 'Ausente', color: '#64748b', bg: 'rgba(100, 116, 139, 0.15)' },
+    AWAY: { label: 'Ausente', color: '#94a3b8', bg: 'rgba(100, 116, 139, 0.15)' },
     HIATUS: { label: 'Em Hiato', color: '#ef4444', bg: 'rgba(239, 68, 68, 0.15)' }
   };
 
@@ -126,7 +122,7 @@
 
             {#if member.positions.length > 0}
               <div class="member-positions-tags">
-                {#each member.positions as pos}
+                {#each member.positions as pos (pos)}
                   <span class="pos-tag">{pos}</span>
                 {/each}
               </div>

@@ -1842,7 +1842,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .message-card-inner {
@@ -2883,9 +2883,9 @@
       flex-direction: column;
       /* The global mobile navigation is fixed. Keep the composer inside the
          visible viewport instead of letting its send controls sit behind it. */
-      height: calc(100vh - 13.75rem);
+      height: calc(100dvh - 13.75rem);
       min-height: 0;
-      max-height: calc(100vh - 13.75rem);
+      max-height: calc(100dvh - 13.75rem);
     }
     .chat-channels-sidebar {
       width: 100%;

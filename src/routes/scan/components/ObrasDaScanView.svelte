@@ -805,7 +805,7 @@
         <Search size={15} class="search-ico" />
         <input
           type="text"
-          placeholder="Buscar obra pelo nome ou título alternativo..."
+          placeholder="Buscar obra ou título..."
           bind:value={searchQuery}
           class="search-text-field"
         />

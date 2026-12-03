@@ -3876,7 +3876,8 @@
     gap: 8px;
     box-sizing: border-box;
     width: 100%;
-    max-width: 680px;
+    max-width: none;
+    grid-column: 1 / -1;
   }
 
   .empty-icon-halo {
