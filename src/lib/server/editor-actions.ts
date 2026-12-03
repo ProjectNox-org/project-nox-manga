@@ -193,6 +193,14 @@ async function saveChapter(client: Client, d: Data) {
     if (!/^[0-9]+(\.[0-9]+)?$/.test(t('number'))) throw new EditorActionError('Número legado inválido');
     num = t('number');
   }
+  // B-075: name the chapter that already holds this number instead of the generic unique-violation 409.
+  const clash = await client.query(
+    `SELECT display_number FROM public.chapters WHERE work_id = $1 AND canonical_chapter_key = $2 AND id <> $3 LIMIT 1`,
+    [workId, canonicalKey, id]
+  );
+  if (clash.rows[0]) {
+    throw new EditorActionError(`Esta obra já tem o capítulo “${clash.rows[0].display_number}” com essa numeração. Use outro número ou edite o existente.`);
+  }
   const cur = await client.query(`SELECT published_at FROM public.chapters WHERE id = $1 FOR UPDATE`, [id]);
   if (cur.rows[0]?.published_at) throw new EditorActionError('Despublique o capítulo antes de editar suas páginas');
   await client.query(
