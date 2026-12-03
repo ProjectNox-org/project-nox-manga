@@ -356,6 +356,7 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
     } catch (err: any) {
       console.warn('[IMPORTER_AUX_YSQL_WARN]', err?.message || err);
       return {
+        failed: true,
         staffRequests: [],
         workHealthRaw: [],
         staffAudit: [],
@@ -945,6 +946,13 @@ async function buildSnapshot(
       excludedByPolicySourcesCount: excludedByPolicySources.length,
       totalSourcesCount: sourcesList.length,
       sourcesQueryFailed: sqlFailures.has('ysql_sources'),
+      // B-005: every part that could not be read, so the page never presents a failure as a real zero.
+      unavailableParts: [
+        ...sqlFailures,
+        ...(canonicalPublication?.source === 'UNAVAILABLE' ? ['cap_min'] : []),
+        ...(heartbeatData ? [] : ['heartbeat']),
+        ...((auxMeta as any)?.failed ? ['staff_aux'] : []),
+      ],
       sourceHealthSummary: summarizeSourceHealth(sourcesList, nowMs),
       cooldownSources,
       recentFailures: blockedMapped.slice(0, 6),

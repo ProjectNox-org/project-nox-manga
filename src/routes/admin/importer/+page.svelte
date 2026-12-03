@@ -77,6 +77,19 @@
     if (currentTab === 'capitulos-faltando' && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
   });
   let snapshotUpdatedAt = $state(Date.now());
+  const UNAVAILABLE_PART_LABELS: Record<string, string> = {
+    cap_min: 'Cap/min (telemetria de publicação)',
+    heartbeat: 'heartbeat do worker',
+    staff_aux: 'pedidos da Staff e saúde das obras',
+    ysql_sources: 'fontes',
+    running_tasks: 'jobs em execução',
+    retry_tasks: 'jobs em retry',
+    ready_tasks: 'fila de prontos',
+    blocked_tasks: 'jobs bloqueados',
+    catalog_works: 'catálogo de obras',
+    job_works: 'obras dos jobs',
+    reltuples_estimates: 'estimativas de tamanho',
+  };
 
   /**
    * A tab is presentation state over one secured snapshot. Shallow history keeps
@@ -533,6 +546,12 @@
 </svelte:head>
 
 <div class="importer-dashboard">
+  {#if (data.unavailableParts?.length ?? 0) > 0}
+    <p class="snapshot-partial-alert" role="alert">
+      Dados parciais: não foi possível ler {data.unavailableParts.map((part: string) => UNAVAILABLE_PART_LABELS[part] ?? part).join(', ')}.
+      Os números dessas áreas podem aparecer zerados ou vazios sem refletir a realidade.
+    </p>
+  {/if}
   <!-- Header: Live Worker Status & Action -->
   <header class="importer-header">
     <div class="header-main-info">
@@ -7809,4 +7828,5 @@
   .lite-gaps-states .st-recovering { color: #fcd34d; background: rgba(245,158,11,.12); }
   .lite-gaps-states .st-queued { color: #93c5fd; background: rgba(59,130,246,.12); }
   .lite-gaps-reason, .lite-gaps-first { margin: 0; font-size: .78rem; color: var(--text-muted, #9aa0b4); overflow-wrap: anywhere; }
+  .snapshot-partial-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fcd34d; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 0.9rem; }
 </style>
