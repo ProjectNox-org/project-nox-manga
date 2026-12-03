@@ -2273,11 +2273,15 @@
     justify-content: space-between;
     gap: 14px;
     flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .desktop-search {
-    flex: 1 1 380px;
-    max-width: 500px;
+    flex: 1 1 240px;
+    min-width: 0;
+    max-width: 440px;
   }
 
   .search-box {
@@ -2333,10 +2337,14 @@
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .select-wrapper {
     position: relative;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .filter-select {
@@ -2349,6 +2357,9 @@
     color: #f1f5f9;
     outline: none;
     cursor: pointer;
+    max-width: 220px;
+    width: 100%;
+    text-overflow: ellipsis;
     transition: border-color 0.15s ease;
   }
 
