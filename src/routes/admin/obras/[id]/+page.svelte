@@ -49,17 +49,17 @@
   let tagMatches = $derived.by(() => {
     const q = foldTag(tagQuery.trim());
     if (!q) return [];
-    const out: any[] = [];
-    for (const t of data.tags || []) {
-      if (tagKind !== 'ALL' && t.kind !== tagKind) continue;
-      if (selected.includes(t.id) || !foldTag(t.name).includes(q)) continue;
-      out.push(t);
-      if (out.length > TAG_RESULTS_LIMIT) break;
-    }
-    return out;
+    // B-068: exact name first, then prefix, then substring; cutting at the first 40 alphabetical hid exact matches.
+    const rank = (name: string) => (name === q ? 0 : name.startsWith(q) ? 1 : 2);
+    return (data.tags || [])
+      .filter((t: any) => (tagKind === 'ALL' || t.kind === tagKind) && !selected.includes(t.id) && foldTag(t.name).includes(q))
+      .map((t: any) => ({ t, r: rank(foldTag(t.name)) }))
+      .sort((a: any, b: any) => a.r - b.r)
+      .map((x: any) => x.t);
   });
   const toggleTag = (id: string) => {
     selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+    dirty = true; // B-068: tag changes are lost on leave unless they count as unsaved
   };
   let prioritizing = $state(false);
 
@@ -630,14 +630,16 @@
       </div>
       {#if tagQuery.trim()}
         {#if tagMatches.length}
-          <div class="tag-chips-wrap" role="list" aria-label="Resultados">
+          <ul class="tag-chips-wrap" aria-label="Resultados">
             {#each tagMatches.slice(0, TAG_RESULTS_LIMIT) as tag (tag.id)}
-              <button type="button" role="listitem" class="tag-chip-label" onclick={() => toggleTag(tag.id)}>
-                <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
-                <span class="tag-name">{tag.name}</span>
-              </button>
+              <li>
+                <button type="button" class="tag-chip-label" onclick={() => toggleTag(tag.id)}>
+                  <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
+                  <span class="tag-name">{tag.name}</span>
+                </button>
+              </li>
             {/each}
-          </div>
+          </ul>
           {#if tagMatches.length > TAG_RESULTS_LIMIT}
             <p class="field-hint">Mostrando {TAG_RESULTS_LIMIT} resultados — refine a busca.</p>
           {/if}
@@ -1312,9 +1314,6 @@
     font-weight: 600;
   }
 
-  .tag-checkbox {
-    accent-color: #b59af5;
-  }
 
   .tag-prefix {
     color: #dfc28d;

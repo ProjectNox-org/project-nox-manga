@@ -152,6 +152,17 @@ async function saveWork(client: Client, d: Data) {
 async function saveTag(client: Client, d: Data) {
   const name = text(d.name).trim();
   if (!name || !text(d.slug).trim()) throw new EditorActionError('Nome e slug são obrigatórios.');
+  // B-069: name the existing term instead of the generic unique-violation 409 (same normalization as the unique index).
+  const dup = await client.query(
+    `SELECT name, kind FROM public.tags
+     WHERE (lower(regexp_replace(btrim(name), '\\s+', ' ', 'g')) = lower(regexp_replace(btrim($1), '\\s+', ' ', 'g')) OR slug = $2)
+       AND id IS DISTINCT FROM $3::uuid LIMIT 1`,
+    [name, text(d.slug).trim(), uuidOrNull(d.id)]
+  );
+  if (dup.rows[0]) {
+    const kindLabel = dup.rows[0].kind === 'GENRE' ? 'gênero' : 'tag';
+    throw new EditorActionError(`Já existe o ${kindLabel} “${dup.rows[0].name}”. Use o termo existente ou escolha outro nome.`);
+  }
   const res = await client.query(
     `INSERT INTO public.tags (id, name, slug, kind) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4)
      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, slug = EXCLUDED.slug, kind = EXCLUDED.kind
