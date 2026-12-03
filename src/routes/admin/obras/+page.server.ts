@@ -30,50 +30,70 @@ export const load = async ({ url, platform }: any) => {
     cacheKey,
     20_000,
     async () => {
-      const whereClauses: string[] = ['1=1'];
-      const params: any[] = [];
+      const baseClauses: string[] = ['1=1'];
+      const baseParams: any[] = [];
 
       if (kind !== 'ALL') {
-        params.push(kind);
-        whereClauses.push(`kind = $${params.length}`);
+        baseParams.push(kind);
+        baseClauses.push(`kind = $${baseParams.length}`);
       }
       if (status === 'PUBLISHED') {
-        whereClauses.push(`published = true`);
+        baseClauses.push(`published = true`);
       } else if (status === 'DRAFT') {
-        whereClauses.push(`(published IS NULL OR published = false)`);
-      }
-      if (search) {
-        params.push(`%${search}%`);
-        const idx = params.length;
-        whereClauses.push(`(search_text ILIKE $${idx} OR title ILIKE $${idx} OR slug ILIKE $${idx} OR author ILIKE $${idx})`);
+        baseClauses.push(`(published IS NULL OR published = false)`);
       }
 
-      const whereSql = whereClauses.join(' AND ');
+      // A failed query must not look like "0 obras" (B-056): errors propagate, so nothing is cached either.
+      // orderParams are numbered after the match params and sent only with the page query:
+      // Postgres rejects a parameter the count query does not use ("could not determine data type").
+      const runList = async (match: string | null, extra: any[], orderSql: string, orderParams: any[] = []) => {
+        const params = [...baseParams, ...extra];
+        const whereSql = [...baseClauses, ...(match ? [match] : [])].join(' AND ');
+        const countRes = await executeYugabyteSql<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM public.works WHERE ${whereSql};`,
+          params,
+          platform?.env
+        );
+        const dataRes = await executeYugabyteSql(
+          `SELECT id, slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, published, featured, cover_id, updated_at, created_at, content_rating, views_total
+           FROM public.works
+           WHERE ${whereSql}
+           ORDER BY ${orderSql}
+           LIMIT $${params.length + orderParams.length + 1} OFFSET $${params.length + orderParams.length + 2};`,
+          [...params, ...orderParams, perPage, (page - 1) * perPage],
+          platform?.env
+        );
+        return { total: countRes.rows[0]?.cnt || 0, works: dataRes.rows || [] };
+      };
 
-      const countRes = await executeYugabyteSql<{ cnt: number }>(
-        `SELECT COUNT(*)::int AS cnt FROM public.works WHERE ${whereSql};`,
-        params,
-        platform?.env
-      ).catch(() => ({ rows: [{ cnt: 0 }] }));
-      const total = countRes.rows[0]?.cnt || 0;
+      // id breaks updated_at ties so pages never repeat or skip a work (B03-012/014).
+      let result;
+      let fuzzy = false;
+      if (!search) {
+        result = await runList(null, [], 'updated_at DESC, id DESC');
+      } else {
+        const n = baseParams.length;
+        // search_text also carries the accent-folded form (index_work_search), so 'cronicas' finds 'Crônicas'.
+        // Relevance: exact title/slug first, then title prefix, then recency.
+        result = await runList(
+          `(search_text ILIKE $${n + 1} OR title ILIKE $${n + 1} OR slug ILIKE $${n + 1} OR author ILIKE $${n + 1})`,
+          [`%${search}%`],
+          `(lower(title) = lower($${n + 2}) OR slug = lower($${n + 2})) DESC, title ILIKE ($${n + 2} || '%') DESC, updated_at DESC, id DESC`,
+          [search]
+        );
+        // Nothing matched: offer close spellings (pg_trgm word similarity, served by the GIN index on search_text).
+        // Only as a labelled fallback: in the main OR it forced a full scan (~1 s on 33k works vs ~40 ms here).
+        if (result.total === 0 && search.length >= 4) {
+          result = await runList(
+            `$${n + 1} <% search_text`,
+            [search],
+            `word_similarity($${n + 1}, search_text) DESC, updated_at DESC, id DESC`
+          );
+          fuzzy = result.total > 0;
+        }
+      }
+      const { works, total } = result;
       const totalPages = Math.ceil(total / perPage) || 1;
-
-      const offset = (page - 1) * perPage;
-      const dataParams = [...params, perPage, offset];
-      const limitParamIdx = params.length + 1;
-      const offsetParamIdx = params.length + 2;
-
-      const dataRes = await executeYugabyteSql(
-        `SELECT id, slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, published, featured, cover_id, updated_at, created_at, content_rating, views_total
-         FROM public.works
-         WHERE ${whereSql}
-         ORDER BY updated_at DESC
-         LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx};`,
-        dataParams,
-        platform?.env
-      ).catch(() => ({ rows: [] }));
-
-      const works = dataRes.rows || [];
 
       return {
         works,
@@ -83,8 +103,13 @@ export const load = async ({ url, platform }: any) => {
         totalPages,
         search,
         selectedKind: kind,
-        selectedStatus: status
+        selectedStatus: status,
+        fuzzy,
+        listFailed: false
       };
     }
-  );
+  ).catch((err: unknown) => {
+    console.error('[admin/obras] listagem falhou:', err instanceof Error ? err.message : err);
+    return { works: [], total: null, page, perPage, totalPages: 1, search, selectedKind: kind, selectedStatus: status, fuzzy: false, listFailed: true };
+  });
 };

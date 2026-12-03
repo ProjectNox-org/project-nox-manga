@@ -287,8 +287,12 @@
 
     <!-- Results Count -->
     <div class="results-count">
-      {#if data.total === 0}
+      {#if data.listFailed}
+        <span>Lista indisponível</span>
+      {:else if data.total === 0}
         <span>Nenhuma obra encontrada</span>
+      {:else if data.fuzzy}
+        <span>Nenhuma obra com “{data.search}”. Mostrando <strong>{data.total.toLocaleString('pt-BR')}</strong> com grafia parecida.</span>
       {:else if data.total === 1}
         <span>Mostrando <strong>1</strong> de <strong>1</strong> obra encontrada</span>
       {:else}
@@ -555,7 +559,12 @@
       <div class="empty-icon-circle">
         <BookOpen size={34} />
       </div>
-      {#if search || selectedKind !== 'ALL' || selectedStatus !== 'ALL'}
+      {#if data.listFailed}
+        <!-- B-056: a failed query used to read as "Catálogo de obras vazio". -->
+        <h3 role="alert">Não foi possível carregar as obras</h3>
+        <p>O banco não respondeu a tempo. Isso não significa que o catálogo esteja vazio.</p>
+        <button type="button" class="btn-reset-filters" onclick={() => invalidateAll()}>Tentar novamente</button>
+      {:else if search || selectedKind !== 'ALL' || selectedStatus !== 'ALL'}
         <h3>Nenhuma obra encontrada</h3>
         <p>Nenhuma história corresponde aos filtros ou busca selecionados.</p>
         <button type="button" class="btn-reset-filters" onclick={clearFilters}>
