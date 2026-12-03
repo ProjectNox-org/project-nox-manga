@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 export const GET = async ({ url, locals, platform }: any) => {
   const workId = url.searchParams.get('workId');
@@ -8,7 +9,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   }
 
   // Same roles as the other importer endpoints (gaps, search-candidates); MODERATOR/SCAN_LEADER have no importer role.
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !isSiteStaffRole(locals.role)) {
     return json({ error: 'Unauthorized' }, { status: 403 });
   }
 

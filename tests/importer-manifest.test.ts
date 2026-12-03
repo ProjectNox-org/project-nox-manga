@@ -12,7 +12,7 @@ const call = (role: string) =>
   (GET as any)({ url: new URL('https://nox.invalid/api/internal/importer/manifest?workId=w1'), locals: { user: { id: 'u' }, role }, platform: { env: {} } });
 
 describe('importer manifest endpoint (OBS-003)', () => {
-  it.each(['MODERATOR', 'SCAN_LEADER'])('refuses %s', async (role) => {
+  it.each(['GERENTE', 'SCAN_LEADER', 'USER'])('refuses %s', async (role) => {
     expect((await call(role)).status).toBe(403);
   });
 

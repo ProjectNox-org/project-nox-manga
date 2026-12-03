@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
   import { coverFallback } from '$lib/cover-fallback';
   import {
     BookOpen,
@@ -163,7 +164,7 @@
         </div>
       </a>
 
-      {#if data.role === 'ADMIN'}
+      {#if isSiteAdminRole(data.role)}
         <a href="/admin/gestao" class="action-btn">
           <div class="action-btn-icon icon-users">
             <Users size={16} />
@@ -177,7 +178,7 @@
 
       <!-- Preserved Features: Central do Importer, Saúde do Sistema, Scan Workspaces -->
       <!-- Same roles as the page guards (importer/+page.server.ts, health/+page.server.ts): no shortcut into a 403. -->
-      {#if ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(data.role ?? '')}
+      {#if isSiteStaffRole(data.role)}
       <a href="/admin/importer" class="action-btn">
         <div class="action-btn-icon icon-importer">
           <Activity size={16} />
@@ -189,7 +190,7 @@
       </a>
       {/if}
 
-      {#if data.role === 'ADMIN'}
+      {#if isSiteAdminRole(data.role)}
       <a href="/admin/health" class="action-btn">
         <div class="action-btn-icon icon-health">
           <HeartPulse size={16} />

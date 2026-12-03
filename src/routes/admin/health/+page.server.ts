@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { loadYsqlImporterHeartbeat } from '$lib/server/importer-snapshot';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { isSiteAdminRole } from '$lib/role-labels';
 
 export type HealthSeverity = 'OTIMO' | 'BOM' | 'ATENCAO' | 'RUIM' | 'CRITICO' | 'SEM_DADOS';
 let cached: { at: number; payload: any } | null = null;
@@ -54,7 +55,7 @@ const emptyPayload = (message: string) => ({
 });
 
 export const load = async ({ locals, platform }: { locals: App.Locals; platform?: App.Platform }) => {
-  if (!locals.user || locals.role !== 'ADMIN')
+  if (!locals.user || !isSiteAdminRole(locals.role))
     error(403, 'Acesso exclusivo para administradores globais.');
 
   const now = Date.now();

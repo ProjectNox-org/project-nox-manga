@@ -9,6 +9,7 @@ import { TelegramStorageError } from '$lib/server/telegram';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
 import { fetchMediaMetadataFromYugabyte, executeYugabyteSql, invalidateMediaMetadataCache } from '$lib/server/yugabyte';
 import { classifyMediaAccess, purgeMediaVariants, isMediaRevoked } from '$lib/server/media-revocation';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 async function downloadWithTransientRetry(
   client: { download: (fileId: string) => Promise<ReadableStream<Uint8Array>> },
@@ -64,7 +65,7 @@ async function isAuthorizedForMedia(
       }
     }
   }
-  const isStaff = ['STAFF_SITE', 'ADMIN', 'EDITOR'].includes(verifiedSession?.role || '');
+  const isStaff = isSiteStaffRole(verifiedSession?.role);
   const isOwner = Boolean(verifiedSession?.user?.id && mediaMeta.created_by === verifiedSession.user.id);
   const isAuthenticatedAllowed = mediaMeta.access_class === 'AUTHENTICATED' && Boolean(verifiedSession?.user?.id);
   const isAdultRestricted = classification.category === 'RESTRICTED' && classification.reason === 'CONTENT_RATING_ADULT_18';

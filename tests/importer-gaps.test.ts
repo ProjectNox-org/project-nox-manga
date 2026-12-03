@@ -20,7 +20,7 @@ beforeEach(() => {
 
 describe('importer gaps from lite tasks (B-007)', () => {
   it('denies roles outside the importer policy without touching the database', async () => {
-    const res = await call('MODERATOR');
+    const res = await call('GERENTE');
     expect(res.status).toBe(403);
     expect(executeYugabyteSql).not.toHaveBeenCalled();
   });

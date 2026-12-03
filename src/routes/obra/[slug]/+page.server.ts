@@ -4,6 +4,7 @@ import { fetchFullWorkPageFromYugabyte, fetchWorkChaptersFromYugabyte, fetchWork
 import { getWorkRating } from '$lib/server/ratings';
 import { getObraAuxCache, setObraAuxCache, getOrFetchObraAux } from '$lib/server/obra-cache';
 import { sanitizeComments } from '$lib/comments';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 const isUuid = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
@@ -25,7 +26,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     visitorId = cookies?.get?.('nox-vid');
   }
 
-  const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+  const isStaff = isSiteStaffRole(locals.role);
   const preview = isStaff && ['1', 'true'].includes(url.searchParams.get('preview') || '');
 
   // 1. Authoritative lookup of complete work bundle in YugabyteDB in a SINGLE round-trip

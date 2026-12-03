@@ -26,7 +26,7 @@ beforeEach(() => {
 
 describe('importer priority search (B-010)', () => {
   it('answers 403 to a role outside the importer priority policy instead of an empty list', async () => {
-    const res = await call('solo leveling', 'MODERATOR');
+    const res = await call('solo leveling', 'GERENTE');
     expect(res.status).toBe(403);
     expect(executeYugabyteSql).not.toHaveBeenCalled();
   });

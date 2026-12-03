@@ -1,12 +1,14 @@
 import { error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { editor } from '$lib/server/db';
 import {
   buildChapterProvenance,
   type ChapterMappingRecord,
   type SourceRecord
 } from '$lib/server/admin-work-provenance';
 
-export const load = async ({ params, platform }: any) => {
+export const load = async ({ locals, params, platform }: any) => {
+  editor(locals); // had no role guard: any panel role (e.g. MODERATOR) opened pages and source provenance
   const platformEnv = platform?.env;
 
   const workRes = await executeYugabyteSql(

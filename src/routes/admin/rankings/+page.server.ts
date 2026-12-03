@@ -5,9 +5,10 @@ import {
   withSingleFlightCache
 } from '$lib/server/admin-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteAdminRole } from '$lib/role-labels';
 
 export const load = async ({ locals, platform }: any) => {
-  if (locals.role !== 'ADMIN') {
+  if (!isSiteAdminRole(locals.role)) {
     error(403, 'Acesso restrito a administradores.');
   }
 

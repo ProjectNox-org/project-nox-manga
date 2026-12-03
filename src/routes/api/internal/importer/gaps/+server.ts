@@ -1,8 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { withSingleFlightCache } from '$lib/server/admin-cache';
+import { SITE_STAFF_ROLES } from '$lib/role-labels';
 
-const ALLOWED = ['ADMIN', 'STAFF_SITE', 'EDITOR'];
+const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
 const store = new Map();
 const flights = new Map();
 

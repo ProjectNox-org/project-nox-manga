@@ -1,6 +1,7 @@
 import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteAdminRole } from '$lib/role-labels';
 
 const paramsSchema = z.object({ id: z.uuid() });
 const bodySchema = z.object({ confirmUnassign: z.boolean().optional().default(false) });
@@ -8,7 +9,7 @@ const bodySchema = z.object({ confirmUnassign: z.boolean().optional().default(fa
 export const DELETE = async ({ locals, params, request, platform }: any) => {
   // This route mirrors the database guard below. Keep both layers: hiding the
   // UI must never be the only authorization check for a destructive action.
-  if (locals.role !== 'ADMIN') error(403, 'Somente administradores podem excluir gêneros e tags');
+  if (!isSiteAdminRole(locals.role)) error(403, 'Somente a liderança e a moderação podem excluir gêneros e tags');
 
   const parsedParams = paramsSchema.safeParse(params);
   if (!parsedParams.success) error(400, 'Termo inválido');

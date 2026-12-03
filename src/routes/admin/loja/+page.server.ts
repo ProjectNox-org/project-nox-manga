@@ -6,9 +6,10 @@ import {
   withSingleFlightCache
 } from '$lib/server/admin-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 export const load = async ({ locals, platform }: any) => {
-  const isEditor = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+  const isEditor = isSiteStaffRole(locals.role);
   if (!isEditor) error(403, 'Acesso restrito à equipe editorial');
 
   return withSingleFlightCache(

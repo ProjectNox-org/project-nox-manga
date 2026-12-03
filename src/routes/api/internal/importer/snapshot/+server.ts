@@ -1,9 +1,10 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { loadSnapshot } from '$lib/server/importer-snapshot';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 export const GET: RequestHandler = async (event) => {
   const { locals, url } = event;
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !isSiteStaffRole(locals.role)) {
     return json({ error: 'Não autorizado' }, { status: 403 });
   }
 

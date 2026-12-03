@@ -1,8 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 export const GET = async ({ url, locals, platform }: any) => {
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !isSiteStaffRole(locals.role)) {
     return json({ error: 'Não autorizado' }, { status: 403 });
   }
   try {

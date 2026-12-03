@@ -13,7 +13,7 @@ const event = (role: string) => ({
 });
 
 describe('importer form actions enforce the importer role policy', () => {
-  it.each(['MODERATOR', 'GERENTE'])('rejects %s on every action before any SQL runs', async (role) => {
+  it.each(['GERENTE', 'USER'])('rejects %s on every action before any SQL runs', async (role) => {
     for (const [name, run] of Object.entries(actions)) {
       await expect((run as any)(event(role)), name).rejects.toMatchObject({ status: 403 });
     }

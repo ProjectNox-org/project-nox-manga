@@ -10,6 +10,7 @@ import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$li
 import { env } from '$env/dynamic/private';
 import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/yugabyte-auth';
 import { renewSessionExpiry, touchSessionLastSeen } from '$lib/server/account-security';
+import { isSiteAdminRole } from '$lib/role-labels';
 
 // During a session DB outage only prerendered static documents and the
 // intentional local-only logout are safe to release. They have no server-side
@@ -278,8 +279,12 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       // No panel access at all: 'Voltar ao painel' would loop back into this 403.
       return adminForbidden(event.request, 'Esta área é exclusiva da equipe editorial.', { href: '/', label: 'Voltar ao início' });
     }
-    if (event.url.pathname.startsWith('/admin/gestao') && event.locals.role !== 'ADMIN') {
+    // Members & roles: Líder and Moderador (admin-rbac limits what a Moderador may change). Site settings: Líder only.
+    if (event.url.pathname.startsWith('/admin/gestao/configuracoes') && event.locals.role !== 'ADMIN') {
       return adminForbidden(event.request, 'Esta área é exclusiva da liderança do site.');
+    }
+    if (event.url.pathname.startsWith('/admin/gestao') && !isSiteAdminRole(event.locals.role)) {
+      return adminForbidden(event.request, 'Esta área é exclusiva da liderança e da moderação do site.');
     }
   }
 

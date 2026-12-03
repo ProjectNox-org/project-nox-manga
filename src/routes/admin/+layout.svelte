@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
@@ -73,20 +74,22 @@
   let role = $derived((data.role || 'LEITOR').toUpperCase());
   let isAdmin = $derived(role === 'ADMIN');
   let isModerator = $derived(role === 'MODERATOR');
-  let isSiteManager = $derived(role === 'ADMIN' || role === 'GERENTE');
-  let isOwnerOrAdmin = $derived(role === 'ADMIN' || role === 'GERENTE');
+  // Líder or Moderador: global administration (OBS-007). GERENTE is a legacy id kept as it was.
+  let isSiteAdmin = $derived(isSiteAdminRole(role));
+  let isSiteManager = $derived(isSiteAdmin || role === 'GERENTE');
+  let isOwnerOrAdmin = $derived(isSiteAdmin || role === 'GERENTE');
   let canViewOverview = $derived(true);
   let canViewTickets = $derived(true);
   let canManageWorks = $derived(true);
   let canManageTags = $derived(true);
   let canManageShop = $derived(isOwnerOrAdmin);
-  // Same roles as the Importer page guard (SEC-002); showing it to MODERATOR only led to 403s.
-  let canViewImporter = $derived(['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(role ?? ''));
-  let canManageMembers = $derived(isAdmin);
+  // Same roles as the Importer page guard (site staff, Moderador included).
+  let canViewImporter = $derived(isSiteStaffRole(role));
+  let canManageMembers = $derived(isSiteAdmin);
   // Global Scan Management is an ADMIN-only route.
   let canManageScans = $derived(isAdmin);
   let canViewStaff = $derived(isOwnerOrAdmin || isModerator);
-  let canViewSystem = $derived(isAdmin);
+  let canViewSystem = $derived(isSiteAdmin);
   let canManageConfig = $derived(isAdmin);
 
   // Role metadata
@@ -362,6 +365,7 @@
                 href="/admin"
                 class="nav-link"
                 class:active={isActive('/admin', true)}
+                aria-current={isActive('/admin', true) ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <LayoutDashboard size={16} class="nav-icon" />
@@ -372,6 +376,7 @@
                   href={data.userScans[0].slug ? `/scan/${encodeURIComponent(data.userScans[0].slug)}` : `/scan?id=${data.userScans[0].id}`}
                   class="nav-link"
                   class:active={isActive('/scan')}
+                  aria-current={isActive('/scan') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
@@ -382,6 +387,7 @@
                   href="/admin/scans"
                   class="nav-link"
                   class:active={isActive('/admin/scans')}
+                  aria-current={isActive('/admin/scans') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
@@ -421,6 +427,7 @@
                 href="/admin/tickets?tab=relatorios"
                 class="nav-link"
                 class:active={isActive('/admin/tickets', false, 'relatorios')}
+                aria-current={isActive('/admin/tickets', false, 'relatorios') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Flag size={16} class="nav-icon" />
@@ -430,11 +437,12 @@
                 {/if}
               </a>
 
-              {#if isAdmin}
+              {#if isSiteAdmin}
                 <a
                   href="/admin/tickets?tab=scans"
                   class="nav-link"
                   class:active={isActive('/admin/tickets', false, 'scans')}
+                  aria-current={isActive('/admin/tickets', false, 'scans') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <FileCheck size={16} class="nav-icon" />
@@ -450,6 +458,7 @@
                   href="/admin/tickets?tab=moderacao"
                   class="nav-link"
                   class:active={isActive('/admin/tickets', false, 'moderacao')}
+                  aria-current={isActive('/admin/tickets', false, 'moderacao') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <ShieldAlert size={16} class="nav-icon" />
@@ -465,6 +474,7 @@
                   href="/admin/tickets?tab=obras"
                   class="nav-link"
                   class:active={isActive('/admin/tickets', false, 'obras')}
+                  aria-current={isActive('/admin/tickets', false, 'obras') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <BookOpen size={16} class="nav-icon" />
@@ -503,6 +513,7 @@
                   href="/admin/obras"
                   class="nav-link"
                   class:active={isActive('/admin/obras')}
+                  aria-current={isActive('/admin/obras') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <BookOpen size={16} class="nav-icon" />
@@ -514,6 +525,7 @@
                   href="/admin/tags"
                   class="nav-link"
                   class:active={isActive('/admin/tags')}
+                  aria-current={isActive('/admin/tags') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Tags size={16} class="nav-icon" />
@@ -548,6 +560,7 @@
                 href="/admin/loja"
                 class="nav-link"
                 class:active={isActive('/admin/loja', true)}
+                aria-current={isActive('/admin/loja', true) ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <ShoppingBag size={16} class="nav-icon" />
@@ -557,6 +570,7 @@
                 href="/admin/loja?tab=cores"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'cores')}
+                aria-current={isActive('/admin/loja', false, 'cores') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Palette size={16} class="nav-icon" />
@@ -566,6 +580,7 @@
                 href="/admin/loja?tab=titulos"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'titulos')}
+                aria-current={isActive('/admin/loja', false, 'titulos') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Tag size={16} class="nav-icon" />
@@ -575,6 +590,7 @@
                 href="/admin/loja?tab=molduras"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'molduras')}
+                aria-current={isActive('/admin/loja', false, 'molduras') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Crown size={16} class="nav-icon" />
@@ -584,6 +600,7 @@
                 href="/admin/loja?tab=banners"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'banners')}
+                aria-current={isActive('/admin/loja', false, 'banners') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <ImageIcon size={16} class="nav-icon" />
@@ -723,17 +740,19 @@
                   href="/admin/gestao"
                   class="nav-link"
                   class:active={isActive('/admin/gestao')}
+                  aria-current={isActive('/admin/gestao') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Users size={16} class="nav-icon" />
                   <span>Membros</span>
                 </a>
               {/if}
-              {#if canManageConfig}
+              {#if canViewSystem}
                 <a
                   href="/admin/rankings"
                   class="nav-link"
                   class:active={isActive('/admin/rankings')}
+                  aria-current={isActive('/admin/rankings') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Trophy size={16} class="nav-icon" />
@@ -745,6 +764,7 @@
                   href="/admin/scans"
                   class="nav-link"
                   class:active={isActive('/admin/scans')}
+                  aria-current={isActive('/admin/scans') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
@@ -756,6 +776,7 @@
                   href="/admin/staff"
                   class="nav-link"
                   class:active={isActive('/admin/staff')}
+                  aria-current={isActive('/admin/staff') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <UserCheck size={16} class="nav-icon" />
@@ -767,6 +788,7 @@
                   href="/admin/health"
                   class="nav-link"
                   class:active={isActive('/admin/health') || isActive('/admin/sistema')}
+                  aria-current={isActive('/admin/health') || isActive('/admin/sistema') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Server size={16} class="nav-icon" />
@@ -778,6 +800,7 @@
                   href="/admin/gestao/configuracoes"
                   class="nav-link"
                   class:active={isActive('/admin/gestao/configuracoes') || isActive('/admin/configuracoes')}
+                  aria-current={isActive('/admin/gestao/configuracoes') || isActive('/admin/configuracoes') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Settings size={16} class="nav-icon" />

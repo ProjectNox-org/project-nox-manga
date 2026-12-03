@@ -13,6 +13,7 @@ import {
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { canModerateCommunity, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
 import type { PageServerLoad, Actions } from './$types';
+import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
 
 export const load: PageServerLoad = async ({ locals, url, platform }) => {
   if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
@@ -27,9 +28,9 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
     return { rows: [] as any[] };
   };
 
-  const isAdmin = locals.role === 'ADMIN';
+  const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
   const canModerate = canModerateCommunity(locals.role);
-  const isSiteManager = locals.role === 'ADMIN' || locals.role === 'GERENTE';
+  const isSiteManager = isSiteAdminRole(locals.role) || locals.role === 'GERENTE';
   const requestedTab = url.searchParams.get('tab') || 'relatorios';
 
   // Strict permission guard: non-admin users cannot access 'scans',
@@ -557,7 +558,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
 export const actions: Actions = {
   updateReportStatus: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !isSiteStaffRole(locals.role)) {
       return fail(403, { error: 'Não autorizado.' });
     }
 
@@ -586,7 +587,7 @@ export const actions: Actions = {
       if (!rep.assigned_to) {
         return fail(400, { error: 'Você precisa assumir este ticket antes de emitir um veredito (Resolver ou Rejeitar).' });
       }
-      if (rep.assigned_to !== locals.user.id && locals.role !== 'ADMIN') {
+      if (rep.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
         return fail(403, { error: 'Apenas o operador responsável pode resolver ou rejeitar este ticket.' });
       }
     }
@@ -636,7 +637,7 @@ export const actions: Actions = {
   },
 
   resolveBatchReports: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !isSiteStaffRole(locals.role)) {
       return fail(403, { error: 'Não autorizado.' });
     }
 
@@ -667,7 +668,7 @@ export const actions: Actions = {
         return fail(400, { error: 'Todos os tickets do lote precisam ser assumidos antes de emitir um veredito.' });
       }
       const otherAssigned = reps.find((r: any) => r.assigned_to !== locals.user.id);
-      if (otherAssigned && locals.role !== 'ADMIN') {
+      if (otherAssigned && !isSiteAdminRole(locals.role)) {
         return fail(403, { error: 'Você só pode resolver relatórios atribuídos a você.' });
       }
     }
@@ -722,7 +723,7 @@ export const actions: Actions = {
 
   reviewScanPartner: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only global ADMIN can review Scan Partner applications
-    if (locals.role !== 'ADMIN') {
+    if (!isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Acesso negado. Apenas Administradores Globais podem avaliar solicitações de scan.' });
     }
 
@@ -751,7 +752,7 @@ export const actions: Actions = {
     if (!partnerReq.assigned_to) {
       return fail(400, { message: 'Você precisa assumir esta candidatura antes de emitir um veredito (Aprovar ou Recusar).' });
     }
-    if (partnerReq.assigned_to !== locals.user.id && locals.role !== 'ADMIN') {
+    if (partnerReq.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Apenas o operador responsável pode avaliar esta candidatura.' });
     }
 
@@ -872,7 +873,7 @@ export const actions: Actions = {
       if (rep && !rep.assigned_to) {
         return fail(400, { message: 'Você precisa assumir esta denúncia antes de executar ações de moderação ou emitir um veredito.' });
       }
-      if (rep && rep.assigned_to !== locals.user.id && locals.role !== 'ADMIN') {
+      if (rep && rep.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
         return fail(403, { message: 'Apenas o moderador responsável pode executar decisões nesta denúncia.' });
       }
     }
@@ -993,7 +994,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Dados incompletos para assumir ticket.' });
     }
 
-    const isAdmin = locals.role === 'ADMIN';
+    const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
     const canMod = canModerateCommunity(locals.role);
 
     if (ticketType === 'scan' && !isAdmin) {
@@ -1096,7 +1097,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Dados incompletos para liberar ticket.' });
     }
 
-    const isAdmin = locals.role === 'ADMIN';
+    const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
 
     if (ticketType === 'scan') {
       const scanRes = await executeYugabyteSql(
@@ -1171,7 +1172,7 @@ export const actions: Actions = {
 
   deleteTicket: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only Global ADMIN can delete tickets
-    if (locals.role !== 'ADMIN') {
+    if (!isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Apenas Administradores Globais podem excluir tickets.' });
     }
 
@@ -1234,7 +1235,7 @@ export const actions: Actions = {
   },
 
   reviewWorkRequest: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'GERENTE'].includes(locals.role || '')) {
+    if (!locals.user || !(isSiteAdminRole(locals.role) || locals.role === 'GERENTE')) {
       return fail(403, { message: 'Acesso negado. Apenas administradores e gerentes do site possuem autorização para avaliar adesão de obras.' });
     }
 

@@ -21,6 +21,10 @@ import {
   type EditorAction,
   type OwnerAction
 } from '$lib/server/editor-actions';
+import { isSiteStaffRole } from '$lib/role-labels';
+// Owner-scope actions a Moderador may run; settings, hard deletes and test-account flags stay Líder-only.
+const MODERATOR_OWNER_ACTIONS: readonly string[] = ['suspend_member', 'suspend', 'set_role', 'role', 'moderate'];
+
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
   const text = await request.text();
@@ -39,10 +43,12 @@ export const POST = async ({ request, locals, platform }: any) => {
   }
 
   // Strict server-side RBAC guard using verified locals.role before touching any RPC
-  if (body.scope === 'owner' && locals.role !== 'ADMIN') {
+  // Owner scope: Líder only, except member management and comment moderation, which a Moderador also runs
+  // (admin-rbac then limits a Moderador to Staff/User changes and never touches a Líder).
+  if (body.scope === 'owner' && !(locals.role === 'ADMIN' || (locals.role === 'MODERATOR' && MODERATOR_OWNER_ACTIONS.includes(body.action)))) {
     error(403, 'Esta ação é exclusiva da liderança do site.');
   }
-  if (body.scope === 'editor' && !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (body.scope === 'editor' && !isSiteStaffRole(locals.role)) {
     error(403, 'Esta ação é exclusiva da equipe editorial.');
   }
 
@@ -116,7 +122,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const commentId = body.data?.comment_id ? String(body.data.comment_id) : (body.data?.id ? String(body.data.id) : null);
     if (!commentId) error(400, 'ID do comentário obrigatório');
 
-    const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+    const isStaff = isSiteStaffRole(locals.role);
 
     // 1. Fetch target comment from YugabyteDB
     const targetRes = await executeYugabyteSql<{ id: string; user_id: string; chapter_id: string; work_id: string }>(
@@ -841,7 +847,9 @@ export const POST = async ({ request, locals, platform }: any) => {
     data = { ok: true, slot, equipped: !isUnequip, item_id: finalVal };
     problem = null;
   } else if (body.scope === 'owner') {
-    if (locals.role !== 'ADMIN') error(403, 'Esta ação é exclusiva da liderança do site.');
+    if (!(locals.role === 'ADMIN' || (locals.role === 'MODERATOR' && MODERATOR_OWNER_ACTIONS.includes(body.action)))) {
+      error(403, 'Esta ação é exclusiva da liderança do site.');
+    }
     const targetUserId = body.data?.user_id ? String(body.data.user_id) : (body.data?.id ? String(body.data.id) : null);
     if (body.action === 'suspend_member' || body.action === 'suspend') {
       if (!targetUserId) error(400, 'ID do usuário obrigatório.');

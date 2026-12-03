@@ -1,6 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import { adminLayoutCache, adminLayoutFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
 
 const ADMIN_LAYOUT_COUNTS_TTL_MS = 30_000;
 
@@ -9,13 +10,15 @@ export const load = async ({ locals, platform }: any) => {
     throw redirect(303, '/entrar?redirect=/admin');
   }
 
-  const isAdmin = locals.role === 'ADMIN';
+  const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador: global administration
   const isModerator = locals.role === 'MODERATOR';
   const canModerate = isAdmin || isModerator;
-  const isSiteManager = locals.role === 'ADMIN' || locals.role === 'GERENTE';
-  const cacheKey = isAdmin ? 'admin' : (isModerator ? 'moderator' : (isSiteManager ? 'manager' : 'editorial'));
+  const isSiteManager = isSiteAdminRole(locals.role) || locals.role === 'GERENTE';
+  const cacheKey = locals.role === 'ADMIN' ? 'admin' : (isModerator ? 'moderator' : (isSiteManager ? 'manager' : 'editorial'));
 
-  return withSingleFlightCache(adminLayoutCache, adminLayoutFlights, cacheKey, ADMIN_LAYOUT_COUNTS_TTL_MS, async () => {
+  // Hides editorial shortcuts only; the server guards (editor(), /api/action) are what enforce it.
+  const canEdit = isSiteStaffRole(locals.role);
+  const counts = await withSingleFlightCache(adminLayoutCache, adminLayoutFlights, cacheKey, ADMIN_LAYOUT_COUNTS_TTL_MS, async () => {
     const [reportsRes, scansRes, modRes, workReqsRes] = await Promise.all([
       executeYugabyteSql(
         `SELECT count(*)::int AS cnt
@@ -80,4 +83,5 @@ export const load = async ({ locals, platform }: any) => {
       totalTicketsCount
     };
   });
+  return { ...counts, canEdit };
 };

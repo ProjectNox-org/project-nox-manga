@@ -2,10 +2,11 @@ import { invalidateImporterSnapshotCache, loadSnapshot } from "$lib/server/impor
 import { fail, error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import type { Actions, PageServerLoad } from './$types';
+import { isSiteStaffRole } from '$lib/role-labels';
 
-// The /admin hook also admits MODERATOR (and the legacy GERENTE id); the Importer is narrower.
+// Site staff (Líder, Moderador, Staff); the /admin hook also admits the legacy GERENTE id, the Importer does not.
 function assertImporterRole(locals: App.Locals) {
-  if (!locals.user?.id || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) error(403);
+  if (!locals.user?.id || !isSiteStaffRole(locals.role)) error(403);
 }
 
 export const load: PageServerLoad = async (event) => {
