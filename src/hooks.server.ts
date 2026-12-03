@@ -275,26 +275,10 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       });
     }
     if (!['STAFF_SITE', 'MODERATOR', 'ADMIN', 'EDITOR', 'GERENTE'].includes(event.locals.role || '')) {
-      return new Response(JSON.stringify({ message: 'Esta área é exclusiva da equipe editorial.' }), {
-        status: 403,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'private, no-cache, no-store, must-revalidate',
-          'Pragma': 'no-cache',
-          'Expires': '0'
-        }
-      });
+      return adminForbidden(event.request, 'Esta área é exclusiva da equipe editorial.');
     }
     if (event.url.pathname.startsWith('/admin/gestao') && event.locals.role !== 'ADMIN') {
-      return new Response(JSON.stringify({ message: 'Esta área é exclusiva da liderança do site.' }), {
-        status: 403,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'private, no-cache, no-store, must-revalidate',
-          'Pragma': 'no-cache',
-          'Expires': '0'
-        }
-      });
+      return adminForbidden(event.request, 'Esta área é exclusiva da liderança do site.');
     }
   }
 
@@ -427,6 +411,24 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     response.headers.set('X-Robots-Tag', 'noindex, nofollow');
 
   return response;
+}
+
+const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// Browsers navigating here used to get raw JSON; API callers still get JSON.
+function adminForbidden(request: Request, message: string): Response {
+  const headers = {
+    'Cache-Control': 'private, no-cache, no-store, must-revalidate',
+    Pragma: 'no-cache',
+    Expires: '0',
+  };
+  if (!(request.headers.get('accept') || '').includes('text/html')) {
+    return new Response(JSON.stringify({ message }), { status: 403, headers: { ...headers, 'Content-Type': 'application/json' } });
+  }
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Acesso restrito · Project Nox</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#07080c;color:#e5e7eb;font:16px/1.5 system-ui,sans-serif;padding:24px}main{max-width:32rem}small{color:#a78bfa;letter-spacing:.12em;font-weight:700}h1{font-size:2rem;margin:.25rem 0}p{color:#9ca3af}a{display:inline-block;margin-top:1rem;padding:.75rem 1.25rem;border-radius:.75rem;background:#7c3aed;color:#fff;text-decoration:none;font-weight:600}</style></head>
+<body><main><small>PROJECT NOX · 403</small><h1>Acesso restrito.</h1><p>${escapeHtml(message)}</p><a href="/admin">Voltar ao painel</a></main></body></html>`;
+  return new Response(html, { status: 403, headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
