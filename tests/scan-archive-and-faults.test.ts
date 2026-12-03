@@ -406,4 +406,80 @@ describe('Scan archives, office docs, Unicode headers, and fault-injection resil
     expect(prod.rows[0]?.status).toBe('IN_PROGRESS');
     await cleanupChunkSession('nonexistent');
   });
+
+  it('retries transient Telegram upload failures with purpose scan_chapter without falling back to editorial', async () => {
+    const zipBytes = fflate.zipSync({ '001.png': VALID_1X1_PNG });
+    const pkgKey = `production/${ids.scan}/${ids.prodCh}/typeset/retry-pkg.zip`;
+    await writeVaultBuffer(pkgKey, zipBytes);
+
+    uploadStorageMock.mockReset();
+    uploadStorageMock
+      .mockRejectedValueOnce(new Error('Telegram indisponível'))
+      .mockResolvedValueOnce({
+        id: crypto.randomUUID(),
+        botReference: 'PARTNER_SCAN_STORAGE',
+        providerKey: 'tg-file-retry-ok'
+      });
+
+    const published = await publishProductionChapterToWebp({
+      productionChapterId: ids.prodCh,
+      scanId: ids.scan,
+      targetWorkId: ids.work,
+      targetChapterNumber: 101,
+      actorId: ids.owner,
+      latestTypesetFile: {
+        provider: 'PRIVATE_VAULT',
+        file_key: pkgKey,
+        file_name: 'retry-pkg.zip'
+      }
+    });
+
+    expect(published.pageCount).toBe(1);
+    expect(uploadStorageMock).toHaveBeenCalledTimes(2);
+    expect(uploadStorageMock.mock.calls[0]?.[0]?.purpose).toBe('scan_chapter');
+    expect(uploadStorageMock.mock.calls[1]?.[0]?.purpose).toBe('scan_chapter');
+  });
+
+  it('guards concurrent publishes on the same production chapter allowing 1 completion and rejecting duplicate in-flight', async () => {
+    const zipBytes = fflate.zipSync({ '001.png': VALID_1X1_PNG });
+    const pkgKey = `production/${ids.scan}/${ids.prodCh}/typeset/lock-pkg.zip`;
+    await writeVaultBuffer(pkgKey, zipBytes);
+
+    uploadStorageMock.mockReset();
+    uploadStorageMock.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      return {
+        id: crypto.randomUUID(),
+        botReference: 'PARTNER_SCAN_STORAGE',
+        providerKey: 'tg-file-lock-ok'
+      };
+    });
+
+    const opts = {
+      productionChapterId: ids.prodCh,
+      scanId: ids.scan,
+      targetWorkId: ids.work,
+      targetChapterNumber: 102,
+      actorId: ids.owner,
+      latestTypesetFile: {
+        provider: 'PRIVATE_VAULT',
+        file_key: pkgKey,
+        file_name: 'lock-pkg.zip'
+      }
+    };
+
+    const [r1, r2] = await Promise.allSettled([
+      publishProductionChapterToWebp(opts),
+      publishProductionChapterToWebp(opts)
+    ]);
+
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0].reason?.message || rejected[0].reason)).toContain('CHAPTER_PUBLISH_IN_PROGRESS');
+
+    const chRows = await activeDb.query(`SELECT id FROM public.chapters WHERE work_id = $1 AND number = 102`, [ids.work]);
+    expect(chRows.rows).toHaveLength(1);
+  });
 });
