@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { invalidateAll } from '$app/navigation';
   import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
   import { coverFallback } from '$lib/cover-fallback';
   import {
@@ -66,7 +67,9 @@
   </p>
   {#if data.metricsUnavailable}
     <p class="dash-alert" role="alert">
-      Parte das métricas não pôde ser consultada agora. Os campos com “—” estão indisponíveis — não significam zero. Recarregue em instantes.
+      Parte das métricas não pôde ser consultada agora. Os campos com “—” estão indisponíveis — não significam zero.
+      <!-- B-055: a failed snapshot is not cached, so refetching really retries the queries. -->
+      <button type="button" class="dash-retry" onclick={() => invalidateAll()}>Tentar novamente</button>
     </p>
   {/if}
 
@@ -454,6 +457,18 @@
     font-size: 11px;
     color: #7b8396;
     font-weight: 500;
+  }
+
+  .dash-retry {
+    margin-left: 8px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
   }
 
   .dash-title {
