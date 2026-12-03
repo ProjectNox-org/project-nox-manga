@@ -526,6 +526,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
       return {
         ticketsQueryFailed: sqlFailures.length > 0,
+        fetchedAt: new Date().toISOString(),
         isAdmin,
         canModerate,
         isSiteManager,

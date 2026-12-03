@@ -36,6 +36,25 @@
 
   let { data } = $props();
 
+  // B-025: no auto-reload here (open forms would lose context); show the data age and offer a refresh.
+  const TICKETS_STALE_MS = 300_000;
+  let ticketsNow = $state(Date.now());
+  let ticketsRefreshing = $state(false);
+  const ticketsAgeMs = $derived(ticketsNow - new Date(data.fetchedAt).getTime());
+  $effect(() => {
+    const tick = setInterval(() => (ticketsNow = Date.now()), 30_000);
+    return () => clearInterval(tick);
+  });
+  async function refreshTickets() {
+    ticketsRefreshing = true;
+    try {
+      await invalidateAll();
+    } finally {
+      ticketsRefreshing = false;
+      ticketsNow = Date.now();
+    }
+  }
+
   let activeTab = $derived(data.activeTab || 'relatorios');
   // On phones the tab bar scrolls sideways; keep the active tab in view (it rendered half off-screen).
   $effect(() => {
@@ -474,6 +493,12 @@
   </header>
 
   <!-- In-page Navigation Tabs -->
+  <p class="tickets-freshness" class:stale={ticketsAgeMs > TICKETS_STALE_MS}>
+    Dados de {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')}{ticketsAgeMs > TICKETS_STALE_MS ? ` — desatualizados há ${Math.round(ticketsAgeMs / 60_000)} min` : ''}
+    <button type="button" class="tickets-refresh" onclick={refreshTickets} disabled={ticketsRefreshing}>
+      {ticketsRefreshing ? 'Atualizando…' : 'Atualizar'}
+    </button>
+  </p>
   {#if data.ticketsQueryFailed}
     <p class="tickets-sql-alert" role="alert">
       Falha ao consultar os tickets no banco. Os números e listas abaixo podem estar incompletos ou zerados — não indicam ausência de pendências.
@@ -5112,4 +5137,8 @@
     }
   }
   .tickets-sql-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fca5a5; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); font-size: 0.9rem; }
+  .tickets-freshness { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 0.8rem; color: rgba(255, 255, 255, 0.55); }
+  .tickets-freshness.stale { color: #fbbf24; }
+  .tickets-refresh { min-height: 32px; padding: 4px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.15); background: transparent; color: inherit; cursor: pointer; }
+  .tickets-refresh:disabled { opacity: 0.6; cursor: wait; }
 </style>
