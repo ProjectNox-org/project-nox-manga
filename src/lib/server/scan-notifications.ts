@@ -100,7 +100,49 @@ export async function createScanNotification(params: ScanNotificationParams) {
     platformEnv
   );
   const notification = result.rows[0]?.result;
-  if (!notification?.notification_id) return { notificationId: null, emailQueued: false, deduped: !!notification?.idempotent };
+  if (!notification?.notification_id || notification?.idempotent) {
+    return {
+      notificationId: notification?.notification_id || null,
+      globalNotificationId: null,
+      emailQueued: false,
+      deduped: !!notification?.idempotent
+    };
+  }
+
+  // Canal 1 (Central Global do Perfil /notificacoes): espelhar com email_state='NONE' para coexistência sem reenviar e-mails
+  let globalNotificationId: string | null = null;
+  try {
+    const globalDedupeKey = `scan:${params.scanId}:${params.dedupeKey}`;
+    const globalRes = await executeYugabyteSql<{ id: string }>(
+      `INSERT INTO public.notifications
+         (user_id, actor_user_id, kind, type, title, body, href, dedupe_key, priority, scan_id, context, entity_type, entity_id, email_state)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'SCAN',$12,'NONE')
+       ON CONFLICT (user_id, dedupe_key) DO NOTHING
+       RETURNING id`,
+      [
+        params.recipientUserId,
+        params.actorUserId || null,
+        scanType.toLowerCase(),
+        scanType,
+        params.title,
+        params.body,
+        params.deepLink || '#',
+        globalDedupeKey,
+        params.priority || 'NORMAL',
+        params.scanId,
+        params.context || null,
+        String(notification.notification_id)
+      ],
+      platformEnv
+    );
+    globalNotificationId = globalRes.rows[0]?.id ? String(globalRes.rows[0].id) : null;
+  } catch (globalErr: any) {
+    if (globalErr?.code !== '42P01') {
+      console.error('[SCAN_GLOBAL_NOTIFICATION_MIRROR_FAILED]', {
+        message: String(globalErr?.message || globalErr).slice(0, 200)
+      });
+    }
+  }
 
   let emailQueued = false;
   let outboxId: string | undefined;
@@ -194,5 +236,5 @@ export async function createScanNotification(params: ScanNotificationParams) {
       }
     }
   }
-  return { notificationId: notification.notification_id, emailQueued, outboxId };
+  return { notificationId: notification.notification_id, globalNotificationId, emailQueued, outboxId, deduped: false };
 }

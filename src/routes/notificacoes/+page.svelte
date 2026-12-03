@@ -425,10 +425,12 @@
         badgeColor: '#fde68a'
       };
     }
-    if (t.includes('APPLICATION') || t.includes('RECRUIT') || t.includes('SCAN') || t.includes('PIPELINE') || t.includes('STAGE') || t.includes('TASK')) {
+    if (t.includes('APPLICATION') || t.includes('RECRUIT') || t.includes('SCAN') || t.includes('PIPELINE') || t.includes('STAGE') || t.includes('TASK') || t.includes('REWORK') || t.includes('DEADLINE') || t.includes('QC_ISSUE')) {
       return {
         icon: Users,
-        label: t.includes('PIPELINE') || t.includes('STAGE') || t.includes('TASK') ? 'Produção da Scan' : 'Scan Parceira',
+        label: t.includes('PIPELINE') || t.includes('STAGE') || t.includes('TASK') || t.includes('REWORK') || t.includes('DEADLINE') || t.includes('QC_ISSUE')
+          ? 'Produção da Scan'
+          : 'Scan Parceira',
         colorClass: 'type-scan',
         badgeBg: 'rgba(16, 185, 129, 0.2)',
         badgeColor: '#6ee7b7'

@@ -64,10 +64,22 @@ async function runAutoDrop(
     availability_version: number;
   }> = Array.isArray(payload.events) ? payload.events : [];
 
+  const scanSlugCache = new Map<string, string | null>();
   const shouldSkipEmail = onlyTestChapters && !allowTestEmail;
   let notificationsDispatched = 0;
   for (const ev of events) {
-    const deepLink = `/scan?id=${ev.scan_id}&tab=pipeline&stage=${ev.stage_slug}`;
+    if (!scanSlugCache.has(ev.scan_id)) {
+      const slugRes = await executeYugabyteSql<{ slug: string | null }>(
+        'SELECT slug FROM public.scans WHERE id = $1 LIMIT 1',
+        [ev.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ slug: string | null }> }));
+      scanSlugCache.set(ev.scan_id, slugRes.rows[0]?.slug || null);
+    }
+    const scanSlug = scanSlugCache.get(ev.scan_id);
+    const deepLink = scanSlug
+      ? `/scan/${scanSlug}?tab=pipeline&stage=${ev.stage_slug}`
+      : `/scan?id=${ev.scan_id}&tab=pipeline&stage=${ev.stage_slug}`;
     const dueTag = String(ev.due_at || '').slice(0, 13);
 
     if (ev.previous_assignee) {

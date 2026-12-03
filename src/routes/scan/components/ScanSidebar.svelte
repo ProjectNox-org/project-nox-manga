@@ -274,11 +274,11 @@
         </button>
 
         <div class="scan-role-lockup">
-          <span class="role-pill" class:is-owner={userRole === 'OWNER'} class:is-admin={userRole === 'ADMIN'}>
+          <span class="role-pill" class:is-owner={userRole === 'OWNER'} class:is-admin={userRole === 'ADMIN' || userRole === 'MANAGER'}>
             {#if userRole === 'OWNER'}
               <Crown size={10} />
               <span>DONO</span>
-            {:else if userRole === 'ADMIN'}
+            {:else if userRole === 'ADMIN' || userRole === 'MANAGER'}
               <Crown size={10} />
               <span>GERENTE</span>
             {:else}
@@ -307,7 +307,7 @@
           >
             <span class="scan-item-name">{s.name}</span>
             <span class="scan-item-role">
-              {s.role === 'OWNER' ? 'Dono' : s.role === 'ADMIN' ? 'Gerente' : 'Membro'}
+              {s.role === 'OWNER' ? 'Dono' : (s.role === 'ADMIN' || s.role === 'MANAGER') ? 'Gerente' : 'Membro'}
             </span>
           </button>
         {/each}
@@ -564,7 +564,7 @@
         <span>Recrutamento</span>
       </button>
 
-      {#if ['OWNER', 'ADMIN'].includes(userRole)}
+      {#if ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole)}
         <button
           type="button"
           class="nav-link-btn"
