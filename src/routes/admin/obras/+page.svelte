@@ -752,7 +752,7 @@
     position: relative;
     display: flex;
     align-items: center;
-    min-width: 280px;
+    min-width: min(280px, 100%); /* a fixed 280px overflowed the filter panel at 320px */
     flex: 1;
     max-width: 420px;
   }
@@ -766,6 +766,7 @@
 
   .search-input {
     width: 100%;
+    min-height: 44px;
     padding: 9px 36px 9px 36px;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1133,21 +1134,25 @@
 
   .mobile-card-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 6px 8px;
   }
 
+  /* The title is what staff scan for: own row, up to two lines (was cut to ~6 chars at 390px). */
   .mobile-card-title {
-    font-size: 13.5px;
+    flex: 1 0 100%;
+    font-size: 14px;
     font-weight: 750;
+    line-height: 1.3;
     color: #ffffff;
     text-decoration: none;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    flex: 1;
-    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .mobile-card-mid {
