@@ -522,7 +522,9 @@ function loggableRoute(event: any): string | undefined {
   return typeof id === 'string' && LOGGABLE_ROUTE_ID.test(id) ? id : undefined;
 }
 
-export const handleError = ({ error, event }: any) => {
+export const handleError = ({ error, event, status: kitStatus }: any) => {
+  // A missing route also lands here (SvelteKitError 404): it is not a server fault, so no alarm log and no 500 text.
+  if (kitStatus === 404) return { message: 'Página não encontrada' };
   const entry: Record<string, string | number> = { name: loggableName(error) };
   const code = loggableCode(error);
   if (code) entry.code = code;
