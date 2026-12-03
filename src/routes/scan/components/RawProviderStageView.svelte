@@ -1816,7 +1816,8 @@
   .card-chapter-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
   }
 
   .chapter-badge {
@@ -1826,6 +1827,8 @@
     background: rgba(56, 189, 248, 0.1);
     padding: 1px 6px;
     border-radius: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .chapter-sublabel {
@@ -2397,6 +2400,14 @@
       justify-content: center;
       padding: 9px 8px;
       font-size: 12.5px;
+    }
+
+    @media (max-width: 360px) {
+      .segment-btn {
+        padding: 8px 6px;
+        font-size: 11px;
+        gap: 4px;
+      }
     }
 
     .desktop-only {

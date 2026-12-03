@@ -972,15 +972,18 @@
     border-radius: 12px;
     padding: 0.75rem 0.9rem;
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.65rem;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.05);
     min-width: 0;
   }
 
   @media (min-width: 640px) {
     .workspace-header {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
       padding: 0.85rem 1.25rem;
       border-radius: 14px;
       gap: 1.1rem;
@@ -1049,7 +1052,8 @@
   .header-stats-row {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.45rem;
     font-size: 0.78rem;
     color: var(--scan-text-muted, #94a3b8);
     min-width: 0;
@@ -1118,6 +1122,13 @@
 
   .header-action-col {
     flex-shrink: 0;
+    align-self: flex-start;
+  }
+
+  @media (min-width: 640px) {
+    .header-action-col {
+      align-self: auto;
+    }
   }
 
   /* Sleek, compact Minha Fila pill with 38px touch target */
@@ -1218,6 +1229,12 @@
     }
   }
 
+  @media (min-width: 1280px) {
+    .workspace-grid-layout {
+      grid-template-columns: minmax(0, 1.75fr) minmax(365px, 1fr);
+    }
+  }
+
   .grid-primary-col {
     display: flex;
     flex-direction: column;
@@ -1258,7 +1275,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.5rem;
     padding: 0 0.2rem;
     min-width: 0;
   }
@@ -1268,14 +1286,13 @@
     align-items: center;
     gap: 0.65rem;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 200px;
   }
 
   .title-text-group {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    overflow: hidden;
   }
 
   .icon-bubble {
@@ -1318,10 +1335,9 @@
     color: #ffffff;
     margin: 0;
     letter-spacing: -0.01em;
-    line-height: 1.2;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: break-word;
   }
 
   @media (min-width: 640px) {
@@ -2398,9 +2414,12 @@
     font-weight: 700;
     letter-spacing: -0.015em;
     color: #f4f4f5;
-    white-space: nowrap;
+    line-height: 1.25;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   @media (min-width: 640px) {
@@ -2412,10 +2431,13 @@
 
   .shortcut-hint {
     font-size: 0.72rem;
-    color: #94a3b8;
-    white-space: nowrap;
+    color: var(--scan-text-muted, #94a3b8);
+    line-height: 1.3;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   @media (max-width: 639px) {

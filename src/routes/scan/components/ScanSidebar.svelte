@@ -843,7 +843,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 4px 8px 16px;
+    padding: 4px 8px 32px;
     display: flex;
     flex-direction: column;
     gap: 14px;

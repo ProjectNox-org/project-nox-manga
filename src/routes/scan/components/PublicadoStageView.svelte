@@ -860,7 +860,7 @@
         <input
           type="search"
           bind:value={searchQuery}
-          placeholder="Buscar por obra ou capítulo..."
+          placeholder="Buscar obra ou cap..."
           class="compact-search-input"
           aria-label="Buscar capítulo publicado"
         />
@@ -1016,20 +1016,18 @@
                   </div>
 
                   <div class="meta-inline-strip">
-                    <span class="meta-item" title="Data da publicação">
+                    <span class="meta-item meta-date-item" title="Data da publicação">
                       <Calendar size={12} class="meta-ico" />
                       <span>{formatDateTime(item.publishedAt)}</span>
                       <span class="meta-rel-time">({formatRelativeDate(item.publishedAt)})</span>
                     </span>
                     {#if item.publishedBy}
-                      <span class="meta-sep" aria-hidden="true">•</span>
                       <span class="meta-item" title="Responsável pela publicação">
                         <User size={12} class="meta-ico" />
                         <span>{item.publishedBy}</span>
                       </span>
                     {/if}
                     {#if item.originType === 'CATALOG_DIRECT'}
-                      <span class="meta-sep" aria-hidden="true">•</span>
                       <span class="meta-origin-badge" title="Publicação registrada no catálogo">Catálogo Direto</span>
                     {/if}
                   </div>
@@ -1905,10 +1903,18 @@
     align-items: center;
     gap: 0.45rem;
     overflow-x: auto;
+    scroll-padding-inline: 12px;
     padding: 0.2rem 0.35rem 0.2rem 0.15rem;
     scrollbar-width: thin;
     scrollbar-color: #334155 transparent;
     scroll-behavior: smooth;
+  }
+
+  @media (min-width: 900px) {
+    .stages-track {
+      flex-wrap: wrap;
+      overflow-x: visible;
+    }
   }
 
   .stages-track-end-spacer {
@@ -2061,6 +2067,19 @@
     padding: 0.85rem 1rem;
   }
 
+  @media (max-width: 1120px) {
+    .card-summary-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.75rem;
+    }
+
+    .card-actions-cluster {
+      width: 100%;
+      flex-wrap: wrap;
+    }
+  }
+
   .card-main-info-group {
     display: flex;
     align-items: center;
@@ -2188,9 +2207,9 @@
   .meta-inline-strip {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
+    gap: 0.35rem 0.85rem;
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--scan-text-muted, #94a3b8);
     flex-wrap: wrap;
   }
 
@@ -2198,6 +2217,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
+    flex-wrap: wrap;
   }
 
   .meta-rel-time {
@@ -2871,6 +2891,10 @@
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 0.5rem;
+    }
+
+    .card-actions-cluster > :global(*:last-child:nth-child(odd)) {
+      grid-column: 1 / -1;
     }
 
     .btn-read-chapter,

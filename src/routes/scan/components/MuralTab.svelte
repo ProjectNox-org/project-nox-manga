@@ -4,20 +4,12 @@
     Plus,
     X,
     FileText,
-    Image,
     Download,
     Eye,
     Upload,
     MessageCircle,
-    ThumbsUp,
-    Heart,
-    Flame,
-    Sparkles,
     Trash2,
-    Send,
-    CornerDownRight,
-    AlertCircle,
-    CheckCircle2
+    Send
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { relativeTime } from '$lib/types';
@@ -31,6 +23,10 @@
     positions = [],
     team = []
   } = $props();
+  $effect(() => {
+    void positions;
+    void team;
+  });
 
   let filterType = $state<'ALL' | 'AVISO' | 'IMPORTANTE' | 'PRODUCAO' | 'ATUALIZACAO' | 'GERAL'>('ALL');
   let filteredPosts = $derived(
@@ -53,16 +49,9 @@
 
   // Active Comment Input per Post
   let activeReplyPostId = $state<string | null>(null);
-  let replyContent = $state('');
-  let isSubmittingReply = $state(false);
 
   // Image Lightbox Preview
   let lightboxUrl = $state<string | null>(null);
-
-  // Autocomplete popup
-  let showMentionMenu = $state(false);
-  let mentionQuery = $state('');
-  let mentionTargetField = $state<'post' | 'comment'>('post');
 
   function handleFileSelect(event: Event) {
     const target = event.target as HTMLInputElement;
@@ -108,16 +97,6 @@
     const sizes = ['B', 'KB', 'MB', 'GB'];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  }
-
-  // Quick mention insertion
-  function insertMention(token: string) {
-    if (mentionTargetField === 'post') {
-      postContent += ` @${token} `;
-    } else {
-      replyContent += ` @${token} `;
-    }
-    showMentionMenu = false;
   }
 </script>
 
@@ -271,7 +250,7 @@
               </div>
 
               <div class="attachments-grid">
-                {#each post.scan_attachments as att}
+                {#each post.scan_attachments as att (att.id)}
                   {#if att.mime_type.startsWith('image/')}
                     <!-- Inline Image Attachment Preview -->
                     <div class="attachment-image-card">
@@ -333,7 +312,7 @@
                 <input type="hidden" name="post_id" value={post.id} />
                 <input type="hidden" name="scan_id" value={scanId} />
 
-                {#each ['👍', '❤️', '🎉', '🔥', '👀'] as emoji}
+                {#each ['👍', '❤️', '🎉', '🔥', '👀'] as emoji (emoji)}
                   {@const rxCount = (post.scan_mural_reactions || []).filter((r: any) => r.emoji === emoji).length}
                   {@const userReacted = (post.scan_mural_reactions || []).some((r: any) => r.emoji === emoji && r.user_id === userProfile?.id)}
                   <button
@@ -367,7 +346,7 @@
             <div class="comments-section">
               {#if post.scan_mural_comments && post.scan_mural_comments.length > 0}
                 <div class="comments-list">
-                  {#each post.scan_mural_comments as c}
+                  {#each post.scan_mural_comments as c (c.id)}
                     <div class="comment-bubble">
                       <UserAvatar
                         avatarId={c.author?.avatar_id}
@@ -517,7 +496,7 @@
           <!-- Uploaded files list preview in modal -->
           {#if uploadedFiles.length > 0}
             <div class="files-preview-list">
-              {#each uploadedFiles as f, i}
+              {#each uploadedFiles as f, i (`${f.name}:${i}`)}
                 <div class="file-chip">
                   <span class="file-name truncate">{f.name}</span>
                   <span class="file-bytes">({formatBytes(f.size)})</span>
@@ -687,7 +666,7 @@
 
   .post-timestamp {
     font-size: 11px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .post-badge-group {
@@ -727,7 +706,7 @@
   .btn-icon-action {
     all: unset;
     cursor: pointer;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     padding: 4px;
     border-radius: 4px;
     transition: all 0.12s;
@@ -774,7 +753,7 @@
     font-size: 10px;
     font-weight: 700;
     letter-spacing: 0.06em;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .attachments-grid {
@@ -874,7 +853,7 @@
 
   .filesize {
     font-size: 10.5px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .btn-file-action {
@@ -1008,7 +987,7 @@
 
   .comment-time {
     font-size: 10px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .comment-text {
@@ -1225,7 +1204,7 @@
 
   .format-hints {
     font-size: 11px;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .files-preview-list {

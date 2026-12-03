@@ -4,17 +4,10 @@
     BookOpen,
     Search,
     Plus,
-    Tag,
     Edit3,
     Trash2,
-    CheckCircle2,
     Lightbulb,
-    HelpCircle,
-    ExternalLink,
-    ChevronRight,
-    Sparkles,
     FileText,
-    Layers,
     Download,
     X,
     Bold,
@@ -26,12 +19,11 @@
     Minus,
     UploadCloud,
     Paperclip,
-    AlertTriangle,
-    Eye,
-    Archive
+    AlertTriangle
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
+  import { sanitizeSafeHttpUrl } from '$lib/scan-deadlines';
 
   let {
     tutorials = [],
@@ -230,17 +222,38 @@
     return result;
   }
 
-  function formatInline(text: string): string {
-    if (!text) return '';
-    const escaped = text
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  type InlineToken =
+    | { type: 'text' | 'strong' | 'em'; value: string }
+    | { type: 'link'; value: string; href: string };
 
-    return escaped
-      .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*(.*?)\*/g, '<em>$1</em>')
-      .replace(/\[(.*?)\]\((.*?)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="doc-link">$1</a>');
+  function parseInlineTokens(text: string): InlineToken[] {
+    if (!text) return [];
+    const tokens: InlineToken[] = [];
+    const pattern = /\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)]+)\)/g;
+    let cursor = 0;
+    for (const match of text.matchAll(pattern)) {
+      const idx = match.index ?? 0;
+      if (idx > cursor) {
+        tokens.push({ type: 'text', value: text.slice(cursor, idx) });
+      }
+      if (match[1] !== undefined) {
+        tokens.push({ type: 'strong', value: match[1] });
+      } else if (match[2] !== undefined) {
+        tokens.push({ type: 'em', value: match[2] });
+      } else if (match[3] !== undefined && match[4] !== undefined) {
+        const safe = sanitizeSafeHttpUrl(match[4]);
+        if (safe) {
+          tokens.push({ type: 'link', value: match[3], href: safe });
+        } else {
+          tokens.push({ type: 'text', value: match[3] });
+        }
+      }
+      cursor = idx + match[0].length;
+    }
+    if (cursor < text.length) {
+      tokens.push({ type: 'text', value: text.slice(cursor) });
+    }
+    return tokens;
   }
 </script>
 
@@ -276,7 +289,7 @@
     >
       Todos ({tutorials.length})
     </button>
-    {#each CATEGORIES as cat}
+    {#each CATEGORIES as cat (cat)}
       <button
         type="button"
         class="cat-pill"
@@ -402,25 +415,39 @@
             <h1 class="guide-main-heading">{activeTutorial.title}</h1>
           </header>
 
+          {#snippet inlineContent(text: string)}
+            {#each parseInlineTokens(text) as tok, tokIdx (tokIdx)}
+              {#if tok.type === 'strong'}
+                <strong>{tok.value}</strong>
+              {:else if tok.type === 'em'}
+                <em>{tok.value}</em>
+              {:else if tok.type === 'link'}
+                <a href={tok.href} target="_blank" rel="noopener noreferrer" class="doc-link">{tok.value}</a>
+              {:else}
+                {tok.value}
+              {/if}
+            {/each}
+          {/snippet}
+
           <div class="guide-markdown-body">
-            {#each parseMarkdownBlocks(activeTutorial.content) as block}
+            {#each parseMarkdownBlocks(activeTutorial.content) as block, blockIdx (blockIdx)}
               {#if block.type === 'h1' || block.type === 'h2'}
-                <h2 class="md-h2">{@html formatInline(block.content)}</h2>
+                <h2 class="md-h2">{@render inlineContent(block.content)}</h2>
               {:else if block.type === 'h3'}
-                <h3 class="md-h3">{@html formatInline(block.content)}</h3>
+                <h3 class="md-h3">{@render inlineContent(block.content)}</h3>
               {:else if block.type === 'ul'}
                 <ul class="md-ul">
-                  {#each block.items || [] as item}
-                    <li class="md-li">{@html formatInline(item)}</li>
+                  {#each block.items || [] as item, itemIdx (`${blockIdx}:${itemIdx}`)}
+                    <li class="md-li">{@render inlineContent(item)}</li>
                   {/each}
                 </ul>
               {:else if block.type === 'callout'}
                 <blockquote class="md-callout">
                   <Lightbulb size={16} class="callout-icon" />
-                  <div>{@html formatInline(block.content)}</div>
+                  <div>{@render inlineContent(block.content)}</div>
                 </blockquote>
               {:else}
-                <p class="md-p">{@html formatInline(block.content)}</p>
+                <p class="md-p">{@render inlineContent(block.content)}</p>
               {/if}
             {/each}
           </div>
@@ -550,7 +577,7 @@
           <div class="form-group">
             <label for="tut-cat" class="form-label">Categoria *</label>
             <select id="tut-cat" name="category" class="form-select" bind:value={tutorialCategory}>
-              {#each CATEGORIES as cat}
+              {#each CATEGORIES as cat (cat)}
                 <option value={cat}>{cat}</option>
               {/each}
             </select>
@@ -571,7 +598,7 @@
             <label for="tut-pos" class="form-label">Cargo Recomendado (Opcional)</label>
             <select id="tut-pos" name="target_position_id" class="form-select" bind:value={tutorialPositionId}>
               <option value="">Geral (Todos os membros)</option>
-              {#each positions as p}
+              {#each positions as p (p.id)}
                 <option value={p.id}>{p.name}</option>
               {/each}
             </select>
@@ -917,7 +944,7 @@
   }
 
   .empty-icon {
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .empty-title {
@@ -1164,7 +1191,7 @@
     grid-column: 1 / -1;
     padding: 1.5rem;
     text-align: center;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-size: 0.8125rem;
     display: flex;
     flex-direction: column;

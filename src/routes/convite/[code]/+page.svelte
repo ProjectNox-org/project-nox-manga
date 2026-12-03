@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { Shield, ShieldCheck, Users, AlertTriangle, CheckCircle2, ArrowRight, Home } from '@lucide/svelte';
+  import { enhance } from '$app/forms';
+  import { ShieldCheck, Users, AlertTriangle, CheckCircle2, ArrowRight, Home } from '@lucide/svelte';
 
   let { data, form } = $props();
+  let isClaiming = $state(false);
 
   const roleLabels: Record<string, string> = {
-    ADMIN: 'Administrador de Scan',
+    ADMIN: 'Gerente da Scan',
     UPLOADER: 'Uploader de Capítulos',
-    MEMBER: 'Membro da Equipe',
-    OWNER: 'Líder da Scan'
+    MEMBER: 'Staff da Scan',
+    OWNER: 'Dono da Scan'
   };
 
   function formatTime(iso: string) {
@@ -74,10 +76,20 @@
 
         <div class="action-footer">
           {#if data.user}
-            <form method="POST" action="?/claim">
-              <button type="submit" class="btn-claim">
+            <form
+              method="POST"
+              action="?/claim"
+              use:enhance={() => {
+                isClaiming = true;
+                return async ({ update }) => {
+                  isClaiming = false;
+                  await update();
+                };
+              }}
+            >
+              <button type="submit" class="btn-claim" disabled={isClaiming}>
                 <CheckCircle2 size={18} />
-                <span>Aceitar Convite e Entrar na Equipe</span>
+                <span>{isClaiming ? 'Entrando na equipe...' : 'Aceitar Convite e Entrar na Equipe'}</span>
               </button>
             </form>
           {:else}
@@ -165,7 +177,7 @@
 
 <style>
   .invite-page {
-    min-height: 80vh;
+    min-height: calc(100dvh - 80px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -395,6 +407,7 @@
     font-size: 14px;
     font-weight: 600;
     text-decoration: none;
+    min-height: 44px;
     transition: all 0.2s ease;
   }
 
@@ -414,6 +427,7 @@
     color: #cbd5e1;
     font-size: 13.5px;
     font-weight: 500;
+    min-height: 44px;
     text-decoration: none;
   }
 

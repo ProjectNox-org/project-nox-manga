@@ -1631,6 +1631,10 @@
     align-items: center;
     justify-content: space-between;
     width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    box-sizing: border-box;
     gap: 8px;
     padding: 22px 20px;
     background: rgba(18, 18, 28, 0.75);
@@ -1639,8 +1643,8 @@
   }
 
   .flow-stage-node {
-    flex: 1 1 0;
-    min-width: 0;
+    flex: 1 0 164px;
+    min-width: 164px;
     padding: 12px 14px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -1652,8 +1656,8 @@
   }
 
   .flow-parallel-column {
-    flex: 1.25 1 0;
-    min-width: 0;
+    flex: 1.15 0 180px;
+    min-width: 180px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -1723,6 +1727,8 @@
     border-radius: 4px;
     background: rgba(255, 255, 255, 0.08);
     color: #e2e8f0;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .status-done .node-status-pill {
@@ -1756,10 +1762,18 @@
     align-items: center;
     gap: 5px;
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--scan-text-muted, #94a3b8);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .node-assignee span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
   }
 
   .flow-connector {

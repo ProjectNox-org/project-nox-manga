@@ -352,7 +352,7 @@
   :global(.search-icon) {
     position: absolute;
     left: 0.75rem;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
   }
 
@@ -376,7 +376,7 @@
     right: 0.5rem;
     background: transparent;
     border: none;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -400,7 +400,7 @@
 
   .terms-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
     gap: 1rem;
   }
 
@@ -497,7 +497,7 @@
     font-size: 0.7rem;
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    color: #64748b;
+    color: var(--scan-text-muted, #94a3b8);
     font-weight: 600;
   }
 
@@ -551,7 +551,7 @@
   }
 
   :global(.empty-icon) {
-    color: #475569;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .empty-state h3 {
