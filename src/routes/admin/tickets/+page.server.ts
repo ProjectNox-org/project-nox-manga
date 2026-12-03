@@ -1015,11 +1015,17 @@ export const actions: Actions = {
         return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
       }
 
-      await executeYugabyteSql(
-        `UPDATE public.scan_partner_requests SET assigned_to = $1, assigned_at = now() WHERE id = $2;`,
-        [locals.user.id, ticketId],
+      // The owner check is repeated inside the UPDATE: Postgres re-checks it on the locked row, so of two
+      // operators claiming at once only one wins (B-037). ADMIN may take over a claimed ticket.
+      const claimed = await executeYugabyteSql(
+        `UPDATE public.scan_partner_requests SET assigned_to = $1, assigned_at = now()
+         WHERE id = $2 AND (assigned_to IS NULL OR assigned_to = $1 OR $3::boolean);`,
+        [locals.user.id, ticketId, isAdmin],
         platform?.env
       );
+      if (!claimed.rowCount) {
+        return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
+      }
 
       try {
         await executeYugabyteSql(
@@ -1049,16 +1055,19 @@ export const actions: Actions = {
         return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
       }
 
-      await executeYugabyteSql(
+      const claimed = await executeYugabyteSql(
         `UPDATE public.reports
          SET assigned_to = $1,
              assigned_at = now(),
              updated_at = now(),
              status = CASE WHEN status = 'NOVO' THEN 'EM_ANALISE' ELSE status END
-         WHERE id = ANY($2::uuid[]);`,
-        [locals.user.id, ids],
+         WHERE id = ANY($2::uuid[]) AND (assigned_to IS NULL OR assigned_to = $1 OR $3::boolean);`,
+        [locals.user.id, ids, isAdmin],
         platform?.env
       );
+      if (!claimed.rowCount) {
+        return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
+      }
 
       try {
         await executeYugabyteSql(
