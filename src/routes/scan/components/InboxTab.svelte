@@ -9,7 +9,6 @@
     CheckCheck
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
-  import { invalidateAll } from '$app/navigation';
   import { sanitizeSafeHttpUrl } from '$lib/scan-deadlines';
 
   let {
@@ -20,7 +19,8 @@
     currentUserId = '',
     scanId = '',
     isOwnerOrAdmin = false,
-    onUnreadCountChange = (_count: number) => {}
+    onUnreadCountChange = (_count: number) => {},
+    onNotificationsRead = (_target: string) => {}
   } = $props();
   $effect(() => {
     void currentUserId;
@@ -78,7 +78,19 @@
         ? resData.unreadCount
         : (notifications || []).filter((n: any) => !n.is_read && !locallyReadIds[n.id]).length;
       onUnreadCountChange(nextUnread);
-      await invalidateAll();
+      onNotificationsRead(notificationId || 'ALL');
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('nox_notifications');
+          bc.postMessage({ type: 'SCAN_NOTIF_READ', scanId, target: notificationId || 'ALL', unreadCount: nextUnread });
+          bc.close();
+        }
+      } catch {
+        // ignore BroadcastChannel failures in restricted contexts
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:scan-notifications-updated', { detail: { scanId, unreadCount: nextUnread } }));
+      }
     } catch {
       readError = 'Falha de rede ao atualizar notificações.';
     } finally {

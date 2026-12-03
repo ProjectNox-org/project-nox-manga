@@ -70,13 +70,17 @@
   import './scan-design-system.css';
   import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import { pushState } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Menu,
     Search,
     Home,
     CheckSquare,
-    MoreHorizontal
+    MoreHorizontal,
+    Bell,
+    ArrowLeft,
+    CheckCheck
   } from '@lucide/svelte';
 
   let { data, form } = $props();
@@ -168,13 +172,86 @@
   let productionFiles = $derived(dynamicModuleData.pipeline_files?.productionFiles ?? data.productionFiles ?? []);
   let chapterNotes = $derived(dynamicModuleData.pipeline_files?.chapterNotes ?? data.chapterNotes ?? []);
   let qcIssues = $derived(dynamicModuleData.pipeline_files?.qcIssues ?? data.qcIssues ?? []);
-  let notifications = $derived(dynamicModuleData.inbox?.notifications ?? data.notifications ?? []);
+  let localReadNotifIds = $state<Record<string, boolean>>({});
+  let allReadTimestamp = $state<number>(0);
+  let notifications = $derived.by(() => {
+    const base = dynamicModuleData.inbox?.notifications ?? data.notifications ?? [];
+    return base.map((n: any) => {
+      if (!n) return n;
+      const markedByTime = allReadTimestamp > 0 && new Date(n.created_at || 0).getTime() <= allReadTimestamp;
+      if (n.is_read || localReadNotifIds[n.id] || markedByTime) {
+        return { ...n, is_read: true };
+      }
+      return n;
+    });
+  });
+  let unreadNotificationsCountOverride = $state<number | null>(null);
   let unreadNotificationsCount = $derived(
-    dynamicModuleData.inbox?.unreadNotificationsCount ??
+    unreadNotificationsCountOverride ??
+      dynamicModuleData.inbox?.unreadNotificationsCount ??
       dynamicModuleData.pipeline_files?.unreadNotificationsCount ??
       data.unreadNotificationsCount ??
       notifications.filter((n: any) => !n.is_read).length
   );
+
+  function applyLocalNotificationsRead(target: string, unreadCount?: number) {
+    if (target === 'ALL') {
+      allReadTimestamp = Date.now();
+      const nextMap: Record<string, boolean> = { ...localReadNotifIds };
+      for (const n of notifications || []) {
+        if (n?.id) nextMap[n.id] = true;
+      }
+      localReadNotifIds = nextMap;
+      unreadNotificationsCountOverride = typeof unreadCount === 'number' ? unreadCount : 0;
+    } else if (target) {
+      localReadNotifIds = { ...localReadNotifIds, [target]: true };
+      unreadNotificationsCountOverride =
+        typeof unreadCount === 'number'
+          ? unreadCount
+          : Math.max(0, notifications.filter((n: any) => !n.is_read && n.id !== target).length);
+    }
+  }
+
+  let showQuickInbox = $state(false);
+  let quickInboxBusyId = $state<string | null>(null);
+  let quickInboxMarkingAll = $state(false);
+  let quickInboxError = $state('');
+
+  async function markQuickNotificationRead(notificationId?: string) {
+    const scanId = data.currentScan?.id;
+    if (!scanId) return;
+    quickInboxError = '';
+    if (notificationId) quickInboxBusyId = notificationId;
+    else quickInboxMarkingAll = true;
+    try {
+      const payload = notificationId ? { scanId, notificationId } : { scanId, markAll: true };
+      const res = await fetch('/api/scan/notifications/read', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.ok) {
+        quickInboxError = resData?.error || 'Não foi possível marcar como lida.';
+        return;
+      }
+      applyLocalNotificationsRead(notificationId || 'ALL', typeof resData.unreadCount === 'number' ? resData.unreadCount : undefined);
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('nox_notifications');
+          bc.postMessage({ type: 'SCAN_NOTIF_READ', scanId, target: notificationId || 'ALL', unreadCount: unreadNotificationsCount });
+          bc.close();
+        }
+      } catch {
+        // ignore
+      }
+    } catch {
+      quickInboxError = 'Falha de rede ao atualizar notificações.';
+    } finally {
+      quickInboxBusyId = null;
+      quickInboxMarkingAll = false;
+    }
+  }
   let sidebarOpenQueueCount = $derived.by(() => {
     const activeGeneral = (data.tasks || []).filter(
       (t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)
@@ -251,9 +328,24 @@
 
   let lastNavigatedHref = '';
 
+  function safePushUrl(url: URL, statePayload: Record<string, any>) {
+    if (typeof window === 'undefined') return;
+    const href = url.pathname + url.search;
+    try {
+      pushState(href, statePayload);
+    } catch {
+      window.history.pushState(statePayload, '', href);
+    }
+    lastNavigatedHref = window.location.href;
+  }
+
   $effect(() => {
     const currentHref = page.url.href;
     if (currentHref === lastNavigatedHref) return;
+    if (typeof window !== 'undefined' && currentHref !== window.location.href && window.location.search.includes('tab=')) {
+      lastNavigatedHref = currentHref;
+      return;
+    }
     lastNavigatedHref = currentHref;
 
     const rawTab = page.url.searchParams.get('tab');
@@ -261,9 +353,11 @@
     const stageParam = page.url.searchParams.get('stage') || (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(rawTab || '') ? rawTab : null);
     const chParam = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id');
     untrack(() => {
-      if (tabParam && tabParam !== currentWorkspaceTab) {
+      if (rawTab && tabParam !== currentWorkspaceTab) {
         currentWorkspaceTab = tabParam;
         triggerModuleLoadForTab(tabParam);
+      } else if (!rawTab && typeof window !== 'undefined' && !window.location.search.includes('tab=') && currentWorkspaceTab !== 'home') {
+        currentWorkspaceTab = 'home';
       }
       if (stageParam && stageParam !== currentPipelineStage) {
         currentPipelineStage = stageParam;
@@ -285,7 +379,31 @@
     });
   });
 
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    const isMobileChat = currentWorkspaceTab === 'chat' && !activeWorkspaceChapter && !activeQcReaderChapter;
+    document.body.classList.toggle('nox-mobile-chat-open', isMobileChat);
+    return () => {
+      document.body.classList.remove('nox-mobile-chat-open');
+    };
+  });
+
   onMount(() => {
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('nox_notifications');
+        bc.onmessage = (ev: MessageEvent) => {
+          const msg = ev?.data;
+          if (msg?.type === 'SCAN_NOTIF_READ' && (!msg.scanId || msg.scanId === data.currentScan?.id)) {
+            applyLocalNotificationsRead(String(msg.target || 'ALL'), typeof msg.unreadCount === 'number' ? msg.unreadCount : undefined);
+          }
+        };
+      }
+    } catch {
+      // ignore
+    }
+
     const onPopState = () => {
       if (typeof window === 'undefined') return;
       const url = new URL(window.location.href);
@@ -322,6 +440,7 @@
     }
 
     return () => {
+      bc?.close();
       window.removeEventListener('popstate', onPopState);
       if (typeof window !== 'undefined') {
         window.removeEventListener('touchstart', handleWindowTouchStart);
@@ -348,8 +467,10 @@
       } else {
         url.searchParams.delete('stage');
       }
-      window.history.pushState(window.history.state, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      url.searchParams.delete('id');
+      url.searchParams.delete('from_stage');
+      url.searchParams.delete('chapter_id');
+      safePushUrl(url, { tab, stage: tab === 'pipeline' ? currentPipelineStage : undefined });
       triggerModuleLoadForTab(tab);
     }
   }
@@ -377,8 +498,8 @@
       if (currentPipelineStage) {
         url.searchParams.set('from_stage', currentPipelineStage);
       }
-      window.history.pushState({ tab: 'capitulo', id: targetId }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'capitulo', id: targetId });
+      currentWorkspaceTab = 'capitulo';
       triggerModuleLoadForTab('capitulo');
     }
   }
@@ -393,8 +514,7 @@
       url.searchParams.delete('id');
       url.searchParams.delete('from_stage');
       url.searchParams.delete('chapter_id');
-      window.history.pushState({ tab: 'pipeline', stage: fromStage }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'pipeline', stage: fromStage });
       currentWorkspaceTab = 'pipeline';
       currentPipelineStage = fromStage;
     }
@@ -416,8 +536,7 @@
       url.searchParams.set('tab', 'qc_leitor');
       url.searchParams.set('id', String(targetId));
       url.searchParams.set('from_stage', fromStage);
-      window.history.pushState({ tab: 'qc_leitor', id: targetId }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'qc_leitor', id: targetId });
       currentWorkspaceTab = 'qc_leitor';
     }
   }
@@ -432,8 +551,7 @@
       url.searchParams.delete('id');
       url.searchParams.delete('from_stage');
       url.searchParams.delete('chapter_id');
-      window.history.pushState({ tab: 'pipeline', stage: stageToReturn }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'pipeline', stage: stageToReturn });
       currentWorkspaceTab = 'pipeline';
       currentPipelineStage = stageToReturn;
     }
@@ -1242,7 +1360,38 @@
           onOpenCommandPalette={() => (showCommandPalette = true)}
         />
 
-        <div class="workspace-main-area">
+        <div class="workspace-main-area" class:is-mobile-chat-mode={currentWorkspaceTab === 'chat' && !activeWorkspaceChapter && !activeQcReaderChapter}>
+          <div class="desktop-workspace-utility-bar">
+            <a href="/" class="desktop-utility-site-link" title="Sair da área da Scan e voltar ao site principal">
+              <ArrowLeft size={14} />
+              <span>Voltar ao site</span>
+            </a>
+            <div class="desktop-utility-right">
+              <button
+                type="button"
+                class="desktop-utility-bell-btn"
+                onclick={() => { showQuickInbox = !showQuickInbox; ensureModuleLoaded('inbox'); }}
+                title="Notificações rápidas (sem sair da página atual)"
+                aria-expanded={showQuickInbox}
+              >
+                <Bell size={14} />
+                <span>Notificações</span>
+                {#if unreadNotificationsCount > 0}
+                  <span class="utility-bell-badge">{unreadNotificationsCount}</span>
+                {/if}
+              </button>
+              <a
+                href="/scans/{data.currentScan?.slug || ''}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="desktop-utility-public-link"
+              >
+                <span>Página pública</span>
+                <ExternalLink size={13} />
+              </a>
+            </div>
+          </div>
+
           <header class="workspace-mobile-topbar">
             <button
               type="button"
@@ -1252,11 +1401,31 @@
             >
               <Menu size={18} />
             </button>
+            <a
+              href="/"
+              class="btn-mobile-site-exit"
+              aria-label="Voltar ao site principal"
+              title="Voltar ao site principal"
+            >
+              <ArrowLeft size={15} />
+              <span>Site</span>
+            </a>
             <div class="mobile-scan-brand">
               <span class="mobile-context-prefix">Área da Scan</span>
               <span class="mobile-context-sep">·</span>
               <span class="mobile-scan-title">{data.currentScan?.name}</span>
             </div>
+            <button
+              type="button"
+              class="btn-quick-inbox-mobile"
+              aria-label="Abrir notificações rápidas"
+              onclick={() => { showQuickInbox = !showQuickInbox; ensureModuleLoaded('inbox'); }}
+            >
+              <Bell size={16} />
+              {#if unreadNotificationsCount > 0}
+                <span class="mobile-bell-badge">{unreadNotificationsCount}</span>
+              {/if}
+            </button>
             <button
               type="button"
               class="btn-search-mobile"
@@ -1266,6 +1435,74 @@
               <Search size={16} />
             </button>
           </header>
+
+          {#if showQuickInbox}
+            <div class="quick-inbox-overlay-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) showQuickInbox = false; }}>
+              <div class="quick-inbox-drawer" role="dialog" aria-modal="true" aria-label="Notificações rápidas da Scan">
+                <header class="quick-inbox-header">
+                  <div class="quick-inbox-title-wrap">
+                    <Bell size={16} />
+                    <strong>Notificações da Scan ({unreadNotificationsCount} não lidas)</strong>
+                  </div>
+                  <div class="quick-inbox-head-actions">
+                    {#if unreadNotificationsCount > 0}
+                      <button
+                        type="button"
+                        class="btn-quick-mark-all"
+                        disabled={quickInboxMarkingAll}
+                        onclick={() => markQuickNotificationRead()}
+                      >
+                        <CheckCheck size={13} />
+                        <span>{quickInboxMarkingAll ? 'Marcando...' : 'Marcar todas'}</span>
+                      </button>
+                    {/if}
+                    <button type="button" class="btn-quick-close" aria-label="Fechar notificações rápidas" onclick={() => (showQuickInbox = false)}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                </header>
+                {#if quickInboxError}
+                  <div class="quick-inbox-error" role="alert">{quickInboxError}</div>
+                {/if}
+                <div class="quick-inbox-list">
+                  {#if (notifications || []).length === 0}
+                    <p class="quick-inbox-empty">Nenhuma notificação recente nesta Scan.</p>
+                  {:else}
+                    {#each (notifications || []).slice(0, 15) as qn (qn.id)}
+                      <div class="quick-notif-row" class:is-unread={!qn.is_read}>
+                        <div class="quick-notif-body">
+                          <div class="quick-notif-top">
+                            <span class="quick-notif-title">{qn.title}</span>
+                            <span class="quick-notif-state">{qn.is_read ? 'Lida' : 'Não lida'}</span>
+                          </div>
+                          <p class="quick-notif-desc">{qn.body}</p>
+                        </div>
+                        <div class="quick-notif-actions">
+                          {#if !qn.is_read}
+                            <button
+                              type="button"
+                              class="btn-quick-mark-one"
+                              disabled={quickInboxBusyId === qn.id || quickInboxMarkingAll}
+                              onclick={() => markQuickNotificationRead(qn.id)}
+                            >
+                              <Check size={12} />
+                              <span>{quickInboxBusyId === qn.id ? 'Salvando...' : 'Marcar como lida'}</span>
+                            </button>
+                          {/if}
+                          {#if qn.deep_link}
+                            <a href={qn.deep_link} class="btn-quick-open-link" onclick={() => (showQuickInbox = false)}>
+                              <span>Abrir</span>
+                              <ExternalLink size={12} />
+                            </a>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/if}
 
           {#if data.currentScan?.emergency_mode}
             <div class="emergency-banner-alert">
@@ -2426,9 +2663,15 @@
       <!-- TAB PANE: CALENDÁRIO -->
       {:else if currentWorkspaceTab === 'calendario' || activeDashTab === 'calendar'}
         <CalendarTab
-          tasks={data.tasks}
-          chapters={data.chapters}
-          team={data.team}
+          tasks={data.tasks || []}
+          chapters={data.chapters || []}
+          productionChapters={data.productionChapters || chapters || []}
+          chapterStages={data.chapterStages || []}
+          stages={data.stages || []}
+          works={works}
+          team={team}
+          chapterTimeline={data.chapterTimeline || []}
+          onOpenChapter={handleOpenChapter}
         />
 
       <!-- TAB PANE: ONBOARDING -->
@@ -2493,10 +2736,10 @@
           scanId={data.currentScan?.id || ''}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
           onUnreadCountChange={(count: number) => {
-            dynamicModuleData = {
-              ...dynamicModuleData,
-              inbox: { ...(dynamicModuleData.inbox || {}), unreadNotificationsCount: count }
-            };
+            unreadNotificationsCountOverride = count;
+          }}
+          onNotificationsRead={(target: string) => {
+            applyLocalNotificationsRead(target);
           }}
         />
 
@@ -2604,9 +2847,9 @@
       >
         <div class="nav-item-icon-wrap">
           <CheckSquare size={18} />
-          {#if (data.tasks || []).filter((t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)).length > 0}
+          {#if sidebarOpenQueueCount > 0}
             <span class="nav-item-badge amber">
-              {(data.tasks || []).filter((t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)).length}
+              {sidebarOpenQueueCount}
             </span>
           {/if}
           {#if currentWorkspaceTab === 'minha_fila'}
@@ -3692,6 +3935,342 @@
   .btn-search-mobile:hover {
     background: rgba(255, 255, 255, 0.08);
     color: #ffffff;
+  }
+
+  /* Explicit Desktop Utility Bar ("Voltar ao site" + Quick Notifications + Public Scan Link) */
+  .desktop-workspace-utility-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 28px;
+    min-height: 44px;
+    background: rgba(9, 13, 20, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    position: sticky;
+    top: 0;
+    z-index: 25;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+
+  .desktop-utility-site-link,
+  .desktop-utility-public-link,
+  .desktop-utility-bell-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .desktop-utility-site-link:hover,
+  .desktop-utility-public-link:hover,
+  .desktop-utility-bell-btn:hover {
+    background: rgba(139, 92, 246, 0.14);
+    border-color: rgba(167, 139, 250, 0.35);
+    color: #ffffff;
+  }
+
+  .desktop-utility-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .utility-bell-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #8b5cf6;
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .btn-mobile-site-exit,
+  .btn-quick-inbox-mobile {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 36px;
+    min-width: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .btn-mobile-site-exit:hover,
+  .btn-quick-inbox-mobile:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+  }
+
+  .mobile-bell-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #8b5cf6;
+    color: #ffffff;
+    font-size: 0.62rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid #0a0b12;
+  }
+
+  /* Quick Inbox Overlay Drawer (never redirects or scrolls underlying workspace) */
+  .quick-inbox-overlay-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(2, 6, 23, 0.68);
+    backdrop-filter: blur(4px);
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-start;
+    padding: 56px 18px 18px;
+  }
+
+  .quick-inbox-drawer {
+    width: min(440px, 100%);
+    max-height: min(76dvh, 620px);
+    background: #0f1420;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 14px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .quick-inbox-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 13px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .quick-inbox-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #f8fafc;
+    font-size: 0.86rem;
+    min-width: 0;
+  }
+
+  .quick-inbox-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .btn-quick-mark-all,
+  .btn-quick-mark-one,
+  .btn-quick-open-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    border: 1px solid rgba(139, 92, 246, 0.35);
+    background: rgba(139, 92, 246, 0.14);
+    color: #ddd6fe;
+  }
+
+  .btn-quick-open-link {
+    border-color: rgba(148, 163, 184, 0.24);
+    background: rgba(255, 255, 255, 0.05);
+    color: #e2e8f0;
+  }
+
+  .btn-quick-mark-all:disabled,
+  .btn-quick-mark-one:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .btn-quick-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: #94a3b8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .quick-inbox-error {
+    padding: 9px 14px;
+    background: rgba(239, 68, 68, 0.14);
+    border-bottom: 1px solid rgba(239, 68, 68, 0.3);
+    color: #fecaca;
+    font-size: 0.78rem;
+  }
+
+  .quick-inbox-list {
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .quick-inbox-empty {
+    padding: 28px 16px;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 0.84rem;
+    margin: 0;
+  }
+
+  .quick-notif-row {
+    padding: 11px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .quick-notif-row.is-unread {
+    background: rgba(139, 92, 246, 0.08);
+    border-color: rgba(139, 92, 246, 0.28);
+  }
+
+  .quick-notif-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .quick-notif-title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .quick-notif-state {
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: #a5b4fc;
+    white-space: nowrap;
+  }
+
+  .quick-notif-desc {
+    margin: 4px 0 0;
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    line-height: 1.4;
+  }
+
+  .quick-notif-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 1024px) and (min-width: 768px) {
+    .desktop-workspace-utility-bar {
+      padding: 8px 20px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .desktop-workspace-utility-bar {
+      display: none;
+    }
+
+    .btn-mobile-site-exit,
+    .btn-quick-inbox-mobile {
+      height: 40px;
+      min-width: 40px;
+    }
+
+    .quick-inbox-overlay-backdrop {
+      padding: 58px 10px 70px;
+      align-items: stretch;
+    }
+
+    .quick-inbox-drawer {
+      max-height: 100%;
+    }
+
+    .workspace-main-area.is-mobile-chat-mode {
+      height: 100dvh;
+      max-height: 100dvh;
+      overflow: hidden;
+    }
+
+    .workspace-main-area.is-mobile-chat-mode .workspace-view-content {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 0 0 calc(56px + env(safe-area-inset-bottom, 0px)) 0;
+      overflow: hidden;
+    }
+
+    :global(body.nox-mobile-chat-open) {
+      overflow: hidden !important;
+      overscroll-behavior: none;
+    }
+
+    :global(body.nox-mobile-chat-open footer.site-footer) {
+      display: none !important;
+    }
+
+    :global(body.nox-mobile-keyboard-open .scan-mobile-bottom-bar) {
+      display: none !important;
+    }
+
+    :global(body.nox-mobile-keyboard-open .workspace-main-area.is-mobile-chat-mode .workspace-view-content) {
+      padding-bottom: 0 !important;
+    }
   }
 
   .mobile-scan-brand {
