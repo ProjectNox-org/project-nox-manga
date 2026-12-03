@@ -553,7 +553,10 @@ async function buildSnapshot(
                       h.cooldown_until,
                       h.health AS health_state,
                       h.last_error AS health_last_error,
-                      h.last_success_at AS health_last_success_at
+                      -- The lite table has no last_success_at (that column made this query fail on PG18 since 9a544dc);
+                      -- recordSourceSuccess refreshes updated_at, so it is the last success only while HEALTHY.
+                      CASE WHEN h.health = 'HEALTHY' THEN h.updated_at END AS health_last_success_at,
+                      h.updated_at AS health_updated_at
                FROM public.importer_sources s
                LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
                ORDER BY s.name ASC`,

@@ -64,3 +64,17 @@ describe('summarizeSourceHealth', () => {
     });
   });
 });
+
+describe('ysql_sources query matches the production lite schema (B-004 root cause)', () => {
+  it('only references columns that exist in importer_lite_source_health on PG18', async () => {
+    const fs = await import('node:fs');
+    const src = fs.readFileSync(new URL('../src/lib/server/importer-snapshot.ts', import.meta.url), 'utf8');
+    const start = src.indexOf("'ysql_sources'");
+    const sql = src.slice(start, src.indexOf('`,', start));
+    // Columns of public.importer_lite_source_health from `pg_dump --schema-only` of PG18 (2026-12-03).
+    const realColumns = new Set(['source', 'health', 'cooldown_until', 'consecutive_failures', 'last_error', 'updated_at']);
+    const used = [...sql.matchAll(/\bh\.([a-z_]+)/g)].map((m) => m[1]);
+    expect(used.length).toBeGreaterThan(0);
+    expect(used.filter((c) => !realColumns.has(c))).toEqual([]);
+  });
+});
