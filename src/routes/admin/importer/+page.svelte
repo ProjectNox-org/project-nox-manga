@@ -81,6 +81,12 @@
    * A tab is presentation state over one secured snapshot. Shallow history keeps
    * deep links/back-forward working without rerunning the page server load.
    */
+  function revealActiveTab() {
+    requestAnimationFrame(() =>
+      document.querySelector('.importer-tab-link.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    );
+  }
+
   function selectTab(tab: string) {
     const nextTab = normalizeTab(tab);
     if (nextTab === currentTab) return;
@@ -90,6 +96,7 @@
     else url.searchParams.set('tab', nextTab);
     pushState(`${url.pathname}${url.search}`, page.state);
     window.dispatchEvent(new CustomEvent('nox:importer-tab', { detail: nextTab }));
+    revealActiveTab();
   }
 
   async function refreshSnapshot(force = false) {
@@ -464,6 +471,7 @@
   // One background refresh keeps operational data current without coupling it
   // to a tab change or issuing duplicate full-page invalidations.
   onMount(() => {
+    revealActiveTab();
     const handleGlobalClick = () => {
       activeMenuJobId = null;
     };
@@ -3418,25 +3426,24 @@
   }
 
   @media (max-width: 640px) {
+    /* One swipeable row: the old 2-column grid pushed content ~260px down (B-019). */
     .importer-tabs-nav {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      align-items: stretch;
-      overflow-x: visible;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: x proximity;
+      scrollbar-width: none;
       gap: 8px;
-      margin-bottom: 20px;
-      padding-bottom: 0;
-      border-bottom: 0;
+      margin: 0 -12px 20px;
+      padding: 0 12px 10px;
     }
+    .importer-tabs-nav::-webkit-scrollbar { display: none; }
 
     .importer-tab-link {
-      min-width: 0;
-      min-height: 42px;
-      justify-content: flex-start;
-      padding: 8px 10px;
-      white-space: normal;
-      text-align: left;
-      line-height: 1.2;
+      flex: 0 0 auto;
+      min-height: 44px;
+      padding: 8px 12px;
+      white-space: nowrap;
+      scroll-snap-align: start;
     }
 
     .importer-tab-link :global(svg) {
