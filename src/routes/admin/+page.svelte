@@ -81,7 +81,7 @@
       </div>
       <div class="stat-meta">
         <span class="stat-label">Capítulos Publicados</span>
-        <strong class="stat-value">{data.chapters ?? 0}</strong>
+        <strong class="stat-value">{data.chapters != null ? data.chapters.toLocaleString("pt-BR") : "—"}</strong>
         <span class="stat-hint">Disponíveis para leitura</span>
       </div>
     </div>

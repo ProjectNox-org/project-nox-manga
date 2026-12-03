@@ -35,11 +35,12 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
       ] = await Promise.all([
         loadYsqlImporterHeartbeat(sessionPlatform),
         safeSql(`SELECT COUNT(*)::int AS cnt FROM public.works`),
+        // Exact counts (≈0.3 s on PG18, behind the 3-min snapshot cache): the pg_class estimate counted drafts
+        // (395,095 shown vs 379,748 published on 2026-12-03) and the drafts card was capped by the LIMIT 8 list.
         safeSql(
-          `SELECT GREATEST(0, reltuples::bigint)::int AS est
-           FROM pg_class
-           WHERE relname = 'chapters'
-           LIMIT 1`,
+          `SELECT COUNT(*) FILTER (WHERE published_at IS NOT NULL)::int AS published,
+                  COUNT(*) FILTER (WHERE published_at IS NULL AND origin = 'MANUAL')::int AS drafts
+           FROM public.chapters`,
         ),
         safeSql(
           `SELECT c.id, c.number, c.display_number, c.canonical_chapter_key, c.chapter_order_key,
@@ -87,11 +88,8 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
       return {
         metricsUnavailable: worksCntRows.length === 0,
         works: worksCntRows[0]?.cnt ?? 0,
-        chapters:
-          hb?.ysqlTelemetry?.completedChapters ??
-          chaptersEstRows[0]?.est ??
-          0,
-        draftsCount: draftsRows.length,
+        chapters: chaptersEstRows[0]?.published ?? null,
+        draftsCount: chaptersEstRows[0]?.drafts ?? draftsRows.length,
         tagsCount: tagsCntRows[0]?.cnt ?? 0,
         drafts: draftsRows.map((r: any) => ({
           id: r.id,
