@@ -335,6 +335,14 @@
     }
   }
 
+  // 427 items rendered at once made a 133k px, 24k-node page on phones: render in pages.
+  const ITEMS_PAGE = 48;
+  let itemsLimit = $state(ITEMS_PAGE);
+  $effect(() => {
+    void [search, kindFilter, statusFilter]; // a new filter starts from the first page
+    itemsLimit = ITEMS_PAGE;
+  });
+
   let filteredItems = $derived(
     (data.items || []).filter((it: any) => {
       const matchesSearch =
@@ -675,7 +683,7 @@
 
   <!-- Items Grid -->
   <div class="items-grid">
-    {#each filteredItems as item (item.id)}
+    {#each filteredItems.slice(0, itemsLimit) as item (item.id)}
       {@const style = item.style_data || {}}
       {@const isArchived = !item.is_active || item.status === 'ARCHIVED'}
       {@const colorInfo = item.kind === 'NAME_COLOR' ? getNameColorInfo(item.id) : null}
@@ -803,6 +811,11 @@
       </div>
     {/if}
   </div>
+  {#if filteredItems.length > itemsLimit}
+    <button type="button" class="items-show-more" onclick={() => (itemsLimit += ITEMS_PAGE)}>
+      Mostrar mais ({filteredItems.length - itemsLimit} restantes)
+    </button>
+  {/if}
 
   <!-- Modal Editor -->
   {#if showModal}
@@ -2838,4 +2851,5 @@
     clip: rect(0, 0, 0, 0);
     border: 0;
   }
+  .items-show-more { margin-top: 16px; min-height: 44px; width: 100%; border-radius: 10px; border: 1px dashed rgba(255,255,255,.18); background: transparent; color: inherit; cursor: pointer; }
 </style>
