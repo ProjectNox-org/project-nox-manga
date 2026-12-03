@@ -59,6 +59,15 @@
     </div>
   </header>
 
+  <p class="dash-freshness">
+    Números de {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')} (atualizam a cada 3 min)
+  </p>
+  {#if data.metricsUnavailable}
+    <p class="dash-alert" role="alert">
+      Parte das métricas não pôde ser consultada agora. Os campos com “—” estão indisponíveis — não significam zero. Recarregue em instantes.
+    </p>
+  {/if}
+
   <!-- 1. Real Metrics Stat Cards (4 Columns) -->
   <section class="stat-grid" aria-label="Métricas do catálogo">
     <!-- Stat 1: Obras -->
@@ -68,7 +77,7 @@
       </div>
       <div class="stat-meta">
         <span class="stat-label">Obras Cadastradas</span>
-        <strong class="stat-value">{data.works ?? 0}</strong>
+        <strong class="stat-value">{data.works != null ? data.works.toLocaleString("pt-BR") : "—"}</strong>
         <span class="stat-hint">No catálogo público</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
@@ -94,12 +103,12 @@
       <div class="stat-meta">
         <span class="stat-label">Mesa de Edição</span>
         <div class="stat-value-row">
-          <strong class="stat-value">{data.draftsCount ?? 0}</strong>
+          <strong class="stat-value">{data.draftsCount != null ? data.draftsCount.toLocaleString("pt-BR") : "—"}</strong>
           {#if (data.draftsCount ?? 0) > 0}
             <span class="stat-badge-pulse">Pendente</span>
           {/if}
         </div>
-        <span class="stat-hint">{(data.draftsCount ?? 0) === 1 ? '1 rascunho em preparo' : `${data.draftsCount ?? 0} rascunhos em preparo`}</span>
+        <span class="stat-hint">{data.draftsCount == null ? 'Contagem indisponível' : data.draftsCount === 1 ? '1 rascunho em preparo' : `${data.draftsCount} rascunhos em preparo`}</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
     </a>
@@ -111,7 +120,7 @@
       </div>
       <div class="stat-meta">
         <span class="stat-label">Gêneros e Tags</span>
-        <strong class="stat-value">{data.tagsCount ?? 0}</strong>
+        <strong class="stat-value">{data.tagsCount != null ? data.tagsCount.toLocaleString("pt-BR") : "—"}</strong>
         <span class="stat-hint">Taxonomia ativa</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
@@ -1266,4 +1275,6 @@
       grid-template-columns: 1fr;
     }
   }
+  .dash-freshness { margin: 0 0 10px; font-size: 0.8rem; color: rgba(255, 255, 255, 0.5); }
+  .dash-alert { margin: 0 0 14px; padding: 12px 16px; border-radius: 12px; color: #fca5a5; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); font-size: 0.9rem; }
 </style>

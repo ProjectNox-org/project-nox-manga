@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { loadYsqlImporterHeartbeat } from '$lib/server/importer-snapshot';
+import { ALLOWED_ADMIN_AREA_ROLES } from '$lib/server/admin-rbac';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
 
 const snapshots = new Map<string, { timestamp: number; payload: any }>();
@@ -12,28 +12,27 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
   return await withYugabyteReadSession(
     platform?.env,
     async (sessionEnv) => {
-      const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
-      const safeSql = async (sql: string, params: unknown[] = []) => {
+      // A failed query yields null (shown as "—") and is never cached; it used to become 0 (B02-023).
+      let metricsFailed = false;
+      const safeSql = async (sql: string, params: unknown[] = []): Promise<any[] | null> => {
         try {
           const res = await executeYugabyteSql(sql, params, sessionEnv);
           return res.rows || [];
-        } catch {
-          return [];
+        } catch (err: any) {
+          metricsFailed = true;
+          console.error('[ADMIN_DASHBOARD_SQL_FAIL]', err?.message || err);
+          return null;
         }
       };
 
       const [
-        heartbeat,
         worksCntRows,
         chaptersEstRows,
         recentPublishedRows,
         recentWorksRows,
         tagsCntRows,
         draftsRows,
-        pendingReportsRows,
-        staffCountRows
       ] = await Promise.all([
-        loadYsqlImporterHeartbeat(sessionPlatform),
         safeSql(`SELECT COUNT(*)::int AS cnt FROM public.works`),
         // Exact counts (≈0.3 s on PG18, behind the 3-min snapshot cache): the pg_class estimate counted drafts
         // (395,095 shown vs 379,748 published on 2026-12-03) and the drafts card was capped by the LIMIT 8 list.
@@ -70,28 +69,16 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
            LIMIT 8`,
           ['MANUAL'],
         ),
-        safeSql(
-          `SELECT COUNT(*)::int AS cnt FROM public.reports WHERE status IN ($1, $2)`,
-          ['NOVO', 'EM_ANALISE'],
-        ),
-        safeSql(
-          `SELECT COUNT(*)::int AS cnt FROM public.access_roles WHERE role IN ($1, $2, $3, $4) AND suspended = false`,
-          ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'],
-        ),
       ]);
 
-      const hb = heartbeat;
-      const importerActiveCount = Number(
-        hb?.chapterAdmission?.active ?? hb?.eligibleJobs ?? 0,
-      );
-
       return {
-        metricsUnavailable: worksCntRows.length === 0,
-        works: worksCntRows[0]?.cnt ?? 0,
-        chapters: chaptersEstRows[0]?.published ?? null,
-        draftsCount: chaptersEstRows[0]?.drafts ?? draftsRows.length,
-        tagsCount: tagsCntRows[0]?.cnt ?? 0,
-        drafts: draftsRows.map((r: any) => ({
+        metricsUnavailable: metricsFailed,
+        fetchedAt: new Date().toISOString(),
+        works: worksCntRows?.[0]?.cnt ?? null,
+        chapters: chaptersEstRows?.[0]?.published ?? null,
+        draftsCount: chaptersEstRows?.[0]?.drafts ?? null,
+        tagsCount: tagsCntRows?.[0]?.cnt ?? null,
+        drafts: (draftsRows ?? []).map((r: any) => ({
           id: r.id,
           number: r.number,
           display_number: r.display_number,
@@ -106,7 +93,7 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
             ? { id: r.w_id, title: r.w_title, slug: r.w_slug, cover_id: r.w_cover_id }
             : null,
         })),
-        recentPublished: recentPublishedRows.map((r: any) => ({
+        recentPublished: (recentPublishedRows ?? []).map((r: any) => ({
           id: r.id,
           number: r.number,
           display_number: r.display_number,
@@ -121,13 +108,7 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
             ? { id: r.w_id, title: r.w_title, slug: r.w_slug, cover_id: r.w_cover_id }
             : null,
         })),
-        recentWorks: recentWorksRows,
-        importerActiveCount,
-        pendingReportsCount: pendingReportsRows[0]?.cnt ?? 0,
-        staffCount: staffCountRows[0]?.cnt ?? 0,
-        failedJobs24h: 0,
-        unrecoveredFailures: 0,
-        recoveredFailures: 0,
+        recentWorks: recentWorksRows ?? [],
       };
     },
     1,
@@ -141,7 +122,8 @@ export const load = async ({
   locals: App.Locals;
   platform?: App.Platform;
 }) => {
-  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  // Same roles the /admin hook admits: GERENTE used to pass the hook and then hit 403 on the home page.
+  if (!locals.user || !(ALLOWED_ADMIN_AREA_ROLES as readonly string[]).includes(locals.role || '')) {
     throw error(403, 'Acesso restrito à equipe');
   }
 

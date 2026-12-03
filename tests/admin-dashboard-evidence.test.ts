@@ -65,5 +65,31 @@ describe('admin dashboard evidence and request coalescing', () => {
     expect(data.chapters).toBe(379748);
     expect(data.draftsCount).toBe(15);
   });
-});
 
+  it('shows unavailable metrics as null and does not cache a failed snapshot (02-023)', async () => {
+    vi.resetModules();
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM public.tags')) throw new Error('canceling statement due to statement timeout');
+      if (sql.includes('FROM public.works`') || sql.trim() === 'SELECT COUNT(*)::int AS cnt FROM public.works') return { rows: [{ cnt: 671 }] };
+      return { rows: [] };
+    });
+    const { load } = await import('../src/routes/admin/+page.server');
+    const ctx = { locals: { user: { id: 'fail' }, role: 'GERENTE' }, platform: { env: {} } };
+    const first: any = await load(ctx as any);
+    expect(first.metricsUnavailable).toBe(true);
+    expect(first.tagsCount).toBeNull();
+    expect(first.works).toBe(671);
+    const calls = mocks.executeYugabyteSql.mock.calls.length;
+    await load(ctx as any);
+    expect(mocks.executeYugabyteSql.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it('does not return fields that would override the layout sidebar badges', async () => {
+    vi.resetModules();
+    mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+    const { load } = await import('../src/routes/admin/+page.server');
+    const data: any = await load(context('keys') as any);
+    expect(data).not.toHaveProperty('pendingReportsCount');
+    expect(mocks.executeYugabyteSql.mock.calls.some(([sql]: any[]) => String(sql).includes('public.reports'))).toBe(false);
+  });
+});
