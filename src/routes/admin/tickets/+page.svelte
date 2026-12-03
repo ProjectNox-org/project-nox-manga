@@ -37,6 +37,13 @@
   let { data } = $props();
 
   let activeTab = $derived(data.activeTab || 'relatorios');
+  // On phones the tab bar scrolls sideways; keep the active tab in view (it rendered half off-screen).
+  $effect(() => {
+    void activeTab;
+    requestAnimationFrame(() =>
+      document.querySelector('.tabs-nav-bar .tab-btn.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    );
+  });
   let currentStatus = $derived(data.statusFilter || (activeTab === 'scans' ? 'PENDING' : 'NOVO'));
   let currentType = $derived(data.typeFilter || 'ALL');
 
