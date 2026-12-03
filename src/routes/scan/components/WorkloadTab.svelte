@@ -440,6 +440,13 @@
     color: inherit;
   }
 
+  .member-profile-link {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
   .member-profile-link:hover .member-display-name,
   .member-handle-link:hover {
     color: #c4b5fd;
@@ -744,6 +751,8 @@
     align-items: center;
     gap: 0.45rem;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .member-display-name {
@@ -754,6 +763,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    max-width: 100%;
   }
 
   .member-handle {
@@ -761,6 +771,9 @@
     font-size: 0.75rem;
     color: #94a3b8;
     margin-top: 0.1rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .role-badge {
@@ -1001,13 +1014,25 @@
     font-size: 0.88rem;
   }
 
-  @media (max-width: 420px) {
+  @media (max-width: 520px) {
     .card-header-cluster {
       flex-wrap: wrap;
+      align-items: flex-start;
     }
 
-    .status-pill-compact {
-      margin-left: auto;
+    .member-info-col {
+      flex: 1 1 calc(100% - 60px);
+      min-width: 0;
+    }
+
+    .status-split-stack {
+      width: 100%;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 0.4rem;
+      margin-top: 0.25rem;
     }
   }
 </style>
