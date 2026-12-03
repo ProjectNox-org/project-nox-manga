@@ -3,9 +3,13 @@ import { fail, error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import type { Actions, PageServerLoad } from './$types';
 
+// The /admin hook also admits MODERATOR and GERENTE; the Importer is narrower.
+function assertImporterRole(locals: App.Locals) {
+  if (!locals.user?.id || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) error(403);
+}
+
 export const load: PageServerLoad = async (event) => {
-  const key = event.locals.user?.id;
-  if (!key || !['ADMIN','STAFF_SITE','EDITOR'].includes(event.locals.role || '')) error(403);
+  assertImporterRole(event.locals);
   return loadSnapshot(event);
 };
 
@@ -18,7 +22,12 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-export const actions: Actions = {
+// importer_queue / importer_work_health / importer_work_mappings belong to the retired engine; on PG18
+// (2026-12-03) the queue never had a row, so these actions must not report success when nothing changed.
+const NO_ROWS_AFFECTED =
+  'Nenhum registro afetado: este controle atua na fila do motor antigo, que o Importer V3 não usa mais.';
+
+const importerActions = {
   prioritize: async ({ request, locals, platform }: any) => {
     const form = await request.formData();
     let workId = form.get('work_id')?.toString() || null;
@@ -142,7 +151,7 @@ export const actions: Actions = {
     return { success: true, message: 'Prioridade cancelada com sucesso.' };
   },
 
-  retryBlocked: async ({ request, locals, platform }: any) => {
+  retryBlocked: async ({ request, platform }: any) => {
     const form = await request.formData();
     const requestId = form.get('request_id')?.toString();
     const workId = form.get('work_id')?.toString();
@@ -178,12 +187,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de obra inválido.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_work_mappings SET sync_status = 'PENDING', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Reconciliação multi-fonte iniciada com sucesso!' };
   },
@@ -195,12 +205,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE id = $1;`,
       [jobId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Job reenfileirado para execução imediata!' };
   },
@@ -208,28 +219,29 @@ export const actions: Actions = {
   retryAll: async ({ request, platform }: any) => {
     const form = await request.formData();
     const source = form.get('source')?.toString();
-    const pattern = form.get('pattern')?.toString();
     const platformEnv = platform?.env;
+    let res: { rowCount: number };
 
     if (source && source !== 'ALL') {
-      await executeYugabyteSql(
+      res = await executeYugabyteSql(
         `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE status = 'RETRY' AND source = $1;`,
         [source],
         platformEnv
       );
     } else {
-      await executeYugabyteSql(
+      res = await executeYugabyteSql(
         `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE status = 'RETRY';`,
         [],
         platformEnv
       );
     }
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Todos os jobs do grupo reenfileirados para retry!' };
   },
 
-  pauseJob: async ({ request, locals, platform }: any) => {
+  pauseJob: async ({ request, platform }: any) => {
     const form = await request.formData();
     const jobId = form.get('job_id')?.toString();
     const reason = form.get('reason')?.toString() || 'Pausado via painel da Staff';
@@ -237,12 +249,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_queue SET status = 'PAUSED', last_error = $1, updated_at = now() WHERE id = $2;`,
       [reason, jobId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Job pausado pela Staff.' };
   },
@@ -254,12 +267,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE id = $1;`,
       [jobId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Job retomado e reenfileirado para execução!' };
   },
@@ -272,12 +286,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_queue SET next_run_at = now() + ($1 || ' hours')::interval, updated_at = now() WHERE id = $2;`,
       [String(hours), jobId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: `Job adiado por ${hours} horas.` };
   },
@@ -290,12 +305,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_queue SET status = 'CANCELLED', last_error = $1, updated_at = now() WHERE id = $2;`,
       [reason, jobId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Job cancelado pela Staff.' };
   },
@@ -307,12 +323,13 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de obra ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_work_health SET status = 'FROZEN', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Obra congelada com sucesso pela Staff.' };
   },
@@ -324,13 +341,25 @@ export const actions: Actions = {
       return fail(400, { error: 'ID de obra ausente.' });
     }
 
-    await executeYugabyteSql(
+    const res = await executeYugabyteSql(
       `UPDATE public.importer_work_health SET status = 'HEALTHY', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
     );
 
+    if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Obra descongelada com sucesso. Reconciliação reativada.' };
   }
 };
+
+// Form actions run before (and without) load, so each one needs the same role check.
+export const actions: Actions = Object.fromEntries(
+  Object.entries(importerActions).map(([name, run]) => [
+    name,
+    async (event: any) => {
+      assertImporterRole(event.locals);
+      return run(event);
+    },
+  ]),
+);

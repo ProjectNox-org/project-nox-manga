@@ -2066,13 +2066,6 @@
                     >
                       {retryFilterGroup?.source === gr.source && retryFilterGroup?.pattern === gr.patternKey ? 'Ver todos' : 'Ver jobs'}
                     </button>
-                    <form method="POST" action="?/retryAll" use:enhance>
-                      <input type="hidden" name="source" value={gr.source} />
-                      <input type="hidden" name="pattern" value={gr.patternKey} />
-                      <button type="submit" class="btn-group-retry" title="Reenfileirar este grupo">
-                        Retry grupo
-                      </button>
-                    </form>
                   </div>
                 </div>
               {/each}
