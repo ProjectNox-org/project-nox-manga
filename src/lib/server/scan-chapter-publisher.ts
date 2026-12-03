@@ -459,8 +459,9 @@ export async function publishProductionChapterToWebp(options: {
       }
     }
     if (createdNewChapter && chapterId) {
+      await executeYugabyteSql(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
       await executeYugabyteSql(`DELETE FROM public.chapter_scans WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
-      await executeYugabyteSql(`DELETE FROM public.chapters WHERE id = $1 AND published_at IS NULL`, [chapterId], platformEnv).catch(() => {});
+      await executeYugabyteSql(`DELETE FROM public.chapters WHERE id = $1`, [chapterId], platformEnv).catch(() => {});
     }
   };
 
@@ -539,16 +540,16 @@ export async function publishProductionChapterToWebp(options: {
       `UPDATE public.scan_production_chapters
        SET status = 'PUBLISHED',
            current_stage_slug = 'publicado',
-           target_chapter_id = $2,
+           target_chapter_id = $2::uuid,
            publication_version = COALESCE(publication_version, 0) + 1,
            published_snapshot = jsonb_build_object(
-             'chapter_id', $2,
+             'chapter_id', $2::uuid,
              'page_count', $3::int,
              'format', 'image/webp',
              'published_at', now()
            ),
            updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1::uuid`,
       [productionChapterId, chapterId, uploadedRecords.length],
       platformEnv
     );
