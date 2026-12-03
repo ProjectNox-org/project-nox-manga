@@ -1226,8 +1226,12 @@
       <div class="comments-thread-container" aria-live="polite">
         {#if currentChapterNotes.length > 0}
           {#each currentChapterNotes as note (note.id)}
-            {@const noteBanner = resolveEquippedCommentBanner(note.author)}
-            {@const noteAuthorColor = getNameColorInfo(note.author?.privacy_show_cosmetics === false ? null : note.author?.name_color)}
+            {@const noteAuthorProfile =
+              note.author?.privacy_show_cosmetics === false
+                ? { ...note.author, avatar_frame_id: null, equipped_comment_banner_id: null, name_color: null }
+                : note.author}
+            {@const noteBanner = resolveEquippedCommentBanner(noteAuthorProfile)}
+            {@const noteAuthorColor = getNameColorInfo(noteAuthorProfile?.name_color)}
             <article
               id="chapter-note-{note.id}"
               class="comment-card kind-{note.kind.toLowerCase()}"
@@ -1241,7 +1245,7 @@
                 </div>
               {/if}
               <div class="comment-author-avatar">
-                <UserAvatar user={note.author} size={36} loading="eager" />
+                <UserAvatar user={noteAuthorProfile} frameId={noteAuthorProfile?.avatar_frame_id ?? null} size={36} loading="eager" />
               </div>
 
               <div class="comment-body-wrapper">
