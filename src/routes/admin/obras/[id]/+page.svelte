@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
+  import { coverFallback } from '$lib/cover-fallback';
   import { kindLabels, statusLabels, slugify } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
@@ -137,7 +138,9 @@
   }
 
   async function upload(event: Event) {
-    const file = (event.currentTarget as HTMLInputElement).files?.[0];
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ''; // B-066: picking the same file again must fire onchange
     if (!file) return;
     uploading = true;
     notice = '';
@@ -153,7 +156,8 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || 'Erro ao enviar capa.');
       cover = result.id;
-      notice = 'Capa atualizada com sucesso.';
+      dirty = true; // B-066: the new cover only sticks after "Salvar"; leaving must warn
+      notice = 'Capa enviada. Salve a obra para aplicá-la.';
       noticeType = 'success';
     } catch (e) {
       notice = (e as Error).message;
@@ -418,7 +422,7 @@
     <div class="cover-studio-row">
       <div class="cover-preview-box">
         {#if cover}
-          <img src="/media/{cover}" alt="Prévia da capa" width="140" height="198" class="cover-image" />
+          <img onerror={coverFallback} src="/media/{cover}" alt="Prévia da capa" width="140" height="198" class="cover-image" />
         {:else}
           <div class="cover-empty-box">
             <BookOpen size={28} />

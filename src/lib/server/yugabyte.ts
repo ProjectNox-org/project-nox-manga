@@ -1915,7 +1915,8 @@ const MEDIA_METADATA_SELECT_FIELDS = `
     WHEN m.purpose IN ('cover', 'work_cover') THEN
       COALESCE(cover_info.cover_has_published, false)
     ELSE true END
-  ) AS has_published_chapter
+  ) AS has_published_chapter,
+  COALESCE(cover_info.cover_has_published, false) AS is_published_cover
 `;
 
 const MEDIA_METADATA_JOINS = `
