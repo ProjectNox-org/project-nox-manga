@@ -816,10 +816,21 @@
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 0.5rem;
     padding: 0.45rem 0.65rem;
+    position: relative;
+    box-sizing: border-box;
+  }
+
+  .guides-search-wrap :global(.search-icon) {
+    position: static;
+    left: auto;
+    flex-shrink: 0;
+    color: var(--scan-text-muted, #94a3b8);
   }
 
   .guides-search-input {
     flex: 1;
+    min-width: 0;
+    width: 100%;
     background: transparent;
     border: none;
     outline: none;

@@ -675,7 +675,11 @@
       flex-wrap: wrap;
       width: 100%;
     }
-    .filter-tab-btn,
+    .filter-tab-btn {
+      flex: 1 1 auto;
+      text-align: center;
+      min-height: 44px;
+    }
     .btn-mark-all-read,
     .btn-mark-one-read,
     .btn-action-primary {

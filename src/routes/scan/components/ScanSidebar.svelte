@@ -843,7 +843,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 4px 8px 32px;
+    padding: 4px 8px 48px;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -1110,11 +1110,12 @@
       display: flex;
       flex-direction: column;
       background: #090812;
-      box-shadow: 10px 0 35px rgba(0, 0, 0, 0.85);
+      box-shadow: none;
     }
 
     .workspace-sidebar.mobile-open {
       transform: translateX(0);
+      box-shadow: 10px 0 35px rgba(0, 0, 0, 0.85);
     }
 
     .mobile-close-btn {

@@ -28,26 +28,30 @@
   // Compile member workload data
   let memberWorkload = $derived.by(() => {
     return (team || []).map((m: any, idx: number) => {
-      const u = m.members || m.member;
+      const u = m.members || m.member || m;
       const uid = m.user_id || u?.id || m.id || `member-${idx}`;
       const mTasks = tasks.filter((t: any) => t.assigned_to === uid || t.assigned_to === m.user_id);
       const activeTasks = mTasks.filter((t: any) => ['TODO', 'IN_PROGRESS', 'BLOCKED'].includes(t.status));
       const urgentTasks = activeTasks.filter((t: any) => t.priority === 'URGENT');
       const completedTasks = mTasks.filter((t: any) => t.status === 'DONE');
 
-      // Member positions
-      const mPositions = (memberPositions || [])
+      // Member positions (prefer memberPositions mapping, fall back to m.positions attached on team rows)
+      const mappedPositions = (memberPositions || [])
         .filter((mp: any) => mp.user_id === uid || mp.user_id === m.user_id)
         .map((mp: any) => mp.positions?.name)
         .filter(Boolean);
+      const directPositions = Array.isArray(m.positions)
+        ? m.positions.map((p: any) => p?.name || p?.position_name || (typeof p === 'string' ? p : '')).filter(Boolean)
+        : [];
+      const mPositions = mappedPositions.length > 0 ? mappedPositions : directPositions;
 
       const avail = m.availability_status || 'ACTIVE';
 
       return {
         id: uid,
-        displayName: u?.display_name || u?.username || 'Membro',
-        username: u?.username || '',
-        avatarId: u?.avatar_id,
+        displayName: m.display_name || m.username || u?.display_name || u?.username || 'Membro',
+        username: m.username || u?.username || '',
+        avatarId: m.avatar_id || u?.avatar_id || null,
         role: m.role,
         positions: mPositions,
         availability: avail,
@@ -86,7 +90,7 @@
       </div>
       <div class="stat-pill">
         <span class="stat-num">{totalTasksInProgress}</span>
-        <span class="stat-lbl">Tarefas em Fila</span>
+        <span class="stat-lbl">{totalTasksInProgress === 1 ? 'Tarefa em Fila' : 'Tarefas em Fila'}</span>
       </div>
       {#if totalHiatus > 0}
         <div class="stat-pill hiatus">

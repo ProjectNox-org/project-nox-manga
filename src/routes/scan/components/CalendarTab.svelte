@@ -121,7 +121,7 @@
                 <span class="item-title">{chapter.works?.title} - Cap. #{chapter.number}</span>
                 <div class="item-meta">
                   <span class="item-subtitle">{chapter.title || 'Lançado no site'}</span>
-                  <span class="views-tag">{chapter.views_total || 0} visualizações</span>
+                  <span class="views-tag">{chapter.views_total || 0} {(chapter.views_total || 0) === 1 ? 'visualização' : 'visualizações'}</span>
                 </div>
               </div>
             </div>

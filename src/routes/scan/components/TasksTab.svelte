@@ -2008,7 +2008,7 @@
     align-items: center;
   }
 
-  :global(.search-icon) {
+  .search-box :global(.search-icon) {
     position: absolute;
     left: 14px;
     color: var(--scan-text-muted, #94a3b8);
