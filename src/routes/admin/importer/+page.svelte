@@ -2413,7 +2413,16 @@
           <div>
             <h2 class="panel-title">Saúde das Fontes Operacionais</h2>
             <p class="panel-sub">
-              Provedores: <span style="color: #22c55e; font-weight: 600;">{data.activeSourcesCount ?? 0} operacionais ativos</span>
+              Provedores:
+              {#if data.sourcesQueryFailed}
+                <span role="alert" style="color:#ef4444;font-weight:600;">Falha ao consultar as fontes — contagem indisponível</span>
+              {:else if data.sourceHealthSummary}
+                {@const h = data.sourceHealthSummary}
+                <span style="color: #22c55e; font-weight: 600;">{h.operational} operacionais de {h.enabled} habilitadas</span>
+                <span style="color: #64748b;">· {h.healthy} saudáveis · {h.degraded} degradadas{#if h.rateLimited > 0} · {h.rateLimited} com limite{/if}{#if h.broken > 0} · {h.broken} quebradas{/if}{#if h.cooldown > 0} · {h.cooldown} em cooldown{/if}{#if h.unmeasured > 0} · {h.unmeasured} sem medição{/if}</span>
+              {:else}
+                <span style="color: #22c55e; font-weight: 600;">{data.activeSourcesCount ?? 0} operacionais ativos</span>
+              {/if}
               {#if (data.upstreamBlockedSourcesCount ?? 0) > 0}
                 <span style="color: #64748b; margin: 0 4px;">•</span>
                 <span style="color: #f59e0b;">{data.upstreamBlockedSourcesCount} pausadas por upstream ({data.counts?.blockedByUpstream ?? 0} jobs retidos no total)</span>
@@ -2467,6 +2476,9 @@
                 <span class="source-status-tag status-{src.status.toLowerCase()}">
                   {src.status.replace('_', ' ')}
                 </span>
+                {#if src.health_state && src.health_state !== src.status}
+                  <span class="source-status-tag status-{src.health_state.toLowerCase()}">{src.health_state}</span>
+                {/if}
               </div>
               <div class="source-details">
                 <span class="source-rate">Taxa: {src.rate_limit_per_second} req/s</span>
@@ -2481,6 +2493,23 @@
             </div>
           {/each}
         </div>
+
+        {#if data.cooldownSources?.length}
+          <div class="policy-group" style="margin-top: 16px;">
+            <h4 style="font-size: 0.8rem; color: #fbbf24; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
+              <Clock size={13} />
+              Em cooldown ({data.cooldownSources.length})
+            </h4>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              {#each data.cooldownSources as s (s.id)}
+                <div style="background: rgba(245, 158, 11, 0.06); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 6px; padding: 6px 10px; font-size: 0.75rem; display: flex; justify-content: space-between; align-items: center;">
+                  <strong style="color: #f3f4f6;">{s.name}</strong>
+                  <span style="font-size: 0.7rem; color: #94a3b8; font-family: monospace;">{s.cooldown_until ? `Próxima tentativa ${new Date(s.cooldown_until).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : 'Sem horário de retorno'}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
 
         {#if (data.upstreamBlockedSources && data.upstreamBlockedSources.length > 0) || (data.excludedByPolicySources && data.excludedByPolicySources.length > 0)}
           <div class="policy-sources-wrapper" style="margin-top: 20px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 16px;">

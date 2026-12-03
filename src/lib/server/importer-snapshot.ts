@@ -374,6 +374,53 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
   return promise;
 }
 
+const BLOCKED_SOURCE_STATUSES = new Set(['UPSTREAM_BLOCKED', 'EXCLUDED_BY_POLICY', 'DISABLED', 'PAUSED']);
+
+function classifyEnabledSource(row: any, nowMs: number): string {
+  const cooldownUntil = row.cooldown_until ? Date.parse(row.cooldown_until) : NaN;
+  if (row.status === 'COOLDOWN' || (!Number.isNaN(cooldownUntil) && cooldownUntil > nowMs)) return 'cooldown';
+  if (BLOCKED_SOURCE_STATUSES.has(row.status)) return 'blocked';
+  switch (row.health_state) {
+    case 'HEALTHY':
+      return 'healthy';
+    case 'DEGRADED':
+      return 'degraded';
+    case 'RATE_LIMITED':
+      return 'rateLimited';
+    case 'BROKEN':
+      return 'broken';
+    case 'DISABLED':
+      return 'blocked';
+    default:
+      return 'unmeasured';
+  }
+}
+
+export function summarizeSourceHealth(rows: any[], nowMs = Date.now()) {
+  const summary = {
+    enabled: 0,
+    healthy: 0,
+    degraded: 0,
+    rateLimited: 0,
+    broken: 0,
+    cooldown: 0,
+    blocked: 0,
+    unmeasured: 0,
+    operational: 0,
+    notEnabled: 0,
+  };
+  for (const row of rows) {
+    if (row.enabled !== true) {
+      summary.notEnabled += 1;
+      continue;
+    }
+    summary.enabled += 1;
+    summary[classifyEnabledSource(row, nowMs) as keyof typeof summary] += 1;
+  }
+  summary.operational = summary.healthy + summary.degraded;
+  return summary;
+}
+
 export async function loadSnapshot(
   { locals, platform }: any,
   options?: { forceRefresh?: boolean },
@@ -435,11 +482,13 @@ async function buildSnapshot(
         platform?.env,
         async (sessionEnv) => {
           const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
+          const sqlFailures = new Set<string>();
           const safeSql = async (name: string, sql: string, params: unknown[] = []) => {
             try {
               const res = await timed(name, () => executeYugabyteSql(sql, params, sessionEnv));
               return res.rows || [];
             } catch (err: any) {
+              sqlFailures.add(name);
               console.warn(`[IMPORTER_SNAPSHOT_SQL_WARN:${name}]`, err?.message || err);
               return [];
             }
@@ -502,6 +551,7 @@ async function buildSnapshot(
               `SELECT s.*,
                       h.consecutive_failures,
                       h.cooldown_until,
+                      h.health AS health_state,
                       h.last_error AS health_last_error,
                       h.last_success_at AS health_last_success_at
                FROM public.importer_sources s
@@ -554,6 +604,7 @@ async function buildSnapshot(
             catalogWorksRows,
             reltuplesRows,
             jobWorksRows,
+            sqlFailures,
           };
         },
         1,
@@ -572,6 +623,7 @@ async function buildSnapshot(
       catalogWorksRows,
       reltuplesRows,
       jobWorksRows,
+      sqlFailures,
     } = ysqlBundle;
 
     const sourcesList = sourcesRows || [];
@@ -824,6 +876,9 @@ async function buildSnapshot(
     }));
 
     const nowMs = Date.now();
+    const cooldownSources = sourcesWithBlockedCounts.filter(
+      (s: any) => s.enabled === true && classifyEnabledSource(s, nowMs) === 'cooldown',
+    );
     const failed1hCount = blockedMapped.filter(
       (r) => r.updated_at && nowMs - new Date(r.updated_at).getTime() <= 3_600_000,
     ).length;
@@ -886,6 +941,9 @@ async function buildSnapshot(
       upstreamBlockedSourcesCount: upstreamBlockedSources.length,
       excludedByPolicySourcesCount: excludedByPolicySources.length,
       totalSourcesCount: sourcesList.length,
+      sourcesQueryFailed: sqlFailures.has('ysql_sources'),
+      sourceHealthSummary: summarizeSourceHealth(sourcesList, nowMs),
+      cooldownSources,
       recentFailures: blockedMapped.slice(0, 6),
       recentAudit: auxMeta.staffAudit || [],
       importingJobs: importingJobs.map((j: any) => ({
