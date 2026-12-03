@@ -715,7 +715,10 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
             jsonb_build_object(
               'id', author.id, 'username', author.username,
               'display_name', author.display_name, 'avatar_id', author.avatar_id,
-              'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id
+              'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
+              'equipped_comment_banner_id', author.equipped_comment_banner_id,
+              'name_color', author.name_color,
+              'privacy_show_cosmetics', author.privacy_show_cosmetics
             ) AS author,
             CASE WHEN workflow_stage.id IS NULL THEN NULL ELSE jsonb_build_object(
               'id', workflow_stage.id, 'name', workflow_stage.name, 'slug', workflow_stage.slug
@@ -1335,7 +1338,10 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
           ...note.author,
           avatar_id: isCurrentUser ? (locals.user!.avatar_id || note.author?.avatar_id) : note.author?.avatar_id,
           avatar_crop: isCurrentUser ? (locals.user!.avatar_crop ?? note.author?.avatar_crop) : note.author?.avatar_crop,
-          avatar_frame_id: isCurrentUser ? (locals.user!.avatar_frame_id || note.author?.avatar_frame_id) : note.author?.avatar_frame_id
+          avatar_frame_id: isCurrentUser ? (locals.user!.avatar_frame_id || note.author?.avatar_frame_id) : note.author?.avatar_frame_id,
+          equipped_comment_banner_id: note.author?.equipped_comment_banner_id ?? null,
+          name_color: note.author?.name_color ?? null,
+          privacy_show_cosmetics: note.author?.privacy_show_cosmetics ?? true
         },
         canEdit: isCurrentUser || isScanLeader || isGlobalEditor,
         canDelete: isCurrentUser || isScanLeader || isGlobalEditor,
@@ -2524,22 +2530,56 @@ export const actions: Actions = {
   updateTaskStatus: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const taskId = formData.get('task_id') as string;
-    const status = formData.get('status') as string;
+    const taskId = String(formData.get('task_id') || '').trim();
+    const status = String(formData.get('status') || '').trim().toUpperCase();
 
-    if (!taskId || !status) return fail(400, { message: 'Dados insuficientes.' });
+    if (!taskId || !['TODO', 'IN_PROGRESS', 'BLOCKED', 'DONE', 'CANCELLED'].includes(status)) {
+      return fail(400, { message: 'Dados inválidos para atualizar a tarefa.' });
+    }
+
+    const isGlobalAdmin = locals.role === 'ADMIN';
+    const lookup = await executeYugabyteSql<{
+      id: string;
+      scan_id: string;
+      assigned_to: string | null;
+      member_role: string | null;
+    }>(
+      `SELECT task.id, task.scan_id, task.assigned_to, member.role AS member_role
+       FROM public.scan_tasks task
+       LEFT JOIN public.scan_members member
+         ON member.scan_id = task.scan_id
+        AND member.user_id = $2
+        AND COALESCE(member.hidden_by_admin, false) = false
+       WHERE task.id = $1
+       LIMIT 1`,
+      [taskId, locals.user.id],
+      platform?.env
+    );
+    const existing = lookup.rows[0];
+    if (!existing) return fail(404, { message: 'Tarefa não encontrada.' });
+
+    const isLeader = isGlobalAdmin || existing.member_role === 'OWNER' || existing.member_role === 'ADMIN';
+    const isAssignee = existing.assigned_to === locals.user.id;
+    if (!existing.member_role && !isGlobalAdmin) {
+      return fail(403, { message: 'Você não pertence a esta Scan.' });
+    }
+    if (!isLeader && !isAssignee) {
+      return fail(403, { message: 'Somente o responsável ou a liderança podem alterar o status desta tarefa.' });
+    }
 
     const result = await executeYugabyteSql(
-      `UPDATE public.scan_tasks task SET status = $2,
-         completed_at = CASE WHEN $2 = 'DONE' THEN now() ELSE NULL END,
-         updated_at = now()
-       WHERE task.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = task.scan_id AND member.user_id = $3
-       )`,
-      [taskId, status, locals.user.id], platform?.env
+      `UPDATE public.scan_tasks task
+       SET status = $2,
+           completed_at = CASE WHEN $2 = 'DONE' THEN now() ELSE NULL END,
+           assigned_to = CASE WHEN $2 = 'TODO' THEN NULL ELSE task.assigned_to END,
+           updated_at = now()
+       WHERE task.id = $1
+       RETURNING task.id, task.status`,
+      [taskId, status],
+      platform?.env
     );
-    if (result.rowCount === 0) return fail(404, { message: 'Tarefa não encontrada ou sem permissão.' });
-    return { success: true, taskStatusUpdated: true };
+    if (result.rowCount === 0) return fail(404, { message: 'Tarefa não encontrada.' });
+    return { success: true, taskStatusUpdated: true, status };
   },
 
   handoffTask: async ({ request, locals, platform }) => {
@@ -2578,17 +2618,34 @@ export const actions: Actions = {
   deleteTask: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const taskId = formData.get('task_id') as string;
+    const taskId = String(formData.get('task_id') || '').trim();
     if (!taskId) return fail(400, { message: 'ID da tarefa obrigatório.' });
 
-    const result = await executeYugabyteSql(
-      `DELETE FROM public.scan_tasks task
-       WHERE task.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = task.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
-       )`,
-      [taskId, locals.user.id], platform?.env
+    const isGlobalAdmin = locals.role === 'ADMIN';
+    const lookup = await executeYugabyteSql<{ id: string; member_role: string | null }>(
+      `SELECT task.id, member.role AS member_role
+       FROM public.scan_tasks task
+       LEFT JOIN public.scan_members member
+         ON member.scan_id = task.scan_id
+        AND member.user_id = $2
+        AND COALESCE(member.hidden_by_admin, false) = false
+       WHERE task.id = $1
+       LIMIT 1`,
+      [taskId, locals.user.id],
+      platform?.env
     );
-    if (result.rowCount === 0) return fail(404, { message: 'Tarefa não encontrada ou sem permissão.' });
+    const existing = lookup.rows[0];
+    if (!existing) return fail(404, { message: 'Tarefa não encontrada.' });
+    if (!isGlobalAdmin && !['OWNER', 'ADMIN'].includes(String(existing.member_role || ''))) {
+      return fail(403, { message: 'Somente Donos ou Administradores podem excluir tarefas.' });
+    }
+
+    const result = await executeYugabyteSql(
+      `DELETE FROM public.scan_tasks task WHERE task.id = $1 RETURNING task.id`,
+      [taskId],
+      platform?.env
+    );
+    if (result.rowCount === 0) return fail(404, { message: 'Tarefa não encontrada.' });
     return { success: true, taskDeleted: true };
   },
 

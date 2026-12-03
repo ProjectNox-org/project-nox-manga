@@ -35,6 +35,8 @@
     isStageDueOverdue
   } from '$lib/scan-deadlines';
   import { submitScanAction } from '$lib/scan-actions';
+  import { resolveEquippedCommentBanner } from '$lib/comment-banner';
+  import { getNameColorInfo } from '$lib/name-colors';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import WorkCover from './WorkCover.svelte';
   import ClaimStageModal from './ClaimStageModal.svelte';
@@ -1224,19 +1226,28 @@
       <div class="comments-thread-container" aria-live="polite">
         {#if currentChapterNotes.length > 0}
           {#each currentChapterNotes as note (note.id)}
+            {@const noteBanner = resolveEquippedCommentBanner(note.author)}
+            {@const noteAuthorColor = getNameColorInfo(note.author?.privacy_show_cosmetics === false ? null : note.author?.name_color)}
             <article
               id="chapter-note-{note.id}"
               class="comment-card kind-{note.kind.toLowerCase()}"
               class:is-pinned={note.is_pinned}
+              class:has-comment-banner={!!noteBanner}
             >
+              {#if noteBanner}
+                <div class="note-banner-backdrop-wrap" aria-hidden="true">
+                  <div class="note-comment-banner-bg" style="background: {noteBanner};"></div>
+                  <div class="note-comment-banner-mask"></div>
+                </div>
+              {/if}
               <div class="comment-author-avatar">
-                <UserAvatar user={note.author} size={36} />
+                <UserAvatar user={note.author} size={36} loading="eager" />
               </div>
 
               <div class="comment-body-wrapper">
                 <header class="comment-card-topline">
                   <div class="comment-meta-left">
-                    <strong class="comment-author-name">
+                    <strong class="comment-author-name {noteAuthorColor.className}" style={noteAuthorColor.style}>
                       {note.author?.display_name || note.author?.username || 'Membro'}
                     </strong>
                     {#if note.stage?.name}
@@ -2811,10 +2822,11 @@
   }
 
   .comment-card {
+    position: relative;
     display: flex;
     align-items: flex-start;
-    gap: 10px;
-    padding: 10px 14px;
+    gap: 12px;
+    padding: 11px 14px;
     background: rgba(18, 18, 28, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 10px;
@@ -2822,6 +2834,41 @@
     height: auto;
     min-height: 0;
     box-sizing: border-box;
+  }
+
+  .comment-card.has-comment-banner {
+    border-color: rgba(139, 92, 246, 0.28);
+  }
+
+  .note-banner-backdrop-wrap {
+    position: absolute;
+    inset: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .note-comment-banner-bg {
+    position: absolute;
+    inset: 0;
+    background-size: cover !important;
+    background-position: center !important;
+    opacity: 0.2;
+    pointer-events: none;
+  }
+
+  .note-comment-banner-mask {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(12, 14, 24, 0.36) 0%, rgba(12, 14, 24, 0.92) 100%);
+    pointer-events: none;
+  }
+
+  .comment-author-avatar,
+  .comment-body-wrapper {
+    position: relative;
+    z-index: 1;
   }
 
   .comment-card.is-pinned {

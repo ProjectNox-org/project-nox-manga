@@ -2388,4 +2388,14 @@
   .frame-noxsingularity .ring-noxsingularity-pulse { transform-origin: 50px 50px; animation: noxRotateFrame 18s linear infinite; }
   .frame-noxsingularity .ring-noxsingularity-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
 
+  @media (prefers-reduced-motion: reduce) {
+    .user-avatar-root .avatar-frame-overlay,
+    .user-avatar-root .avatar-frame-overlay *,
+    .user-avatar-root .avatar-custom-frame-overlay,
+    .user-avatar-root .avatar-custom-frame-overlay * {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+
 </style>
