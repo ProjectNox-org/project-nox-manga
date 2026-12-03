@@ -79,7 +79,8 @@
       <div class="stat-meta">
         <span class="stat-label">Obras Cadastradas</span>
         <strong class="stat-value">{data.works != null ? data.works.toLocaleString("pt-BR") : "—"}</strong>
-        <span class="stat-hint">No catálogo público</span>
+        <!-- B-048: the count includes unpublished works (33,414 total vs 25,393 public in production). -->
+        <span class="stat-hint">{data.worksPublished != null ? `${data.worksPublished.toLocaleString("pt-BR")} no catálogo público` : "Inclui não publicadas"}</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
     </a>
@@ -270,7 +271,8 @@
                   </a>
                   <span class="status-chip draft-chip">Rascunho</span>
                 </div>
-                <div class="draft-detail">
+                <!-- Ellipsis at 320px: the title attribute keeps the full chapter name reachable. -->
+                <div class="draft-detail" title={`Capítulo ${chapterIdentityLabel(draft)}${draft.title ? ` — ${draft.title}` : ''}`}>
                   <span class="draft-ch-number">Capítulo {chapterIdentityLabel(draft)}</span>
                   {#if draft.title}
                     <span class="draft-ch-title">— {draft.title}</span>

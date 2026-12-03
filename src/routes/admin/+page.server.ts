@@ -1,5 +1,4 @@
 import { error } from '@sveltejs/kit';
-import { ALLOWED_ADMIN_AREA_ROLES } from '$lib/server/admin-rbac';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
 
 const snapshots = new Map<string, { timestamp: number; payload: any }>();
@@ -33,7 +32,7 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
         tagsCntRows,
         draftsRows,
       ] = await Promise.all([
-        safeSql(`SELECT COUNT(*)::int AS cnt FROM public.works`),
+        safeSql(`SELECT COUNT(*)::int AS cnt, COUNT(*) FILTER (WHERE published)::int AS published FROM public.works`),
         // Exact counts (≈0.3 s on PG18, behind the 3-min snapshot cache): the pg_class estimate counted drafts
         // (395,095 shown vs 379,748 published on 2026-12-03) and the drafts card was capped by the LIMIT 8 list.
         safeSql(
@@ -75,6 +74,7 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
         metricsUnavailable: metricsFailed,
         fetchedAt: new Date().toISOString(),
         works: worksCntRows?.[0]?.cnt ?? null,
+        worksPublished: worksCntRows?.[0]?.published ?? null,
         chapters: chaptersEstRows?.[0]?.published ?? null,
         draftsCount: chaptersEstRows?.[0]?.drafts ?? null,
         tagsCount: tagsCntRows?.[0]?.cnt ?? null,
@@ -122,8 +122,8 @@ export const load = async ({
   locals: App.Locals;
   platform?: App.Platform;
 }) => {
-  // Same roles the /admin hook admits: GERENTE used to pass the hook and then hit 403 on the home page.
-  if (!locals.user || !(ALLOWED_ADMIN_AREA_ROLES as readonly string[]).includes(locals.role || '')) {
+  // Original origin/main roles. GERENTE is a Scan-internal role, not a site role; do not admit it here.
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
     throw error(403, 'Acesso restrito à equipe');
   }
 

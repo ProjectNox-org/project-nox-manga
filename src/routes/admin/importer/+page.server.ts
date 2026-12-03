@@ -3,7 +3,7 @@ import { fail, error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import type { Actions, PageServerLoad } from './$types';
 
-// The /admin hook also admits MODERATOR and GERENTE; the Importer is narrower.
+// The /admin hook also admits MODERATOR (and the legacy GERENTE id); the Importer is narrower.
 function assertImporterRole(locals: App.Locals) {
   if (!locals.user?.id || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) error(403);
 }

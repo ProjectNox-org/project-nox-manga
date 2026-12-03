@@ -70,15 +70,16 @@ describe('admin dashboard evidence and request coalescing', () => {
     vi.resetModules();
     mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM public.tags')) throw new Error('canceling statement due to statement timeout');
-      if (sql.includes('FROM public.works`') || sql.trim() === 'SELECT COUNT(*)::int AS cnt FROM public.works') return { rows: [{ cnt: 671 }] };
+      if (/^SELECT COUNT\(\*\)::int AS cnt, .* FROM public\.works$/.test(sql.trim())) return { rows: [{ cnt: 671, published: 600 }] };
       return { rows: [] };
     });
     const { load } = await import('../src/routes/admin/+page.server');
-    const ctx = { locals: { user: { id: 'fail' }, role: 'GERENTE' }, platform: { env: {} } };
+    const ctx = { locals: { user: { id: 'fail' }, role: 'MODERATOR' }, platform: { env: {} } };
     const first: any = await load(ctx as any);
     expect(first.metricsUnavailable).toBe(true);
     expect(first.tagsCount).toBeNull();
     expect(first.works).toBe(671);
+    expect(first.worksPublished).toBe(600);
     const calls = mocks.executeYugabyteSql.mock.calls.length;
     await load(ctx as any);
     expect(mocks.executeYugabyteSql.mock.calls.length).toBeGreaterThan(calls);
