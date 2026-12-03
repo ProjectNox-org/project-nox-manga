@@ -253,6 +253,34 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       });
     }
 
+    case 'channels_admin': {
+      if (!isScanLeader) {
+        return json({ error: 'Forbidden' }, { status: 403 });
+      }
+      const [channelsRes, posRes] = await Promise.all([
+        executeYugabyteSql(
+          `SELECT c.*,
+             (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
+           FROM public.scan_channels c
+           WHERE c.scan_id = $1
+           ORDER BY c.display_order ASC, c.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql(
+          `SELECT position.* FROM public.scan_positions position
+           WHERE position.scan_id = $1
+           ORDER BY position.display_order ASC, position.name ASC`,
+          [scanId],
+          sessionEnv
+        )
+      ]);
+      return json({
+        adminChannels: channelsRes.rows,
+        positions: posRes.rows
+      });
+    }
+
     case 'catalog_works': {
       const res = await withYugabyteLkg(
         'scan_catalog_works_top100',

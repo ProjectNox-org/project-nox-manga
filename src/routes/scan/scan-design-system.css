@@ -1,23 +1,23 @@
 /* Unified Mobile-First Design System & Accessibility Layer for Project Nox Internal Scans */
 
 .scan-workspace-root {
-  --scan-bg: #090d14;
-  --scan-surface: #111827;
-  --scan-surface-2: #161f30;
-  --scan-surface-elevated: #1d283d;
-  --scan-surface-hover: #223049;
+  --scan-bg: #08090f;
+  --scan-surface: #10121b;
+  --scan-surface-2: #171a27;
+  --scan-surface-elevated: #1e2233;
+  --scan-surface-hover: #252a3f;
 
-  --scan-border: rgba(148, 163, 184, 0.22);
-  --scan-border-strong: rgba(148, 163, 184, 0.38);
+  --scan-border: rgba(255, 255, 255, 0.08);
+  --scan-border-strong: rgba(255, 255, 255, 0.16);
 
-  /* WCAG AA >= 4.5:1 against #090d14 / #111827 / #161f30 */
+  /* WCAG AA >= 4.5:1 against #08090f / #10121b / #171a27 */
   --scan-text-primary: #f8fafc;
   --scan-text-secondary: #cbd5e1;
   --scan-text-muted: #94a3b8;
 
-  --scan-accent: #818cf8;
-  --scan-accent-strong: #6366f1;
-  --scan-accent-soft: rgba(99, 102, 241, 0.16);
+  --scan-accent: #a78bfa;
+  --scan-accent-strong: #7c3aed;
+  --scan-accent-soft: rgba(139, 92, 246, 0.16);
   --scan-success: #4ade80;
   --scan-success-soft: rgba(74, 222, 128, 0.14);
   --scan-warning: #fbbf24;
@@ -37,6 +37,14 @@
   overflow-x: clip;
   color: var(--scan-text-primary);
   background-color: var(--scan-bg);
+}
+
+.scan-workspace-root h1,
+.scan-workspace-root h2,
+.scan-workspace-root h3,
+.scan-workspace-root h4 {
+  letter-spacing: -0.01em;
+  word-spacing: 0.03em;
 }
 
 .scan-workspace-root *,

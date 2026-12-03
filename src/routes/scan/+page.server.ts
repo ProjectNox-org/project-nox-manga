@@ -357,7 +357,8 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const needsActivity = requestedTab === 'activity';
   const needsStaffNotes = requestedTab === 'staff_notes';
   const needsAcademy = ['tutoriais', 'academia', 'academy'].includes(requestedTab);
-  const needsSettings = ['settings', 'canais_config'].includes(requestedTab);
+  const needsSettings = requestedTab === 'settings';
+  const needsChannelsAdmin = requestedTab === 'canais_config';
   const needsCatalogWorks = isWorks;
   const needsPipelineConfig = requestedTab === 'pipeline_config';
   const needsMuralDetails = isMural || needsAcademy;
@@ -727,6 +728,32 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         return { rows: [], rowCount: 0 };
       })
     : Promise.resolve({ rows: [], rowCount: 0 });
+
+  const adminChannelsSnapshotPromise = needsChannelsAdmin && isScanLeader
+    ? withTimeout(
+        Promise.all([
+          executeYugabyteSql<any>(
+            `SELECT c.*,
+               (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
+             FROM public.scan_channels c
+             WHERE c.scan_id = $1
+             ORDER BY c.display_order ASC, c.created_at ASC`,
+            [currentScan.id],
+            platform?.env
+          ),
+          executeYugabyteSql<any>(
+            `SELECT position.* FROM public.scan_positions position
+             WHERE position.scan_id = $1
+             ORDER BY position.display_order ASC, position.name ASC`,
+            [currentScan.id],
+            platform?.env
+          )
+        ]),
+        3_000,
+        [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }],
+        'scan_channels_admin_ysql'
+      ).catch(() => [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }])
+    : Promise.resolve(null);
 
   const emptyScanBatchFallback = Array.from({ length: 42 }, () => ({ data: [] }));
   const [
@@ -1323,6 +1350,12 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     channelReadStates = [];
   }
 
+  const adminChannelsSnapshot = await adminChannelsSnapshotPromise;
+  const adminChannels = adminChannelsSnapshot ? (adminChannelsSnapshot[0]?.rows || []) : [];
+  const adminPositions = adminChannelsSnapshot && adminChannelsSnapshot[1]?.rows?.length
+    ? adminChannelsSnapshot[1].rows
+    : positions;
+
   return {
     authenticated: true,
     isMember: true,
@@ -1341,7 +1374,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     incomingTransfer,
     partnerRequests: [],
     catalogWorks,
-    positions,
+    positions: adminPositions,
     openings,
     applications,
     activity,
@@ -1356,6 +1389,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     workUploaders: uploadersRes.data || [],
     recruitmentQuestions,
     channels: chatChannels,
+    adminChannels,
     messages: chatMessages,
     channelReadStates,
     applicationAnswers,

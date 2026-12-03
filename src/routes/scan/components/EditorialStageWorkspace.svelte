@@ -31,6 +31,7 @@
     getClaimDeadlineOptions,
     isStageDueOverdue
   } from '$lib/scan-deadlines';
+  import WorkCover from './WorkCover.svelte';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
 
   interface Props {
@@ -731,22 +732,13 @@
 
         <article class="editorial-card available-card" class:prereqs-blocked={(isTypeset && !typesetPrereqs?.isEligible) || (isRevisorQc && !qcPrereqs?.isEligible)}>
           <div class="card-top-cluster">
-            <!-- Real work cover image or elegant stage-colored fallback -->
-            <div class="card-cover-container">
-              {#if coverUrl}
-                <img
-                  src={coverUrl}
-                  alt={item.work?.title || 'Obra'}
-                  class="card-cover-image"
-                  loading="lazy"
-                  decoding="async"
-                />
-              {:else}
-                <div class="card-cover-fallback" style="--accent-color: {stageConfig.accentColor}">
-                  <span class="fallback-nox-text">NOX</span>
-                </div>
-              {/if}
-            </div>
+            <WorkCover
+              coverId={item.work?.cover_id || item.work?.cover_image_id || item.work?.coverId}
+              coverUrl={coverUrl}
+              title={item.work?.title || 'Obra'}
+              width={54}
+              height={78}
+            />
 
             <!-- Metadata info -->
             <div class="card-details-block">
@@ -806,7 +798,7 @@
                     </span>
                   {/if}
                 {:else}
-                  {#if rawPrereqs?.rawReady}
+                  {#if rawPrereqs?.rawReady && rawPrereqs.rawCount > 0}
                     <span class="status-indicator-tag ready">
                       <CheckCircle2 size={11} class="text-emerald-400" />
                       <span>RAW original disponível ({rawPrereqs.rawCount} arq.)</span>
@@ -814,7 +806,7 @@
                   {:else}
                     <span class="status-indicator-tag waiting">
                       <Clock size={11} class="text-amber-400" />
-                      <span>Aguardando RAW original</span>
+                      <span>Aguardando entrega do RAW original</span>
                     </span>
                   {/if}
                 {/if}
@@ -960,21 +952,13 @@
           <!-- Card Header Cluster -->
           <div class="card-top-cluster">
             <!-- Real work cover image or fallback -->
-            <div class="card-cover-container">
-              {#if coverUrl}
-                <img
-                  src={coverUrl}
-                  alt={item.work?.title || 'Obra'}
-                  class="card-cover-image"
-                  loading="lazy"
-                  decoding="async"
-                />
-              {:else}
-                <div class="card-cover-fallback" style="--accent-color: {stageConfig.accentColor}">
-                  <span class="fallback-nox-text">NOX</span>
-                </div>
-              {/if}
-            </div>
+            <WorkCover
+              coverId={item.work?.cover_id || item.work?.cover_image_id || item.work?.coverId}
+              coverUrl={coverUrl}
+              title={item.work?.title || 'Obra'}
+              width={54}
+              height={78}
+            />
 
             <div class="card-details-block">
               <div class="card-meta-line">
@@ -3065,38 +3049,65 @@
 
   .editorial-cards-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr;
     align-items: start;
-    gap: 16px;
+    gap: 12px;
     width: 100%;
     box-sizing: border-box;
   }
 
-  /* Restrain single card from stretching across entire width */
-  .editorial-cards-grid > :only-child:not(.is-expanded) {
-    max-width: 760px;
-  }
-
   .editorial-card.is-expanded {
     grid-column: 1 / -1;
-    max-width: 860px !important;
+    max-width: 100% !important;
   }
 
   .editorial-card {
     display: flex;
     flex-direction: column;
-    background: rgba(14, 17, 29, 0.85);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
-    padding: 15px;
+    padding: 14px 16px;
     gap: 12px;
     box-sizing: border-box;
     transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
   }
 
+  @media (min-width: 860px) {
+    .editorial-card.available-card {
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .editorial-card.available-card .card-top-cluster {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .editorial-card.available-card .card-action-footer {
+      width: auto;
+      flex-shrink: 0;
+      margin-top: 0;
+    }
+
+    .editorial-card.available-card .claim-form-full {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .editorial-card.available-card .btn-editorial-claim {
+      width: auto;
+      padding: 0 16px;
+      white-space: nowrap;
+    }
+  }
+
   .editorial-card:hover {
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(18, 22, 38, 0.9);
+    border-color: rgba(139, 92, 246, 0.35);
+    background: #141826;
   }
 
   .editorial-card.prereqs-blocked {
@@ -3362,9 +3373,9 @@
 
   .btn-editorial-claim.btn-disabled,
   .btn-editorial-claim:disabled {
-    background: rgba(255, 255, 255, 0.05);
-    border-color: rgba(255, 255, 255, 0.08);
-    color: var(--scan-text-muted, #94a3b8);
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.28);
+    color: #cbd5e1;
     cursor: not-allowed;
     box-shadow: none;
     transform: none;
@@ -4088,16 +4099,19 @@
 
     .segmented-control {
       width: 100%;
-      display: grid;
-      grid-template-columns: 1fr 1fr;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
       box-sizing: border-box;
     }
 
     .segment-btn {
+      flex: 1 1 auto;
+      min-width: 0;
       justify-content: center;
-      padding: 9px 8px;
-      font-size: 12.5px;
-      min-height: 44px; /* Touch target */
+      padding: 8px 10px;
+      font-size: 12px;
+      min-height: 40px; /* Touch target */
     }
 
     .desktop-only {
@@ -4763,11 +4777,11 @@
 
   .btn-qc-approve-trigger.btn-disabled,
   .btn-qc-approve-trigger:disabled {
-    opacity: 0.45 !important;
+    opacity: 0.92 !important;
     cursor: not-allowed !important;
-    background: rgba(255, 255, 255, 0.08) !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
-    color: #71717a !important;
+    background: rgba(148, 163, 184, 0.14) !important;
+    border: 1px solid rgba(148, 163, 184, 0.28) !important;
+    color: #cbd5e1 !important;
     box-shadow: none !important;
     transform: none !important;
   }
