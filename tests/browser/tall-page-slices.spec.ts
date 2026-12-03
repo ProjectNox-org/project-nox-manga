@@ -7,7 +7,8 @@ test('tall chapter pages are split into WebP slices without losing pixels', asyn
   );
   await page.goto('/preview-slices');
   const result = await page.evaluate(async () => {
-    const { normalizePageSlices, normalizePage } = await import('/src/lib/uploads.ts');
+    const modulePath = '/src/lib/uploads.ts'; // served by the Vite dev server, not resolvable by tsc
+    const { normalizePageSlices, normalizePage } = await import(/* @vite-ignore */ modulePath);
     const canvas = document.createElement('canvas');
     canvas.width = 800;
     canvas.height = 30000;
@@ -32,7 +33,7 @@ test('tall chapter pages are split into WebP slices without losing pixels', asyn
     const pctx = probe.getContext('2d')!;
     pctx.drawImage(last, 0, 0);
     const [r, g] = pctx.getImageData(400, last.height - 50, 1, 1).data;
-    const refused = await normalizePage(file).then(() => 'accepted', (e) => String(e.message));
+    const refused = await normalizePage(file).then(() => 'accepted', (e: Error) => String(e.message));
     return { dims, bottomIsRed: r > 200 && g < 60, refused };
   });
   expect(result.dims).toEqual([
