@@ -23,7 +23,7 @@
   let statusNotice = $state<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Time calculations
-  let seasonEndTime = $derived(new Date(data.season?.ends_at || '2026-12-31T23:59:59.000Z').getTime());
+  let seasonEndTime = $derived(data.season?.ends_at ? new Date(data.season.ends_at).getTime() : Date.now());
   let daysLeft = $derived(Math.max(0, Math.floor((seasonEndTime - Date.now()) / (1000 * 60 * 60 * 24))));
   let hoursLeft = $derived(Math.max(0, Math.floor(((seasonEndTime - Date.now()) % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60))));
 
@@ -47,8 +47,8 @@
     }
   }
 
-  function formatNumber(num: number) {
-    return Number(num || 0).toLocaleString('pt-BR');
+  function formatNumber(num: number | null | undefined) {
+    return num == null ? '—' : Number(num).toLocaleString('pt-BR');
   }
 
   async function handleResetSeason() {
@@ -135,7 +135,12 @@
         </span>
         <span class="metric-label">Temporada Vigente</span>
       </div>
-      <h2 class="metric-main-value">{data.season.name}</h2>
+      {#if data.metricsFailed}<p class="season-missing" role="alert">Parte das métricas não pôde ser lida agora — “—” não significa zero.</p>{/if}
+      <h2 class="metric-main-value">{data.season?.name ?? (data.seasonsInstalled ? 'Nenhuma temporada ativa' : 'Temporadas não instaladas')}</h2>
+      {#if !data.seasonsInstalled}
+        <p class="season-missing">As tabelas de temporada ainda não existem neste banco (migração pendente). Pontuação abaixo é o XP atual dos membros.</p>
+      {/if}
+      {#if data.season}
       <div class="season-timeline">
         <div class="timeline-item">
           <Calendar size={14} />
@@ -146,6 +151,7 @@
           <span><strong>{daysLeft}d {hoursLeft}h</strong> restantes</span>
         </div>
       </div>
+      {/if}
     </div>
 
     <!-- Seasonal Competitors -->
@@ -180,7 +186,7 @@
         <Sparkles size={18} class="sparkle-gold" />
         <h3>Líderes do Pódio (Candidatos ao Hall da Fama)</h3>
       </div>
-      <span class="section-tag">Temporada {data.season.number}</span>
+      <span class="section-tag">Temporada {data.season?.number ?? '—'}</span>
     </div>
 
     {#if data.metrics.topContenders && data.metrics.topContenders.length > 0}
@@ -258,7 +264,7 @@
     </div>
 
     <p class="danger-description">
-      Esta ação encerra a temporada ativa ({data.season.name}), arquiva os líderes no Hall da Fama e reinicia a pontuação sazonal para abrir um novo ciclo de 90 dias.
+      Esta ação encerra a temporada ativa ({data.season?.name ?? 'nenhuma'}), arquiva os líderes no Hall da Fama e reinicia a pontuação sazonal para abrir um novo ciclo de 90 dias.
       Por segurança máxima, a confirmação exige digitação explícita.
     </p>
 
@@ -266,6 +272,8 @@
       <button
         type="button"
         class="btn-trigger-reset"
+        disabled={!data.season}
+        title={data.season ? undefined : 'Sem temporada ativa instalada no banco: o reset não pode rodar.'}
         onclick={() => (showResetModal = true)}
       >
         <RotateCcw size={16} />
@@ -338,7 +346,7 @@
       <div class="modal-body">
         <div class="modal-warning-box">
           <p>
-            Você está prestes a redefinir a <strong>{data.season.name}</strong>.
+            Você está prestes a redefinir a <strong>{data.season?.name}</strong>.
           </p>
           <ul>
             <li>Todos os <strong>{formatNumber(data.metrics.activeSeasonalMembers)}</strong> leitores com pontuação terão seu Season XP zerado.</li>
@@ -962,4 +970,6 @@
       grid-template-columns: 1fr;
     }
   }
+  .season-missing { margin: 6px 0 0; font-size: 0.8rem; color: #fbbf24; }
+  .btn-trigger-reset:disabled { opacity: 0.5; cursor: not-allowed; }
 </style>

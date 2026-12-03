@@ -33,6 +33,17 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   const platformEnv = platform?.env;
 
+  // B-034: on PG18 production the season tables do not exist yet; refuse before touching members' XP.
+  const installed = await executeYugabyteSql(
+    `SELECT to_regclass('public.seasons') IS NOT NULL AND to_regclass('public.season_winners') IS NOT NULL
+            AND to_regclass('public.season_resets') IS NOT NULL AS ok;`,
+    [],
+    platformEnv
+  );
+  if (!installed.rows[0]?.ok) {
+    error(503, 'As tabelas de temporada não estão instaladas neste banco (migração pendente). Nenhum XP foi alterado.');
+  }
+
   // Find active season
   const activeSeasonRes = await executeYugabyteSql(
     `SELECT * FROM public.seasons WHERE is_active = true ORDER BY number DESC LIMIT 1;`,
