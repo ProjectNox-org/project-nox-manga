@@ -2,7 +2,10 @@ import { error, fail, redirect } from '@sveltejs/kit';
 import { dispatchScanMentions } from '$lib/server/scan-mentions';
 import { createScanNotification } from '$lib/server/scan-notifications';
 import {
+  notifyChapterPublished,
   notifyRawStageCreated,
+  notifyStageDeadlineExtended,
+  notifyStageReleasedToQueue,
   notifyStageReturnedForRework,
   notifyUnlockedStagesOnCompletion
 } from '$lib/server/scan-pipeline-notifications';
@@ -404,14 +407,9 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         LEFT JOIN public.members assignee ON assignee.id = chapter_stage.assigned_to
         LEFT JOIN public.members completer ON completer.id = chapter_stage.completed_by
         WHERE chapter_stage.scan_id = $1
-          AND (
-            chapter_stage.assigned_to = $2
-            OR chapter_stage.status IN ('AVAILABLE', 'REWORK', 'IN_PROGRESS')
-            OR $3::boolean
-          )
         ORDER BY chapter_stage.created_at ASC
-        LIMIT 500
-      `, [currentScan.id, locals.user.id, !isHome], platform?.env),
+        LIMIT 1000
+      `, [currentScan.id], platform?.env),
       executeYugabyteSql<any>(`
         SELECT production_chapter.*,
           CASE WHEN work.id IS NULL THEN NULL ELSE jsonb_build_object(
@@ -420,20 +418,16 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         FROM public.scan_production_chapters production_chapter
         LEFT JOIN public.works work ON work.id = production_chapter.work_id
         WHERE production_chapter.scan_id = $1
-          AND (
-            production_chapter.status != 'PUBLISHED'
-            OR $2::boolean
-          )
         ORDER BY production_chapter.chapter_sort_key ASC
-        LIMIT 300
-      `, [currentScan.id, !isHome], platform?.env),
-      (isPipeline || isMyQueue || isCapitulo || isEditorialStage) ? executeYugabyteSql<any>(`
+        LIMIT 500
+      `, [currentScan.id], platform?.env),
+      executeYugabyteSql<any>(`
         SELECT timeline.*
         FROM public.scan_chapter_timeline timeline
         WHERE timeline.scan_id = $1
         ORDER BY timeline.created_at DESC
-        LIMIT 100
-      `, [currentScan.id], platform?.env) : Promise.resolve({ rows: [], rowCount: 0 })
+        LIMIT 150
+      `, [currentScan.id], platform?.env)
     ]),
     25_000,
     null,
@@ -4372,6 +4366,13 @@ export const actions: Actions = {
       });
     }
 
+    await notifyStageReleasedToQueue({
+      stageId,
+      actorId: locals.user.id,
+      reason,
+      platform
+    }).catch(() => {});
+
     return { success: true, result: data };
   },
 
@@ -4447,6 +4448,12 @@ export const actions: Actions = {
       );
       const data = result.rows[0]?.result;
       if (!data?.success) throw new Error('EXTENSION_FAILED');
+      await notifyStageDeadlineExtended({
+        stageId,
+        actorId: locals.user.id,
+        newDueAt: data?.due_at || newDueAtRaw,
+        platform
+      }).catch(() => {});
       return { success: true, extended: true, result: data };
     } catch (error: any) {
       const detail = String(error?.message || '');
@@ -4615,7 +4622,7 @@ export const actions: Actions = {
         text: body,
         scanId,
         authorId: locals.user.id,
-        deepLink: `/scan?id=${scanId}&tab=capitulo&id=${productionChapterId}`,
+        deepLink: `/scan?id=${scanId}&tab=capitulo&chapterId=${productionChapterId}`,
         contextType: 'CHAPTER_CHAT',
         dedupeId: createdNote?.id || `chnote:${productionChapterId}:${Date.now()}`,
         platform
@@ -4907,6 +4914,13 @@ export const actions: Actions = {
       }
       return fail(503, { message: 'Não foi possível publicar o capítulo em WebP com segurança agora.' });
     }
+
+    await notifyChapterPublished({
+      scanId: prodCh.scan_id,
+      productionChapterId,
+      actorId: locals.user.id,
+      platform
+    }).catch(() => {});
 
     return { success: true, result: data };
   },

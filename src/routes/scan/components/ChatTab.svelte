@@ -442,13 +442,120 @@
     }
   });
 
+  let isNearBottom = $state(true);
+  let hasUnseenWhileScrolledUp = $state(false);
+  let mobileChatHeightPx = $state<number | null>(null);
+  let mobileKeyboardOpen = $state(false);
+  const channelScrollCache: Record<string, number> = {};
+  let lastScrollChannelId = '';
+  const lastMessageCountByChannel: Record<string, number> = {};
+
+  function handleMessagesScroll() {
+    if (!messagesFeedEl) return;
+    const distanceFromBottom =
+      messagesFeedEl.scrollHeight - messagesFeedEl.scrollTop - messagesFeedEl.clientHeight;
+    isNearBottom = distanceFromBottom <= 72;
+    if (isNearBottom) {
+      hasUnseenWhileScrolledUp = false;
+    }
+    if (activeChannelId) {
+      channelScrollCache[activeChannelId] = messagesFeedEl.scrollTop;
+    }
+  }
+
+  function jumpToLatestMessages() {
+    if (!messagesFeedEl) return;
+    messagesFeedEl.scrollTo({ top: messagesFeedEl.scrollHeight, behavior: 'smooth' });
+    isNearBottom = true;
+    hasUnseenWhileScrolledUp = false;
+  }
+
+  function resetMobileWindowDrift() {
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  onMount(() => {
+    if (typeof window === 'undefined') return;
+    let wasKbOpen = false;
+    const syncVisualViewport = () => {
+      const isMobile = window.innerWidth <= 768;
+      if (!isMobile) {
+        mobileChatHeightPx = null;
+        mobileKeyboardOpen = false;
+        document.body.classList.remove('nox-mobile-keyboard-open');
+        wasKbOpen = false;
+        return;
+      }
+      const vvHeight = window.visualViewport?.height || window.innerHeight;
+      const kbOpen = window.innerHeight - vvHeight > 120;
+      mobileKeyboardOpen = kbOpen;
+      document.body.classList.toggle('nox-mobile-keyboard-open', kbOpen);
+      const chromeOffset = kbOpen ? 52 : 108;
+      mobileChatHeightPx = Math.max(240, Math.round(vvHeight - chromeOffset));
+      window.scrollTo(0, 0);
+      if (kbOpen && !wasKbOpen && isNearBottom && messagesFeedEl) {
+        requestAnimationFrame(() => {
+          if (messagesFeedEl) messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+        });
+      }
+      wasKbOpen = kbOpen;
+    };
+
+    syncVisualViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncVisualViewport);
+    vv?.addEventListener('scroll', syncVisualViewport);
+    window.addEventListener('resize', syncVisualViewport);
+    return () => {
+      vv?.removeEventListener('resize', syncVisualViewport);
+      vv?.removeEventListener('scroll', syncVisualViewport);
+      window.removeEventListener('resize', syncVisualViewport);
+      document.body.classList.remove('nox-mobile-keyboard-open');
+    };
+  });
+
   $effect(() => {
     const channelId = activeChannelId;
-    const messageCount = displayedMessages.length;
-    if (!channelId || messageCount === 0 || !messagesFeedEl) return;
+    const msgs = displayedMessages;
+    const messageCount = msgs.length;
+    if (!channelId || !messagesFeedEl) return;
+
+    const channelChanged = channelId !== lastScrollChannelId;
+    const prevCount = lastMessageCountByChannel[channelId] ?? 0;
+    const lastMsg = msgs[messageCount - 1];
+    const lastAuthorIsMe = Boolean(lastMsg && (lastMsg.user_id === currentUserId || lastMsg.user?.id === currentUserId));
+
     requestAnimationFrame(() => {
-      if (messagesFeedEl) {
-        messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+      if (!messagesFeedEl) return;
+      if (channelChanged) {
+        lastScrollChannelId = channelId;
+        lastMessageCountByChannel[channelId] = messageCount;
+        const saved = channelScrollCache[channelId];
+        if (typeof saved === 'number' && saved >= 0) {
+          messagesFeedEl.scrollTop = saved;
+          const dist = messagesFeedEl.scrollHeight - messagesFeedEl.scrollTop - messagesFeedEl.clientHeight;
+          isNearBottom = dist <= 72;
+        } else {
+          messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+          isNearBottom = true;
+        }
+        hasUnseenWhileScrolledUp = false;
+        return;
+      }
+
+      if (messageCount > prevCount) {
+        lastMessageCountByChannel[channelId] = messageCount;
+        if (isNearBottom || lastAuthorIsMe) {
+          messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+          isNearBottom = true;
+          hasUnseenWhileScrolledUp = false;
+        } else {
+          hasUnseenWhileScrolledUp = true;
+        }
+      } else {
+        lastMessageCountByChannel[channelId] = messageCount;
       }
     });
   });
@@ -484,7 +591,46 @@
     }
   }
 
-  type MessageSegment = { type: 'text' | 'mention' | 'link'; value: string; href?: string };
+  type MessageSegment = {
+    type: 'text' | 'mention_user' | 'mention_role' | 'link';
+    value: string;
+    href?: string;
+    username?: string;
+  };
+
+  let teamLookup = $derived.by(() => {
+    const byId: Record<string, any> = {};
+    const byUsernameLower: Record<string, { username: string; displayName: string }> = {};
+    for (const m of team || []) {
+      const u = m?.members || m?.member || m;
+      const uid = m?.user_id || m?.id || u?.id;
+      const username = m?.username || u?.username || '';
+      const displayName = m?.display_name || u?.display_name || username || 'Membro';
+      const normalized = { id: uid, username, displayName };
+      if (uid) byId[String(uid)] = normalized;
+      if (username) {
+        byUsernameLower[username.toLowerCase()] = { username, displayName };
+      }
+    }
+    return { byId, byUsernameLower };
+  });
+
+  let roleNamesLower = $derived.by(() => {
+    const set: Record<string, boolean> = { todos: true, everyone: true };
+    for (const p of positions || []) {
+      if (p?.name) set[String(p.name).toLowerCase()] = true;
+    }
+    return set;
+  });
+
+  function resolveMessageAuthorUsername(msg: any): string | null {
+    if (msg?.user?.username) return String(msg.user.username);
+    const uid = msg?.user_id || msg?.user?.id;
+    if (uid && teamLookup.byId[String(uid)]?.username) {
+      return String(teamLookup.byId[String(uid)].username);
+    }
+    return null;
+  }
 
   function safeChatHref(value: string): string | null {
     if (value.startsWith('/api/scan/attachments/')) return value;
@@ -499,7 +645,7 @@
   function formatMessageSegments(text: string): MessageSegment[] {
     if (!text) return [];
     const segments: MessageSegment[] = [];
-    const token = /\[([^\]]+)\]\(([^)]+)\)|(@[a-zA-Z0-9_À-ÿ]+)/g;
+    const token = /\[([^\]]+)\]\(([^)]+)\)|(@[a-zA-Z0-9_À-ÿ-]+)/g;
     let cursor = 0;
     for (const match of text.matchAll(token)) {
       const offset = match.index ?? 0;
@@ -508,7 +654,16 @@
         const href = safeChatHref(match[2]);
         segments.push(href ? { type: 'link', value: match[1], href } : { type: 'text', value: match[0] });
       } else {
-        segments.push({ type: 'mention', value: match[3] });
+        const rawHandle = match[3];
+        const cleanLower = rawHandle.slice(1).toLowerCase();
+        const userHit = teamLookup.byUsernameLower[cleanLower];
+        if (userHit) {
+          segments.push({ type: 'mention_user', value: rawHandle, username: userHit.username });
+        } else if (roleNamesLower[cleanLower]) {
+          segments.push({ type: 'mention_role', value: rawHandle });
+        } else {
+          segments.push({ type: 'text', value: rawHandle });
+        }
       }
       cursor = offset + match[0].length;
     }
@@ -677,7 +832,11 @@
 
 <svelte:window onkeydown={closeOverlayOnEscape} />
 
-<div class="chat-module-root">
+<div
+  class="chat-module-root"
+  class:is-mobile-keyboard-open={mobileKeyboardOpen}
+  style={mobileChatHeightPx ? `--chat-mobile-height: ${mobileChatHeightPx}px;` : ''}
+>
   <!-- Left Sidebar: Channels & Categories -->
   <aside class="chat-channels-sidebar">
     <div class="channels-sidebar-header">
@@ -823,7 +982,12 @@
     </header>
 
     <!-- Messages Scroll Feed -->
-    <div class="messages-feed-viewport" bind:this={messagesFeedEl}>
+    <div class="messages-feed-viewport" bind:this={messagesFeedEl} onscroll={handleMessagesScroll}>
+      {#if hasUnseenWhileScrolledUp}
+        <button type="button" class="btn-jump-new-messages" onclick={jumpToLatestMessages}>
+          <span>Novas mensagens ↓</span>
+        </button>
+      {/if}
       {#if deepLinkNotice}
         <div class="deep-link-notice-banner">
           <Shield size={14} />
@@ -877,6 +1041,8 @@
                 </div>
               </div>
             {:else}
+              {@const authorUsername = resolveMessageAuthorUsername(msg)}
+              {@const authorDisplay = msg.user?.display_name || msg.user?.username || 'Membro'}
               <div class="message-card" id="msg-{msg.id}" class:pinned={msg.pinned} class:is-grouped={isGrouped}>
                 {#if msg.reply_to_id}
                   <button
@@ -904,9 +1070,17 @@
                 <div class="message-avatar-col">
                   {#if isGrouped}
                     <span class="grouped-hover-time">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
+                  {:else if authorUsername}
+                    <a href="/u/{authorUsername}" class="chat-author-avatar-link" title="Ver perfil de {authorDisplay}">
+                      <UserAvatar
+                        displayName={authorDisplay}
+                        avatarId={msg.user?.avatar_id}
+                        size={36}
+                      />
+                    </a>
                   {:else}
                     <UserAvatar
-                      displayName={msg.user?.display_name || msg.user?.username || 'Membro'}
+                      displayName={authorDisplay}
                       avatarId={msg.user?.avatar_id}
                       size={36}
                     />
@@ -916,7 +1090,13 @@
                 <div class="message-body-col">
                   {#if !isGrouped}
                     <div class="message-meta-row">
-                      <span class="author-name">{msg.user?.display_name || msg.user?.username || 'Membro'}</span>
+                      {#if authorUsername}
+                        <a href="/u/{authorUsername}" class="author-name author-name-link" title="Abrir perfil de {authorDisplay}">
+                          {authorDisplay}
+                        </a>
+                      {:else}
+                        <span class="author-name">{authorDisplay}</span>
+                      {/if}
                       <span class="msg-timestamp">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
                       {#if msg.is_edited}
                         <span class="edited-tag" title="Editada">(editado)</span>
@@ -962,8 +1142,10 @@
                       {#each formatMessageSegments(msg.content) as segment, segmentIndex (`${msg.id}:${segmentIndex}`)}
                         {#if segment.type === 'link' && segment.href}
                           <a href={segment.href} target="_blank" rel="noopener noreferrer" class="chat-file-link">{segment.value}</a>
-                        {:else if segment.type === 'mention'}
-                          <span class="mention-tag">{segment.value}</span>
+                        {:else if segment.type === 'mention_user' && segment.username}
+                          <a href="/u/{segment.username}" class="mention-tag mention-user-link" title="Abrir perfil de {segment.value}">{segment.value}</a>
+                        {:else if segment.type === 'mention_role'}
+                          <span class="mention-tag mention-role-pill">{segment.value}</span>
                         {:else}
                           {segment.value}
                         {/if}
@@ -1209,6 +1391,7 @@
               placeholder="Conversar em #{activeChannel?.name || 'geral'}... (Shift+Enter para nova linha, @ para mencionar)"
               bind:value={messageInput}
               onkeydown={handleInputKeyDown}
+              onblur={resetMobileWindowDrift}
               oninput={(e) => handleInputChange((e.target as HTMLTextAreaElement).value)}
               disabled={isSubmitting}
               rows={2}
@@ -1346,6 +1529,8 @@
 
   <!-- Right Drawer: Thread View (if active) -->
   {#if activeThreadMessage}
+    {@const threadAuthorUsername = resolveMessageAuthorUsername(activeThreadMessage)}
+    {@const threadAuthorDisplay = activeThreadMessage.user?.display_name || activeThreadMessage.user?.username || 'Membro'}
     <aside class="chat-thread-drawer">
       <div class="thread-header">
         <div class="thread-header-title">
@@ -1363,15 +1548,29 @@
       </div>
 
       <div class="thread-parent-card">
-        <UserAvatar
-          displayName={activeThreadMessage.user?.display_name || 'Membro'}
-          avatarId={activeThreadMessage.user?.avatar_id}
-          size={30}
-        />
-        <div class="thread-parent-body">
-          <span class="thread-author">{activeThreadMessage.user?.display_name || 'Membro'}</span>
-          <p class="thread-parent-text">{activeThreadMessage.content}</p>
-        </div>
+        {#if threadAuthorUsername}
+          <a href="/u/{threadAuthorUsername}" class="chat-author-avatar-link">
+            <UserAvatar
+              displayName={threadAuthorDisplay}
+              avatarId={activeThreadMessage.user?.avatar_id}
+              size={30}
+            />
+          </a>
+          <div class="thread-parent-body">
+            <a href="/u/{threadAuthorUsername}" class="thread-author author-name-link">{threadAuthorDisplay}</a>
+            <p class="thread-parent-text">{activeThreadMessage.content}</p>
+          </div>
+        {:else}
+          <UserAvatar
+            displayName={threadAuthorDisplay}
+            avatarId={activeThreadMessage.user?.avatar_id}
+            size={30}
+          />
+          <div class="thread-parent-body">
+            <span class="thread-author">{threadAuthorDisplay}</span>
+            <p class="thread-parent-text">{activeThreadMessage.content}</p>
+          </div>
+        {/if}
       </div>
 
       <div class="thread-replies-viewport">
@@ -2914,12 +3113,56 @@
     cursor: not-allowed;
   }
 
+  .btn-jump-new-messages {
+    position: sticky;
+    top: 8px;
+    align-self: center;
+    z-index: 25;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: #7c3aed;
+    border: 1px solid rgba(221, 214, 254, 0.45);
+    color: #ffffff;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  }
+
+  .chat-author-avatar-link {
+    display: inline-flex;
+    text-decoration: none;
+  }
+
+  .author-name-link {
+    text-decoration: none;
+    color: #f4f4f5;
+  }
+
+  .author-name-link:hover {
+    color: #c4b5fd;
+    text-decoration: underline;
+  }
+
+  .mention-user-link {
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .mention-user-link:hover {
+    text-decoration: underline;
+  }
+
+  .mention-role-pill {
+    cursor: default;
+  }
+
   @media (max-width: 768px) {
     .chat-module-root {
       flex-direction: column;
-      height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px));
+      height: var(--chat-mobile-height, calc(100dvh - 108px - env(safe-area-inset-bottom, 0px)));
       min-height: 0;
-      max-height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px));
+      max-height: var(--chat-mobile-height, calc(100dvh - 108px - env(safe-area-inset-bottom, 0px)));
     }
     .chat-channels-sidebar {
       width: 100%;
