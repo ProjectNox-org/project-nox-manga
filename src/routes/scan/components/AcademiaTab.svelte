@@ -19,7 +19,8 @@
     Minus,
     UploadCloud,
     Paperclip,
-    AlertTriangle
+    AlertTriangle,
+    ArrowLeft
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
@@ -37,6 +38,7 @@
   let selectedCategory = $state<string>('ALL');
   let searchQuery = $state('');
   let activeTutorial = $state<any>(tutorials[0] || null);
+  let mobileShowReader = $state(false);
 
   // Modals state
   let showCreateModal = $state(false);
@@ -302,7 +304,7 @@
   </div>
 
   <!-- Main Grid: Left Guides List, Right Guide Content -->
-  <div class="academia-content-grid">
+  <div class="academia-content-grid" class:mobile-reader-open={mobileShowReader}>
     <!-- Left Sidebar: Tutorials Navigation -->
     <aside class="guides-nav-card">
       <div class="guides-search-wrap">
@@ -324,7 +326,10 @@
               type="button"
               class="guide-nav-item"
               class:active={activeTutorial?.id === tut.id}
-              onclick={() => (activeTutorial = tut)}
+              onclick={() => {
+                activeTutorial = tut;
+                mobileShowReader = true;
+              }}
             >
               <div class="guide-item-meta">
                 <span class="guide-cat-tag">{tut.category}</span>
@@ -372,6 +377,15 @@
         </div>
       {:else}
         <article class="guide-article-card">
+          <button
+            type="button"
+            class="btn-mobile-back-list"
+            onclick={() => (mobileShowReader = false)}
+          >
+            <ArrowLeft size={15} />
+            <span>Voltar para Tutoriais</span>
+          </button>
+
           <header class="guide-article-header">
             <div class="guide-header-top">
               <div class="guide-tags-row">
@@ -790,15 +804,43 @@
     min-width: 0;
   }
 
-  @media (max-width: 900px) {
+  .btn-mobile-back-list {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    margin-bottom: 4px;
+    background: rgba(139, 92, 246, 0.12);
+    border: 1px solid rgba(139, 92, 246, 0.3);
+    border-radius: 8px;
+    color: #c4b5fd;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    align-self: flex-start;
+  }
+
+  @media (max-width: 1023px) {
     .academia-content-grid {
       grid-template-columns: 1fr;
+    }
+
+    .academia-content-grid:not(.mobile-reader-open) .guide-reader-view {
+      display: none;
+    }
+
+    .academia-content-grid.mobile-reader-open .guides-nav-card {
+      display: none;
+    }
+
+    .btn-mobile-back-list {
+      display: inline-flex;
     }
   }
 
   /* Left nav */
   .guides-nav-card {
-    background: #0f172a;
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 0.75rem;
     padding: 0.875rem;
@@ -944,7 +986,7 @@
   }
 
   .empty-reader-state {
-    background: #0f172a;
+    background: #10121b;
     border: 1px dashed rgba(255, 255, 255, 0.12);
     border-radius: 0.75rem;
     padding: 3rem 1.5rem;
@@ -974,7 +1016,7 @@
   }
 
   .guide-article-card {
-    background: #0f172a;
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 0.75rem;
     padding: 1.5rem;

@@ -2270,100 +2270,109 @@
 
       <!-- TAB PANE: CONFIGURAÇÕES -->
       {:else if (currentWorkspaceTab === 'settings' || activeDashTab === 'settings') && ['OWNER', 'ADMIN'].includes(data.userRole)}
-        <section class="card-section">
-          <div class="section-top">
+        <div class="settings-workspace-stack">
+          <div class="settings-page-header">
             <Settings size={18} />
-            <h2>Configurações da Scan</h2>
+            <div>
+              <h2>Configurações da Scan</h2>
+              <p>Identidade pública, manutenção, webhooks e exportação de dados da equipe.</p>
+            </div>
           </div>
 
-          {#if showSuccess}
-            <div class="success-banner">
-              <CheckCircle2 size={16} />
-              <span>Configurações salvas com sucesso!</span>
-            </div>
-          {/if}
-
-          {#if form?.message}
-            <div class="error-banner">
-              <AlertCircle size={16} />
-              <span>{form.message}</span>
-            </div>
-          {/if}
-
-          <form
-            method="POST"
-            action="?/updateProfile"
-            use:enhance={() => {
-              saving = true;
-              return async ({ update }) => {
-                saving = false;
-                await update();
-              };
-            }}
-            class="settings-form"
-          >
-            <input type="hidden" name="scan_id" value={data.currentScan.id} />
-
-            <div class="form-field">
-              <label for="desc">Descrição / Bio da Scan:</label>
-              <textarea
-                id="desc"
-                name="description"
-                rows="4"
-                maxlength="2000"
-                placeholder="Apresente sua scan para os leitores, gêneros preferidos, história do grupo..."
-              >{data.currentScan.description || ''}</textarea>
+          <section class="settings-section-card">
+            <div class="settings-card-heading">
+              <h3>Perfil e Links Públicos</h3>
+              <p>Descrição editorial, preposição de títulos e contatos oficiais exibidos na vitrine pública.</p>
             </div>
 
-            <!-- Display Preposition with Live Preview -->
-            <div class="form-field">
-              <label for="prep">Preposição Gramatical para Títulos e Perfis:</label>
-              <select
-                id="prep"
-                name="display_preposition"
-                bind:value={settingsPreposition}
-                class="form-select"
-              >
-                <option value="de">de — Ex: Tradutor de {data.currentScan.name}</option>
-                <option value="da">da — Ex: Tradutor da {data.currentScan.name}</option>
-                <option value="do">do — Ex: Tradutor do {data.currentScan.name}</option>
-              </select>
-              <div class="prep-live-preview">
-                <span>Prévia no Perfil dos Membros:</span>
-                <strong>Tradutor {settingsPreposition} {data.currentScan.name}</strong>
+            {#if showSuccess}
+              <div class="success-banner">
+                <CheckCircle2 size={16} />
+                <span>Configurações salvas com sucesso!</span>
               </div>
-            </div>
+            {/if}
 
-            <div class="form-row">
-              <div class="form-field flex-1">
-                <label for="discord">Link de Convite do Discord:</label>
-                <input
-                  id="discord"
-                  name="discord"
-                  type="url"
-                  placeholder="https://discord.gg/..."
-                  value={data.currentScan.discord || ''}
-                />
+            {#if form?.message}
+              <div class="error-banner">
+                <AlertCircle size={16} />
+                <span>{form.message}</span>
+              </div>
+            {/if}
+
+            <form
+              method="POST"
+              action="?/updateProfile"
+              use:enhance={() => {
+                saving = true;
+                return async ({ update }) => {
+                  saving = false;
+                  await update();
+                };
+              }}
+              class="settings-form"
+            >
+              <input type="hidden" name="scan_id" value={data.currentScan.id} />
+
+              <div class="form-field">
+                <label for="desc">Descrição / Bio da Scan:</label>
+                <textarea
+                  id="desc"
+                  name="description"
+                  rows="4"
+                  maxlength="2000"
+                  placeholder="Apresente sua scan para os leitores, gêneros preferidos, história do grupo..."
+                >{data.currentScan.description || ''}</textarea>
               </div>
 
-              <div class="form-field flex-1">
-                <label for="website">Website Oficial (opcional):</label>
-                <input
-                  id="website"
-                  name="website"
-                  type="url"
-                  placeholder="https://..."
-                  value={data.currentScan.website || ''}
-                />
+              <!-- Display Preposition with Live Preview -->
+              <div class="form-field">
+                <label for="prep">Preposição Gramatical para Títulos e Perfis:</label>
+                <select
+                  id="prep"
+                  name="display_preposition"
+                  bind:value={settingsPreposition}
+                  class="form-select"
+                >
+                  <option value="de">de — Ex: Tradutor de {data.currentScan.name}</option>
+                  <option value="da">da — Ex: Tradutor da {data.currentScan.name}</option>
+                  <option value="do">do — Ex: Tradutor do {data.currentScan.name}</option>
+                </select>
+                <div class="prep-live-preview">
+                  <span>Prévia no Perfil dos Membros:</span>
+                  <strong>Tradutor {settingsPreposition} {data.currentScan.name}</strong>
+                </div>
               </div>
-            </div>
 
-            <button type="submit" class="btn-save" disabled={saving}>
-              {saving ? 'Salvando...' : 'Salvar Alterações'}
-            </button>
-          </form>
+              <div class="form-row">
+                <div class="form-field flex-1">
+                  <label for="discord">Link de Convite do Discord:</label>
+                  <input
+                    id="discord"
+                    name="discord"
+                    type="url"
+                    placeholder="https://discord.gg/..."
+                    value={data.currentScan.discord || ''}
+                  />
+                </div>
 
-          <div class="settings-divider"></div>
+                <div class="form-field flex-1">
+                  <label for="website">Website Oficial (opcional):</label>
+                  <input
+                    id="website"
+                    name="website"
+                    type="url"
+                    placeholder="https://..."
+                    value={data.currentScan.website || ''}
+                  />
+                </div>
+              </div>
+
+              <button type="submit" class="btn-save" disabled={saving}>
+                {saving ? 'Salvando...' : 'Salvar Alterações'}
+              </button>
+            </form>
+          </section>
+
           <SettingsTab
             currentScan={data.currentScan}
             integrations={integrations}
@@ -2375,7 +2384,7 @@
             isOwner={data.userRole === 'OWNER'}
             isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
           />
-        </section>
+        </div>
 
       <!-- TAB PANE: PIPELINE -->
       {:else if activeDashTab === 'pipeline'}
@@ -4276,10 +4285,63 @@
     margin: 0;
   }
 
+  .settings-workspace-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    max-width: 960px;
+    width: 100%;
+  }
+
+  .settings-page-header {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    padding-bottom: 0.25rem;
+    color: #c4b5fd;
+  }
+
+  .settings-page-header h2 {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .settings-page-header p {
+    margin: 0.2rem 0 0;
+    font-size: 0.85rem;
+    color: #94a3b8;
+  }
+
+  .settings-section-card {
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 1.35rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  .settings-card-heading h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: #f1f5f9;
+  }
+
+  .settings-card-heading p {
+    margin: 0.2rem 0 0;
+    font-size: 0.82rem;
+    color: #94a3b8;
+  }
+
   .settings-form {
     display: flex;
     flex-direction: column;
     gap: 1rem;
+    max-width: 680px;
   }
 
   .form-field {
@@ -6169,25 +6231,25 @@
   /* Openings Grid */
   .openings-dash-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
     gap: 1.25rem;
     margin-top: 1rem;
   }
 
   .opening-dash-card {
-    background: rgba(255, 255, 255, 0.02);
-    border: 1px solid rgba(255, 255, 255, 0.07);
-    border-radius: 16px;
-    padding: 1.5rem;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 1.35rem;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
-    transition: all 0.2s ease;
+    gap: 0.9rem;
+    transition: border-color 0.2s ease, background 0.2s ease;
   }
 
   .opening-dash-card:hover {
-    border-color: rgba(139, 92, 246, 0.3);
-    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(139, 92, 246, 0.35);
+    background: #141724;
   }
 
   .op-card-top {
@@ -6295,18 +6357,30 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    padding-top: 0.75rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    padding-top: 0.85rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
     margin-top: auto;
     flex-wrap: wrap;
+  }
+
+  .op-card-actions-bar .btn-op-action:first-child {
+    background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
+    border-color: rgba(167, 139, 250, 0.45);
+    color: #ffffff;
+  }
+
+  .op-card-actions-bar .btn-op-action:first-child:hover {
+    filter: brightness(1.08);
+    color: #ffffff;
   }
 
   .btn-op-action {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 0.35rem;
-    padding: 0.45rem 0.85rem;
-    font-size: 0.82rem;
+    padding: 0.48rem 0.85rem;
+    font-size: 0.8125rem;
     font-weight: 600;
     border-radius: 8px;
     border: 1px solid rgba(139, 92, 246, 0.3);
@@ -6324,7 +6398,7 @@
   .btn-op-action.secondary {
     border-color: rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.04);
-    color: #94a3b8;
+    color: #cbd5e1;
   }
 
   .btn-op-action.secondary:hover {
@@ -6348,6 +6422,25 @@
   .btn-op-action.danger:hover {
     background: rgba(239, 68, 68, 0.2);
     color: #ffffff;
+  }
+
+  @media (max-width: 639px) {
+    .op-card-actions-bar {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.45rem;
+    }
+
+    .op-card-actions-bar > .btn-op-action:first-child {
+      grid-column: 1 / -1;
+      width: 100%;
+    }
+
+    .op-card-actions-bar .inline-form,
+    .op-card-actions-bar .btn-op-action {
+      width: 100%;
+      margin-left: 0;
+    }
   }
 
   /* Filter Pills */

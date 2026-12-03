@@ -2242,7 +2242,7 @@
   .task-compact-card {
     display: flex;
     flex-direction: column;
-    background: rgba(20, 16, 32, 0.72);
+    background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     overflow: hidden;
@@ -2250,13 +2250,13 @@
   }
 
   .task-compact-card:hover {
-    border-color: rgba(168, 85, 247, 0.4);
-    box-shadow: 0 6px 24px rgba(124, 58, 237, 0.1);
+    border-color: rgba(139, 92, 246, 0.42);
+    box-shadow: 0 6px 24px rgba(124, 58, 237, 0.12);
   }
 
   .task-compact-card.is-rework {
     border-color: rgba(245, 158, 11, 0.4);
-    background: rgba(28, 20, 24, 0.75);
+    background: rgba(32, 20, 24, 0.9);
   }
 
   .card-main-content {
@@ -2461,38 +2461,40 @@
   .card-actions-col {
     display: flex;
     align-items: center;
-    gap: 12px;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
     width: 100%;
-    padding-top: 14px;
+    padding-top: 12px;
     margin-top: 2px;
     border-top: 1px solid rgba(255, 255, 255, 0.07);
     box-sizing: border-box;
   }
 
   .card-actions-col .action-form-full {
-    flex: 1.5 1 0%;
-    display: flex;
+    flex: 0 0 auto;
+    display: inline-flex;
   }
 
   .btn-action-continue,
   .btn-action-claim {
-    flex: 1.5 1 0%;
+    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 7px;
-    height: 46px;
-    min-height: 46px;
-    padding: 0 20px;
-    background: linear-gradient(135deg, #9333ea 0%, #7c3aed 100%);
+    height: 38px;
+    min-height: 38px;
+    padding: 0 16px;
+    background: linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%);
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 8px;
-    font-size: 0.9375rem; /* 15px */
+    font-size: 0.875rem;
     font-weight: 650;
     color: #ffffff;
     cursor: pointer;
     transition: transform 0.12s ease, filter 0.15s ease;
-    width: 100%;
+    width: auto;
   }
 
   .btn-action-continue:hover,
@@ -2510,18 +2512,18 @@
 
   .btn-toggle-expand,
   .btn-timeline-ghost {
-    flex: 1 1 0%;
+    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    height: 46px;
-    min-height: 46px;
-    padding: 0 16px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0 14px;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 8px;
-    font-size: 0.90625rem; /* 14.5px */
+    font-size: 0.84rem;
     font-weight: 550;
     color: #e2e8f0;
     cursor: pointer;

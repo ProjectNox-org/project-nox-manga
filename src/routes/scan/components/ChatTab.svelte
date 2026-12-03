@@ -76,6 +76,7 @@
   let isSubmitting = $state(false);
   let isUploadingChatFile = $state(false);
   let textareaEl = $state<HTMLTextAreaElement | null>(null);
+  let messagesFeedEl = $state<HTMLDivElement | null>(null);
 
   // Reply state
   let replyingTo = $state<any | null>(null);
@@ -439,6 +440,17 @@
     if (activeChannelId && displayedMessages.length > 0 && (!activeChannelReadState?.last_read_at || firstUnreadMsgId)) {
       markCurrentChannelRead();
     }
+  });
+
+  $effect(() => {
+    const channelId = activeChannelId;
+    const messageCount = displayedMessages.length;
+    if (!channelId || messageCount === 0 || !messagesFeedEl) return;
+    requestAnimationFrame(() => {
+      if (messagesFeedEl) {
+        messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+      }
+    });
   });
 
   async function handleChatFileUpload(e: Event) {
@@ -811,7 +823,7 @@
     </header>
 
     <!-- Messages Scroll Feed -->
-    <div class="messages-feed-viewport">
+    <div class="messages-feed-viewport" bind:this={messagesFeedEl}>
       {#if deepLinkNotice}
         <div class="deep-link-notice-banner">
           <Shield size={14} />
@@ -836,8 +848,18 @@
         </div>
       {:else}
         <div class="messages-list">
-          {#each displayedMessages as msg (msg.id)}
+          {#each displayedMessages as msg, idx (msg.id)}
             {@const grouped = getGroupedReactions(msg.reactions || [])}
+            {@const prevMsg = idx > 0 ? displayedMessages[idx - 1] : null}
+            {@const isGrouped = Boolean(
+              prevMsg &&
+              !prevMsg.deleted_at &&
+              !msg.deleted_at &&
+              !msg.reply_to_id &&
+              msg.id !== firstUnreadMsgId &&
+              prevMsg.user_id === msg.user_id &&
+              Math.abs(new Date(msg.created_at).getTime() - new Date(prevMsg.created_at).getTime()) < 5 * 60 * 1000
+            )}
             {#if msg.id === firstUnreadMsgId}
               <div class="unread-divider-line">
                 <div class="divider-rule"></div>
@@ -855,7 +877,7 @@
                 </div>
               </div>
             {:else}
-              <div class="message-card" id="msg-{msg.id}" class:pinned={msg.pinned}>
+              <div class="message-card" id="msg-{msg.id}" class:pinned={msg.pinned} class:is-grouped={isGrouped}>
                 {#if msg.reply_to_id}
                   <button
                     type="button"
@@ -880,27 +902,33 @@
                 ontouchmove={cancelLongPress}
               >
                 <div class="message-avatar-col">
-                  <UserAvatar
-                    displayName={msg.user?.display_name || msg.user?.username || 'Membro'}
-                    avatarId={msg.user?.avatar_id}
-                    size={36}
-                  />
+                  {#if isGrouped}
+                    <span class="grouped-hover-time">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
+                  {:else}
+                    <UserAvatar
+                      displayName={msg.user?.display_name || msg.user?.username || 'Membro'}
+                      avatarId={msg.user?.avatar_id}
+                      size={36}
+                    />
+                  {/if}
                 </div>
 
                 <div class="message-body-col">
-                  <div class="message-meta-row">
-                    <span class="author-name">{msg.user?.display_name || msg.user?.username || 'Membro'}</span>
-                    <span class="msg-timestamp">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
-                    {#if msg.is_edited}
-                      <span class="edited-tag" title="Editada">(editado)</span>
-                    {/if}
-                    {#if msg.pinned}
-                      <span class="pin-tag" title="Mensagem Fixada">
-                        <Pin size={11} />
-                        <span>Fixada</span>
-                      </span>
-                    {/if}
-                  </div>
+                  {#if !isGrouped}
+                    <div class="message-meta-row">
+                      <span class="author-name">{msg.user?.display_name || msg.user?.username || 'Membro'}</span>
+                      <span class="msg-timestamp">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
+                      {#if msg.is_edited}
+                        <span class="edited-tag" title="Editada">(editado)</span>
+                      {/if}
+                      {#if msg.pinned}
+                        <span class="pin-tag" title="Mensagem Fixada">
+                          <Pin size={11} />
+                          <span>Fixada</span>
+                        </span>
+                      {/if}
+                    </div>
+                  {/if}
 
                   {#if editingMessageId === msg.id}
                     <div class="inline-msg-editor">
@@ -1542,15 +1570,7 @@
   }
 
   .drag-handle {
-    display: flex;
-    align-items: center;
-    color: #52525b;
-    cursor: grab;
-    padding: 0 4px;
-  }
-
-  .drag-handle:hover {
-    color: #a1a1aa;
+    display: none;
   }
 
   .channel-nav-item {
@@ -1601,14 +1621,7 @@
   }
 
   .channel-order-controls {
-    display: flex;
-    gap: 1px;
-    padding-right: 4px;
-    opacity: 0.4;
-  }
-
-  .channel-nav-item-wrapper:hover .channel-order-controls {
-    opacity: 1;
+    display: none;
   }
 
   .btn-order-arrow {
@@ -1715,10 +1728,11 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 1rem 1.25rem;
+    padding: 1rem 1.25rem 1.75rem;
+    scroll-padding-bottom: 1.5rem;
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.65rem;
   }
 
   .empty-feed {
@@ -1780,6 +1794,11 @@
     transition: background 0.15s ease;
     user-select: text;
     -webkit-user-select: text;
+  }
+
+  .message-card.is-grouped {
+    padding-top: 2px;
+    padding-bottom: 2px;
   }
 
   .message-card:hover {
@@ -1854,6 +1873,23 @@
 
   .message-avatar-col {
     flex-shrink: 0;
+    width: 36px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+  }
+
+  .grouped-hover-time {
+    font-size: 0.65rem;
+    color: #52525b;
+    line-height: 1.45rem;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .message-card.is-grouped:hover .grouped-hover-time {
+    opacity: 1;
   }
 
   .message-body-col {
@@ -2881,20 +2917,31 @@
   @media (max-width: 768px) {
     .chat-module-root {
       flex-direction: column;
-      /* The global mobile navigation is fixed. Keep the composer inside the
-         visible viewport instead of letting its send controls sit behind it. */
-      height: calc(100dvh - 13.75rem);
+      height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px));
       min-height: 0;
-      max-height: calc(100dvh - 13.75rem);
+      max-height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px));
     }
     .chat-channels-sidebar {
       width: 100%;
       height: auto;
-      max-height: 120px;
+      max-height: 52px;
       border-right: none;
       border-bottom: 1px solid #1f1f23;
       flex-direction: row;
       overflow-x: auto;
+    }
+    .channel-header-bar {
+      padding: 0.45rem 0.75rem;
+      min-height: 40px;
+    }
+    .channel-heading {
+      font-size: 0.9rem;
+    }
+    .channel-subdesc {
+      display: none;
+    }
+    .grouped-hover-time {
+      display: none;
     }
     .channels-sidebar-header {
       display: none;

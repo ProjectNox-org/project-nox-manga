@@ -566,6 +566,73 @@
             </div>
           {/if}
         </section>
+
+        <!-- Demandas da Pipeline directly beneath Seus Trabalhos (keeps desktop left column rich & balanced) -->
+        {#if availableStagesData.activeStages.length > 0 || availableStagesData.mode === 'NO_POSITIONS'}
+          <section class="overview-section" aria-labelledby="section-disponivel-primary">
+            <div class="section-title-bar">
+              <div class="title-with-icon">
+                <div class="icon-bubble gold">
+                  <Sparkles size={16} />
+                </div>
+                <div class="title-text-group">
+                  <h2 id="section-disponivel-primary" class="section-heading">
+                    {availableStagesData.isLeadership ? 'Demandas da Pipeline' : 'Disponível para Você'}
+                  </h2>
+                  <span class="section-caption">
+                    {availableStagesData.isLeadership
+                      ? 'Capítulos livres aguardando responsável por etapa'
+                      : availableStagesData.mode === 'MATCHED_POSITIONS'
+                        ? 'Capítulos prontos para seus cargos'
+                        : 'Capítulos prontos na equipe'}
+                  </span>
+                </div>
+              </div>
+              {#if availableStagesData.isLeadership}
+                <span class="badge-role-context" title="Visão administrativa de coordenação">Gestão</span>
+              {/if}
+            </div>
+
+            {#if availableStagesData.mode === 'NO_POSITIONS'}
+              <div class="no-positions-card">
+                <div class="no-pos-icon"><Users size={20} /></div>
+                <div class="no-pos-content">
+                  <h3 class="no-pos-title">Nenhum cargo de produção vinculado</h3>
+                  <p class="no-pos-desc">Peça à administração para vincular seus cargos de produção para assumir tarefas.</p>
+                </div>
+              </div>
+            {:else}
+              <div class="available-stages-list primary-stages-grid">
+                {#each availableStagesData.activeStages as stage (stage.slug)}
+                  <div
+                    class="available-stage-pill"
+                    onclick={() => onNavigateTab('pipeline', stage.slug)}
+                    onkeydown={(e) => { if (e.key === 'Enter') onNavigateTab('pipeline', stage.slug); }}
+                    role="button"
+                    tabindex="0"
+                    title="Abrir etapa {stage.name} na produção"
+                  >
+                    <div class="avail-stage-left">
+                      <span class="avail-stage-icon">{stage.icon}</span>
+                      <div class="avail-stage-meta">
+                        <span class="avail-stage-name">{stage.name}</span>
+                        <span class="avail-stage-count-text">
+                          {stage.count} {stage.count === 1 ? 'capítulo disponível' : 'capítulos disponíveis'}
+                        </span>
+                      </div>
+                    </div>
+                    <div class="avail-stage-right">
+                      <span class="btn-avail-action">
+                        <span>Abrir</span>
+                        <ArrowRight size={12} />
+                      </span>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        {/if}
       {:else}
         <!-- SCENARIO B: MEMBER WITHOUT ACTIVE TASKS (PROMOTED AVAILABLE WORK HERO) -->
         <section class="overview-section promoted-available-section" aria-labelledby="section-oportunidades">
@@ -669,120 +736,9 @@
 
     <!-- ========================================================
          SECONDARY COLUMN:
-         - Contextual availability, discreet alerts, and quick-access studio tools
+         - Discreet alerts, quick mural/inbox summary & mobile studio shortcuts
          ======================================================== -->
     <aside class="grid-secondary-col">
-      <!-- 2. DISPONIBILIDADE: Either 'Disponibilidade da Equipe' (Admin) or 'Disponível para Você' (Member) -->
-      {#if hasActiveTasks}
-        <section class="overview-section" aria-labelledby="section-disponivel">
-          <div class="section-title-bar">
-            <div class="title-with-icon">
-              <div class="icon-bubble gold">
-                <Sparkles size={16} />
-              </div>
-              <div class="title-text-group">
-                <h2 id="section-disponivel" class="section-heading">
-                  {#if availableStagesData.isLeadership}
-                    Disponibilidade da Equipe
-                  {:else}
-                    Disponível para Você
-                  {/if}
-                </h2>
-                {#if availableStagesData.isLeadership}
-                  <span class="section-caption">Visão da gestão · Demandas ativas da produção</span>
-                {:else if availableStagesData.mode === 'MATCHED_POSITIONS'}
-                  <span class="section-caption">Capítulos prontos para seus cargos</span>
-                {:else}
-                  <span class="section-caption">Capítulos prontos na equipe</span>
-                {/if}
-              </div>
-            </div>
-
-            {#if availableStagesData.isLeadership}
-              <span class="badge-role-context" title="Visão administrativa de coordenação">Gestão</span>
-            {/if}
-          </div>
-
-          {#if availableStagesData.mode === 'NO_POSITIONS'}
-            <!-- Member with no positions assigned -->
-            <div class="no-positions-card">
-              <div class="no-pos-icon">
-                <Users size={20} />
-              </div>
-              <div class="no-pos-content">
-                <h3 class="no-pos-title">Nenhum cargo de produção vinculado</h3>
-                <p class="no-pos-desc">
-                  Peça à administração para vincular seus cargos de produção (ex: Tradução, Typeset ou QC) para ver trabalhos específicos.
-                </p>
-                <button
-                  type="button"
-                  class="btn-pipeline-general"
-                  onclick={() => onNavigateTab('pipeline')}
-                >
-                  <Layers size={13} />
-                  <span>Ver Produção Geral</span>
-                </button>
-              </div>
-            </div>
-          {:else if availableStagesData.activeStages.length > 0}
-            <!-- ONLY stages that actually have available chapters (> 0) -->
-            <div class="available-stages-list">
-              {#each availableStagesData.activeStages as stage (stage.slug)}
-                <div
-                  class="available-stage-pill"
-                  onclick={() => onNavigateTab('pipeline', stage.slug)}
-                  onkeydown={(e) => { if (e.key === 'Enter') onNavigateTab('pipeline', stage.slug); }}
-                  role="button"
-                  tabindex="0"
-                  title="Abrir etapa {stage.name} na produção"
-                >
-                  <div class="avail-stage-left">
-                    <span class="avail-stage-icon">{stage.icon}</span>
-                    <div class="avail-stage-meta">
-                      <span class="avail-stage-name">{stage.name}</span>
-                      <span class="avail-stage-count-text">
-                        {stage.count} {stage.count === 1 ? 'capítulo disponível' : 'capítulos disponíveis'}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div class="avail-stage-right">
-                    <span class="btn-avail-action">
-                      <span>Ver tarefas</span>
-                      <ArrowRight size={12} />
-                    </span>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            <!-- Clean all-clear state matching exact specification -->
-            <div class="all-stages-clear-card">
-              <div class="clear-top-row">
-                <div class="clear-icon-wrap">
-                  <CheckCircle2 size={16} class="text-emerald-400" />
-                </div>
-                <div class="clear-text-wrap">
-                  <h4 class="clear-title">Tudo em dia!</h4>
-                  <p class="clear-desc">Nenhum capítulo disponível para assumir.</p>
-                </div>
-              </div>
-              <div class="clear-bottom-row">
-                <button
-                  type="button"
-                  class="btn-open-pipeline-link"
-                  onclick={() => onNavigateTab('pipeline')}
-                  title="Abrir Área de Produção"
-                >
-                  <span class="desktop-only-inline">Ver Área de Produção →</span>
-                  <span class="mobile-only-inline">Ver Produção →</span>
-                </button>
-              </div>
-            </div>
-          {/if}
-        </section>
-      {/if}
-
       <!-- 3. AVISOS: Ultra-discreet, informative alerts -->
       <section class="overview-section alerts-section" aria-labelledby="section-avisos">
         <div class="section-title-bar">
@@ -1422,7 +1378,7 @@
     }
   }
 
-  @media (max-width: 350px) {
+  @media (max-width: 480px) {
     .task-compact-card {
       flex-wrap: wrap;
       padding: 0.72rem 0.78rem;
@@ -1439,9 +1395,9 @@
     }
     .btn-continue-task {
       width: auto;
-      min-height: 32px;
-      padding: 0.30rem 0.62rem;
-      font-size: 0.74rem;
+      min-height: 36px;
+      padding: 0.35rem 0.75rem;
+      font-size: 0.76rem;
     }
   }
 
@@ -2329,6 +2285,18 @@
   .shortcuts-section {
     padding-top: 0.15rem;
     min-width: 0;
+  }
+
+  @media (min-width: 1024px) {
+    .shortcuts-section {
+      display: none;
+    }
+
+    .primary-stages-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 0.65rem;
+    }
   }
 
   .shortcuts-grid {
