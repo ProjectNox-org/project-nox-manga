@@ -30,4 +30,12 @@ describe('editor/owner action port (B-044)', () => {
       runEditorAction('publish', { id: '00000000-0000-4000-8000-000000000001' }, 'actor')
     ).rejects.toThrow('Confirme que este é o material final');
   });
+
+  it('rejects a work kind, status or year that the public site cannot render', async () => {
+    const base = { title: 'T', slug: 't', kind: 'MANHWA', status: 'ONGOING' };
+    await expect(runEditorAction('work', { ...base, kind: 'XYZ' }, 'a')).rejects.toThrow('Formato');
+    await expect(runEditorAction('work', { ...base, status: 'READING' }, 'a')).rejects.toThrow('Status');
+    await expect(runEditorAction('work', { ...base, year: 'abc' }, 'a')).rejects.toThrow('Ano');
+    await expect(runEditorAction('work', { ...base, kind: 'UNKNOWN', status: 'UNKNOWN' }, 'a')).resolves.toMatchObject({ ok: true });
+  });
 });

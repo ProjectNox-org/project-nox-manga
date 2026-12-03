@@ -73,7 +73,7 @@ export const load = async ({ locals, platform }: any) => {
         ).catch(failed({ rows: [{ inventory_count: null }] }))
       ]);
 
-      const m = metricsRes.rows[0] || { active_count: 0, total_xp: 0 };
+      const m = metricsRes.rows[0] || { active_count: null, total_xp: null };
       const topContenders = contendersRes.rows || [];
       const totalInventory = inventoryRes.rows[0]?.inventory_count ?? 0;
 

@@ -506,6 +506,8 @@
       <label class="field-wrap">
         <span class="field-label">Formato Editorial</span>
         <select name="kind" class="field-select" value={data.work?.kind || 'MANHWA'}>
+          <!-- Imported works can be UNKNOWN; without this option the browser picked the first one and Salvar reclassified them silently. -->
+          {#if data.work?.kind === 'UNKNOWN'}<option value="UNKNOWN">Não classificado</option>{/if}
           {#each Object.entries(kindLabels) as [val, lbl] (val)}
             <option value={val}>{lbl}</option>
           {/each}
@@ -516,6 +518,7 @@
       <label class="field-wrap">
         <span class="field-label">Status da Publicação</span>
         <select name="status" class="field-select" value={data.work?.status || 'ONGOING'}>
+          {#if data.work?.status === 'UNKNOWN'}<option value="UNKNOWN">Não classificado</option>{/if}
           {#each ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'] as val (val)}
             <option value={val}>{statusLabels[val]}</option>
           {/each}

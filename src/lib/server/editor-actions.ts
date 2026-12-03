@@ -14,12 +14,26 @@ type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[
 
 const text = (v: unknown) => (v == null ? '' : String(v));
 const uuidOrNull = (v: unknown) => (text(v).trim() ? text(v).trim() : null);
-const intOrNull = (v: unknown) => (text(v).trim() === '' ? null : Number.parseInt(text(v), 10));
+// Junk becomes null so the column defaults (?? 1, ?? 99…) apply instead of sending NaN to Postgres.
+const intOrNull = (v: unknown) => {
+  const n = Number.parseInt(text(v), 10);
+  return Number.isNaN(n) ? null : n;
+};
+
+const WORK_KINDS = ['MANGA', 'MANHWA', 'MANHUA', 'WEBTOON', 'UNKNOWN'];
+const WORK_STATUSES = ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED', 'UNKNOWN'];
 
 async function saveWork(client: Client, d: Data) {
   const title = text(d.title).trim();
   const slug = text(d.slug).trim();
   if (!title || !slug) throw new EditorActionError('Título e slug são obrigatórios.');
+  // works.kind/status have no CHECK constraint on PG18; UNKNOWN exists in production (Importer) and must stay saveable.
+  if (!WORK_KINDS.includes(d.kind)) throw new EditorActionError('Formato da obra inválido.');
+  if (!WORK_STATUSES.includes(d.status)) throw new EditorActionError('Status da obra inválido.');
+  const year = intOrNull(d.year);
+  if ((text(d.year).trim() && year == null) || (year != null && (year < 1900 || year > 2100))) {
+    throw new EditorActionError('Ano inválido.');
+  }
   const rating = d.content_rating === 'ADULT_18' || (intOrNull(d.age_rating) ?? 0) >= 18 ? 'ADULT_18' : 'GENERAL';
   const ageRating = rating === 'ADULT_18' ? 18 : (intOrNull(d.age_rating) ?? 12);
   const res = await client.query(
