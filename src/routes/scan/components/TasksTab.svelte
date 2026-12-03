@@ -304,7 +304,7 @@
       if (sName.includes('type') && pName.includes('type')) return true;
       if (sName.includes('revis') && pName.includes('revis')) return true;
       if (sName.includes('qc') && (pName.includes('qc') || pName.includes('qualit'))) return true;
-      if (sName.includes('raw') && pName.includes('raw')) return true;
+      if (/\braw\b/.test(sName) && /\braw\b/.test(pName)) return true;
       if ((sName.includes('upar') || sName.includes('ready')) && pName.includes('upload')) return true;
       return false;
     });

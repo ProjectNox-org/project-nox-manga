@@ -178,7 +178,7 @@
   function matchesRoleFilter(positions: string[], filterKey: string): boolean {
     if (filterKey === 'ALL') return true;
     const joined = positions.join(' ').toLowerCase();
-    if (filterKey === 'raw') return joined.includes('raw');
+    if (filterKey === 'raw') return /\braw\b/.test(joined);
     if (filterKey === 'trad') return joined.includes('trad') || joined.includes('trans');
     if (filterKey === 'clean') return joined.includes('clean') || joined.includes('redraw');
     if (filterKey === 'type') return joined.includes('type') || joined.includes('letr');
