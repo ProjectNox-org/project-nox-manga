@@ -2795,6 +2795,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1;
   }
   .stat-label {
     font-size: 11.5px;
@@ -2807,10 +2808,12 @@
     color: #f8fafc;
     line-height: 1.1;
   }
+  /* In flow (was absolute): long pills like "Triagem Pendente" covered the card label. */
   .stat-pill {
-    position: absolute;
-    top: 14px;
-    right: 14px;
+    align-self: flex-start;
+    margin-left: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
     font-size: 10px;
     font-weight: 750;
     padding: 2px 7px;
