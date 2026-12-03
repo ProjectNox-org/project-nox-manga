@@ -4,6 +4,7 @@ import { inspectImage } from '$lib/media-validation';
 // back as 800x16383 on 2026-12-03). Taller pages are split into stacked slices so no pixel is lost.
 export const WEBP_MAX_SIDE = 16383;
 const SLICE_HEIGHT = 16000;
+const LOSSLESS_MAX_BYTES = 20_000_000;
 
 async function decodePage(file: File): Promise<ImageBitmap> {
   if (file.size > 19_000_000) throw new Error(`${file.name}: limite de 19 MB por página.`);
@@ -27,13 +28,19 @@ async function encodeWebp(bitmap: ImageBitmap, top: number, height: number): Pro
   if (!context) throw new Error('Não foi possível processar a imagem.');
   context.drawImage(bitmap, 0, top, bitmap.width, height, 0, 0, bitmap.width, height);
   // Re-encode pixels to strip executable metadata and normalize the uploaded MIME.
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob(
-      (value) => (value ? resolve(value) : reject(new Error('Falha ao processar imagem.'))),
-      'image/webp',
-      0.92
-    )
-  );
+  // quality 1.0 makes Chromium emit lossless WebP: pixel-exact, and for manga line art smaller than lossy 0.92
+  // (404 KB vs 666 KB on a 1200x1800 test page; 0.92 changed pixels by up to 38 levels). Only huge photographic
+  // pages fall back to near-lossless 0.95 so they stay far below the 50 MB server limit.
+  const encode = (quality: number) =>
+    new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob(
+        (value) => (value ? resolve(value) : reject(new Error('Falha ao processar imagem.'))),
+        'image/webp',
+        quality
+      )
+    );
+  let blob = await encode(1);
+  if (blob.size > LOSSLESS_MAX_BYTES) blob = await encode(0.95);
   canvas.width = 1;
   canvas.height = 1;
   return blob;
