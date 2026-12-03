@@ -504,6 +504,8 @@ async function buildSnapshot(
             blockedRows,
             sourcesRows,
             catalogWorksRows,
+            pendingNewWorksRows,
+            pendingNewWorksTotalRows,
             reltuplesRows,
           ] = await Promise.all([
             timed('canonical_publications', () => loadCanonicalPublicationSnapshot(sessionPlatform)),
@@ -573,6 +575,21 @@ async function buildSnapshot(
                ORDER BY updated_at DESC NULLS LAST
                LIMIT 32`,
             ),
+            // Works discovered upstream and not yet admitted (CATALOG READY, no work_id), oldest first: the
+            // order of importer_lite_new_work_catalog_ready_idx. Both queries are index-only (<1 ms on PG18).
+            safeSql(
+              'pending_new_works',
+              `SELECT id, work_key, priority, created_at, payload->>'source' AS source, payload->>'sourceWorkId' AS source_work_id
+               FROM public.importer_lite_tasks
+               WHERE state = 'READY' AND task_type = 'CATALOG' AND work_id IS NULL AND monitoring = false
+               ORDER BY created_at ASC, id ASC
+               LIMIT 32`,
+            ),
+            safeSql(
+              'pending_new_works_total',
+              `SELECT count(*)::int AS total FROM public.importer_lite_tasks
+               WHERE state = 'READY' AND task_type = 'CATALOG' AND work_id IS NULL AND monitoring = false`,
+            ),
             safeSql(
               'reltuples_estimates',
               `SELECT relname, GREATEST(0, reltuples::bigint)::int AS est
@@ -609,6 +626,8 @@ async function buildSnapshot(
             blockedRows,
             sourcesRows,
             catalogWorksRows,
+            pendingNewWorksRows,
+            pendingNewWorksTotalRows,
             reltuplesRows,
             jobWorksRows,
             sqlFailures,
@@ -628,6 +647,8 @@ async function buildSnapshot(
       blockedRows,
       sourcesRows,
       catalogWorksRows,
+      pendingNewWorksRows,
+      pendingNewWorksTotalRows,
       reltuplesRows,
       jobWorksRows,
       sqlFailures,
@@ -980,6 +1001,8 @@ async function buildSnapshot(
       })),
       stagedChapters: auxMeta.stagedChapters || [],
       catalogWorks,
+      pendingNewWorks: pendingNewWorksRows || [],
+      pendingNewWorksTotal: pendingNewWorksTotalRows?.[0]?.total ?? null,
       workHealth: workHealthRaw.map((h: any) => ({
         ...h,
         work: h.works,

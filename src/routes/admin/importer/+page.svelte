@@ -1801,33 +1801,29 @@
         <div>
           <div class="title-with-badge">
             <h2 class="panel-title">Próximas Obras · Pipeline de Ingestão</h2>
-            <span class="badge-accent">{(data.catalogWorks || []).length} catalogadas</span>
+            <span class="badge-accent">{data.pendingNewWorksTotal == null ? '—' : data.pendingNewWorksTotal.toLocaleString('pt-BR')} aguardando admissão</span>
           </div>
-          <p class="panel-sub">Obras descobertas pelas fontes upstream aguardando admissão ou processamento de novos capítulos</p>
+          <!-- B-047: this tab used to list the 32 most recently updated published works, unrelated to the pipeline. -->
+          <p class="panel-sub">Obras descobertas nas fontes e ainda não admitidas no catálogo, das mais antigas para as mais novas. O título só existe depois da primeira leitura do catálogo da fonte.</p>
         </div>
       </div>
 
-      <div class="proximas-obras-grid">
-        {#each (data.catalogWorks || []) as work (work.id)}
-          <div class="work-pipeline-card">
-            <div class="work-pipeline-thumb">
-              {#if work.cover_id}
-                <img onerror={coverFallback} src="/media/{work.cover_id}?size=thumb&v=3" alt={work.title} loading="lazy" decoding="async" class="work-pipe-img" />
-              {:else}
-                <div class="thumb-placeholder">NOX</div>
-              {/if}
+      {#if (data.pendingNewWorks || []).length === 0}
+        <p class="panel-sub">{data.pendingNewWorksTotal == null ? 'Não foi possível ler o pipeline agora.' : 'Nenhuma obra nova aguardando admissão.'}</p>
+      {:else}
+        <div class="proximas-obras-grid">
+          {#each data.pendingNewWorks as task (task.id)}
+            <div class="work-pipeline-card">
+              <div class="work-pipeline-info">
+                <strong class="work-pipe-title">{task.source} · {task.source_work_id}</strong>
+                <span class="work-pipe-slug">
+                  {task.priority === 0 ? 'P0' : task.priority === 1 ? 'Staff' : task.priority === 2 ? 'P1' : 'P2'} · descoberta em {new Date(task.created_at).toLocaleDateString('pt-BR')}
+                </span>
+              </div>
             </div>
-            <div class="work-pipeline-info">
-              <strong class="work-pipe-title" title={work.title}>{work.title}</strong>
-              <span class="work-pipe-slug">{work.slug}</span>
-              <a href="/obra/{work.slug}" class="work-pipe-link" target="_blank" rel="noopener noreferrer">
-                <ExternalLink size={12} />
-                <span>Ver Obra</span>
-              </a>
-            </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
     </section>
   {/if}
 
