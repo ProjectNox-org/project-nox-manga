@@ -12,8 +12,16 @@
     Layers,
     AlertTriangle,
     Calendar,
-    ChevronRight
+    CalendarPlus,
+    ChevronRight,
+    RotateCcw,
+    Trash2
   } from '@lucide/svelte';
+  import { canExtendStageDeadline, getExtensionBlockedReason } from '$lib/scan-deadlines';
+  import { submitScanAction } from '$lib/scan-actions';
+  import ExtendStageModal from './ExtendStageModal.svelte';
+  import ReleaseStageModal from './ReleaseStageModal.svelte';
+  import DeleteChapterModal from './DeleteChapterModal.svelte';
 
   let {
     userProfile,
@@ -30,6 +38,64 @@
     onNavigateTab,
     onOpenChapter
   } = $props();
+
+  let isOwnerOrAdmin = $derived(userRole === 'OWNER' || userRole === 'ADMIN');
+
+  let extendTarget = $state<any>(null);
+  let releaseTarget = $state<any>(null);
+  let deleteTarget = $state<any>(null);
+  let actionBusy = $state(false);
+  let actionError = $state<string | null>(null);
+
+  async function handleConfirmExtend(payload: { stageId: string; newDueAt: string }) {
+    actionBusy = true;
+    actionError = null;
+    const res = await submitScanAction('extendStageDeadline', {
+      chapter_stage_id: payload.stageId,
+      new_due_at: payload.newDueAt
+    });
+    actionBusy = false;
+    if (!res.ok) {
+      actionError = res.message || 'Não foi possível prorrogar o prazo.';
+      return;
+    }
+    extendTarget = null;
+  }
+
+  async function handleConfirmRelease(payload: { stageId: string; reason: string }) {
+    actionBusy = true;
+    actionError = null;
+    const res = await submitScanAction('releaseStage', {
+      chapter_stage_id: payload.stageId,
+      reason: payload.reason
+    });
+    actionBusy = false;
+    if (!res.ok) {
+      actionError = res.message || 'Não foi possível devolver a etapa à fila.';
+      return;
+    }
+    releaseTarget = null;
+  }
+
+  async function handleConfirmDelete(payload: {
+    productionChapterId: string;
+    confirmation: string;
+    reason: string;
+  }) {
+    actionBusy = true;
+    actionError = null;
+    const res = await submitScanAction('deleteProductionChapter', {
+      production_chapter_id: payload.productionChapterId,
+      confirmation: payload.confirmation,
+      reason: payload.reason
+    });
+    actionBusy = false;
+    if (!res.ok) {
+      actionError = res.message || 'Não foi possível excluir o capítulo da pipeline.';
+      return;
+    }
+    deleteTarget = null;
+  }
 
   // 5 Canonical Production Stages that map to Scan Positions
   const PRODUCTION_STAGES = [
@@ -159,7 +225,7 @@
             status: cs.status,
             isRework: cs.status === 'REWORK',
             priority: ch?.priority || 'NORMAL',
-            dueDate: ch?.target_publish_at || null
+            dueDate: cs.due_at || ch?.target_publish_at || null
           });
         }
       }
@@ -530,7 +596,7 @@
                   {/if}
                 </div>
 
-                <!-- Right: Sleek, proportional touch action button -->
+                <!-- Right: Sleek, proportional touch action buttons -->
                 <div class="task-action-col">
                   <button
                     type="button"
@@ -548,6 +614,51 @@
                     <span>Continuar</span>
                     <ArrowRight size={13} class="btn-arrow-icon" />
                   </button>
+                  {#if task.type === 'stage' && task.chapterStage}
+                    <div class="task-secondary-actions">
+                      <button
+                        type="button"
+                        class="btn-home-card-action is-extend"
+                        disabled={!canExtendStageDeadline(task.chapterStage)}
+                        title={canExtendStageDeadline(task.chapterStage)
+                          ? 'Prorrogar prazo desta etapa até D+3'
+                          : (getExtensionBlockedReason(task.chapterStage) || 'Prorrogação indisponível')}
+                        onclick={() => {
+                          actionError = null;
+                          extendTarget = task;
+                        }}
+                      >
+                        <CalendarPlus size={12} />
+                        <span>Prorrogar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-home-card-action is-release"
+                        title="Devolver etapa à fila para outro membro"
+                        onclick={() => {
+                          actionError = null;
+                          releaseTarget = task;
+                        }}
+                      >
+                        <RotateCcw size={12} />
+                        <span>Devolver</span>
+                      </button>
+                      {#if isOwnerOrAdmin && task.chapter?.id}
+                        <button
+                          type="button"
+                          class="btn-home-card-action is-delete"
+                          title="Excluir capítulo da pipeline interna"
+                          onclick={() => {
+                            actionError = null;
+                            deleteTarget = task;
+                          }}
+                        >
+                          <Trash2 size={12} />
+                          <span>Excluir</span>
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
               </article>
             {/each}
@@ -883,6 +994,43 @@
       </section>
     </aside>
   </div>
+
+  <ExtendStageModal
+    open={Boolean(extendTarget)}
+    stage={extendTarget?.chapterStage || null}
+    workTitle={extendTarget?.workTitle || 'Obra'}
+    chapterLabel={extendTarget?.chapterNumber ? `Cap. #${extendTarget.chapterNumber}` : (extendTarget?.chapterLabel || 'Capítulo')}
+    stageLabel={extendTarget?.stageName || 'Etapa'}
+    busy={actionBusy}
+    errorMessage={actionError}
+    onCancel={() => { if (!actionBusy) { extendTarget = null; actionError = null; } }}
+    onConfirm={handleConfirmExtend}
+  />
+
+  <ReleaseStageModal
+    open={Boolean(releaseTarget)}
+    stageId={releaseTarget?.chapterStage?.id || releaseTarget?.id || ''}
+    workTitle={releaseTarget?.workTitle || 'Obra'}
+    chapterLabel={releaseTarget?.chapterNumber ? `Cap. #${releaseTarget.chapterNumber}` : (releaseTarget?.chapterLabel || 'Capítulo')}
+    stageLabel={releaseTarget?.stageName || 'Etapa'}
+    busy={actionBusy}
+    errorMessage={actionError}
+    onCancel={() => { if (!actionBusy) { releaseTarget = null; actionError = null; } }}
+    onConfirm={handleConfirmRelease}
+  />
+
+  <DeleteChapterModal
+    open={Boolean(deleteTarget)}
+    productionChapterId={deleteTarget?.chapter?.id || ''}
+    workTitle={deleteTarget?.workTitle || 'Obra'}
+    chapterNumber={deleteTarget?.chapterNumber ?? ''}
+    chapterLabel={deleteTarget?.chapterLabel || null}
+    chapterStatus={deleteTarget?.chapter?.status || null}
+    busy={actionBusy}
+    errorMessage={actionError}
+    onCancel={() => { if (!actionBusy) { deleteTarget = null; actionError = null; } }}
+    onConfirm={handleConfirmDelete}
+  />
 </div>
 
 <style>
@@ -1670,6 +1818,59 @@
 
   .btn-arrow-icon {
     transition: transform 0.12s ease;
+  }
+
+  .task-action-col {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
+  }
+
+  .task-secondary-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .btn-home-card-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    min-height: 28px;
+    white-space: nowrap;
+  }
+
+  .btn-home-card-action.is-extend {
+    border-color: rgba(245, 158, 11, 0.3);
+    background: rgba(245, 158, 11, 0.1);
+    color: #fde68a;
+  }
+
+  .btn-home-card-action.is-release {
+    border-color: rgba(148, 163, 184, 0.25);
+    color: #e2e8f0;
+  }
+
+  .btn-home-card-action.is-delete {
+    border-color: rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.1);
+    color: #fca5a5;
+  }
+
+  .btn-home-card-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   .more-tasks-wrapper {
