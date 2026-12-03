@@ -1,11 +1,13 @@
 import { env } from '$env/dynamic/private';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { PUBLIC_SETTING_KEYS } from '$lib/server/editor-actions';
 
 export const load = async ({ platform }: any) => {
   const platformEnv = platform?.env;
 
   const [settingsRes, poolsRes, shardsRes] = await Promise.all([
-    executeYugabyteSql(`SELECT * FROM public.settings;`, [], platformEnv),
+    // Only the public keys: settings also stores the Importer state (importer_p0_cycle_state is ~84 MB in production).
+    executeYugabyteSql(`SELECT key, value FROM public.settings WHERE key = ANY($1::text[]);`, [[...PUBLIC_SETTING_KEYS]], platformEnv),
     executeYugabyteSql(`SELECT * FROM public.storage_pools ORDER BY display_name ASC;`, [], platformEnv),
     executeYugabyteSql(`SELECT * FROM public.storage_shards ORDER BY weight DESC, display_name ASC;`, [], platformEnv)
   ]);

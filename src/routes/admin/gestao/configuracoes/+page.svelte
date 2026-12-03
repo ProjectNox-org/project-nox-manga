@@ -53,7 +53,7 @@
           desc: 'Texto de apresentação para buscadores e compartilhamentos OpenGraph.',
           placeholder: 'A leitura cósmica de mangás e manhwas do Project Nox.'
         };
-      case 'contact_email':
+      case 'contact':
         return {
           title: 'E-mail Oficial de Contato',
           desc: 'Canal de suporte ao leitor e contato institucional da equipe.',

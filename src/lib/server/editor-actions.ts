@@ -1,0 +1,249 @@
+import { withYugabyteTransaction } from '$lib/server/yugabyte';
+
+// Port of the PL/pgSQL public.editor_action (Supabase era). The supabase-zero change (e094f6f, 2026-11-03)
+// dropped the RPC dispatch, and PG18 production never had the function, so saving works, tags and shop items,
+// publishing and archiving answered 400 (B-044). Role checks stay in /api/action, before this is called.
+// 'scan' is not ported: the admin Scans screen belongs to the Scans rework.
+export const EDITOR_ACTIONS = ['work', 'tag', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item'] as const;
+export type EditorAction = (typeof EDITOR_ACTIONS)[number];
+
+export class EditorActionError extends Error {}
+
+type Data = Record<string, any>;
+type Client = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
+
+const text = (v: unknown) => (v == null ? '' : String(v));
+const uuidOrNull = (v: unknown) => (text(v).trim() ? text(v).trim() : null);
+const intOrNull = (v: unknown) => (text(v).trim() === '' ? null : Number.parseInt(text(v), 10));
+
+async function saveWork(client: Client, d: Data) {
+  const title = text(d.title).trim();
+  const slug = text(d.slug).trim();
+  if (!title || !slug) throw new EditorActionError('Título e slug são obrigatórios.');
+  const rating = d.content_rating === 'ADULT_18' || (intOrNull(d.age_rating) ?? 0) >= 18 ? 'ADULT_18' : 'GENERAL';
+  const ageRating = rating === 'ADULT_18' ? 18 : (intOrNull(d.age_rating) ?? 12);
+  const res = await client.query(
+    `INSERT INTO public.works (id, slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, content_rating, cover_id)
+     VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::uuid)
+     ON CONFLICT (id) DO UPDATE SET
+       slug = EXCLUDED.slug, title = EXCLUDED.title, aliases = EXCLUDED.aliases, synopsis = EXCLUDED.synopsis,
+       description = EXCLUDED.description, author = EXCLUDED.author, artist = EXCLUDED.artist, kind = EXCLUDED.kind,
+       status = EXCLUDED.status, year = EXCLUDED.year, age_rating = EXCLUDED.age_rating,
+       content_rating = EXCLUDED.content_rating, cover_id = EXCLUDED.cover_id, updated_at = now()
+     RETURNING id`,
+    [
+      uuidOrNull(d.id),
+      slug,
+      title,
+      Array.isArray(d.aliases) ? d.aliases.map(String) : [],
+      text(d.synopsis),
+      text(d.description),
+      text(d.author),
+      text(d.artist),
+      d.kind,
+      d.status,
+      intOrNull(d.year),
+      ageRating,
+      rating,
+      uuidOrNull(d.cover_id),
+    ]
+  );
+  const id: string = res.rows[0].id;
+
+  // Editor-chosen tags are replaced; system-generated rating tags are managed below.
+  await client.query(`DELETE FROM public.work_tags WHERE work_id = $1 AND NOT system_generated`, [id]);
+  await client.query(
+    `INSERT INTO public.work_tags (work_id, tag_id, system_generated)
+     SELECT $1, t::uuid, false FROM unnest($2::text[]) AS t ON CONFLICT DO NOTHING`,
+    [id, Array.isArray(d.tags) ? d.tags.map(String) : []]
+  );
+  await client.query(
+    `WITH adult AS (SELECT id FROM public.tags WHERE slug = 'adulto-18'),
+          porn AS (SELECT id FROM public.tags WHERE slug = 'pornhwa'),
+          wanted AS (
+            SELECT id FROM adult WHERE $2 = 'ADULT_18'
+            UNION ALL SELECT id FROM porn WHERE $2 = 'ADULT_18' AND $3 = 'MANHWA'
+          ),
+          removed AS (
+            DELETE FROM public.work_tags wt
+            WHERE wt.work_id = $1 AND wt.system_generated
+              AND wt.tag_id IN (SELECT id FROM adult UNION ALL SELECT id FROM porn)
+              AND wt.tag_id NOT IN (SELECT id FROM wanted)
+          )
+     INSERT INTO public.work_tags (work_id, tag_id, system_generated)
+     SELECT $1, id, true FROM wanted ON CONFLICT DO NOTHING`,
+    [id, rating, d.kind]
+  );
+
+  if (Array.isArray(d.scans)) {
+    await client.query(`DELETE FROM public.work_scans WHERE work_id = $1`, [id]);
+    await client.query(
+      `INSERT INTO public.work_scans (work_id, scan_id, is_primary)
+       SELECT $1, (s->>'scan_id')::uuid, COALESCE((s->>'is_primary')::boolean, false)
+       FROM jsonb_array_elements($2::jsonb) AS s`,
+      [id, JSON.stringify(d.scans)]
+    );
+    if (d.apply_to_chapters === true || d.apply_to_chapters === 'true') {
+      await client.query(
+        `DELETE FROM public.chapter_scans WHERE chapter_id IN (SELECT id FROM public.chapters WHERE work_id = $1)`,
+        [id]
+      );
+      await client.query(
+        `INSERT INTO public.chapter_scans (chapter_id, scan_id)
+         SELECT c.id, ws.scan_id FROM public.chapters c JOIN public.work_scans ws ON ws.work_id = c.work_id
+         WHERE c.work_id = $1 ON CONFLICT DO NOTHING`,
+        [id]
+      );
+    }
+  }
+  return { id };
+}
+
+async function saveTag(client: Client, d: Data) {
+  const name = text(d.name).trim();
+  if (!name || !text(d.slug).trim()) throw new EditorActionError('Nome e slug são obrigatórios.');
+  const res = await client.query(
+    `INSERT INTO public.tags (id, name, slug, kind) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4)
+     ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, slug = EXCLUDED.slug, kind = EXCLUDED.kind
+     RETURNING id`,
+    [uuidOrNull(d.id), name, text(d.slug).trim(), d.kind]
+  );
+  return { id: res.rows[0].id as string };
+}
+
+async function publishChapter(client: Client, d: Data) {
+  const id = uuidOrNull(d.id);
+  if (!id) throw new EditorActionError('Capítulo inexistente');
+  // Row lock: two editors publishing the same chapter notify the followers once.
+  const ch = await client.query(`SELECT work_id, published_at FROM public.chapters WHERE id = $1 FOR UPDATE`, [id]);
+  if (!ch.rows[0]) throw new EditorActionError('Capítulo inexistente');
+  const workId = ch.rows[0].work_id;
+  const pages = await client.query(`SELECT 1 FROM public.pages WHERE chapter_id = $1 LIMIT 1`, [id]);
+  if (!pages.rows[0]) throw new EditorActionError('Envie as páginas antes de publicar');
+  const ready = await client.query(
+    `SELECT 1 FROM public.works WHERE id = $1 AND cover_id IS NOT NULL AND length(trim(synopsis)) > 0`,
+    [workId]
+  );
+  if (!ready.rows[0]) throw new EditorActionError('Preencha a capa e a sinopse da obra antes de publicar');
+  if (!(d.confirmed_final === true || d.confirmed_final === 'true')) {
+    throw new EditorActionError('Confirme que este é o material final revisado');
+  }
+  if (ch.rows[0].published_at) return { id, already: true };
+  await client.query(`UPDATE public.chapters SET published_at = now() WHERE id = $1`, [id]);
+  await client.query(`UPDATE public.works SET published = true, updated_at = now() WHERE id = $1`, [workId]);
+  await client.query(
+    `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key)
+     SELECT l.user_id, 'chapter', w.title || ': novo capítulo disponível.', '/ler/' || $1, 'chapter:' || $1
+     FROM public.library l JOIN public.works w ON w.id = l.work_id
+     WHERE l.work_id = $2 AND l.following
+     ON CONFLICT DO NOTHING`,
+    [id, workId]
+  );
+  return { id };
+}
+
+async function saveShopItem(client: Client, d: Data) {
+  const id = text(d.id).trim();
+  const name = text(d.name).trim();
+  const price = intOrNull(d.price_xp);
+  if (!id || !name || price == null || Number.isNaN(price)) throw new EditorActionError('ID, nome e preço são obrigatórios.');
+  await client.query(
+    `INSERT INTO public.shop_items (id, name, description, kind, price_xp, rarity, is_animated, min_level, is_active, status, order_index, asset_url, style_data)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
+     ON CONFLICT (id) DO UPDATE SET
+       name = EXCLUDED.name, description = EXCLUDED.description, kind = EXCLUDED.kind, price_xp = EXCLUDED.price_xp,
+       rarity = EXCLUDED.rarity, is_animated = EXCLUDED.is_animated, min_level = EXCLUDED.min_level,
+       is_active = EXCLUDED.is_active, status = EXCLUDED.status, order_index = EXCLUDED.order_index,
+       asset_url = EXCLUDED.asset_url, style_data = EXCLUDED.style_data`,
+    [
+      id,
+      name,
+      text(d.description),
+      d.kind,
+      price,
+      d.rarity || 'COMUM',
+      d.is_animated === true || d.is_animated === 'true',
+      intOrNull(d.min_level) ?? 1,
+      d.is_active === undefined ? true : d.is_active === true || d.is_active === 'true',
+      d.status || 'ACTIVE',
+      intOrNull(d.order_index) ?? 99,
+      text(d.asset_url),
+      JSON.stringify(d.style_data && typeof d.style_data === 'object' ? d.style_data : {}),
+    ]
+  );
+  return { id };
+}
+
+async function deleteShopItem(client: Client, d: Data) {
+  const id = text(d.id).trim();
+  if (!id) throw new EditorActionError('Item inexistente');
+  // Items someone owns are archived, never deleted, to keep member inventories valid.
+  const owned = await client.query(`SELECT 1 FROM public.member_inventory WHERE item_id = $1 LIMIT 1`, [id]);
+  if (owned.rows[0]) {
+    await client.query(`UPDATE public.shop_items SET is_active = false, status = 'ARCHIVED' WHERE id = $1`, [id]);
+    return { id, archived: true, message: 'Item arquivado para proteger inventários de usuários.' };
+  }
+  await client.query(`DELETE FROM public.shop_items WHERE id = $1`, [id]);
+  return { id };
+}
+
+export async function runEditorAction(action: EditorAction, data: Data, actorId: string, platformEnv?: any) {
+  return withYugabyteTransaction(platformEnv, async (client: Client) => {
+    let result: Record<string, unknown>;
+    if (action === 'work') result = await saveWork(client, data);
+    else if (action === 'tag') result = await saveTag(client, data);
+    else if (action === 'publish') result = await publishChapter(client, data);
+    else if (action === 'unpublish') {
+      await client.query(`UPDATE public.chapters SET published_at = NULL WHERE id = $1`, [uuidOrNull(data.id)]);
+      result = { id: data.id };
+    } else if (action === 'archive') {
+      await client.query(`UPDATE public.works SET published = false, updated_at = now() WHERE id = $1`, [uuidOrNull(data.id)]);
+      result = { id: data.id };
+    } else if (action === 'shop_item') result = await saveShopItem(client, data);
+    else result = await deleteShopItem(client, data);
+
+    // target_id is a uuid; shop item ids are text, so they go only in metadata (as the original did, failing instead).
+    const target = typeof result.id === 'string' && /^[0-9a-f-]{36}$/i.test(result.id) ? result.id : null;
+    await client.query(
+      `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb)`,
+      [actorId, action, target, JSON.stringify(data)]
+    );
+    return { ok: true, ...result };
+  });
+}
+
+// Port of public.owner_action for the actions the panel still calls ('role'/'suspend' live in admin-rbac.ts).
+export const OWNER_ACTIONS = ['setting', 'delete_work', 'delete_chapter', 'moderate', 'toggle_test_account'] as const;
+export type OwnerAction = (typeof OWNER_ACTIONS)[number];
+
+// The settings table also holds the Importer's control state (importer_protective_stop, importer_p0_cycle_state…);
+// only the public site keys may be edited from the panel.
+export const PUBLIC_SETTING_KEYS = ['site_name', 'description', 'contact', 'maintenance', 'registration_open'] as const;
+
+export async function runOwnerAction(action: OwnerAction, data: Data, actorId: string, platformEnv?: any) {
+  return withYugabyteTransaction(platformEnv, async (client: Client) => {
+    let target: string | null = uuidOrNull(data.id);
+    let res: { rowCount?: number | null };
+    if (action === 'setting') {
+      const key = text(data.key);
+      if (!(PUBLIC_SETTING_KEYS as readonly string[]).includes(key)) {
+        throw new EditorActionError('Esta configuração não pode ser alterada pelo painel.');
+      }
+      res = await client.query(`UPDATE public.settings SET value = $2 WHERE key = $1`, [key, text(data.value)]);
+      target = null;
+    } else {
+      if (!target) throw new EditorActionError('Registro inexistente');
+      const sql = {
+        delete_work: `DELETE FROM public.works WHERE id = $1`,
+        delete_chapter: `DELETE FROM public.chapters WHERE id = $1`,
+        moderate: `UPDATE public.comments SET removed = $2::boolean WHERE id = $1`,
+        toggle_test_account: `UPDATE public.members SET is_test = $2::boolean WHERE id = $1`,
+      }[action];
+      const flag = action === 'moderate' ? data.removed : data.is_test;
+      res = await client.query(sql, action.startsWith('delete_') ? [target] : [target, flag === true || flag === 'true']);
+    }
+    if (!res.rowCount) throw new EditorActionError('Nenhum registro encontrado para esta ação.');
+    await client.query(`INSERT INTO public.audit_log (actor_id, action, target_id) VALUES ($1, $2, $3)`, [actorId, action, target]);
+    return { ok: true };
+  });
+}

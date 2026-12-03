@@ -13,6 +13,14 @@ import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
 import { setMemberSiteRoleAndAudit, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+import {
+  EDITOR_ACTIONS,
+  OWNER_ACTIONS,
+  runEditorAction,
+  runOwnerAction,
+  type EditorAction,
+  type OwnerAction
+} from '$lib/server/editor-actions';
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
   const text = await request.text();
@@ -863,12 +871,10 @@ export const POST = async ({ request, locals, platform }: any) => {
       problem = null;
     } else {
       try {
-        const res = await executeYugabyteSql(
-          `SELECT public.owner_action($1, $2::jsonb) AS result;`,
-          [body.action, JSON.stringify(body.data)],
-          platform?.env
-        );
-        data = res.rows[0]?.result || { ok: true };
+        if (!(OWNER_ACTIONS as readonly string[]).includes(body.action)) {
+          error(400, `Ação não suportada: ${body.scope}.${body.action}`);
+        }
+        data = await runOwnerAction(body.action as OwnerAction, body.data, locals.user.id, platform?.env);
         problem = null;
       } catch (err: any) {
         problem = err;
@@ -884,6 +890,10 @@ export const POST = async ({ request, locals, platform }: any) => {
         );
         data = rpcRes.rows[0]?.result;
         problem = null;
+      } else if (body.scope === 'editor' && (EDITOR_ACTIONS as readonly string[]).includes(body.action)) {
+        // The scope check matters: member requests also fall into this branch, and line ~37 only vets 'editor'.
+        data = await runEditorAction(body.action as EditorAction, body.data, locals.user.id, platform?.env);
+        problem = null;
       } else {
         error(400, `Ação não suportada: ${body.scope}.${body.action}`);
       }
@@ -892,7 +902,13 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
   }
 
-  if (problem) error(problem.code === '42501' ? 403 : 400, problem.message || 'Erro ao processar ação');
+  if (problem) {
+    // An HttpError thrown inside the try keeps its status and its text in body.message (it used to become
+    // the generic message, hiding "Ação não suportada").
+    if (problem.status && problem.body?.message) error(problem.status, problem.body.message);
+    if (problem.code === '23505') error(409, 'Já existe um registro com este identificador (slug ou ID).');
+    error(problem.code === '42501' ? 403 : 400, problem.message || 'Erro ao processar ação');
+  }
 
   if (targetWorkId) {
     invalidateObraAuxCache(targetWorkId);
