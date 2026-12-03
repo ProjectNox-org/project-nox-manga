@@ -390,14 +390,15 @@
 
   .config-grid {
     display: grid;
-    grid-template-columns: 1.15fr 1fr;
+    /* minmax(0, …): plain fr lets the wide shards table stretch the column past the viewport. */
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
     gap: 24px;
     align-items: start;
   }
 
   @media (max-width: 900px) {
     .config-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
