@@ -151,6 +151,7 @@
       []
   );
   let adminChannels = $derived(dynamicModuleData.channels_admin?.adminChannels ?? data.adminChannels ?? []);
+  let adminCategories = $derived(dynamicModuleData.channels_admin?.adminCategories ?? data.adminCategories ?? []);
   let openings = $derived(dynamicModuleData.recruitment?.openings || data.openings || []);
   let applications = $derived(dynamicModuleData.recruitment?.applications || data.applications || []);
   let applicationAnswers = $derived(dynamicModuleData.recruitment?.applicationAnswers || data.applicationAnswers || []);
@@ -2495,10 +2496,11 @@
         </section>
 
       <!-- TAB PANE: CANAIS DE CHAT -->
-      {:else if currentWorkspaceTab === 'canais_config' && ['OWNER', 'ADMIN'].includes(data.userRole)}
+      {:else if currentWorkspaceTab === 'canais_config' && ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
         <ChatChannelsConfigTab
           currentScan={data.currentScan}
           channels={adminChannels}
+          categories={adminCategories}
           positions={positions}
           loading={!dynamicModuleData.channels_admin && (!data.adminChannels || data.adminChannels.length === 0)}
           onRefresh={() => ensureModuleLoaded('channels_admin', true)}
@@ -2506,7 +2508,7 @@
         />
 
       <!-- TAB PANE: CONFIGURAÇÕES -->
-      {:else if (currentWorkspaceTab === 'settings' || activeDashTab === 'settings') && ['OWNER', 'ADMIN'].includes(data.userRole)}
+      {:else if (currentWorkspaceTab === 'settings' || activeDashTab === 'settings') && ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
         <div class="settings-workspace-stack">
           <div class="settings-page-header">
             <Settings size={18} />
@@ -2720,9 +2722,10 @@
           channelReadStates={data.channelReadStates || []}
           currentUserId={data.userId}
           currentScanId={data.currentScan?.id}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
           userRole={data.userRole}
           initialChannelId={page.url.searchParams.get('channelId') || ''}
+          initialMessageId={page.url.searchParams.get('messageId') || ''}
         />
 
       <!-- TAB PANE: INBOX -->

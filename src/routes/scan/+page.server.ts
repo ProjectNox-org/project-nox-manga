@@ -23,6 +23,13 @@ import {
   resolveScanSlugById,
   resolveUniqueScanSlug
 } from '$lib/server/scan-slugs';
+import {
+  assertScanChatManager,
+  canUserAccessChannel,
+  ensureChatCategoryByName,
+  isScanLeaderRole,
+  resolveUniqueChannelSlug
+} from '$lib/server/scan-chat-admin';
 import type { PageServerLoad, Actions } from './$types';
 
 async function resolveActionScanId(
@@ -121,6 +128,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       workUploaders: [],
       recruitmentQuestions: [],
       channels: [],
+      adminCategories: [],
       messages: [],
       channelReadStates: [],
       applicationAnswers: [],
@@ -230,6 +238,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       workUploaders: [],
       recruitmentQuestions: [],
       channels: [],
+      adminCategories: [],
       messages: [],
       channelReadStates: [],
       applicationAnswers: [],
@@ -302,6 +311,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       workUploaders: [],
       recruitmentQuestions: [],
       channels: [],
+      adminCategories: [],
       messages: [],
       channelReadStates: [],
       applicationAnswers: [],
@@ -328,7 +338,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     throw error(403, 'Você não tem permissão para acessar o painel desta Scan.');
   }
   const currentScan = matchedScan || myScans[0];
-  const isScanLeader = ['OWNER', 'ADMIN'].includes(currentScan.role);
+  const isScanLeader = isScanLeaderRole(currentScan.role);
   const isGlobalEditor = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
   // This is intentionally narrower than management. The historical policy
@@ -745,11 +755,12 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     ? withTimeout(
         Promise.all([
           executeYugabyteSql<any>(
-            `SELECT c.*,
+            `SELECT c.*, cat.name AS category_name, cat.display_order AS category_order,
                (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
              FROM public.scan_channels c
+             LEFT JOIN public.scan_chat_categories cat ON cat.id = c.category_id
              WHERE c.scan_id = $1
-             ORDER BY c.display_order ASC, c.created_at ASC`,
+             ORDER BY COALESCE(cat.display_order, 999999) ASC, c.display_order ASC, c.created_at ASC`,
             [currentScan.id],
             platform?.env
           ),
@@ -759,12 +770,21 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
              ORDER BY position.display_order ASC, position.name ASC`,
             [currentScan.id],
             platform?.env
-          )
+          ),
+          executeYugabyteSql<any>(
+            `SELECT cat.*,
+               (SELECT count(*)::int FROM public.scan_channels ch WHERE ch.category_id = cat.id AND COALESCE(ch.is_archived, false) = false) AS channel_count
+             FROM public.scan_chat_categories cat
+             WHERE cat.scan_id = $1
+             ORDER BY cat.display_order ASC, cat.created_at ASC`,
+            [currentScan.id],
+            platform?.env
+          ).catch(() => ({ rows: [], rowCount: 0 }))
         ]),
         3_000,
-        [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }],
+        [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }],
         'scan_channels_admin_ysql'
-      ).catch(() => [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }])
+      ).catch(() => [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }])
     : Promise.resolve(null);
 
   const emptyScanBatchFallback = Array.from({ length: 42 }, () => ({ data: [] }));
@@ -1371,6 +1391,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const adminPositions = adminChannelsSnapshot && adminChannelsSnapshot[1]?.rows?.length
     ? adminChannelsSnapshot[1].rows
     : positions;
+  const adminCategories = adminChannelsSnapshot ? (adminChannelsSnapshot[2]?.rows || []) : [];
 
   return {
     authenticated: true,
@@ -1406,6 +1427,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     recruitmentQuestions,
     channels: chatChannels,
     adminChannels,
+    adminCategories,
     messages: chatMessages,
     channelReadStates,
     applicationAnswers,
@@ -3093,107 +3115,71 @@ export const actions: Actions = {
     const replyToId = String(formData.get('replyToId') || '').trim() || null;
     if (!channelId || !content) return fail(400, { message: 'Mensagem obrigatória' });
 
-    const resolvePrivateChannelRoles = (raw: unknown): string[] =>
-      Array.isArray(raw) && raw.length > 0 ? raw.map((r) => String(r)) : ['OWNER', 'ADMIN'];
-
     const channelResult = await executeYugabyteSql<{
       scan_id: string;
       name: string;
       type: string;
+      is_archived?: boolean;
       is_private?: boolean;
       allowed_roles?: string[] | null;
+      allowed_position_ids?: string[] | null;
       member_role?: string | null;
     }>(
-      `SELECT channel.scan_id, channel.name, channel.type, channel.is_private, channel.allowed_roles, member.role AS member_role
+      `SELECT channel.scan_id, channel.name, channel.type, channel.is_archived,
+              channel.is_private, channel.allowed_roles, channel.allowed_position_ids,
+              member.role AS member_role
        FROM public.scan_channels channel
        JOIN public.scan_members member
          ON member.scan_id = channel.scan_id
         AND member.user_id = $2
         AND COALESCE(member.hidden_by_admin, false) = false
        WHERE channel.id = $1`,
-      [channelId, locals.user.id], platform?.env
+      [channelId, locals.user.id],
+      platform?.env
     );
     const ch = channelResult.rows[0] || null;
-    if (!ch) return fail(404, { message: 'Canal não encontrado' });
+    if (!ch || ch.is_archived) return fail(404, { message: 'Canal não encontrado' });
 
-    if (ch.is_private && !resolvePrivateChannelRoles(ch.allowed_roles).includes(String(ch.member_role || ''))) {
+    const callerPosRes = await executeYugabyteSql<{ position_id: string }>(
+      `SELECT position_id FROM public.scan_member_positions
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+      [ch.scan_id, locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
+    const callerPosIds = new Set(callerPosRes.rows.map((r) => String(r.position_id)));
+
+    if (!canUserAccessChannel(ch, ch.member_role, callerPosIds)) {
       return fail(403, { message: 'Você não tem permissão para postar neste canal privado.' });
     }
 
-    if (ch.type === 'ANNOUNCEMENT') {
-      if (!ch.member_role || !['OWNER', 'ADMIN'].includes(String(ch.member_role))) {
-        return fail(403, { message: 'Apenas Administradores e Donos da Scan podem postar em canais de avisos.' });
-      }
+    if (ch.type === 'ANNOUNCEMENT' && !isScanLeaderRole(ch.member_role)) {
+      return fail(403, { message: 'Apenas Dono e Gerente da Scan podem postar em canais de avisos.' });
     }
 
     const messageResult = await executeYugabyteSql<any>(
       `INSERT INTO public.scan_messages (scan_id, channel_id, user_id, reply_to_id, content)
        VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-      [ch.scan_id, channelId, locals.user.id, replyToId, content], platform?.env
+      [ch.scan_id, channelId, locals.user.id, replyToId, content],
+      platform?.env
     );
     const msg = messageResult.rows[0];
     if (!msg) return fail(503, { message: 'Não foi possível publicar a mensagem agora.' });
 
-    const scanInfoRes = await executeYugabyteSql<{ name: string | null }>(
-      'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
-      [ch.scan_id],
-      platform?.env
-    ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+    const [scanInfoRes, scanSlug] = await Promise.all([
+      executeYugabyteSql<{ name: string | null }>(
+        'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
+        [ch.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null }> })),
+      resolveScanSlugById(ch.scan_id, platform?.env).catch(() => null)
+    ]);
     const scanName = String(scanInfoRes.rows[0]?.name || 'Scan');
     const channelName = String(ch.name || 'canal');
+    const deepLink = scanSlug
+      ? `/scan/${scanSlug}?tab=chat&channelId=${channelId}&messageId=${msg.id}#msg-${msg.id}`
+      : `/scan?id=${ch.scan_id}&tab=chat&channelId=${channelId}&messageId=${msg.id}#msg-${msg.id}`;
 
-    // Reply Notification Dispatch (direct reply in internal scan chat)
-    let repliedUserId: string | null = null;
-    if (replyToId) {
-      try {
-        const originalResult = await executeYugabyteSql<{ user_id: string; content: string }>(
-          'SELECT user_id, content FROM public.scan_messages WHERE id = $1 AND scan_id = $2 LIMIT 1',
-          [replyToId, ch.scan_id], platform?.env
-        );
-        const origMsg = originalResult.rows[0] || null;
-
-        if (origMsg && origMsg.user_id && origMsg.user_id !== locals.user.id) {
-          const allowedPrivateRoles = ch.is_private ? resolvePrivateChannelRoles(ch.allowed_roles) : null;
-          const activeTarget = await executeYugabyteSql<{ user_id: string }>(
-            allowedPrivateRoles
-              ? `SELECT user_id FROM public.scan_members
-                 WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false AND role = ANY($3::text[])
-                 LIMIT 1`
-              : `SELECT user_id FROM public.scan_members
-                 WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
-                 LIMIT 1`,
-            allowedPrivateRoles ? [ch.scan_id, origMsg.user_id, allowedPrivateRoles] : [ch.scan_id, origMsg.user_id],
-            platform?.env
-          );
-          if (activeTarget.rows[0]) {
-            repliedUserId = origMsg.user_id;
-            const preview = origMsg.content ? `"${origMsg.content.slice(0, 50)}..."` : 'sua mensagem';
-            await createScanNotification({
-              recipientUserId: origMsg.user_id,
-              actorUserId: locals.user.id,
-              type: 'REPLY_CHAT',
-              title: `Respondeu ${preview} em #${channelName}`,
-              body: content,
-              deepLink: `/scan?id=${ch.scan_id}&tab=chat&channelId=${channelId}#msg-${msg.id}`,
-              context: `${scanName} • #${channelName}`,
-              meta: {
-                Scan: scanName,
-                Canal: `#${channelName}`
-              },
-              scanId: ch.scan_id,
-              priority: 'NORMAL',
-              dedupeKey: `reply:${replyToId}:${msg.id}`,
-              eventCategory: 'CHAT',
-              platform
-            });
-          }
-        }
-      } catch (err) {
-        console.error('Error dispatching reply notification:', err);
-      }
-    }
-
-    // Centralized Mention Dispatch (In-App notification + Scan Email Outbox; excludes repliedUserId to avoid duplicate email)
+    // Explicit Mentions FIRST (delivers in-app Global + Scan + Brevo e-mail; never duplicated with reply notice)
     let mentionsData = null;
     try {
       const rawMentions = formData.get('mentionsData');
@@ -3204,7 +3190,7 @@ export const actions: Actions = {
       console.warn('Failed to parse mentionsData:', e);
     }
 
-    await dispatchScanMentions({
+    const mentionResult = await dispatchScanMentions({
       locals,
       text: content,
       messageId: msg.id,
@@ -3214,12 +3200,73 @@ export const actions: Actions = {
       channelName,
       authorId: locals.user.id,
       title: `Nova menção em #${channelName}`,
-      deepLink: `/scan?id=${ch.scan_id}&tab=chat&channelId=${channelId}#msg-${msg.id}`,
+      deepLink,
       contextType: 'CHAT',
       mentionsData,
-      excludeUserIds: repliedUserId ? [repliedUserId] : [],
       platform
-    }).catch(err => console.error('Error dispatching chat mentions:', err));
+    }).catch((err) => {
+      console.error('Error dispatching chat mentions:', err);
+      return { count: 0, notifiedUserIds: [] as string[] };
+    });
+    const mentionNotifiedIds = new Set(mentionResult?.notifiedUserIds || []);
+
+    // Plain Reply Notification: in-app Global + Scan ONLY (skipEmail=true — Responder !== Mencionar)
+    if (replyToId) {
+      try {
+        const originalResult = await executeYugabyteSql<{ user_id: string; content: string; deleted_at: string | null }>(
+          'SELECT user_id, content, deleted_at FROM public.scan_messages WHERE id = $1 AND scan_id = $2 AND channel_id = $3 LIMIT 1',
+          [replyToId, ch.scan_id, channelId],
+          platform?.env
+        );
+        const origMsg = originalResult.rows[0] || null;
+
+        if (origMsg && origMsg.user_id && origMsg.user_id !== locals.user.id && !mentionNotifiedIds.has(origMsg.user_id)) {
+          const targetMemberRes = await executeYugabyteSql<{ role: string }>(
+            `SELECT role FROM public.scan_members
+             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+             LIMIT 1`,
+            [ch.scan_id, origMsg.user_id],
+            platform?.env
+          );
+          const targetRole = targetMemberRes.rows[0]?.role;
+          if (targetRole) {
+            const targetPosRes = ch.is_private
+              ? await executeYugabyteSql<{ position_id: string }>(
+                  `SELECT position_id FROM public.scan_member_positions
+                   WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+                  [ch.scan_id, origMsg.user_id],
+                  platform?.env
+                ).catch(() => ({ rows: [] as Array<{ position_id: string }> }))
+              : { rows: [] as Array<{ position_id: string }> };
+            const targetPosIds = new Set(targetPosRes.rows.map((r) => String(r.position_id)));
+            if (canUserAccessChannel(ch, targetRole, targetPosIds)) {
+              const preview = !origMsg.deleted_at && origMsg.content ? `"${origMsg.content.slice(0, 50)}..."` : 'sua mensagem';
+              await createScanNotification({
+                recipientUserId: origMsg.user_id,
+                actorUserId: locals.user.id,
+                type: 'REPLY_CHAT',
+                title: `Respondeu ${preview} em #${channelName}`,
+                body: content,
+                deepLink,
+                context: `${scanName} • #${channelName}`,
+                meta: {
+                  Scan: scanName,
+                  Canal: `#${channelName}`
+                },
+                scanId: ch.scan_id,
+                priority: 'NORMAL',
+                dedupeKey: `reply:${replyToId}:${msg.id}`,
+                eventCategory: 'CHAT',
+                skipEmail: true,
+                platform
+              });
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Error dispatching reply notification:', err);
+      }
+    }
 
     return { success: true, messageId: msg.id };
   },
@@ -3277,14 +3324,27 @@ export const actions: Actions = {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const messageId = String(formData.get('messageId') || '');
+    const scanId = String(formData.get('scan_id') || '').trim();
     if (!messageId) return fail(400, { message: 'Mensagem obrigatória' });
 
+    const paramsList: any[] = scanId ? [messageId, locals.user.id, scanId] : [messageId, locals.user.id];
+    const scanScopeClause = scanId ? ' AND message.scan_id = $3' : '';
+
     const result = await executeYugabyteSql(
-      `UPDATE public.scan_messages message SET deleted_at = now(), content = '[mensagem removida]'
-       WHERE message.id = $1 AND (message.user_id = $2 OR EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = message.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
-       ))`,
-      [messageId, locals.user.id], platform?.env
+      `UPDATE public.scan_messages message
+       SET deleted_at = now(), content = '[mensagem removida]'
+       WHERE message.id = $1
+         AND message.deleted_at IS NULL
+         ${scanScopeClause}
+         AND EXISTS (
+           SELECT 1 FROM public.scan_members caller
+           WHERE caller.scan_id = message.scan_id
+             AND caller.user_id = $2
+             AND COALESCE(caller.hidden_by_admin, false) = false
+             AND (message.user_id = $2 OR caller.role IN ('OWNER', 'ADMIN', 'MANAGER'))
+         )`,
+      paramsList,
+      platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Mensagem inexistente ou sem permissão.' });
     const data = { deleted: true };
@@ -3305,9 +3365,6 @@ export const actions: Actions = {
     const parent = parentResult.rows[0] || null;
     if (!parent) return fail(404, { message: 'Mensagem original não encontrada' });
 
-    const resolvePrivateChannelRoles = (raw: unknown): string[] =>
-      Array.isArray(raw) && raw.length > 0 ? raw.map((r) => String(r)) : ['OWNER', 'ADMIN'];
-
     const callerMemberRes = await executeYugabyteSql<{ role: string | null }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
@@ -3320,11 +3377,13 @@ export const actions: Actions = {
 
     const metaRes = await executeYugabyteSql<{
       scan_name: string | null;
+      scan_slug: string | null;
       channel_name: string | null;
       is_private?: boolean;
       allowed_roles?: string[] | null;
+      allowed_position_ids?: string[] | null;
     }>(
-      `SELECT s.name AS scan_name, c.name AS channel_name, c.is_private, c.allowed_roles
+      `SELECT s.name AS scan_name, s.slug AS scan_slug, c.name AS channel_name, c.is_private, c.allowed_roles, c.allowed_position_ids
        FROM public.scans s
        LEFT JOIN public.scan_channels c ON c.id = $2 AND c.scan_id = $1
        WHERE s.id = $1
@@ -3333,9 +3392,16 @@ export const actions: Actions = {
       platform?.env
     );
     const metaRow = metaRes.rows[0] || null;
-    const isPrivateChannel = Boolean(metaRow?.is_private);
-    const privateAllowedRoles = isPrivateChannel ? resolvePrivateChannelRoles(metaRow?.allowed_roles) : null;
-    if (privateAllowedRoles && !privateAllowedRoles.includes(String(callerMember.role || ''))) {
+    const callerPosRes = metaRow?.is_private
+      ? await executeYugabyteSql<{ position_id: string }>(
+          `SELECT position_id FROM public.scan_member_positions
+           WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+          [parent.scan_id, locals.user.id],
+          platform?.env
+        ).catch(() => ({ rows: [] as Array<{ position_id: string }> }))
+      : { rows: [] as Array<{ position_id: string }> };
+    const callerPosIds = new Set(callerPosRes.rows.map((r) => String(r.position_id)));
+    if (metaRow && !canUserAccessChannel(metaRow, callerMember.role, callerPosIds)) {
       return fail(403, { message: 'Você não tem permissão para responder neste canal privado.' });
     }
 
@@ -3350,47 +3416,12 @@ export const actions: Actions = {
 
     const scanName = String(metaRow?.scan_name || 'Scan');
     const channelName = String(metaRow?.channel_name || 'chat');
+    const deepLink = metaRow?.scan_slug
+      ? `/scan/${metaRow.scan_slug}?tab=chat&channelId=${parent.channel_id || ''}&messageId=${parentMessageId}#msg-${parentMessageId}`
+      : `/scan?id=${parent.scan_id}&tab=chat&channelId=${parent.channel_id || ''}&messageId=${parentMessageId}#msg-${parentMessageId}`;
 
-    // Notify parent author (direct thread reply in internal scan chat)
-    let repliedUserId: string | null = null;
-    if (parent.user_id && parent.user_id !== locals.user.id) {
-      const activeTarget = await executeYugabyteSql<{ user_id: string }>(
-        privateAllowedRoles
-          ? `SELECT user_id FROM public.scan_members
-             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false AND role = ANY($3::text[])
-             LIMIT 1`
-          : `SELECT user_id FROM public.scan_members
-             WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
-             LIMIT 1`,
-        privateAllowedRoles ? [parent.scan_id, parent.user_id, privateAllowedRoles] : [parent.scan_id, parent.user_id],
-        platform?.env
-      ).catch(() => ({ rows: [] as Array<{ user_id: string }> }));
-      if (activeTarget.rows[0]) {
-        repliedUserId = parent.user_id;
-        const preview = parent.content ? `"${parent.content.slice(0, 50)}..."` : 'sua mensagem';
-        await createScanNotification({
-          recipientUserId: parent.user_id,
-          actorUserId: locals.user.id,
-          type: 'REPLY_CHAT',
-          title: `Nova resposta na sua thread (${preview})`,
-          body: content,
-          deepLink: `/scan?id=${parent.scan_id}&tab=chat&channelId=${parent.channel_id || ''}#msg-${parentMessageId}`,
-          context: `${scanName} • #${channelName}`,
-          meta: {
-            Scan: scanName,
-            Canal: `#${channelName} (Thread)`
-          },
-          scanId: parent.scan_id,
-          priority: 'NORMAL',
-          dedupeKey: `thread_reply:${parentMessageId}:${threadReplyId || locals.user.id}`,
-          eventCategory: 'CHAT',
-          platform
-        }).catch(err => console.error('Error dispatching thread reply notification:', err));
-      }
-    }
-
-    // Dispatch mentions in thread reply (excludes repliedUserId to avoid duplicate e-mail)
-    await dispatchScanMentions({
+    // Explicit mentions FIRST (Global + Scan + Brevo)
+    const mentionResult = await dispatchScanMentions({
       locals,
       text: content,
       scanId: parent.scan_id,
@@ -3399,12 +3430,60 @@ export const actions: Actions = {
       channelName,
       authorId: locals.user.id,
       title: 'Nova menção em resposta de thread',
-      deepLink: `/scan?id=${parent.scan_id}&tab=chat&channelId=${parent.channel_id || ''}#msg-${parentMessageId}`,
+      deepLink,
       contextType: 'CHAT',
-      excludeUserIds: repliedUserId ? [repliedUserId] : [],
       dedupeId: threadReplyId ? `thread:${threadReplyId}` : undefined,
       platform
-    }).catch(err => console.error('Error dispatching thread mentions:', err));
+    }).catch((err) => {
+      console.error('Error dispatching thread mentions:', err);
+      return { count: 0, notifiedUserIds: [] as string[] };
+    });
+    const mentionNotifiedIds = new Set(mentionResult?.notifiedUserIds || []);
+
+    // Notify parent author in-app only (skipEmail=true) when not already mentioned
+    if (parent.user_id && parent.user_id !== locals.user.id && !mentionNotifiedIds.has(parent.user_id)) {
+      const targetMemberRes = await executeYugabyteSql<{ role: string }>(
+        `SELECT role FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+         LIMIT 1`,
+        [parent.scan_id, parent.user_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ role: string }> }));
+      const targetRole = targetMemberRes.rows[0]?.role;
+      if (targetRole) {
+        const targetPosRes = metaRow?.is_private
+          ? await executeYugabyteSql<{ position_id: string }>(
+              `SELECT position_id FROM public.scan_member_positions
+               WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+              [parent.scan_id, parent.user_id],
+              platform?.env
+            ).catch(() => ({ rows: [] as Array<{ position_id: string }> }))
+          : { rows: [] as Array<{ position_id: string }> };
+        const targetPosIds = new Set(targetPosRes.rows.map((r) => String(r.position_id)));
+        if (!metaRow || canUserAccessChannel(metaRow, targetRole, targetPosIds)) {
+          const preview = parent.content ? `"${parent.content.slice(0, 50)}..."` : 'sua mensagem';
+          await createScanNotification({
+            recipientUserId: parent.user_id,
+            actorUserId: locals.user.id,
+            type: 'REPLY_CHAT',
+            title: `Nova resposta na sua thread (${preview})`,
+            body: content,
+            deepLink,
+            context: `${scanName} • #${channelName}`,
+            meta: {
+              Scan: scanName,
+              Canal: `#${channelName} (Thread)`
+            },
+            scanId: parent.scan_id,
+            priority: 'NORMAL',
+            dedupeKey: `thread_reply:${parentMessageId}:${threadReplyId || locals.user.id}`,
+            eventCategory: 'CHAT',
+            skipEmail: true,
+            platform
+          }).catch(err => console.error('Error dispatching thread reply notification:', err));
+        }
+      }
+    }
 
     return { success: true };
   },
@@ -3417,7 +3496,11 @@ export const actions: Actions = {
     const result = await executeYugabyteSql(
       `UPDATE public.scan_messages message SET pinned = $2
        WHERE message.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = message.scan_id AND member.user_id = $3 AND member.role IN ('OWNER','ADMIN')
+         SELECT 1 FROM public.scan_members member
+         WHERE member.scan_id = message.scan_id
+           AND member.user_id = $3
+           AND member.role IN ('OWNER','ADMIN','MANAGER')
+           AND COALESCE(member.hidden_by_admin, false) = false
        )`,
       [messageId, pinned, locals.user.id], platform?.env
     );
@@ -3486,16 +3569,55 @@ export const actions: Actions = {
     return { success: true, channelMarkedRead: true, data };
   },
 
+  createCategory: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const name = String(formData.get('name') || '').trim().slice(0, 60);
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || !name || name.toLowerCase() === 'sem categoria') {
+      return fail(400, { message: 'Informe um nome válido para a categoria.' });
+    }
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem criar categorias.' });
+
+    const existing = await executeYugabyteSql<{ id: string }>(
+      `SELECT id FROM public.scan_chat_categories WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2)) LIMIT 1`,
+      [scanId, name],
+      platform?.env
+    );
+    if (existing.rows[0]) {
+      return fail(409, { message: `Já existe uma categoria chamada "${name}".` });
+    }
+
+    const orderRes = await executeYugabyteSql<{ next_order: number }>(
+      `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_chat_categories WHERE scan_id = $1`,
+      [scanId],
+      platform?.env
+    );
+    const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
+
+    const inserted = await executeYugabyteSql(
+      `INSERT INTO public.scan_chat_categories (scan_id, name, display_order, created_by)
+       VALUES ($1, $2, $3, $4)
+       RETURNING *`,
+      [scanId, name, nextOrder, locals.user.id],
+      platform?.env
+    );
+    return { success: true, categoryCreated: true, category: inserted.rows[0] };
+  },
+
   createChannel: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const name = String(formData.get('name') || '').trim();
-    const category = String(formData.get('category') || 'GERAL').trim() || 'GERAL';
-    const type = String(formData.get('type') || 'CHAT');
-    const description = String(formData.get('description') || '').trim();
+    const name = String(formData.get('name') || '').trim().slice(0, 60);
+    const rawCategoryId = String(formData.get('category_id') || '').trim();
+    const rawCategoryText = String(formData.get('category') || '').trim().slice(0, 60);
+    const rawType = String(formData.get('type') || 'CHAT').toUpperCase();
+    const type = rawType === 'ANNOUNCEMENTS' || rawType === 'ANNOUNCEMENT' ? 'ANNOUNCEMENT' : 'CHAT';
+    const description = String(formData.get('description') || '').trim().slice(0, 240);
     const isPrivate = String(formData.get('is_private') || '') === 'true';
     const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
-    const allowedRoles = allowedRolesRaw.length > 0 ? allowedRolesRaw : ['OWNER', 'ADMIN'];
+    const allowedRoles = allowedRolesRaw.length > 0 ? allowedRolesRaw : ['OWNER', 'ADMIN', 'MANAGER'];
     const allowedPosIds = formData
       .getAll('allowed_position_ids')
       .map((id) => String(id).trim())
@@ -3503,17 +3625,58 @@ export const actions: Actions = {
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !name) return fail(400, { message: 'Nome obrigatório' });
 
-    const slug = slugify(name) || `canal-${Date.now()}`;
-    const result = await executeYugabyteSql(
-      `INSERT INTO public.scan_channels (scan_id, name, slug, category, type, description, is_private, allowed_roles, allowed_position_ids, created_by)
-       SELECT $1,$2,$3,$4,$5,$6,$7,$8::text[],$9::uuid[],$10 WHERE EXISTS (
-         SELECT 1 FROM public.scan_members
-         WHERE scan_id = $1 AND user_id = $10 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
-       ) RETURNING *`,
-      [scanId, name, slug, category, type, description, isPrivate, allowedRoles, allowedPosIds, locals.user.id],
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Você não pode criar canais nesta Scan.' });
+
+    let resolvedCategoryId: string | null = null;
+    let resolvedCategoryLabel = 'Sem categoria';
+
+    if (rawCategoryId && rawCategoryId !== 'NONE' && /^[0-9a-f-]{36}$/i.test(rawCategoryId)) {
+      const catRes = await executeYugabyteSql<{ id: string; name: string }>(
+        `SELECT id, name FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
+        [rawCategoryId, scanId],
+        platform?.env
+      );
+      if (!catRes.rows[0]) return fail(404, { message: 'Categoria informada não pertence a esta Scan.' });
+      resolvedCategoryId = catRes.rows[0].id;
+      resolvedCategoryLabel = catRes.rows[0].name;
+    } else if (rawCategoryId !== 'NONE' && rawCategoryText && rawCategoryText.toLowerCase() !== 'sem categoria') {
+      const catRow = await ensureChatCategoryByName(scanId, rawCategoryText, locals.user.id, platform?.env);
+      if (catRow) {
+        resolvedCategoryId = catRow.id;
+        resolvedCategoryLabel = catRow.name;
+      }
+    }
+
+    const orderRes = await executeYugabyteSql<{ next_order: number }>(
+      `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_channels WHERE scan_id = $1`,
+      [scanId],
       platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Você não pode criar canais nesta Scan.' });
+    const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
+    const slug = await resolveUniqueChannelSlug(scanId, name, platform?.env);
+
+    const result = await executeYugabyteSql(
+      `INSERT INTO public.scan_channels
+         (scan_id, name, slug, category, category_id, type, description, display_order, is_private, allowed_roles, allowed_position_ids, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::text[],$11::uuid[],$12)
+       RETURNING *`,
+      [
+        scanId,
+        name,
+        slug,
+        resolvedCategoryLabel,
+        resolvedCategoryId,
+        type,
+        description,
+        nextOrder,
+        isPrivate,
+        allowedRoles,
+        allowedPosIds,
+        locals.user.id
+      ],
+      platform?.env
+    );
     return { success: true, channelCreated: true, channel: result.rows[0] };
   },
 
@@ -3521,9 +3684,16 @@ export const actions: Actions = {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const channelId = String(formData.get('channel_id') || '');
-    const name = String(formData.get('name') || '').trim();
-    const category = String(formData.get('category') || '').trim();
-    const description = formData.get('description') !== null ? String(formData.get('description')).trim() : null;
+    const name = String(formData.get('name') || '').trim().slice(0, 60);
+    const hasCatIdField = formData.has('category_id');
+    const rawCategoryId = String(formData.get('category_id') || '').trim();
+    const rawCategoryText = String(formData.get('category') || '').trim().slice(0, 60);
+    const hasType = formData.has('type');
+    const rawType = String(formData.get('type') || '').toUpperCase();
+    const normalizedType = hasType
+      ? (rawType === 'ANNOUNCEMENTS' || rawType === 'ANNOUNCEMENT' ? 'ANNOUNCEMENT' : 'CHAT')
+      : null;
+    const description = formData.get('description') !== null ? String(formData.get('description')).trim().slice(0, 240) : null;
     const isPrivate = formData.get('is_private') !== null ? String(formData.get('is_private')) === 'true' : null;
     const allowedRolesRaw = formData.getAll('allowed_roles').map((r) => String(r).trim()).filter(Boolean);
     const allowedPosIds = formData
@@ -3533,34 +3703,81 @@ export const actions: Actions = {
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !channelId) return fail(400, { message: 'Dados do canal ausentes.' });
 
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem editar canais.' });
+
+    let shouldUpdateCategory = false;
+    let nextCategoryId: string | null = null;
+    let nextCategoryLabel: string | null = null;
+
+    if (hasCatIdField) {
+      shouldUpdateCategory = true;
+      if (rawCategoryId === 'NONE' || !rawCategoryId) {
+        if (rawCategoryText && rawCategoryText.toLowerCase() !== 'sem categoria' && rawCategoryId !== 'NONE') {
+          const catRow = await ensureChatCategoryByName(scanId, rawCategoryText, locals.user.id, platform?.env);
+          if (catRow) {
+            nextCategoryId = catRow.id;
+            nextCategoryLabel = catRow.name;
+          } else {
+            nextCategoryId = null;
+            nextCategoryLabel = 'Sem categoria';
+          }
+        } else {
+          nextCategoryId = null;
+          nextCategoryLabel = 'Sem categoria';
+        }
+      } else if (/^[0-9a-f-]{36}$/i.test(rawCategoryId)) {
+        const catRes = await executeYugabyteSql<{ id: string; name: string }>(
+          `SELECT id, name FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
+          [rawCategoryId, scanId],
+          platform?.env
+        );
+        if (!catRes.rows[0]) return fail(404, { message: 'Categoria destino não encontrada nesta Scan.' });
+        nextCategoryId = catRes.rows[0].id;
+        nextCategoryLabel = catRes.rows[0].name;
+      }
+    } else if (rawCategoryText) {
+      shouldUpdateCategory = true;
+      if (rawCategoryText.toLowerCase() === 'sem categoria') {
+        nextCategoryId = null;
+        nextCategoryLabel = 'Sem categoria';
+      } else {
+        const catRow = await ensureChatCategoryByName(scanId, rawCategoryText, locals.user.id, platform?.env);
+        if (catRow) {
+          nextCategoryId = catRow.id;
+          nextCategoryLabel = catRow.name;
+        }
+      }
+    }
+
     const result = await executeYugabyteSql(
       `UPDATE public.scan_channels c
        SET name = COALESCE(NULLIF($3, ''), c.name),
-           category = COALESCE(NULLIF($4, ''), c.category),
-           description = COALESCE($5, c.description),
-           is_private = COALESCE($6, c.is_private),
-           allowed_roles = CASE WHEN $7::text[] IS NOT NULL AND array_length($7::text[], 1) > 0 THEN $7::text[] ELSE c.allowed_roles END,
-           allowed_position_ids = CASE WHEN $8::uuid[] IS NOT NULL THEN $8::uuid[] ELSE c.allowed_position_ids END
+           category = CASE WHEN $4 THEN COALESCE($5, 'Sem categoria') ELSE c.category END,
+           category_id = CASE WHEN $4 THEN $6::uuid ELSE c.category_id END,
+           type = COALESCE($7, c.type),
+           description = COALESCE($8, c.description),
+           is_private = COALESCE($9, c.is_private),
+           allowed_roles = CASE WHEN $10::text[] IS NOT NULL AND array_length($10::text[], 1) > 0 THEN $10::text[] ELSE c.allowed_roles END,
+           allowed_position_ids = CASE WHEN $11::uuid[] IS NOT NULL THEN $11::uuid[] ELSE c.allowed_position_ids END
        WHERE c.id = $1 AND c.scan_id = $2
-         AND EXISTS (
-           SELECT 1 FROM public.scan_members
-           WHERE scan_id = $2 AND user_id = $9 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
-         )
        RETURNING *`,
       [
         channelId,
         scanId,
         name,
-        category,
+        shouldUpdateCategory,
+        nextCategoryLabel,
+        nextCategoryId,
+        normalizedType,
         description,
         isPrivate,
         allowedRolesRaw.length > 0 ? allowedRolesRaw : null,
-        formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null,
-        locals.user.id
+        formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null
       ],
       platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Canal inexistente ou sem permissão.' });
+    if (result.rowCount === 0) return fail(404, { message: 'Canal inexistente nesta Scan.' });
     return { success: true, channelUpdated: true, channel: result.rows[0] };
   },
 
@@ -3572,45 +3789,196 @@ export const actions: Actions = {
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !channelId) return fail(400, { message: 'Canal inválido.' });
 
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Sem permissão para arquivar canal.' });
+
     const result = await executeYugabyteSql(
       `UPDATE public.scan_channels c
        SET is_archived = $3
        WHERE c.id = $1 AND c.scan_id = $2
-         AND EXISTS (
-           SELECT 1 FROM public.scan_members
-           WHERE scan_id = $2 AND user_id = $4 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
-         )
        RETURNING id, is_archived`,
-      [channelId, scanId, archived, locals.user.id],
+      [channelId, scanId, archived],
       platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Sem permissão para arquivar canal.' });
+    if (result.rowCount === 0) return fail(404, { message: 'Canal não encontrado.' });
     return { success: true, channelArchived: archived };
+  },
+
+  deleteChannel: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const channelId = String(formData.get('channel_id') || '');
+    const confirmDelete = String(formData.get('confirm_delete') || '') === 'true';
+    const confirmWithMessages = String(formData.get('confirm_with_messages') || '') === 'true';
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || !channelId) return fail(400, { message: 'Canal inválido.' });
+    if (!confirmDelete) return fail(400, { message: 'Confirmação explícita obrigatória para excluir canal.' });
+
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem excluir canais.' });
+
+    const chRes = await executeYugabyteSql<{ id: string; msg_count: number }>(
+      `SELECT c.id,
+         (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS msg_count
+       FROM public.scan_channels c
+       WHERE c.id = $1 AND c.scan_id = $2
+       LIMIT 1`,
+      [channelId, scanId],
+      platform?.env
+    );
+    const ch = chRes.rows[0];
+    if (!ch) return fail(404, { message: 'Canal não encontrado nesta Scan.' });
+    if (Number(ch.msg_count || 0) > 0 && !confirmWithMessages) {
+      return fail(409, {
+        hasMessages: true,
+        messageCount: Number(ch.msg_count),
+        message: `Este canal possui ${ch.msg_count} mensagem(ns). Arquive para preservar o histórico ou confirme explicitamente a exclusão.`
+      });
+    }
+
+    await executeYugabyteSql(
+      `DELETE FROM public.scan_channel_read_states_ysql WHERE channel_id = $1 AND scan_id = $2`,
+      [channelId, scanId],
+      platform?.env
+    ).catch(() => {});
+    await executeYugabyteSql(
+      `DELETE FROM public.scan_channels WHERE id = $1 AND scan_id = $2`,
+      [channelId, scanId],
+      platform?.env
+    );
+    return { success: true, channelDeleted: true };
   },
 
   renameCategory: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
+    const categoryId = String(formData.get('category_id') || '').trim();
     const oldCategory = String(formData.get('old_category') || '').trim();
-    const newCategory = String(formData.get('new_category') || '').trim();
+    const newCategory = String(formData.get('new_name') || formData.get('new_category') || '').trim().slice(0, 60);
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
-    if (!scanId || !oldCategory || !newCategory) {
-      return fail(400, { message: 'Informe o nome atual e o novo nome da categoria.' });
+    if (!scanId || !newCategory || newCategory.toLowerCase() === 'sem categoria' || (!categoryId && !oldCategory)) {
+      return fail(400, { message: 'Informe a categoria e o novo nome.' });
     }
 
-    const result = await executeYugabyteSql(
-      `UPDATE public.scan_channels
-       SET category = $4
-       WHERE scan_id = $1 AND category = $2
-         AND EXISTS (
-           SELECT 1 FROM public.scan_members
-           WHERE scan_id = $1 AND user_id = $3 AND role IN ('OWNER','ADMIN') AND COALESCE(hidden_by_admin, false) = false
-         )`,
-      [scanId, oldCategory, locals.user.id, newCategory],
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem renomear categorias.' });
+
+    let targetCatId = categoryId;
+    if (!targetCatId && oldCategory) {
+      const catRow = await ensureChatCategoryByName(scanId, oldCategory, locals.user.id, platform?.env);
+      if (catRow) targetCatId = catRow.id;
+    }
+    if (!targetCatId) return fail(404, { message: 'Categoria não encontrada.' });
+
+    const collision = await executeYugabyteSql<{ id: string }>(
+      `SELECT id FROM public.scan_chat_categories
+       WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND id <> $3 LIMIT 1`,
+      [scanId, newCategory, targetCatId],
       platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Categoria não encontrada ou sem permissão.' });
-    return { success: true, categoryRenamed: true };
+    if (collision.rows[0]) {
+      return fail(409, { message: `Já existe outra categoria chamada "${newCategory}".` });
+    }
+
+    const updCat = await executeYugabyteSql(
+      `UPDATE public.scan_chat_categories
+       SET name = $3, updated_at = now()
+       WHERE id = $1 AND scan_id = $2
+       RETURNING *`,
+      [targetCatId, scanId, newCategory],
+      platform?.env
+    );
+    if (updCat.rowCount === 0) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
+
+    await executeYugabyteSql(
+      `UPDATE public.scan_channels
+       SET category = $3
+       WHERE scan_id = $1 AND category_id = $2`,
+      [scanId, targetCatId, newCategory],
+      platform?.env
+    );
+    return { success: true, categoryRenamed: true, category: updCat.rows[0] };
+  },
+
+  deleteCategory: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const categoryId = String(formData.get('category_id') || '').trim();
+    const confirmDelete = String(formData.get('confirm_delete') || '') === 'true';
+    const strategy = String(formData.get('channel_strategy') || 'uncategorized').trim();
+    const targetCategoryId = String(formData.get('target_category_id') || '').trim();
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    if (!scanId || !categoryId) return fail(400, { message: 'Categoria inválida.' });
+    if (!confirmDelete) return fail(400, { message: 'Confirmação explícita obrigatória.' });
+
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem excluir categorias.' });
+
+    const chCountRes = await executeYugabyteSql<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM public.scan_channels WHERE scan_id = $1 AND category_id = $2`,
+      [scanId, categoryId],
+      platform?.env
+    );
+    const chCount = Number(chCountRes.rows[0]?.cnt || 0);
+
+    if (chCount > 0) {
+      if (strategy === 'move') {
+        if (!targetCategoryId || targetCategoryId === categoryId) {
+          return fail(400, { message: 'Escolha outra categoria válida para mover os canais existentes.' });
+        }
+        const targetRes = await executeYugabyteSql<{ id: string; name: string }>(
+          `SELECT id, name FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
+          [targetCategoryId, scanId],
+          platform?.env
+        );
+        if (!targetRes.rows[0]) return fail(404, { message: 'Categoria de destino não encontrada.' });
+        await executeYugabyteSql(
+          `UPDATE public.scan_channels SET category_id = $3, category = $4 WHERE scan_id = $1 AND category_id = $2`,
+          [scanId, categoryId, targetRes.rows[0].id, targetRes.rows[0].name],
+          platform?.env
+        );
+      } else {
+        await executeYugabyteSql(
+          `UPDATE public.scan_channels SET category_id = NULL, category = 'Sem categoria' WHERE scan_id = $1 AND category_id = $2`,
+          [scanId, categoryId],
+          platform?.env
+        );
+      }
+    }
+
+    const del = await executeYugabyteSql(
+      `DELETE FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 RETURNING id`,
+      [categoryId, scanId],
+      platform?.env
+    );
+    if (del.rowCount === 0) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
+    return { success: true, categoryDeleted: true };
+  },
+
+  reorderCategories: async ({ request, locals, url, params, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
+    const ordersRaw = String(formData.get('orders') || '');
+    if (!scanId || !ordersRaw) return fail(400, { message: 'Dados inválidos para reordenar categorias.' });
+
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem reordenar categorias.' });
+
+    try {
+      const orders: Array<{ id: string; display_order: number }> = JSON.parse(ordersRaw);
+      for (const item of orders) {
+        if (!item?.id || !Number.isFinite(Number(item.display_order))) continue;
+        await executeYugabyteSql(
+          `UPDATE public.scan_chat_categories SET display_order = $3, updated_at = now() WHERE id = $1 AND scan_id = $2`,
+          [item.id, scanId, Number(item.display_order)],
+          platform?.env
+        );
+      }
+      return { success: true, categoriesReordered: true };
+    } catch (e: any) {
+      return fail(400, { message: e?.message || 'Erro ao reordenar categorias.' });
+    }
   },
 
   createQcIssue: async ({ request, locals, url, params, platform }) => {
@@ -5361,33 +5729,49 @@ export const actions: Actions = {
     return { success: true, openingDeleted: true };
   },
 
-  reorderChannels: async ({ request, locals, platform }) => {
+  reorderChannels: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = String(formData.get('scan_id') || '');
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     const ordersRaw = String(formData.get('orders') || '');
 
     if (!scanId || !ordersRaw) {
       return fail(400, { message: 'Dados inválidos para reordenar canais.' });
     }
 
-    const { rows: memberRows } = await executeYugabyteSql<{ role: string }>(
-      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1`,
-      [scanId, locals.user.id], platform?.env
-    );
-    const memberRow = memberRows[0] || null;
-
-    if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      return fail(403, { message: 'Apenas Administradores ou Donos podem reordenar os canais.' });
+    const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
+    if (!leader) {
+      return fail(403, { message: 'Apenas Dono ou Gerente desta Scan podem reordenar os canais.' });
     }
 
     try {
-      const orders: Array<{ id: string; display_order: number }> = JSON.parse(ordersRaw);
+      const orders: Array<{ id: string; display_order: number; category_id?: string | null }> = JSON.parse(ordersRaw);
+      const catRows = await executeYugabyteSql<{ id: string; name: string }>(
+        `SELECT id, name FROM public.scan_chat_categories WHERE scan_id = $1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ id: string; name: string }> }));
+      const catMap = new Map(catRows.rows.map((c) => [String(c.id), String(c.name)]));
+
       for (const item of orders) {
-        await executeYugabyteSql(
-          `UPDATE public.scan_channels SET display_order = $3 WHERE id = $1 AND scan_id = $2`,
-          [item.id, scanId, item.display_order], platform?.env
-        );
+        if (!item?.id || !Number.isFinite(Number(item.display_order))) continue;
+        if (Object.prototype.hasOwnProperty.call(item, 'category_id')) {
+          const nextCatId = item.category_id && catMap.has(String(item.category_id)) ? String(item.category_id) : null;
+          const nextCatLabel = nextCatId ? (catMap.get(nextCatId) || 'Sem categoria') : 'Sem categoria';
+          await executeYugabyteSql(
+            `UPDATE public.scan_channels
+             SET display_order = $3, category_id = $4::uuid, category = $5
+             WHERE id = $1 AND scan_id = $2`,
+            [item.id, scanId, Number(item.display_order), nextCatId, nextCatLabel],
+            platform?.env
+          );
+        } else {
+          await executeYugabyteSql(
+            `UPDATE public.scan_channels SET display_order = $3 WHERE id = $1 AND scan_id = $2`,
+            [item.id, scanId, Number(item.display_order)],
+            platform?.env
+          );
+        }
       }
       return { success: true, channelsReordered: true };
     } catch (e: any) {

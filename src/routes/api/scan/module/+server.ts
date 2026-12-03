@@ -28,7 +28,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   }
 
   const userRole = memberRes.rows[0].role;
-  const isScanLeader = ['OWNER', 'ADMIN'].includes(userRole);
+  const isScanLeader = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
   const isGlobalEditor = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
   const canReadAllApplicationAnswers = isScanLeader || locals.role === 'ADMIN';
@@ -257,13 +257,23 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       if (!isScanLeader) {
         return json({ error: 'Forbidden' }, { status: 403 });
       }
-      const [channelsRes, posRes] = await Promise.all([
+      const [categoriesRes, channelsRes, posRes] = await Promise.all([
         executeYugabyteSql(
-          `SELECT c.*,
+          `SELECT cat.*,
+             (SELECT count(*)::int FROM public.scan_channels ch WHERE ch.category_id = cat.id AND COALESCE(ch.is_archived, false) = false) AS channel_count
+           FROM public.scan_chat_categories cat
+           WHERE cat.scan_id = $1
+           ORDER BY cat.display_order ASC, cat.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ).catch(() => ({ rows: [] as any[] })),
+        executeYugabyteSql(
+          `SELECT c.*, cat.name AS category_name, cat.display_order AS category_order,
              (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
            FROM public.scan_channels c
+           LEFT JOIN public.scan_chat_categories cat ON cat.id = c.category_id
            WHERE c.scan_id = $1
-           ORDER BY c.display_order ASC, c.created_at ASC`,
+           ORDER BY COALESCE(cat.display_order, 999999) ASC, c.display_order ASC, c.created_at ASC`,
           [scanId],
           sessionEnv
         ),
@@ -276,6 +286,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
         )
       ]);
       return json({
+        adminCategories: categoriesRes.rows,
         adminChannels: channelsRes.rows,
         positions: posRes.rows
       });

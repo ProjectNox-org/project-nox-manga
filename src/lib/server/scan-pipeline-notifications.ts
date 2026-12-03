@@ -95,7 +95,7 @@ export async function findEligibleUsersForWorkflowStage(
 
   for (const row of res.rows) {
     if (stageSlug === 'pre_aprovado') {
-      if (['OWNER', 'ADMIN'].includes(row.role)) recipients.add(row.user_id);
+      if (['OWNER', 'ADMIN', 'MANAGER'].includes(row.role)) recipients.add(row.user_id);
       continue;
     }
 
@@ -115,7 +115,7 @@ export async function findEligibleUsersForWorkflowStage(
       continue;
     }
 
-    if (allowedPos.length === 0 && keywords.length === 0 && ['OWNER', 'ADMIN'].includes(row.role)) {
+    if (allowedPos.length === 0 && keywords.length === 0 && ['OWNER', 'ADMIN', 'MANAGER'].includes(row.role)) {
       recipients.add(row.user_id);
     }
   }
@@ -400,7 +400,7 @@ export async function notifyStageDeadlineExtended(options: {
 
   const leadersRes = await executeYugabyteSql<{ user_id: string }>(
     `SELECT user_id FROM public.scan_members
-     WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN') AND COALESCE(hidden_by_admin, false) = false`,
+     WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false`,
     [st.scan_id],
     platform?.env
   ).catch(() => ({ rows: [] }));
@@ -452,7 +452,7 @@ export async function notifyChapterPublished(options: {
        UNION
        SELECT completed_by AS u_id FROM public.scan_chapter_stages WHERE production_chapter_id = $1 AND completed_by IS NOT NULL
        UNION
-       SELECT user_id AS u_id FROM public.scan_members WHERE scan_id = $2 AND role IN ('OWNER', 'ADMIN') AND COALESCE(hidden_by_admin, false) = false
+       SELECT user_id AS u_id FROM public.scan_members WHERE scan_id = $2 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false
      ) t WHERE u_id IS NOT NULL`,
     [productionChapterId, scanId],
     platform?.env

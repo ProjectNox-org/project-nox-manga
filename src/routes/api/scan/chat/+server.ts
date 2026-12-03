@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { canUserAccessChannel, isScanLeaderRole } from '$lib/server/scan-chat-admin';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -12,30 +13,61 @@ function logChatFailure(operation: string, error: unknown) {
   });
 }
 
-const resolveAllowedRoles = (raw: unknown): string[] =>
-  Array.isArray(raw) && raw.length > 0 ? raw.map((r) => String(r)) : ['OWNER', 'ADMIN'];
+function sanitizeChatMessage(m: any) {
+  if (!m) return m;
+  const deleted = Boolean(m.deleted_at);
+  const replyDeleted = Boolean(m.reply_to?.deleted_at);
+  return {
+    ...m,
+    is_edited: Boolean(m.edited_at),
+    content: deleted ? '' : m.content,
+    reply_to: m.reply_to
+      ? {
+          ...m.reply_to,
+          content: replyDeleted ? null : m.reply_to.content
+        }
+      : null
+  };
+}
 
 export const GET = async ({ locals, url, platform }) => {
   if (!locals.user) return json({ error: 'Não autenticado' }, { status: 401 });
   const scanId = url.searchParams.get('scan_id') || '';
+  const aroundMessageId = url.searchParams.get('around_message_id') || '';
   if (!UUID.test(scanId)) return json({ error: 'Scan inválida' }, { status: 400 });
 
   try {
     return await withYugabyteReadSession(platform?.env, async (sessionEnv) => {
-      let callerRole: string | null = null;
-      if (locals.role !== 'ADMIN') {
-        const membership = await executeYugabyteSql<{ role: string | null }>(
-          'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
-          [scanId, locals.user!.id], sessionEnv
-        );
-        if (!membership.rows[0]) return json({ error: 'Acesso não autorizado' }, { status: 403 });
-        callerRole = membership.rows[0]?.role ? String(membership.rows[0].role) : null;
+      const membership = await executeYugabyteSql<{ role: string | null }>(
+        'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
+        [scanId, locals.user!.id],
+        sessionEnv
+      );
+      if (!membership.rows[0] && locals.role !== 'ADMIN') {
+        return json({ error: 'Acesso não autorizado' }, { status: 403 });
       }
+      const callerRole = membership.rows[0]?.role ? String(membership.rows[0].role) : (locals.role === 'ADMIN' ? 'ADMIN' : null);
 
-      const [channelsResult, messagesResult, readStatesResult] = await Promise.all([
+      const posRes = await executeYugabyteSql<{ position_id: string }>(
+        `SELECT position_id FROM public.scan_member_positions
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+        [scanId, locals.user!.id],
+        sessionEnv
+      ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
+      const callerPositionIds = new Set(posRes.rows.map((r) => String(r.position_id)));
+
+      const [categoriesResult, channelsResult, messagesResult, readStatesResult] = await Promise.all([
         executeYugabyteSql<any>(`
-          SELECT channel.* FROM public.scan_channels channel
-          WHERE channel.scan_id = $1 ORDER BY channel.display_order ASC
+          SELECT cat.* FROM public.scan_chat_categories cat
+          WHERE cat.scan_id = $1 ORDER BY cat.display_order ASC, cat.created_at ASC
+        `, [scanId], sessionEnv).catch(() => ({ rows: [] as any[] })),
+        executeYugabyteSql<any>(`
+          SELECT channel.*, cat.name AS category_name, cat.display_order AS category_order
+          FROM public.scan_channels channel
+          LEFT JOIN public.scan_chat_categories cat ON cat.id = channel.category_id
+          WHERE channel.scan_id = $1
+            AND COALESCE(channel.is_archived, false) = false
+          ORDER BY COALESCE(cat.display_order, 999999) ASC, channel.display_order ASC, channel.created_at ASC
         `, [scanId], sessionEnv),
         executeYugabyteSql<any>(`
           WITH recent_messages AS (
@@ -53,7 +85,9 @@ export const GET = async ({ locals, url, platform }) => {
               'privacy_show_cosmetics', author.privacy_show_cosmetics
             ) END AS user,
             CASE WHEN reply.id IS NULL THEN NULL ELSE jsonb_build_object(
-              'id', reply.id, 'content', reply.content, 'deleted_at', reply.deleted_at,
+              'id', reply.id,
+              'content', CASE WHEN reply.deleted_at IS NOT NULL THEN NULL ELSE reply.content END,
+              'deleted_at', reply.deleted_at,
               'user', CASE WHEN reply_author.id IS NULL THEN NULL ELSE jsonb_build_object(
                 'id', reply_author.id, 'username', reply_author.username,
                 'display_name', reply_author.display_name
@@ -76,19 +110,110 @@ export const GET = async ({ locals, url, platform }) => {
         `, [scanId, locals.user!.id], sessionEnv)
       ]);
 
-      const visibleChannels = locals.role === 'ADMIN'
-        ? channelsResult.rows
-        : channelsResult.rows.filter(
-            (ch: any) => !ch.is_private || resolveAllowedRoles(ch.allowed_roles).includes(String(callerRole || ''))
-          );
+      const visibleChannels = channelsResult.rows.filter((ch: any) =>
+        canUserAccessChannel(ch, callerRole, callerPositionIds)
+      );
       const allowedChannelIds = new Set(visibleChannels.map((c: any) => String(c.id)));
-      const visibleMessages = locals.role === 'ADMIN'
-        ? messagesResult.rows
-        : messagesResult.rows.filter((m: any) => allowedChannelIds.has(String(m.channel_id)));
+      const visibleCategoryIds = new Set(
+        visibleChannels.map((c: any) => (c.category_id ? String(c.category_id) : '')).filter(Boolean)
+      );
+      const isLeader = isScanLeaderRole(callerRole);
+      const visibleCategories = (categoriesResult.rows || []).filter(
+        (cat: any) => isLeader || visibleCategoryIds.has(String(cat.id))
+      );
 
-      return json({ channels: visibleChannels, messages: visibleMessages, channelReadStates: readStatesResult.rows }, {
-        headers: { 'Cache-Control': 'private, no-store' }
-      });
+      let mergedMessages = messagesResult.rows.filter((m: any) => allowedChannelIds.has(String(m.channel_id)));
+
+      if (aroundMessageId && UUID.test(aroundMessageId)) {
+        const targetMeta = await executeYugabyteSql<{ id: string; channel_id: string; created_at: string }>(
+          `SELECT id, channel_id, created_at FROM public.scan_messages WHERE id = $1 AND scan_id = $2 LIMIT 1`,
+          [aroundMessageId, scanId],
+          sessionEnv
+        );
+        const target = targetMeta.rows[0];
+        if (target && allowedChannelIds.has(String(target.channel_id))) {
+          const contextRes = await executeYugabyteSql<any>(`
+            (SELECT message.*,
+              CASE WHEN author.id IS NULL THEN NULL ELSE jsonb_build_object(
+                'id', author.id, 'username', author.username,
+                'display_name', author.display_name, 'avatar_id', author.avatar_id,
+                'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
+                'equipped_comment_banner_id', author.equipped_comment_banner_id,
+                'name_color', author.name_color,
+                'privacy_show_cosmetics', author.privacy_show_cosmetics
+              ) END AS user,
+              CASE WHEN reply.id IS NULL THEN NULL ELSE jsonb_build_object(
+                'id', reply.id,
+                'content', CASE WHEN reply.deleted_at IS NOT NULL THEN NULL ELSE reply.content END,
+                'deleted_at', reply.deleted_at,
+                'user', CASE WHEN reply_author.id IS NULL THEN NULL ELSE jsonb_build_object(
+                  'id', reply_author.id, 'username', reply_author.username,
+                  'display_name', reply_author.display_name
+                ) END
+              ) END AS reply_to,
+              COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'id', reaction.id, 'emoji', reaction.emoji, 'user_id', reaction.user_id
+              ) ORDER BY reaction.created_at ASC)
+              FROM public.scan_message_reactions reaction
+              WHERE reaction.message_id = message.id), '[]'::jsonb) AS reactions
+             FROM public.scan_messages message
+             LEFT JOIN public.members author ON author.id = message.user_id
+             LEFT JOIN public.scan_messages reply ON reply.id = message.reply_to_id
+             LEFT JOIN public.members reply_author ON reply_author.id = reply.user_id
+             WHERE message.scan_id = $1 AND message.channel_id = $2 AND message.created_at <= $3
+             ORDER BY message.created_at DESC LIMIT 25)
+            UNION ALL
+            (SELECT message.*,
+              CASE WHEN author.id IS NULL THEN NULL ELSE jsonb_build_object(
+                'id', author.id, 'username', author.username,
+                'display_name', author.display_name, 'avatar_id', author.avatar_id,
+                'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
+                'equipped_comment_banner_id', author.equipped_comment_banner_id,
+                'name_color', author.name_color,
+                'privacy_show_cosmetics', author.privacy_show_cosmetics
+              ) END AS user,
+              CASE WHEN reply.id IS NULL THEN NULL ELSE jsonb_build_object(
+                'id', reply.id,
+                'content', CASE WHEN reply.deleted_at IS NOT NULL THEN NULL ELSE reply.content END,
+                'deleted_at', reply.deleted_at,
+                'user', CASE WHEN reply_author.id IS NULL THEN NULL ELSE jsonb_build_object(
+                  'id', reply_author.id, 'username', reply_author.username,
+                  'display_name', reply_author.display_name
+                ) END
+              ) END AS reply_to,
+              COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                'id', reaction.id, 'emoji', reaction.emoji, 'user_id', reaction.user_id
+              ) ORDER BY reaction.created_at ASC)
+              FROM public.scan_message_reactions reaction
+              WHERE reaction.message_id = message.id), '[]'::jsonb) AS reactions
+             FROM public.scan_messages message
+             LEFT JOIN public.members author ON author.id = message.user_id
+             LEFT JOIN public.scan_messages reply ON reply.id = message.reply_to_id
+             LEFT JOIN public.members reply_author ON reply_author.id = reply.user_id
+             WHERE message.scan_id = $1 AND message.channel_id = $2 AND message.created_at > $3
+             ORDER BY message.created_at ASC LIMIT 25)
+          `, [scanId, target.channel_id, target.created_at], sessionEnv);
+          const byId = new Map<string, any>();
+          for (const row of [...contextRes.rows, ...mergedMessages]) {
+            byId.set(String(row.id), row);
+          }
+          mergedMessages = Array.from(byId.values()).sort(
+            (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+          );
+        }
+      }
+
+      const visibleMessages = mergedMessages.map(sanitizeChatMessage);
+
+      return json(
+        {
+          categories: visibleCategories,
+          channels: visibleChannels,
+          messages: visibleMessages,
+          channelReadStates: readStatesResult.rows
+        },
+        { headers: { 'Cache-Control': 'private, no-store' } }
+      );
     }, 3);
   } catch (error) {
     logChatFailure('snapshot', error);
