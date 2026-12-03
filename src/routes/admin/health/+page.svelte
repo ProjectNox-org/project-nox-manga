@@ -122,7 +122,7 @@
         <strong>Pontos Críticos Requerendo Atenção Imediata</strong>
       </div>
       <ul>
-        {#each data.overall.criticalIssues as issue}
+        {#each data.overall.criticalIssues as issue, i (i)}
           <li>{issue}</li>
         {/each}
       </ul>
@@ -132,7 +132,7 @@
         <strong>Pontos de Atenção Detectados</strong>
       </div>
       <ul>
-        {#each data.overall.attentionIssues as issue}
+        {#each data.overall.attentionIssues as issue, i (i)}
           <li>{issue}</li>
         {/each}
       </ul>
@@ -173,7 +173,7 @@
       {#if openCards['database']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.database.derivation}</p>
-          {#each Object.entries(data.components.database.details) as [k, v]}
+          {#each Object.entries(data.components.database.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -205,7 +205,7 @@
       {#if openCards['web']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.web.derivation}</p>
-          {#each Object.entries(data.components.web.details) as [k, v]}
+          {#each Object.entries(data.components.web.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -237,7 +237,7 @@
       {#if openCards['mobile']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.mobile.derivation}</p>
-          {#each Object.entries(data.components.mobile.details) as [k, v]}
+          {#each Object.entries(data.components.mobile.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -269,7 +269,7 @@
       {#if openCards['importer']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.importer.derivation}</p>
-          {#each Object.entries(data.components.importer.details) as [k, v]}
+          {#each Object.entries(data.components.importer.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -301,7 +301,7 @@
       {#if openCards['storage']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.storage.derivation}</p>
-          {#each Object.entries(data.components.storage.details) as [k, v]}
+          {#each Object.entries(data.components.storage.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -333,7 +333,7 @@
       {#if openCards['sources']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.sources.derivation}</p>
-          {#each Object.entries(data.components.sources.details) as [k, v]}
+          {#each Object.entries(data.components.sources.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -365,7 +365,7 @@
       {#if openCards['auth']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.auth.derivation}</p>
-          {#each Object.entries(data.components.auth.details) as [k, v]}
+          {#each Object.entries(data.components.auth.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -397,7 +397,7 @@
       {#if openCards['reader']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.reader.derivation}</p>
-          {#each Object.entries(data.components.reader.details) as [k, v]}
+          {#each Object.entries(data.components.reader.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -429,7 +429,7 @@
       {#if openCards['postgrest']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.postgrest.derivation}</p>
-          {#each Object.entries(data.components.postgrest.details) as [k, v]}
+          {#each Object.entries(data.components.postgrest.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -461,7 +461,7 @@
       {#if openCards['emails']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.emails.derivation}</p>
-          {#each Object.entries(data.components.emails.details) as [k, v]}
+          {#each Object.entries(data.components.emails.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -493,7 +493,7 @@
       {#if openCards['readiness']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.readiness.derivation}</p>
-          {#each Object.entries(data.components.readiness.details) as [k, v]}
+          {#each Object.entries(data.components.readiness.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -521,7 +521,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each data.slowQueries as q}
+          {#each data.slowQueries as q, i (i)}
             <tr>
               <td class="query-cell"><code>{q.query}</code></td>
               <td class="text-right font-mono">{q.calls.toLocaleString()}</td>
@@ -544,7 +544,7 @@
       <h2><History size={20} class="text-purple" /> Histórico de Incidentes e Resoluções</h2>
     </div>
     <div class="incident-list">
-      {#each data.incidents as inc}
+      {#each data.incidents as inc, i (i)}
         <div class="incident-card">
           <div class="incident-badge-col">
             <span class="incident-status resolved">{inc.status}</span>
