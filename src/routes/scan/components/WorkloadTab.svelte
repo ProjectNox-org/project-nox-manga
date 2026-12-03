@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { Activity, AlertCircle, BookOpen, ArrowUpRight, Search } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import { isStageDueOverdue } from '$lib/scan-deadlines';
 
   let {
     team = [],
@@ -81,12 +82,12 @@
       const urgentTasks = activeTasks.filter((t: any) => t.priority === 'URGENT' || t.priority === 'HIGH');
       const completedTasks = mTasks.filter((t: any) => t.status === 'DONE');
 
-      // Active editorial pipeline assignments for this member
+      // Active editorial pipeline assignments for this member (IN_PROGRESS or REWORK)
       const activePipelineAssignments = (chapterStages || [])
         .filter((cs: any) => {
           const ch = chapterById.get(cs.production_chapter_id || cs.chapter_id);
           if (!ch || ['PUBLISHED', 'CANCELLED', 'ARCHIVED', 'INACTIVE'].includes(ch.status)) return false;
-          return cs.status === 'IN_PROGRESS' && (cs.assigned_to === uid || cs.qc_assignee_id === uid);
+          return ['IN_PROGRESS', 'REWORK'].includes(cs.status) && (cs.assigned_to === uid || cs.qc_assignee_id === uid);
         })
         .map((cs: any) => {
           const ch = chapterById.get(cs.production_chapter_id || cs.chapter_id);
@@ -95,10 +96,35 @@
             stageId: cs.id,
             stageName: cs.stage?.name || cs.stage?.slug || 'Etapa',
             chapter: ch,
+            workId: work?.id || ch?.work_id || null,
             workTitle: work?.title || ch?.work_title || 'Obra',
-            chapterNumber: ch?.chapter_number ?? ch?.number ?? '?'
+            chapterNumber: ch?.chapter_number ?? ch?.number ?? '?',
+            priority: ch?.priority || 'NORMAL',
+            isOverdue: cs.status === 'IN_PROGRESS' && isStageDueOverdue(cs.due_at),
+            isRework: cs.status === 'REWORK'
           };
         });
+
+      const completedPipelineStages = (chapterStages || []).filter(
+        (cs: any) => cs.status === 'DONE' && (cs.completed_by === uid || cs.assigned_to === uid)
+      );
+      const overduePipelineCount = activePipelineAssignments.filter((a: any) => a.isOverdue).length;
+      const overdueTasksCount = activeTasks.filter((t: any) => {
+        const d = t.due_date || t.due_at;
+        return d && !Number.isNaN(new Date(d).getTime()) && new Date(d).getTime() < Date.now();
+      }).length;
+      const overdueCount = overduePipelineCount + overdueTasksCount;
+      const urgentPipelineCount = activePipelineAssignments.filter(
+        (a: any) => a.priority === 'URGENT' || a.priority === 'HIGH'
+      ).length;
+      const distinctWorkIds = new SvelteSet<string>();
+      for (const a of activePipelineAssignments) {
+        if (a.workId) distinctWorkIds.add(String(a.workId));
+        else if (a.workTitle) distinctWorkIds.add(String(a.workTitle));
+      }
+      for (const t of activeTasks) {
+        if (t.work_id) distinctWorkIds.add(String(t.work_id));
+      }
 
       const mappedPositions = (memberPositions || [])
         .filter((mp: any) => mp.user_id === uid || mp.user_id === m.user_id)
@@ -113,6 +139,17 @@
 
       const avail = m.availability_status || 'ACTIVE';
       const activeCount = activeTasks.length + activePipelineAssignments.length;
+      const completedTotal = completedTasks.length + completedPipelineStages.length;
+      const operationalLoadLabel =
+        overdueCount > 0
+          ? 'Com pendência atrasada'
+          : activeCount >= 5
+            ? 'Sobrecarregado'
+            : activeCount >= 3
+              ? 'Carga alta'
+              : activeCount >= 1
+                ? 'Em produção'
+                : 'Livre';
 
       return {
         id: uid,
@@ -125,9 +162,12 @@
         positions: mPositions,
         availability: avail,
         availabilityMsg: m.availability_message,
+        operationalLoadLabel,
         activeTasksCount: activeCount,
-        urgentTasksCount: urgentTasks.length,
-        completedTasksCount: completedTasks.length,
+        distinctWorksCount: distinctWorkIds.size,
+        overdueCount,
+        urgentTasksCount: urgentTasks.length + urgentPipelineCount,
+        completedTasksCount: completedTotal,
         activeAssignments: activePipelineAssignments,
         isOverloaded: activeCount >= 5,
         capacityPct: Math.min(100, Math.round((activeCount / 5) * 100))
@@ -257,24 +297,39 @@
 
             <div class="member-info-col">
               <div class="name-role-row">
-                <h3 class="member-display-name">{member.displayName}</h3>
+                {#if member.username}
+                  <a href="/u/{member.username}" class="member-profile-link">
+                    <h3 class="member-display-name">{member.displayName}</h3>
+                  </a>
+                {:else}
+                  <h3 class="member-display-name">{member.displayName}</h3>
+                {/if}
                 <span class="role-badge" class:owner={member.role === 'OWNER'} class:admin={member.role === 'ADMIN'}>
                   {formatMemberRole(member.role)}
                 </span>
               </div>
               {#if member.username}
-                <span class="member-handle">@{member.username}</span>
+                <a href="/u/{member.username}" class="member-handle member-handle-link">@{member.username}</a>
               {/if}
             </div>
 
-            <span
-              class="status-pill-compact"
-              style="background: {meta.bg}; color: {meta.color}; border-color: {meta.border};"
-              title={member.availabilityMsg || meta.label}
-            >
-              <span class="status-dot-mini" style="background: {meta.color};"></span>
-              <span>{meta.shortLabel}</span>
-            </span>
+            <div class="status-split-stack">
+              <span
+                class="status-pill-compact"
+                style="background: {meta.bg}; color: {meta.color}; border-color: {meta.border};"
+                title={member.availabilityMsg || meta.label}
+              >
+                <span class="status-dot-mini" style="background: {meta.color};"></span>
+                <span>Disp.: {meta.shortLabel}</span>
+              </span>
+              <span
+                class="load-honest-badge"
+                class:is-overdue={member.overdueCount > 0}
+                class:is-busy={member.activeTasksCount >= 3}
+              >
+                Carga: {member.operationalLoadLabel}
+              </span>
+            </div>
           </div>
 
           <!-- Editorial Functions Strip -->
@@ -312,22 +367,28 @@
           <!-- Active Assignment Preview -->
           <div class="active-work-preview">
             {#if member.activeAssignments.length > 0}
-              {@const first = member.activeAssignments[0]}
-              <div class="assignment-pill">
-                <BookOpen size={13} />
-                <span class="assignment-label">
-                  {first.workTitle} · Cap. #{first.chapterNumber}
-                  <small>({first.stageName})</small>
-                </span>
-                {#if onOpenChapter && first.chapter}
-                  <button
-                    type="button"
-                    class="assignment-open-btn"
-                    title="Abrir capítulo"
-                    onclick={() => onOpenChapter?.(first.chapter)}
-                  >
-                    <ArrowUpRight size={14} />
-                  </button>
+              <div class="assignments-chip-stack">
+                {#each member.activeAssignments.slice(0, 3) as assign (assign.stageId)}
+                  <div class="assignment-pill" class:is-overdue={assign.isOverdue}>
+                    <BookOpen size={13} />
+                    <span class="assignment-label">
+                      {assign.workTitle} · Cap. #{assign.chapterNumber}
+                      <small>({assign.stageName}{assign.isOverdue ? ' · Atrasada' : ''})</small>
+                    </span>
+                    {#if onOpenChapter && assign.chapter}
+                      <button
+                        type="button"
+                        class="assignment-open-btn"
+                        title="Abrir capítulo"
+                        onclick={() => onOpenChapter?.(assign.chapter)}
+                      >
+                        <ArrowUpRight size={14} />
+                      </button>
+                    {/if}
+                  </div>
+                {/each}
+                {#if member.activeAssignments.length > 3}
+                  <span class="extra-assigns-note">+{member.activeAssignments.length - 3} etapa(s) em andamento</span>
                 {/if}
               </div>
             {:else if member.availabilityMsg}
@@ -340,11 +401,11 @@
           {#if member.isOverloaded}
             <div class="overload-warning-banner">
               <AlertCircle size={13} />
-              <span>Alta demanda atribuída ({member.activeTasksCount} itens).</span>
+              <span>Alta demanda atribuída ({member.activeTasksCount} itens em {member.distinctWorksCount} {member.distinctWorksCount === 1 ? 'obra' : 'obras'}).</span>
             </div>
           {/if}
 
-          <!-- Aligned Footer Metrics -->
+          <!-- Aligned Footer Metrics (Real Operational Counters) -->
           <footer class="task-metrics-row">
             <div class="metric-col">
               <span class="metric-val" class:high-load={member.isOverloaded}>{member.activeTasksCount}</span>
@@ -352,13 +413,18 @@
             </div>
             <div class="metric-divider"></div>
             <div class="metric-col">
-              <span class="metric-val urgent">{member.urgentTasksCount}</span>
-              <span class="metric-desc">Urgentes</span>
+              <span class="metric-val">{member.distinctWorksCount}</span>
+              <span class="metric-desc">Obras</span>
             </div>
             <div class="metric-divider"></div>
             <div class="metric-col">
               <span class="metric-val done">{member.completedTasksCount}</span>
               <span class="metric-desc">Concluídas</span>
+            </div>
+            <div class="metric-divider"></div>
+            <div class="metric-col">
+              <span class="metric-val" class:urgent={member.overdueCount > 0}>{member.overdueCount}</span>
+              <span class="metric-desc">Atrasadas</span>
             </div>
           </footer>
         </article>
@@ -368,6 +434,64 @@
 </div>
 
 <style>
+  .member-profile-link,
+  .member-handle-link {
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .member-profile-link:hover .member-display-name,
+  .member-handle-link:hover {
+    color: #c4b5fd;
+    text-decoration: underline;
+  }
+
+  .status-split-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .load-honest-badge {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.14);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #cbd5e1;
+    white-space: nowrap;
+  }
+
+  .load-honest-badge.is-busy {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+    color: #fcd34d;
+  }
+
+  .load-honest-badge.is-overdue {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.38);
+    color: #fecaca;
+  }
+
+  .assignments-chip-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .assignment-pill.is-overdue {
+    border-color: rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.08);
+  }
+
+  .extra-assigns-note {
+    font-size: 0.72rem;
+    color: #94a3b8;
+  }
   .workload-module-root {
     display: flex;
     flex-direction: column;

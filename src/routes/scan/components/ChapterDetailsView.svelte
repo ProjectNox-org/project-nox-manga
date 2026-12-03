@@ -1,12 +1,14 @@
 <script lang="ts">
   import {
     ArrowLeft,
+    CalendarPlus,
     CheckCircle2,
     Clock,
     User,
     AlertTriangle,
     Eye,
     ExternalLink,
+    RotateCcw,
     Send,
     Pin,
     Pencil,
@@ -19,13 +21,26 @@
     Users,
     MessageSquare,
     Sparkles,
-    Globe
+    Globe,
+    Zap
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { relativeTime } from '$lib/types';
   import { chapterReaderHref } from '$lib/chapter-identity';
+  import { evaluateStageClaim } from '$lib/scan-roles';
+  import {
+    canExtendStageDeadline,
+    formatBrtShortDeadline,
+    getExtensionBlockedReason,
+    isStageDueOverdue
+  } from '$lib/scan-deadlines';
+  import { submitScanAction } from '$lib/scan-actions';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import WorkCover from './WorkCover.svelte';
+  import ClaimStageModal from './ClaimStageModal.svelte';
+  import ExtendStageModal from './ExtendStageModal.svelte';
+  import ReleaseStageModal from './ReleaseStageModal.svelte';
+  import DeleteChapterModal from './DeleteChapterModal.svelte';
 
   interface Props {
     chapterId: any;
@@ -57,12 +72,24 @@
     productionFiles = [],
     chapterTimeline = [],
     chapterNotes = [],
+    team = [],
+    currentUserId = '',
     userRole = 'MEMBER',
+    userPositions = [],
     scanId = '',
     qcIssues = [],
     fromStage = 'traducao',
     onBackToPipeline = () => {}
   }: Props = $props();
+
+  let isOwnerOrAdmin = $derived(userRole === 'OWNER' || userRole === 'ADMIN');
+
+  let claimModalStage = $state<{ stage: any; label: string } | null>(null);
+  let extendModalStage = $state<{ stage: any; label: string } | null>(null);
+  let releaseModalStage = $state<{ stage: any; label: string } | null>(null);
+  let showDeleteChapterModal = $state(false);
+  let p0ModalBusy = $state(false);
+  let p0ModalError = $state<string | null>(null);
 
   // Find canonical chapter item
   let chapterItem = $derived(
@@ -104,8 +131,13 @@
   function getStageBySlug(slug: string) {
     return currentChapterStages.find((cs: any) => {
       const s = (cs.stage?.slug || '').toLowerCase().trim();
-      if (slug === 'qc' || slug === 'revisor_qc') return s === 'revisor_qc' || s === 'qc' || s === 'revisao';
-      if (slug === 'clean_redraw') return s === 'clean_redraw' || s === 'clean' || s === 'redraw';
+      if (slug === 'raw') return s === 'raw' || s === 'raw_provider' || s === 'raw provider';
+      if (slug === 'traducao') return s === 'traducao' || s === 'translation';
+      if (slug === 'qc' || slug === 'revisor_qc') return s === 'revisor_qc' || s === 'qc' || s === 'revisao' || s === 'revisor (qc)';
+      if (slug === 'clean_redraw') return s === 'clean_redraw' || s === 'clean' || s === 'clean/redraw' || s === 'redraw';
+      if (slug === 'typeset') return s === 'typeset' || s === 'letrista';
+      if (slug === 'pre_aprovado') return s === 'pre_aprovado' || s === 'ready' || s === 'pronto_pra_upar' || s === 'preview';
+      if (slug === 'publicado') return s === 'publicado' || s === 'published';
       return s === slug;
     });
   }
@@ -257,24 +289,155 @@
   // Copy Credits Sheet state
   let copiedCredits = $state(false);
 
-  function formatStageAssignee(cs: any): { name: string; avatar: any; isAssigned: boolean } {
-    if (!cs) return { name: 'Ainda não definido', avatar: null, isAssigned: false };
+  function resolveStageMember(userId?: string | null) {
+    if (!userId) return null;
+    return team.find((m: any) => m.id === userId || m.user_id === userId) || null;
+  }
+
+  function formatStageAssignee(cs: any): {
+    name: string;
+    avatar: any;
+    username: string | null;
+    isAssigned: boolean;
+  } {
+    if (!cs) return { name: 'Ainda não definido', avatar: null, username: null, isAssigned: false };
     if (cs.assignee?.display_name || cs.assignee?.username) {
+      const fallback = resolveStageMember(cs.assigned_to);
       return {
         name: `@${cs.assignee.display_name || cs.assignee.username}`,
         avatar: cs.assignee,
+        username: cs.assignee.username || fallback?.username || null,
         isAssigned: true
       };
     }
     if (cs.status === 'DONE' && (cs.completer?.display_name || cs.completer?.username)) {
+      const fallback = resolveStageMember(cs.completed_by);
       return {
         name: `@${cs.completer.display_name || cs.completer.username}`,
         avatar: cs.completer,
+        username: cs.completer.username || fallback?.username || null,
         isAssigned: true
       };
     }
-    return { name: 'Ainda não definido', avatar: null, isAssigned: false };
+    const assignedMember = resolveStageMember(cs.assigned_to);
+    if (assignedMember) {
+      return {
+        name: `@${assignedMember.display_name || assignedMember.username}`,
+        avatar: assignedMember,
+        username: assignedMember.username || null,
+        isAssigned: true
+      };
+    }
+    return { name: 'Ainda não definido', avatar: null, username: null, isAssigned: false };
   }
+
+  function getFlowVisualStatus(cs: any, fallbackClass = 'waiting'): string {
+    if (!cs) return fallbackClass;
+    const raw = String(cs.status || 'WAITING').toUpperCase();
+    if (raw === 'IN_PROGRESS' && isStageDueOverdue(cs.due_at)) return 'overdue';
+    return raw.toLowerCase();
+  }
+
+  function getFlowStatusLabel(cs: any): string {
+    if (!cs) return 'Aguardando';
+    const raw = String(cs.status || 'WAITING').toUpperCase();
+    if (raw === 'IN_PROGRESS' && isStageDueOverdue(cs.due_at)) return 'Atrasada';
+    return getStatusLabel(raw);
+  }
+
+  function canClaimFlowStage(cs: any, canonicalSlug: string): boolean {
+    if (!cs || !cs.id) return false;
+    const st = String(cs.status || '').toUpperCase();
+    if (st !== 'AVAILABLE' && !(st === 'REWORK' && !cs.assigned_to)) return false;
+    const ev = evaluateStageClaim(userRole, userPositions, cs.stage?.slug || canonicalSlug);
+    return ev.canClaim || isOwnerOrAdmin;
+  }
+
+  function canManageFlowStage(cs: any): boolean {
+    if (!cs || !cs.id || !cs.assigned_to) return false;
+    const st = String(cs.status || '').toUpperCase();
+    if (st !== 'IN_PROGRESS' && st !== 'REWORK') return false;
+    return cs.assigned_to === currentUserId || isOwnerOrAdmin;
+  }
+
+  async function handleConfirmClaim(payload: { stageId: string; dueAt: string; notes: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('claimStage', {
+      chapter_stage_id: payload.stageId,
+      due_at: payload.dueAt,
+      notes: payload.notes || null
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível assumir esta etapa.';
+      return;
+    }
+    claimModalStage = null;
+  }
+
+  async function handleConfirmExtend(payload: { stageId: string; newDueAt: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('extendStageDeadline', {
+      chapter_stage_id: payload.stageId,
+      new_due_at: payload.newDueAt
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível prorrogar este prazo.';
+      return;
+    }
+    extendModalStage = null;
+  }
+
+  async function handleConfirmRelease(payload: { stageId: string; reason: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('releaseStage', {
+      chapter_stage_id: payload.stageId,
+      reason: payload.reason
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível devolver a etapa à fila.';
+      return;
+    }
+    releaseModalStage = null;
+  }
+
+  async function handleConfirmDeleteChapter(payload: {
+    productionChapterId: string;
+    confirmation: string;
+    reason: string;
+  }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('deleteProductionChapter', {
+      production_chapter_id: payload.productionChapterId,
+      confirmation: payload.confirmation,
+      reason: payload.reason
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível excluir o capítulo da pipeline.';
+      return;
+    }
+    showDeleteChapterModal = false;
+    onBackToPipeline();
+  }
+
+  let completedFlowCount = $derived.by(() => {
+    let n = 0;
+    if (rawStage?.status === 'DONE') n++;
+    if (traducaoStage?.status === 'DONE') n++;
+    if (cleanStage?.status === 'DONE') n++;
+    if (typesetStage?.status === 'DONE') n++;
+    if (qcStage?.status === 'DONE') n++;
+    if (isPreApproved) n++;
+    if (isProductionPublished || isCatalogPublished) n++;
+    return n;
+  });
 
   let rawAssignee = $derived(formatStageAssignee(rawStage));
   let tradAssignee = $derived(formatStageAssignee(traducaoStage));
@@ -318,11 +481,12 @@
   }
 
   function getStatusLabel(status: string): string {
-    switch (status) {
+    switch (String(status || '').toUpperCase()) {
       case 'DONE': return 'Concluída';
       case 'IN_PROGRESS': return 'Em andamento';
       case 'AVAILABLE': return 'Disponível';
       case 'REWORK': return 'Retrabalho';
+      case 'BLOCKED': return 'Bloqueada';
       case 'WAITING': return 'Aguardando';
       default: return 'Pendente';
     }
@@ -354,6 +518,21 @@
     </div>
 
     <div class="header-right-actions">
+      {#if isOwnerOrAdmin && actualChapterId}
+        <button
+          type="button"
+          class="btn-header-delete-pipeline"
+          onclick={() => {
+            p0ModalError = null;
+            showDeleteChapterModal = true;
+          }}
+          title="Excluir capítulo da pipeline interna"
+        >
+          <Trash2 size={14} />
+          <span class="btn-delete-text-full">Excluir da pipeline</span>
+          <span class="btn-delete-text-short">Excluir</span>
+        </button>
+      {/if}
       {#if fromStage === 'revisor_qc' || !isPublished || !chapterReaderHref(chapterData.target_chapter_id || previewId)}
         <a
           href="/scan?tab=qc_leitor&id={actualChapterId}"
@@ -501,138 +680,205 @@
 
   <!-- TAB 1: VISÃO GERAL (COMPACT PIPELINE WITH PARALLEL TRADUÇÃO + CLEAN/REDRAW) -->
   {#if activeTab === 'overview'}
+    {#snippet renderFlowAssignee(cs: any)}
+      {@const info = formatStageAssignee(cs)}
+      <div class="node-assignee">
+        <User size={12} />
+        {#if info.username}
+          <a href="/u/{info.username}" class="node-assignee-link" title={info.name}>{info.name}</a>
+        {:else}
+          <span title={info.name}>{info.name}</span>
+        {/if}
+      </div>
+      {#if cs?.due_at && String(cs?.status || '').toUpperCase() === 'IN_PROGRESS'}
+        {@const dueShort = formatBrtShortDeadline(cs.due_at)}
+        {#if dueShort}
+          <div class="node-due-meta" class:is-overdue={isStageDueOverdue(cs.due_at)}>
+            <Clock size={11} />
+            <span>{isStageDueOverdue(cs.due_at) ? `Venceu ${dueShort}` : `Prazo ${dueShort}`}</span>
+          </div>
+        {/if}
+      {/if}
+    {/snippet}
+
+    {#snippet renderFlowStageActions(cs: any, canonicalSlug: string, stageLabel: string)}
+      {#if cs?.id && (canClaimFlowStage(cs, canonicalSlug) || canManageFlowStage(cs))}
+        <div class="node-actions-row">
+          {#if canClaimFlowStage(cs, canonicalSlug)}
+            <button
+              type="button"
+              class="btn-flow-stage is-claim"
+              onclick={() => {
+                p0ModalError = null;
+                claimModalStage = { stage: cs, label: stageLabel };
+              }}
+            >
+              <Zap size={11} />
+              <span>Assumir</span>
+            </button>
+          {/if}
+          {#if canManageFlowStage(cs)}
+            {#if cs.status === 'IN_PROGRESS' && cs.due_at}
+              <button
+                type="button"
+                class="btn-flow-stage is-extend"
+                disabled={!canExtendStageDeadline(cs)}
+                title={canExtendStageDeadline(cs)
+                  ? 'Prorrogar prazo até D+3'
+                  : (getExtensionBlockedReason(cs) || 'Prorrogação indisponível')}
+                onclick={() => {
+                  p0ModalError = null;
+                  extendModalStage = { stage: cs, label: stageLabel };
+                }}
+              >
+                <CalendarPlus size={11} />
+                <span>Prorrogar</span>
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="btn-flow-stage is-release"
+              title="Devolver etapa à fila"
+              onclick={() => {
+                p0ModalError = null;
+                releaseModalStage = { stage: cs, label: stageLabel };
+              }}
+            >
+              <RotateCcw size={11} />
+              <span>Devolver</span>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    {/snippet}
+
     <div class="tab-pane-overview">
       <div class="overview-section-header">
-        <h2 class="overview-heading">Fluxo Editorial da Produção</h2>
+        <div class="overview-head-row">
+          <h2 class="overview-heading">Fluxo Editorial da Produção</h2>
+          <span class="overview-progress-pill">{completedFlowCount} de 7 etapas concluídas</span>
+        </div>
         <p class="overview-subtitle">
           Acompanhe o estado de cada etapa em tempo real. Tradução e Clean/Redraw ocorrem em paralelo após a disponibilização do RAW.
         </p>
       </div>
 
       <!-- DESKTOP PIPELINE FLOW: RAW -> [ Tradução // Clean ] -> Typeset -> QC -> Pré -> Pub -->
-      <div class="desktop-pipeline-flow" aria-label="Diagrama do fluxo da pipeline">
-        <!-- 1. RAW PROVIDER -->
-        <div class="flow-stage-node status-{rawStage?.status?.toLowerCase() || 'waiting'}">
-          <div class="node-header">
-            <span class="node-step-tag">Etapa 1</span>
-            <span class="node-status-pill">{getStatusLabel(rawStage?.status || 'WAITING')}</span>
-          </div>
-          <div class="node-title">RAW Provider</div>
-          <div class="node-assignee">
-            <User size={12} />
-            <span>{formatStageAssignee(rawStage).name}</span>
-          </div>
-        </div>
-
-        <!-- Connector: RAW to Parallel Branch -->
-        <div class="flow-connector split-fork">
-          <svg viewBox="0 0 40 120" class="fork-svg">
-            <path d="M 0 60 L 20 60 L 20 25 L 40 25 M 20 60 L 20 95 L 40 95" fill="none" stroke="rgba(139, 92, 246, 0.4)" stroke-width="2" />
-          </svg>
-        </div>
-
-        <!-- 2. PARALLEL BLOCK: TRADUÇÃO & CLEAN/REDRAW -->
-        <div class="flow-parallel-column">
-          <div class="parallel-block-label">Etapas Paralelas</div>
-
-          <!-- Upper Branch: Tradução -->
-          <div class="flow-stage-node parallel-node status-{traducaoStage?.status?.toLowerCase() || 'waiting'}">
+      <div class="desktop-pipeline-flow-scroll">
+        <div class="desktop-pipeline-flow" aria-label="Diagrama do fluxo da pipeline">
+          <!-- 1. RAW PROVIDER -->
+          <div class="flow-stage-node status-{getFlowVisualStatus(rawStage)}">
             <div class="node-header">
-              <span class="node-step-tag">Etapa 2</span>
-              <span class="node-status-pill">{getStatusLabel(traducaoStage?.status || 'WAITING')}</span>
+              <span class="node-step-tag">Etapa 1</span>
+              <span class="node-status-pill">{getFlowStatusLabel(rawStage)}</span>
             </div>
-            <div class="node-title">Tradução</div>
-            <div class="node-assignee">
-              <User size={12} />
-              <span>{formatStageAssignee(traducaoStage).name}</span>
+            <div class="node-title">RAW Provider</div>
+            {@render renderFlowAssignee(rawStage)}
+            {@render renderFlowStageActions(rawStage, 'raw', 'RAW Provider')}
+          </div>
+
+          <!-- Connector: RAW to Parallel Branch -->
+          <div class="flow-connector split-fork" aria-hidden="true">
+            <svg viewBox="0 0 40 120" class="fork-svg">
+              <path d="M 0 60 L 20 60 L 20 25 L 40 25 M 20 60 L 20 95 L 40 95" fill="none" stroke="rgba(139, 92, 246, 0.55)" stroke-width="2" />
+            </svg>
+          </div>
+
+          <!-- 2. PARALLEL BLOCK: TRADUÇÃO & CLEAN/REDRAW -->
+          <div class="flow-parallel-column">
+            <div class="parallel-block-label">Etapas Paralelas</div>
+
+            <!-- Upper Branch: Tradução -->
+            <div class="flow-stage-node parallel-node status-{getFlowVisualStatus(traducaoStage)}">
+              <div class="node-header">
+                <span class="node-step-tag">Etapa 2</span>
+                <span class="node-status-pill">{getFlowStatusLabel(traducaoStage)}</span>
+              </div>
+              <div class="node-title">Tradução</div>
+              {@render renderFlowAssignee(traducaoStage)}
+              {@render renderFlowStageActions(traducaoStage, 'traducao', 'Tradução')}
+            </div>
+
+            <!-- Lower Branch: Clean/Redraw -->
+            <div class="flow-stage-node parallel-node status-{getFlowVisualStatus(cleanStage)}">
+              <div class="node-header">
+                <span class="node-step-tag">Etapa 3</span>
+                <span class="node-status-pill">{getFlowStatusLabel(cleanStage)}</span>
+              </div>
+              <div class="node-title">Clean / Redraw</div>
+              {@render renderFlowAssignee(cleanStage)}
+              {@render renderFlowStageActions(cleanStage, 'clean_redraw', 'Clean / Redraw')}
             </div>
           </div>
 
-          <!-- Lower Branch: Clean/Redraw -->
-          <div class="flow-stage-node parallel-node status-{cleanStage?.status?.toLowerCase() || 'waiting'}">
+          <!-- Connector: Parallel Join into Typeset -->
+          <div class="flow-connector join-fork" aria-hidden="true">
+            <svg viewBox="0 0 40 120" class="fork-svg">
+              <path d="M 0 25 L 20 25 L 20 60 L 40 60 M 0 95 L 20 95 L 20 60" fill="none" stroke="rgba(139, 92, 246, 0.55)" stroke-width="2" />
+            </svg>
+          </div>
+
+          <!-- 3. TYPESET -->
+          <div class="flow-stage-node status-{getFlowVisualStatus(typesetStage)}">
             <div class="node-header">
-              <span class="node-step-tag">Etapa 3</span>
-              <span class="node-status-pill">{getStatusLabel(cleanStage?.status || 'WAITING')}</span>
+              <span class="node-step-tag">Etapa 4</span>
+              <span class="node-status-pill">{getFlowStatusLabel(typesetStage)}</span>
             </div>
-            <div class="node-title">Clean / Redraw</div>
+            <div class="node-title">Typeset</div>
+            {@render renderFlowAssignee(typesetStage)}
+            {@render renderFlowStageActions(typesetStage, 'typeset', 'Typeset')}
+          </div>
+
+          <!-- Arrow Connector -->
+          <div class="flow-connector straight-arrow" aria-hidden="true">
+            <div class="arrow-line"></div>
+          </div>
+
+          <!-- 4. REVISOR (QC) -->
+          <div class="flow-stage-node status-{getFlowVisualStatus(qcStage)}">
+            <div class="node-header">
+              <span class="node-step-tag">Etapa 5</span>
+              <span class="node-status-pill">{getFlowStatusLabel(qcStage)}</span>
+            </div>
+            <div class="node-title">Revisor (QC)</div>
+            {@render renderFlowAssignee(qcStage)}
+            {@render renderFlowStageActions(qcStage, 'revisor_qc', 'Revisor (QC)')}
+          </div>
+
+          <!-- Arrow Connector -->
+          <div class="flow-connector straight-arrow" aria-hidden="true">
+            <div class="arrow-line"></div>
+          </div>
+
+          <!-- 5. PRÉ-APROVADO -->
+          <div class="flow-stage-node status-{isPreApproved ? 'done' : qcStage?.status === 'IN_PROGRESS' ? 'in_progress' : isReadyToPublish ? 'available' : 'waiting'}">
+            <div class="node-header">
+              <span class="node-step-tag">Etapa 6</span>
+              <span class="node-status-pill">{isPreApproved ? 'Aprovado' : qcStage?.status === 'IN_PROGRESS' ? 'Em validação' : isReadyToPublish ? 'Pronto' : 'Aguardando'}</span>
+            </div>
+            <div class="node-title">Pré-aprovado</div>
             <div class="node-assignee">
-              <User size={12} />
-              <span>{formatStageAssignee(cleanStage).name}</span>
+              <CheckCircle2 size={12} />
+              <span>Validação final e build</span>
             </div>
           </div>
-        </div>
 
-        <!-- Connector: Parallel Join into Typeset -->
-        <div class="flow-connector join-fork">
-          <svg viewBox="0 0 40 120" class="fork-svg">
-            <path d="M 0 25 L 20 25 L 20 60 L 40 60 M 0 95 L 20 95 L 20 60" fill="none" stroke="rgba(139, 92, 246, 0.4)" stroke-width="2" />
-          </svg>
-        </div>
-
-        <!-- 3. TYPESET -->
-        <div class="flow-stage-node status-{typesetStage?.status?.toLowerCase() || 'waiting'}">
-          <div class="node-header">
-            <span class="node-step-tag">Etapa 4</span>
-            <span class="node-status-pill">{getStatusLabel(typesetStage?.status || 'WAITING')}</span>
+          <!-- Arrow Connector -->
+          <div class="flow-connector straight-arrow" aria-hidden="true">
+            <div class="arrow-line"></div>
           </div>
-          <div class="node-title">Typeset</div>
-          <div class="node-assignee">
-            <User size={12} />
-            <span>{formatStageAssignee(typesetStage).name}</span>
-          </div>
-        </div>
 
-        <!-- Arrow Connector -->
-        <div class="flow-connector straight-arrow">
-          <div class="arrow-line"></div>
-        </div>
-
-        <!-- 4. REVISOR (QC) -->
-        <div class="flow-stage-node status-{qcStage?.status?.toLowerCase() || 'waiting'}">
-          <div class="node-header">
-            <span class="node-step-tag">Etapa 5</span>
-            <span class="node-status-pill">{getStatusLabel(qcStage?.status || 'WAITING')}</span>
-          </div>
-          <div class="node-title">Revisor (QC)</div>
-          <div class="node-assignee">
-            <User size={12} />
-            <span>{formatStageAssignee(qcStage).name}</span>
-          </div>
-        </div>
-
-        <!-- Arrow Connector -->
-        <div class="flow-connector straight-arrow">
-          <div class="arrow-line"></div>
-        </div>
-
-        <!-- 5. PRÉ-APROVADO -->
-        <div class="flow-stage-node status-{isPreApproved ? 'done' : qcStage?.status === 'IN_PROGRESS' ? 'in_progress' : isReadyToPublish ? 'available' : 'waiting'}">
-          <div class="node-header">
-            <span class="node-step-tag">Etapa 6</span>
-            <span class="node-status-pill">{isPreApproved ? 'Aprovado' : qcStage?.status === 'IN_PROGRESS' ? 'Em validação' : isReadyToPublish ? 'Pronto' : 'Aguardando'}</span>
-          </div>
-          <div class="node-title">Pré-aprovado</div>
-          <div class="node-assignee">
-            <CheckCircle2 size={12} />
-            <span>Validação final e build</span>
-          </div>
-        </div>
-
-        <!-- Arrow Connector -->
-        <div class="flow-connector straight-arrow">
-          <div class="arrow-line"></div>
-        </div>
-
-        <!-- 6. PUBLICADO -->
-        <div class="flow-stage-node status-{isProductionPublished ? 'done' : isCatalogPublished ? 'catalog_done' : isReadyToPublish ? 'available' : 'waiting'}">
-          <div class="node-header">
-            <span class="node-step-tag">Etapa 7</span>
-            <span class="node-status-pill">{isProductionPublished ? 'No Ar' : isCatalogPublished ? 'No Ar (Catálogo)' : isReadyToPublish ? 'Pronto' : 'Pendente'}</span>
-          </div>
-          <div class="node-title">Publicado</div>
-          <div class="node-assignee">
-            <Globe size={12} />
-            <span>Catálogo Project Nox</span>
+          <!-- 6. PUBLICADO -->
+          <div class="flow-stage-node status-{isProductionPublished ? 'done' : isCatalogPublished ? 'catalog_done' : isReadyToPublish ? 'available' : 'waiting'}">
+            <div class="node-header">
+              <span class="node-step-tag">Etapa 7</span>
+              <span class="node-status-pill">{isProductionPublished ? 'No Ar' : isCatalogPublished ? 'No Ar (Catálogo)' : isReadyToPublish ? 'Pronto' : 'Pendente'}</span>
+            </div>
+            <div class="node-title">Publicado</div>
+            <div class="node-assignee">
+              <Globe size={12} />
+              <span>Catálogo Project Nox</span>
+            </div>
           </div>
         </div>
       </div>
@@ -640,19 +886,17 @@
       <!-- MOBILE VERTICAL COMPACT TIMELINE (CLEAN, NO HORIZONTAL SCROLL) -->
       <div class="mobile-vertical-timeline">
         <!-- 1. RAW -->
-        <div class="mobile-timeline-card status-{rawStage?.status?.toLowerCase() || 'waiting'}">
+        <div class="mobile-timeline-card status-{getFlowVisualStatus(rawStage)}">
           <div class="card-timeline-left">
             <span class="timeline-step-bubble">1</span>
           </div>
           <div class="card-timeline-content">
             <div class="timeline-card-top">
               <span class="timeline-stage-title">RAW Provider</span>
-              <span class="timeline-status-tag">{getStatusLabel(rawStage?.status || 'WAITING')}</span>
+              <span class="timeline-status-tag">{getFlowStatusLabel(rawStage)}</span>
             </div>
-            <div class="timeline-card-assignee">
-              <User size={12} />
-              <span>{formatStageAssignee(rawStage).name}</span>
-            </div>
+            {@render renderFlowAssignee(rawStage)}
+            {@render renderFlowStageActions(rawStage, 'raw', 'RAW Provider')}
           </div>
         </div>
 
@@ -664,43 +908,39 @@
 
           <div class="mobile-parallel-subcards">
             <!-- Tradução -->
-            <div class="mobile-timeline-card sub-parallel status-{traducaoStage?.status?.toLowerCase() || 'waiting'}">
+            <div class="mobile-timeline-card sub-parallel status-{getFlowVisualStatus(traducaoStage)}">
               <div class="card-timeline-left">
                 <span class="timeline-step-bubble">2</span>
               </div>
               <div class="card-timeline-content">
                 <div class="timeline-card-top">
                   <span class="timeline-stage-title">Tradução</span>
-                  <span class="timeline-status-tag">{getStatusLabel(traducaoStage?.status || 'WAITING')}</span>
+                  <span class="timeline-status-tag">{getFlowStatusLabel(traducaoStage)}</span>
                 </div>
-                <div class="timeline-card-assignee">
-                  <User size={12} />
-                  <span>{formatStageAssignee(traducaoStage).name}</span>
-                </div>
+                {@render renderFlowAssignee(traducaoStage)}
+                {@render renderFlowStageActions(traducaoStage, 'traducao', 'Tradução')}
               </div>
             </div>
 
             <!-- Clean / Redraw -->
-            <div class="mobile-timeline-card sub-parallel status-{cleanStage?.status?.toLowerCase() || 'waiting'}">
+            <div class="mobile-timeline-card sub-parallel status-{getFlowVisualStatus(cleanStage)}">
               <div class="card-timeline-left">
                 <span class="timeline-step-bubble">3</span>
               </div>
               <div class="card-timeline-content">
                 <div class="timeline-card-top">
                   <span class="timeline-stage-title">Clean / Redraw</span>
-                  <span class="timeline-status-tag">{getStatusLabel(cleanStage?.status || 'WAITING')}</span>
+                  <span class="timeline-status-tag">{getFlowStatusLabel(cleanStage)}</span>
                 </div>
-                <div class="timeline-card-assignee">
-                  <User size={12} />
-                  <span>{formatStageAssignee(cleanStage).name}</span>
-                </div>
+                {@render renderFlowAssignee(cleanStage)}
+                {@render renderFlowStageActions(cleanStage, 'clean_redraw', 'Clean / Redraw')}
               </div>
             </div>
           </div>
         </div>
 
         <!-- 3. TYPESET -->
-        <div class="mobile-timeline-card status-{typesetStage?.status?.toLowerCase() || 'waiting'}">
+        <div class="mobile-timeline-card status-{getFlowVisualStatus(typesetStage)}">
           <div class="card-timeline-left">
             <span class="timeline-step-bubble">4</span>
             <div class="timeline-vertical-spine"></div>
@@ -708,17 +948,15 @@
           <div class="card-timeline-content">
             <div class="timeline-card-top">
               <span class="timeline-stage-title">Typeset</span>
-              <span class="timeline-status-tag">{getStatusLabel(typesetStage?.status || 'WAITING')}</span>
+              <span class="timeline-status-tag">{getFlowStatusLabel(typesetStage)}</span>
             </div>
-            <div class="timeline-card-assignee">
-              <User size={12} />
-              <span>{formatStageAssignee(typesetStage).name}</span>
-            </div>
+            {@render renderFlowAssignee(typesetStage)}
+            {@render renderFlowStageActions(typesetStage, 'typeset', 'Typeset')}
           </div>
         </div>
 
         <!-- 4. REVISOR (QC) -->
-        <div class="mobile-timeline-card status-{qcStage?.status?.toLowerCase() || 'waiting'}">
+        <div class="mobile-timeline-card status-{getFlowVisualStatus(qcStage)}">
           <div class="card-timeline-left">
             <span class="timeline-step-bubble">5</span>
             <div class="timeline-vertical-spine"></div>
@@ -726,12 +964,10 @@
           <div class="card-timeline-content">
             <div class="timeline-card-top">
               <span class="timeline-stage-title">Revisor (QC)</span>
-              <span class="timeline-status-tag">{getStatusLabel(qcStage?.status || 'WAITING')}</span>
+              <span class="timeline-status-tag">{getFlowStatusLabel(qcStage)}</span>
             </div>
-            <div class="timeline-card-assignee">
-              <User size={12} />
-              <span>{formatStageAssignee(qcStage).name}</span>
-            </div>
+            {@render renderFlowAssignee(qcStage)}
+            {@render renderFlowStageActions(qcStage, 'revisor_qc', 'Revisor (QC)')}
           </div>
         </div>
 
@@ -1185,6 +1421,55 @@
       </div>
     </div>
   {/if}
+
+  <ClaimStageModal
+    open={Boolean(claimModalStage)}
+    stageId={claimModalStage?.stage?.id || ''}
+    workTitle={workData.title || 'Obra'}
+    chapterLabel={`Cap. #${chapterData.chapter_number || chapterData.number || '—'}`}
+    stageLabel={claimModalStage?.label || 'Etapa'}
+    busy={p0ModalBusy}
+    errorMessage={p0ModalError}
+    onCancel={() => { if (!p0ModalBusy) { claimModalStage = null; p0ModalError = null; } }}
+    onConfirm={handleConfirmClaim}
+  />
+
+  <ExtendStageModal
+    open={Boolean(extendModalStage)}
+    stage={extendModalStage?.stage || null}
+    workTitle={workData.title || 'Obra'}
+    chapterLabel={`Cap. #${chapterData.chapter_number || chapterData.number || '—'}`}
+    stageLabel={extendModalStage?.label || 'Etapa'}
+    busy={p0ModalBusy}
+    errorMessage={p0ModalError}
+    onCancel={() => { if (!p0ModalBusy) { extendModalStage = null; p0ModalError = null; } }}
+    onConfirm={handleConfirmExtend}
+  />
+
+  <ReleaseStageModal
+    open={Boolean(releaseModalStage)}
+    stageId={releaseModalStage?.stage?.id || ''}
+    workTitle={workData.title || 'Obra'}
+    chapterLabel={`Cap. #${chapterData.chapter_number || chapterData.number || '—'}`}
+    stageLabel={releaseModalStage?.label || 'Etapa'}
+    busy={p0ModalBusy}
+    errorMessage={p0ModalError}
+    onCancel={() => { if (!p0ModalBusy) { releaseModalStage = null; p0ModalError = null; } }}
+    onConfirm={handleConfirmRelease}
+  />
+
+  <DeleteChapterModal
+    open={showDeleteChapterModal}
+    productionChapterId={actualChapterId}
+    workTitle={workData.title || 'Obra'}
+    chapterNumber={chapterData.chapter_number || chapterData.number || ''}
+    chapterLabel={chapterData.chapter_label || null}
+    chapterStatus={chapterData.status || null}
+    busy={p0ModalBusy}
+    errorMessage={p0ModalError}
+    onCancel={() => { if (!p0ModalBusy) { showDeleteChapterModal = false; p0ModalError = null; } }}
+    onConfirm={handleConfirmDeleteChapter}
+  />
 </div>
 
 <style>
@@ -1601,6 +1886,131 @@
     gap: 4px;
   }
 
+  .btn-header-delete-pipeline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+    border-radius: 8px;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    color: #fca5a5;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn-header-delete-pipeline:hover {
+    background: rgba(239, 68, 68, 0.24);
+    color: #ffffff;
+  }
+
+  .btn-delete-text-short {
+    display: none;
+  }
+
+  @media (max-width: 640px) {
+    .btn-delete-text-full {
+      display: none;
+    }
+    .btn-delete-text-short {
+      display: inline;
+    }
+  }
+
+  .node-assignee-link {
+    color: #c4b5fd;
+    text-decoration: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .node-assignee-link:hover {
+    color: #ffffff;
+    text-decoration: underline;
+  }
+
+  .node-due-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.69rem;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+
+  .node-due-meta.is-overdue {
+    color: #fca5a5;
+  }
+
+  .node-actions-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+
+  .btn-flow-stage {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 0.69rem;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: #f8fafc;
+    white-space: nowrap;
+  }
+
+  .btn-flow-stage.is-claim {
+    border-color: rgba(139, 92, 246, 0.45);
+    background: rgba(139, 92, 246, 0.18);
+    color: #ddd6fe;
+  }
+
+  .btn-flow-stage.is-extend {
+    border-color: rgba(245, 158, 11, 0.35);
+    background: rgba(245, 158, 11, 0.12);
+    color: #fde68a;
+  }
+
+  .btn-flow-stage.is-release {
+    border-color: rgba(148, 163, 184, 0.3);
+    background: rgba(148, 163, 184, 0.1);
+    color: #e2e8f0;
+  }
+
+  .btn-flow-stage:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .overview-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .overview-progress-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #c4b5fd;
+    background: rgba(139, 92, 246, 0.14);
+    border: 1px solid rgba(139, 92, 246, 0.32);
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
   .overview-heading {
     margin: 0;
     font-size: 1.15rem;
@@ -1614,27 +2024,32 @@
     color: #94a3b8;
   }
 
-  .desktop-pipeline-flow {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    align-items: center;
+  .desktop-pipeline-flow-scroll {
     width: 100%;
     max-width: 100%;
-    box-sizing: border-box;
-    gap: 14px;
-    padding: 18px 16px;
+    overflow-x: auto;
+    border-radius: 12px;
     background: #10121b;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(139, 92, 246, 0.45) rgba(255, 255, 255, 0.03);
   }
 
-  .desktop-pipeline-flow > :global(.flow-connector) {
-    display: none;
+  .desktop-pipeline-flow {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    width: max-content;
+    min-width: 100%;
+    box-sizing: border-box;
+    gap: 0;
+    padding: 20px 18px;
   }
 
   .flow-stage-node {
-    min-width: 0;
-    width: 100%;
+    min-width: 170px;
+    flex: 1 0 170px;
     box-sizing: border-box;
     padding: 13px 14px;
     background: #151825;
@@ -1647,31 +2062,32 @@
   }
 
   .flow-parallel-column {
-    min-width: 0;
-    width: 100%;
+    min-width: 196px;
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 10px;
+    padding: 14px 12px 12px;
     border-radius: 12px;
-    border: 1px dashed rgba(139, 92, 246, 0.35);
+    border: 1px dashed rgba(139, 92, 246, 0.38);
     background: rgba(139, 92, 246, 0.04);
     position: relative;
   }
 
   .flow-stage-node.parallel-node {
     width: 100%;
+    min-width: 172px;
   }
 
   .flow-stage-node.status-done {
-    border-color: rgba(16, 185, 129, 0.35);
-    background: rgba(16, 185, 129, 0.06);
+    border-color: rgba(16, 185, 129, 0.48);
+    background: rgba(16, 185, 129, 0.08);
   }
 
   .flow-stage-node.status-catalog_done,
   .mobile-timeline-card.status-catalog_done {
-    border-color: rgba(6, 182, 212, 0.35);
-    background: rgba(6, 182, 212, 0.06);
+    border-color: rgba(6, 182, 212, 0.4);
+    background: rgba(6, 182, 212, 0.08);
   }
 
   .status-catalog_done .node-status-pill,
@@ -1681,23 +2097,31 @@
   }
 
   .flow-stage-node.status-in_progress {
-    border-color: rgba(139, 92, 246, 0.45);
-    background: rgba(139, 92, 246, 0.1);
-    box-shadow: 0 0 12px rgba(139, 92, 246, 0.18);
+    border-color: rgba(139, 92, 246, 0.55);
+    background: rgba(139, 92, 246, 0.12);
+    box-shadow: 0 0 14px rgba(139, 92, 246, 0.2);
   }
 
   .flow-stage-node.status-available {
-    border-color: rgba(59, 130, 246, 0.35);
-    background: rgba(59, 130, 246, 0.06);
+    border-color: rgba(59, 130, 246, 0.4);
+    background: rgba(59, 130, 246, 0.07);
   }
 
-  .flow-stage-node.status-rework {
-    border-color: rgba(245, 158, 11, 0.4);
+  .flow-stage-node.status-rework,
+  .flow-stage-node.status-blocked,
+  .mobile-timeline-card.status-blocked {
+    border-color: rgba(245, 158, 11, 0.42);
     background: rgba(245, 158, 11, 0.08);
   }
 
+  .flow-stage-node.status-overdue,
+  .mobile-timeline-card.status-overdue {
+    border-color: rgba(239, 68, 68, 0.52);
+    background: rgba(239, 68, 68, 0.1);
+  }
+
   .flow-stage-node.status-waiting {
-    opacity: 0.6;
+    opacity: 0.68;
     background: rgba(255, 255, 255, 0.015);
   }
 
@@ -1713,6 +2137,8 @@
     font-weight: 700;
     color: #a78bfa;
     text-transform: uppercase;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .node-status-pill {
@@ -2743,19 +3169,13 @@
   /* --------------------------------------------------------------------------
      RESPONSIVE BREAKPOINTS (ANDROID & MOBILE VIEWPORTS)
      -------------------------------------------------------------------------- */
-  @media (min-width: 1025px) and (max-width: 1280px) {
-    .desktop-pipeline-flow {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-    }
-  }
-
   @media (max-width: 1024px) {
     .chapter-details-root {
       padding: 10px 12px calc(110px + env(safe-area-inset-bottom, 24px)) 12px;
       gap: 10px;
     }
 
+    .desktop-pipeline-flow-scroll,
     .desktop-pipeline-flow {
       display: none;
     }
