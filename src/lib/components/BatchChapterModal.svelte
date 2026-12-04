@@ -1,6 +1,6 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { extractChaptersFromZip, normalizePageSlices, type DetectedChapter } from '$lib/uploads';
+  import { extractChaptersFromZip, preparePage, type DetectedChapter } from '$lib/uploads';
   import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey } from '$lib/chapter-identity';
   import {
@@ -118,7 +118,9 @@
           async (file) => {
             currentProgressText = `Capítulo ${ch.number}: enviando ${file.name} (${uploadedMediaIds.length + 1}/${ch.files.length})…`;
             const results = [];
-            const slices = await normalizePageSlices(file).catch((e) => {
+            // same preference as the chapter editor's "Otimizar para WebP" (M09)
+            const optimize = localStorage.getItem('nox-optimize-webp') !== '0';
+            const { blobs: slices } = await preparePage(file, optimize).catch((e) => {
               throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
             });
             for (const blob of slices) {

@@ -60,17 +60,112 @@ export async function normalizePage(file: File): Promise<Blob> {
 }
 
 /** Chapter pages: tall webtoon strips become consecutive slices of at most SLICE_HEIGHT px. */
+async function encodeSlices(bitmap: ImageBitmap): Promise<Blob[]> {
+  const slices: Blob[] = [];
+  for (let top = 0; top < bitmap.height; top += SLICE_HEIGHT) {
+    slices.push(await encodeWebp(bitmap, top, Math.min(SLICE_HEIGHT, bitmap.height - top)));
+  }
+  return slices;
+}
 export async function normalizePageSlices(file: File): Promise<Blob[]> {
   const bitmap = await decodePage(file);
   try {
-    const slices: Blob[] = [];
-    for (let top = 0; top < bitmap.height; top += SLICE_HEIGHT) {
-      slices.push(await encodeWebp(bitmap, top, Math.min(SLICE_HEIGHT, bitmap.height - top)));
-    }
-    return slices;
+    return await encodeSlices(bitmap);
   } finally {
     bitmap.close();
   }
+}
+
+const JPEG_DROP = new Set([0xe1, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xef, 0xfe]);
+const PNG_DROP = new Set(['tEXt', 'iTXt', 'zTXt', 'eXIf', 'tIME']);
+
+/**
+ * Removes metadata (EXIF/XMP/comments/text) without touching image data. JPEG keeps APP0 (JFIF), APP2 (ICC) and
+ * APP14 (Adobe colour transform), which change how pixels decode; WebP drops EXIF/XMP chunks and their VP8X flags.
+ */
+export function stripMetadata(bytes: Uint8Array, mime: string): Uint8Array {
+  const parts: Uint8Array[] = [];
+  if (mime === 'image/jpeg') {
+    parts.push(bytes.subarray(0, 2));
+    let i = 2;
+    while (i + 4 <= bytes.length && bytes[i] === 0xff) {
+      const marker = bytes[i + 1];
+      if (marker === 0xda) break; // start of scan: entropy data follows, copy the rest verbatim
+      const end = i + 2 + ((bytes[i + 2] << 8) | bytes[i + 3]);
+      if (!JPEG_DROP.has(marker)) parts.push(bytes.subarray(i, end));
+      i = end;
+    }
+    parts.push(bytes.subarray(i));
+  } else if (mime === 'image/png') {
+    parts.push(bytes.subarray(0, 8));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let i = 8; i + 12 <= bytes.length; ) {
+      const end = i + 12 + view.getUint32(i);
+      const type = String.fromCharCode(...bytes.subarray(i + 4, i + 8));
+      if (!PNG_DROP.has(type)) parts.push(bytes.subarray(i, end));
+      i = end;
+    }
+  } else if (mime === 'image/webp') {
+    const header = bytes.slice(0, 12);
+    for (let i = 12; i + 8 <= bytes.length; ) {
+      const size = bytes[i + 4] | (bytes[i + 5] << 8) | (bytes[i + 6] << 16) | (bytes[i + 7] << 24);
+      const end = i + 8 + size + (size & 1);
+      const type = String.fromCharCode(...bytes.subarray(i, i + 4));
+      if (type === 'VP8X') {
+        const chunk = bytes.slice(i, end);
+        chunk[8] &= ~0x0c; // clear EXIF (0x08) and XMP (0x04) flags
+        parts.push(chunk);
+      } else if (type !== 'EXIF' && type !== 'XMP ') parts.push(bytes.subarray(i, end));
+      i = end;
+    }
+    const total = parts.reduce((n, part) => n + part.length, 4);
+    new DataView(header.buffer).setUint32(4, total, true);
+    parts.unshift(header);
+  } else {
+    // shortcut: AVIF metadata lives inside the ISOBMFF meta box and is kept as is; strip it if camera AVIFs show up.
+    return bytes;
+  }
+  const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+export type PreparedPage = { blobs: Blob[]; originalBytes: number; finalBytes: number; converted: boolean };
+const prepared = new WeakMap<File, { optimize: boolean; page: PreparedPage }>();
+
+/**
+ * Chapter page for upload. With optimize on, the lossless WebP (sliced when taller than WebP allows) is used only
+ * when it saves at least 5 %; otherwise, or with optimize off, the original is sent with its metadata stripped.
+ * Lossless means the chosen WebP is pixel-identical, so no visual QA step is needed. Cached per file, so a retry
+ * re-sends the same bytes (same hash) instead of encoding again.
+ */
+export async function preparePage(file: File, optimize: boolean): Promise<PreparedPage> {
+  const hit = prepared.get(file);
+  if (hit && hit.optimize === optimize) return hit.page;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const { mime } = inspectImage(bytes);
+  const bitmap = await decodePage(file); // validates decodability and dimensions in both modes
+  let page: PreparedPage;
+  try {
+    const original = () => {
+      const clean = stripMetadata(bytes, mime);
+      return { blobs: [new Blob([clean as BlobPart], { type: mime })], originalBytes: bytes.length, finalBytes: clean.length, converted: false };
+    };
+    if (!optimize) page = original();
+    else {
+      const slices = await encodeSlices(bitmap);
+      const size = slices.reduce((n, blob) => n + blob.size, 0);
+      page = size <= bytes.length * 0.95 ? { blobs: slices, originalBytes: bytes.length, finalBytes: size, converted: true } : original();
+    }
+  } finally {
+    bitmap.close();
+  }
+  prepared.set(file, { optimize, page });
+  return page;
 }
 
 /**

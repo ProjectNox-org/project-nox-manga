@@ -3,7 +3,7 @@
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey, chapterIdentityLabel } from '$lib/chapter-identity';
-  import { expandFiles, normalizePageSlices } from '$lib/uploads';
+  import { expandFiles, preparePage } from '$lib/uploads';
   import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
   import {
@@ -111,6 +111,14 @@
   }
   // B-083: repeated pages are legitimate (credit pages), but a file picked twice must not slip by unnoticed
   let repeatNote = '';
+  // M09: manual-upload preference only (covers and Scans keep their own pipelines)
+  let optimizeWebp = $state(typeof localStorage === 'undefined' || localStorage.getItem('nox-optimize-webp') !== '0');
+  let sizeStats = { original: 0, final: 0, converted: 0, kept: 0 };
+  const mb = (n: number) => `${(n / 1_048_576).toFixed(1)} MB`;
+  const sizeSummary = () =>
+    sizeStats.converted + sizeStats.kept
+      ? ` ${mb(sizeStats.original)} → ${mb(sizeStats.final)} (${Math.round((1 - sizeStats.final / sizeStats.original) * 100)}% menor); ${sizeStats.converted} convertida(s) para WebP, ${sizeStats.kept} original(is) preservada(s).`
+      : '';
   async function uploadFiles(input: File[]) {
     if (pendingUploads.length) return;
     busy = true;
@@ -123,6 +131,7 @@
         .filter((f, i) => files.findIndex((g) => g.name === f.name && g.size === f.size) !== i)
         .map((f) => f.name);
       repeatNote = repeated.length ? ` Atenção: ${repeated.length} página(s) repetida(s) na seleção: ${repeated.join(', ')}. Remova se não for intencional.` : '';
+      sizeStats = { original: 0, final: 0, converted: 0, kept: 0 };
       pendingUploads = files;
       batchTotal = files.length;
       await resumeUploads();
@@ -161,13 +170,14 @@
       await flushUploads(
         pendingUploads,
         async (file) => {
-          notice = `Enviando página ${pages.length + 1} de ${batchTotal}: ${file.name}`;
+          notice = `Página ${pages.length + 1}/${batchTotal}: ${optimizeWebp ? 'otimizando' : 'preparando'} ${file.name}`;
           // shortcut: a retry re-sends every slice of the page, leaving orphan media for slices already sent; fine while retries are rare.
           const results = [];
-          const slices = await normalizePageSlices(file).catch((e) => {
+          const prepared = await preparePage(file, optimizeWebp).catch((e) => {
             throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
           });
-          for (const image of slices) {
+          notice = `Página ${pages.length + 1}/${batchTotal}: enviando ${file.name} (${prepared.converted ? 'WebP' : 'original'}, ${mb(prepared.finalBytes)})`;
+          for (const image of prepared.blobs) {
             const response = await fetch('/api/upload?purpose=staff_chapter', {
               method: 'POST',
               headers: {
@@ -190,6 +200,9 @@
             }
             results.push(result);
           }
+          sizeStats.original += prepared.originalBytes;
+          sizeStats.final += prepared.finalBytes;
+          sizeStats[prepared.converted ? 'converted' : 'kept']++;
           return results;
         },
         (results, file) => {
@@ -242,7 +255,7 @@
       );
       notice = pendingUploads.length
         ? 'Envio pausado. As páginas já enviadas foram preservadas.'
-        : `Páginas enviadas. Confira a ordem e salve o rascunho.${repeatNote}`;
+        : `Páginas enviadas. Confira a ordem e salve o rascunho.${sizeSummary()}${repeatNote}`;
     } catch (e) {
       isRateLimited = false;
       isRetryingTransient = false;
@@ -568,6 +581,15 @@
               onchange={upload}
               disabled={busy || !!pendingUploads.length}
             />
+          </label>
+          <label class="optimize-toggle">
+            <input
+              type="checkbox"
+              bind:checked={optimizeWebp}
+              onchange={() => localStorage.setItem('nox-optimize-webp', optimizeWebp ? '1' : '0')}
+              disabled={busy || !!pendingUploads.length}
+            />
+            Otimizar para WebP (sem perda de qualidade; mantém o original se a economia for menor que 5%)
           </label>
         </div>
       {/if}
@@ -1446,4 +1468,6 @@
     border: 1px solid rgba(59, 130, 246, 0.3);
     color: #60a5fa;
   }
+.optimize-toggle { display: flex; gap: 0.5rem; align-items: flex-start; margin-top: 0.75rem; font-size: 0.85rem; cursor: pointer; }
+  .optimize-toggle input { margin-top: 0.2rem; }
 </style>
