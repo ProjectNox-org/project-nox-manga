@@ -852,11 +852,14 @@ export const actions: Actions = {
       return fail(400, { error: `Escreva entre 1 e ${REPORT_MESSAGE_MAX} caracteres.` });
     }
     const rep = await executeYugabyteSql(
-      `SELECT reporter_id FROM public.reports WHERE id = $1 AND deleted_at IS NULL AND (target_type NOT IN ('COMMENT', 'USER') OR $2::boolean)`,
-      [reportId, canModerateCommunity(locals.role)],
+      `SELECT reporter_id, target_type FROM public.reports WHERE id = $1 AND deleted_at IS NULL`,
+      [reportId],
       platform?.env
     );
     if (!rep.rows[0]) return fail(404, { error: 'Ticket não encontrado.' });
+    if (MODERATION_TARGETS.includes(rep.rows[0].target_type) && !canModerateCommunity(locals.role)) {
+      return fail(403, { error: 'Denúncias de comentário/usuário são tratadas só por Líder ou Moderador.' });
+    }
     let messageId: string;
     try {
       const ins = await executeYugabyteSql(
