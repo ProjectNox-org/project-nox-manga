@@ -41,6 +41,7 @@
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
   import ImporterErrorsPanel from '$lib/components/admin/ImporterErrorsPanel.svelte';
+  import ImporterPriorityPanel from '$lib/components/admin/ImporterPriorityPanel.svelte';
   import ImporterThroughputPanel from '$lib/components/admin/ImporterThroughputPanel.svelte';
 
   let { data, form } = $props();
@@ -236,93 +237,8 @@
       : filteredWorkHealth.slice(0, currentTab === 'capitulos-faltando' ? 20 : 8)
   );
 
-  let showPrioritizeModal = $state(false);
-  let selectedWorkId = $state('');
-  let reasonText = $state('');
-  let showConflictModal = $state(false);
   let showCancelConfirmModal = $state(false);
   let submitting = $state(false);
-
-  // Search & Candidate state
-  let searchQuery = $state('');
-  let candidateResults = $state<any[]>([]);
-  let searchLoading = $state(false);
-  let searchDone = $state(false);
-  let searchError = $state('');
-  let searchAbort: AbortController | null = null;
-  let isUrlQuery = $state(false);
-  let detectedProvider = $state<string | null>(null);
-  let searchDebounceTimeout: any = null;
-
-  function detectProvider(val: string): string | null {
-    const lower = val.toLowerCase();
-    if (lower.includes('nexus')) return 'nexus';
-    if (lower.includes('mangaflix')) return 'mangaflix';
-    if (lower.includes('manhastro')) return 'manhastro';
-    if (lower.includes('mangotoons')) return 'mangotoons';
-    return null;
-  }
-
-  function handleSearchInput(e: Event) {
-    const val = (e.target as HTMLInputElement).value;
-    searchQuery = val;
-    clearTimeout(searchDebounceTimeout);
-    detectedProvider = detectProvider(val);
-    isUrlQuery = val.trim().startsWith('http') || val.includes('.com') || val.includes('.org');
-
-    searchAbort?.abort();
-    searchError = '';
-    if (val.trim().length < 2) {
-      candidateResults = [];
-      searchLoading = false;
-      searchDone = false;
-      return;
-    }
-
-    searchLoading = true;
-    searchDebounceTimeout = setTimeout(async () => {
-      try {
-        const controller = new AbortController();
-        searchAbort = controller;
-        const res = await fetch(`/api/internal/importer/search-candidates?q=${encodeURIComponent(val.trim())}`, {
-          signal: controller.signal,
-        });
-        if (res.ok) {
-          const json = await res.json();
-          candidateResults = json.candidates || [];
-          isUrlQuery = Boolean(json.isUrl);
-        } else {
-          candidateResults = [];
-          searchError =
-            res.status === 403
-              ? 'Seu cargo não tem permissão para priorizar obras no Importer.'
-              : `Falha na busca (HTTP ${res.status}). Tente novamente.`;
-        }
-      } catch (err: any) {
-        // A newer keystroke aborted this request; its own fetch owns the state now.
-        if (err?.name === 'AbortError') return;
-        candidateResults = [];
-        searchError = 'Sem conexão com o servidor. Tente novamente.';
-      }
-      searchLoading = false;
-      searchDone = true;
-    }, isUrlQuery ? 100 : 300);
-  }
-
-  function clearSearch() {
-    searchQuery = '';
-    candidateResults = [];
-    searchLoading = false;
-    searchDone = false;
-    isUrlQuery = false;
-    detectedProvider = null;
-  }
-
-  $effect(() => {
-    if (form?.conflict) {
-      showConflictModal = true;
-    }
-  });
 
   // UX State: Importing Now, Retries & Forensics
   let selectedJobForDetails = $state<any | null>(null);
@@ -619,7 +535,7 @@
       <button
         type="button"
         class="btn-prioritize"
-        onclick={() => (showPrioritizeModal = true)}
+        onclick={() => selectTab('prioridades')}
       >
         <Flame size={15} />
         <span>Priorizar Obra</span>
@@ -970,7 +886,11 @@
   </section>
   {/if}
 
-  {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'prioridades'}
+  {#if currentTab === 'prioridades'}
+    <!-- M16: search by title/alias/typo or link, confirmation with cover and ID, active request with its queue, history -->
+    <section class="panel-card" style="margin-top: 24px;"><ImporterPriorityPanel /></section>
+  {/if}
+  {#if currentTab === 'resumo' || currentTab === ''}
   <!-- Hero: Prioridade Absoluta Ativa (Modo Foco) -->
   {#if data.activeFocus}
     <section class="priority-hero-card" aria-label="Prioridade Absoluta Ativa">
@@ -1160,143 +1080,6 @@
     </section>
   {/if}
 
-  <!-- Card Principal: Busca e Entrada da Prioridade Absoluta -->
-  <section class="priority-entry-card" aria-label="Iniciar Prioridade Absoluta">
-    <div class="priority-entry-header">
-      <div class="priority-entry-title-wrap">
-        <div class="flame-pulse-icon">
-          <Flame size={18} />
-        </div>
-        <div>
-          <h2 class="priority-entry-heading">Prioridade Absoluta</h2>
-          <p class="priority-entry-desc">
-            Cole a URL da obra numa fonte suportada (Nexus, MangaFlix, Manhastro, MangoToons) ou busque pelo título. A obra recebe prioridade Staff: passa à frente da fila de rotina (P1/P2) e fica abaixo apenas do P0 de manutenção crítica.
-          </p>
-        </div>
-      </div>
-    </div>
-
-    <div class="priority-search-box">
-      <div class="search-input-wrap">
-        {#if isUrlQuery}
-          <Link2 size={18} class="input-mode-icon link-mode" />
-        {:else}
-          <Search size={18} class="input-mode-icon" />
-        {/if}
-        <input
-          type="text"
-          class="priority-search-input"
-          placeholder="Cole o link da obra ou digite o nome (ex: Vingança do Cão de Caça)..."
-          bind:value={searchQuery}
-          oninput={handleSearchInput}
-        />
-        {#if searchLoading}
-          <RotateCw size={16} class="search-spin-icon" />
-        {:else if searchQuery}
-          <button type="button" class="btn-clear-search" onclick={clearSearch} aria-label="Limpar busca">
-            <X size={16} />
-          </button>
-        {/if}
-      </div>
-
-      {#if detectedProvider}
-        <div class="provider-detected-tag">
-          <span>Fonte detectada:</span>
-          <strong class="provider-name">{detectedProvider.toUpperCase()}</strong>
-        </div>
-      {/if}
-    </div>
-
-    <!-- Candidate Results / Preview -->
-    {#if candidateResults.length > 0}
-      <div class="candidates-container">
-        <div class="candidates-header-line">
-          <span class="candidates-count-tag">
-            {candidateResults.length} {candidateResults.length === 1 ? 'obra encontrada' : 'obras encontradas'}
-          </span>
-          {#if isUrlQuery}
-            <span class="url-mode-badge">Resolução de URL Direta</span>
-          {/if}
-        </div>
-
-        <div class="candidates-grid">
-          {#each candidateResults as candidate (candidate.sourceWorkId || candidate.slug)}
-            <div class="candidate-card" class:is-direct-url={isUrlQuery}>
-              <div class="candidate-cover-box">
-                {#if candidate.coverId}
-                  <img src="/media/{candidate.coverId}?size=thumb&v=3" alt="" loading="lazy" decoding="async" class="candidate-cover-img" />
-                {:else}
-                  <div class="candidate-cover-placeholder">NOX</div>
-                {/if}
-                <span class="candidate-provider-badge provider-{candidate.provider}">
-                  {candidate.provider}
-                </span>
-              </div>
-
-              <div class="candidate-info">
-                <strong class="candidate-title">{candidate.title}</strong>
-                <div class="candidate-sub-tags">
-                  {#if candidate.existsInNox}
-                    <span class="status-pill in-nox">No Catálogo Nox</span>
-                  {:else}
-                    <span class="status-pill new-work">Nova Obra</span>
-                  {/if}
-
-                  {#if candidate.chapterCount}
-                    <span class="status-pill ch-count">{candidate.chapterCount} capítulos</span>
-                  {/if}
-                </div>
-
-                {#if candidate.sourceUrl}
-                  <span class="candidate-source-url" title={candidate.sourceUrl}>
-                    {candidate.sourceUrl}
-                  </span>
-                {/if}
-              </div>
-
-              <div class="candidate-action-wrap">
-                <form method="POST" action="?/prioritize" use:enhance={() => {
-                  submitting = true;
-                  return async ({ update }) => {
-                    submitting = false;
-                    clearSearch();
-                    await update();
-                  };
-                }}>
-                  {#if candidate.workId}
-                    <input type="hidden" name="work_id" value={candidate.workId} />
-                  {:else}
-                    <input type="hidden" name="candidate_title" value={candidate.title} />
-                    <input type="hidden" name="source" value={candidate.provider} />
-                    <input type="hidden" name="source_work_id" value={candidate.sourceWorkId} />
-                    {#if candidate.sourceUrl}
-                      <input type="hidden" name="source_url" value={candidate.sourceUrl} />
-                    {/if}
-                  {/if}
-                  <input type="hidden" name="reason" value="Prioridade Absoluta solicitada via Central do Importer" />
-
-                  <button type="submit" class="btn-prioritize-card" disabled={submitting}>
-                    <Flame size={14} />
-                    <span>Priorizar Obra</span>
-                  </button>
-                </form>
-              </div>
-            </div>
-          {/each}
-        </div>
-      </div>
-    {:else if searchError && !searchLoading}
-      <div class="search-empty-state" role="alert">
-        <AlertTriangle size={18} />
-        <span>{searchError}</span>
-      </div>
-    {:else if searchQuery && !searchLoading && searchDone}
-      <div class="search-empty-state">
-        <AlertTriangle size={18} />
-        <span>Nenhuma obra correspondente encontrada para "{searchQuery}". Tente colar o link direto da obra na fonte de origem.</span>
-      </div>
-    {/if}
-  </section>
   {/if}
 
   {#if currentTab === 'resumo' || currentTab === ''}
@@ -2421,7 +2204,7 @@
       {/if}
 
       <!-- 2. Prioridades da Staff -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'prioridades'}
+      {#if currentTab === 'resumo' || currentTab === ''}
       <section class="panel-card" style="margin-top: 24px;">
         <div class="panel-header">
           <div>
@@ -3018,178 +2801,7 @@
   </div>
 {/if}
 
-<!-- Modal: Priorizar Obra Manualmente -->
-{#if showPrioritizeModal}
-  <div
-    class="modal-backdrop"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={() => (showPrioritizeModal = false)}
-    onkeydown={(e) => { if (e.key === 'Escape') showPrioritizeModal = false; }}
-  >
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="modal-card"
-      role="document"
-      onclick={(e) => e.stopPropagation()}
-    >
-      <div class="modal-header">
-        <div class="modal-title-wrap">
-          <Flame size={18} class="flame-icon" />
-          <h3 class="modal-title">Priorizar Obra no Importer</h3>
-        </div>
-        <button
-          type="button"
-          class="modal-close-btn"
-          onclick={() => (showPrioritizeModal = false)}
-        >
-          <X size={18} />
-        </button>
-      </div>
 
-      <p class="modal-desc">
-        A obra selecionada receberá prioridade operacional Staff (P: 85), ultrapassando a fila de rotina sem quebrar a Barreira Canônica.
-      </p>
-
-      <form method="POST" action="?/prioritize" use:enhance={() => {
-        submitting = true;
-        return async ({ update }) => {
-          submitting = false;
-          showPrioritizeModal = false;
-          await update();
-        };
-      }}>
-        <div class="modal-field">
-          <label for="work-select" class="field-label">Selecione a Obra</label>
-          <select
-            id="work-select"
-            name="work_id"
-            class="field-select"
-            required
-            bind:value={selectedWorkId}
-          >
-            <option value="" disabled selected>Escolha uma obra do catálogo...</option>
-            {#each data.catalogWorks as w (w.id)}
-              <option value={w.id}>{w.title}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="modal-field">
-          <label for="reason-input" class="field-label">Motivo da priorização (opcional)</label>
-          <input
-            id="reason-input"
-            name="reason"
-            type="text"
-            class="field-input"
-            placeholder="Ex: Novo arco lançado, pedido de assinante, etc."
-            bind:value={reasonText}
-            maxlength="150"
-          />
-        </div>
-
-        <div class="modal-actions">
-          <button
-            type="button"
-            class="btn-modal-cancel"
-            onclick={() => (showPrioritizeModal = false)}
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            class="btn-modal-submit"
-            disabled={!selectedWorkId || submitting}
-          >
-            {#if submitting}
-              <span>Priorizando…</span>
-            {:else}
-              <Flame size={14} />
-              <span>Priorizar Imediatamente</span>
-            {/if}
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-{/if}
-
-<!-- Modal: Conflito de Prioridade Absoluta -->
-{#if form?.conflict && showConflictModal}
-  <div
-    class="modal-backdrop"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={() => (showConflictModal = false)}
-    onkeydown={(e) => { if (e.key === 'Escape') showConflictModal = false; }}
-  >
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="modal-card conflict-card"
-      role="document"
-      onclick={(e) => e.stopPropagation()}
-    >
-      <div class="modal-header">
-        <div class="modal-title-wrap">
-          <AlertTriangle size={20} class="conflict-alert-icon" />
-          <h3 class="modal-title">Substituir Prioridade Absoluta?</h3>
-        </div>
-        <button
-          type="button"
-          class="modal-close-btn"
-          onclick={() => (showConflictModal = false)}
-        >
-          <X size={18} />
-        </button>
-      </div>
-
-      <p class="modal-desc">
-        Já existe uma prioridade absoluta ativa: <strong>{form.activeWorkTitle}</strong>.
-      </p>
-
-      <p class="conflict-prompt">
-        Deseja substituir a prioridade atual por esta nova obra?
-      </p>
-
-      <div class="modal-actions">
-        <button
-          type="button"
-          class="btn-modal-cancel"
-          onclick={() => (showConflictModal = false)}
-        >
-          Não
-        </button>
-        <form method="POST" action="?/prioritize" use:enhance={() => {
-          submitting = true;
-          return async ({ update }) => {
-            submitting = false;
-            showConflictModal = false;
-            await update();
-          };
-        }}>
-          <input type="hidden" name="work_id" value={form.workId} />
-          <input type="hidden" name="force_replace" value="true" />
-          <button
-            type="submit"
-            class="btn-modal-submit replace-btn"
-            disabled={submitting}
-          >
-            {#if submitting}
-              <span>Substituindo…</span>
-            {:else}
-              <Flame size={14} />
-              <span>Substituir prioridade</span>
-            {/if}
-          </button>
-        </form>
-      </div>
-    </div>
-  </div>
-{/if}
 
 <!-- Modal: Confirmação de Cancelamento de Prioridade Absoluta -->
 {#if showCancelConfirmModal && data.activeFocus}

@@ -1,211 +1,127 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { isSiteStaffRole } from '$lib/role-labels';
+import { looksLikeUrl, parsePriorityLink } from '$lib/importer-priority-url';
+
+// M16 "Priorizar obra" lookup: only works that exist in the catalog, by title (accents, aliases and typos via
+// works.search_text, which holds the accent-free title and the aliases, with its trigram index) or by a pasted link
+// matched against the Importer's mappings. Nothing is created here.
+const WORK_FIELDS = `w.id, w.title, w.slug, w.cover_id,
+  (SELECT count(*)::int FROM public.chapters c WHERE c.work_id = w.id AND c.published_at IS NOT NULL) AS chapters,
+  (SELECT coalesce(json_agg(DISTINCT m.source), '[]') FROM public.importer_work_mappings m WHERE m.work_id = w.id) AS sources,
+  EXISTS (SELECT 1 FROM public.importer_staff_requests r WHERE r.work_id = w.id AND r.status IN ('QUEUED', 'IMPORTING', 'RETRYING')) AS prioritized`;
+
+const toCandidate = (w: any, extra: Record<string, unknown> = {}) => ({
+  workId: w.id,
+  title: w.title,
+  slug: w.slug,
+  coverId: w.cover_id,
+  chapters: Number(w.chapters || 0),
+  sources: w.sources || [],
+  prioritized: Boolean(w.prioritized),
+  ...extra,
+});
 
 export const GET = async ({ url, locals, platform }: any) => {
   if (!locals.user || !isSiteStaffRole(locals.role)) {
-    return json({ error: 'Não autorizado' }, { status: 403 });
+    return json({ error: 'Seu cargo não tem acesso à priorização do Importer.' }, { status: 403 });
   }
+  const q = (url.searchParams.get('q') || '').trim().slice(0, 300);
+  if (q.length < 2) return json({ candidates: [], isUrl: false });
   try {
-    return await searchCandidates(url.searchParams.get('q')?.trim() || '', platform);
+    return json(looksLikeUrl(q) ? await byLink(q, url.host, platform?.env) : await byTitle(q, platform?.env));
   } catch (err: any) {
-    // A failed lookup must not render as "no matching work" in the panel.
+    // a failed lookup must not read as "no matching work"
     console.error('[IMPORTER_SEARCH_FAIL]', err?.message || err);
-    return json({ error: 'Falha ao consultar o catálogo', candidates: [] }, { status: 500 });
+    return json({ error: 'Falha ao consultar o catálogo. Tente novamente.', candidates: [] }, { status: 500 });
   }
 };
 
-async function searchCandidates(q: string, platform: any) {
-  if (!q || q.length < 2) {
-    return json({ candidates: [], isUrl: false });
+async function byLink(q: string, ownHost: string, env: any) {
+  const link = parsePriorityLink(q, ownHost);
+  if (link.kind === 'error') return { isUrl: true, candidates: [], error: link.error };
+  if (link.kind === 'site') {
+    const { rows } = await executeYugabyteSql(`SELECT ${WORK_FIELDS} FROM public.works w WHERE w.slug = $1`, [link.slug], env);
+    if (!rows.length) return { isUrl: true, candidates: [], error: `Nenhuma obra do Project Nox com o endereço /obra/${link.slug}.` };
+    return { isUrl: true, candidates: rows.map((w: any) => toCandidate(w, { matchedBy: 'link do Project Nox' })) };
   }
-
-  // 1. Detect if query is a URL
-  const urlMatch = detectProviderFromUrl(q);
-  if (urlMatch) {
-    const { provider, slug, cleanUrl } = urlMatch;
-
-    // Check if we already have this work mapped in our database
-    const mapRes = await executeYugabyteSql(`
-      SELECT m.work_id, m.source, m.source_work_id, m.source_slug, m.source_title, m.metadata,
-             w.id AS w_id, w.title AS w_title, w.slug AS w_slug, w.cover_id AS w_cover_id
-      FROM importer_work_mappings m
-      LEFT JOIN works w ON w.id = m.work_id
-      WHERE m.source = $1 AND (m.source_slug = $2 OR m.source_work_id = $2)
-      LIMIT 5;
-    `, [provider, slug], platform?.env);
-
-    const mappings = mapRes.rows || [];
-    if (mappings.length > 0) {
-      const candidates = mappings.map((m: any) => ({
-        workId: m.work_id,
-        title: m.w_title || m.source_title || cleanSlugTitle(slug),
-        slug: m.w_slug || slug,
-        coverId: m.w_cover_id || null,
-        provider: m.source || provider,
-        sourceWorkId: m.source_work_id || slug,
-        sourceUrl: cleanUrl,
-        existsInNox: Boolean(m.work_id),
-        chapterCount: m.metadata?.totalChapters || null
-      }));
-
-      return json({ isUrl: true, candidates });
-    }
-
-    // New work not yet in Nox database
-    const fallbackTitle = cleanSlugTitle(slug);
-    return json({
+  const { rows: [src] } = await executeYugabyteSql(
+    `SELECT enabled FROM public.importer_sources WHERE id = $1`,
+    [link.provider],
+    env
+  );
+  if (!src?.enabled) {
+    return { isUrl: true, candidates: [], error: `A fonte ${link.provider} não está habilitada no Importer; links dela não podem ser priorizados.` };
+  }
+  // first path segment (from the end) that a mapping knows; a chapter link resolves through its work part
+  const { rows } = await executeYugabyteSql(
+    `SELECT DISTINCT ON (w.id) ${WORK_FIELDS}, m.source_work_id, array_position($2::text[], s.seg) AS rank
+     FROM unnest($2::text[]) AS s(seg)
+     JOIN public.importer_work_mappings m ON m.source = $1 AND (m.source_slug = s.seg OR m.source_work_id = s.seg)
+     JOIN public.works w ON w.id = m.work_id
+     ORDER BY w.id, rank`,
+    [link.provider, link.segments],
+    env
+  );
+  if (!rows.length) {
+    return {
       isUrl: true,
-      candidates: [
-        {
-          workId: null,
-          title: fallbackTitle,
-          slug,
-          coverId: null,
-          provider,
-          sourceWorkId: slug,
-          sourceUrl: cleanUrl,
-          existsInNox: false,
-          chapterCount: null
-        }
-      ]
-    });
+      candidates: [],
+      error: `Nenhuma obra do catálogo está ligada a este link da fonte ${link.provider}. Busque pelo título; se a obra ainda não existe, ela precisa ser descoberta pelo Importer antes.`,
+    };
   }
-
-  // 2. Query by Title / Name
-  const results: any[] = [];
-  const seenKeys = new Set<string>();
-  const searchPattern = `%${q}%`;
-  // Slugs are accent-free, so matching the slugified query covers accents/punctuation without unaccent.
-  const querySlug = slugify(q);
-
-  // A. Search in existing works
-  const worksRes = await executeYugabyteSql(`
-    SELECT w.id, w.title, w.slug, w.cover_id, w.kind,
-           (SELECT json_agg(json_build_object('source', m.source, 'source_work_id', m.source_work_id, 'source_slug', m.source_slug, 'metadata', m.metadata))
-            FROM importer_work_mappings m WHERE m.work_id = w.id) AS importer_work_mappings
-    FROM works w
-    WHERE w.search_text ILIKE $1 OR w.title ILIKE $1 OR w.slug ILIKE $1 OR w.slug ILIKE $2
-    ORDER BY (lower(w.slug) = $3 OR lower(w.title) = lower($4)) DESC,
-             (w.slug ILIKE $5) DESC,
-             similarity(coalesce(w.search_text, w.title), $4) DESC,
-             w.title ASC
-    LIMIT 10;
-  `, [searchPattern, `%${querySlug || q}%`, querySlug, q, `${querySlug || q}%`], platform?.env);
-
-  for (const w of (worksRes.rows || []) as any[]) {
-    const primaryMapping = w.importer_work_mappings?.[0];
-    const key = `nox:${w.id}`;
-    seenKeys.add(key);
-
-    results.push({
-      workId: w.id,
-      title: w.title,
-      slug: w.slug,
-      coverId: w.cover_id,
-      provider: primaryMapping?.source || 'nexus',
-      sourceWorkId: primaryMapping?.source_work_id || w.slug,
-      sourceUrl: null,
-      existsInNox: true,
-      chapterCount: primaryMapping?.metadata?.totalChapters || null
-    });
-  }
-
-  // B. Search in existing importer_work_mappings
-  const mappingsRes = await executeYugabyteSql(`
-    SELECT m.work_id, m.source, m.source_work_id, m.source_slug, m.source_title, m.metadata,
-           w.id AS w_id, w.title AS w_title, w.slug AS w_slug, w.cover_id AS w_cover_id
-    FROM importer_work_mappings m
-    LEFT JOIN works w ON w.id = m.work_id
-    WHERE m.source_title ILIKE $1 OR m.source_slug ILIKE $1
-    LIMIT 10;
-  `, [searchPattern], platform?.env);
-
-  for (const m of (mappingsRes.rows || []) as any[]) {
-    const key = m.work_id ? `nox:${m.work_id}` : `src:${m.source}:${m.source_work_id}`;
-    if (!seenKeys.has(key)) {
-      seenKeys.add(key);
-      results.push({
-        workId: m.work_id,
-        title: m.w_title || m.source_title || cleanSlugTitle(m.source_slug),
-        slug: m.w_slug || m.source_slug,
-        coverId: m.w_cover_id || null,
-        provider: m.source,
-        sourceWorkId: m.source_work_id || m.source_slug,
-        sourceUrl: null,
-        existsInNox: Boolean(m.work_id),
-        chapterCount: m.metadata?.totalChapters || null
-      });
-    }
-  }
-
-  // C. If staff searched for something not in the catalog, also suggest importing as a new work across sources
-  if (results.length < 3) {
-    const searchSlug = slugify(q);
-    const supportedProviders = Object.values(PROVIDER_HOSTS);
-    for (const prov of supportedProviders) {
-      const key = `new:${prov}:${searchSlug}`;
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        results.push({
-          workId: null,
-          title: q,
-          slug: searchSlug,
-          coverId: null,
-          provider: prov,
-          sourceWorkId: searchSlug,
-          sourceUrl: null,
-          existsInNox: false,
-          chapterCount: null,
-          isExternalCandidate: true
-        });
-      }
-    }
-  }
-
-  return json({ isUrl: false, candidates: results.slice(0, 10) });
+  const best = Math.min(...rows.map((r: any) => r.rank));
+  const notes = [
+    link.chapter ? 'Link de capítulo: convertido para a obra; confirme a obra antes de priorizar.' : '',
+    link.upgraded ? 'Endereço http lido como https.' : '',
+  ].filter(Boolean).join(' ');
+  return {
+    isUrl: true,
+    note: notes || null,
+    candidates: rows
+      .filter((r: any) => r.rank === best)
+      .map((w: any) => toCandidate(w, { matchedBy: `${link.provider} · id ${w.source_work_id}`, sourceUrl: link.cleanUrl })),
+  };
 }
 
-// Exact hosts of the Importer adapters (project-nox-importer src/sources/*); Kuro was retired on 2026-10-18.
-const PROVIDER_HOSTS: Record<string, string> = {
-  'nexusmangas.com': 'nexus',
-  'mangaflix.net': 'mangaflix',
-  'manhastro.net': 'manhastro',
-  'mangotoons.com': 'mangotoons',
-};
-
-function detectProviderFromUrl(rawUrl: string): { provider: string; slug: string; cleanUrl: string } | null {
-  try {
-    const formatted = rawUrl.startsWith('http://') || rawUrl.startsWith('https://') ? rawUrl : `https://${rawUrl}`;
-    const u = new URL(formatted);
-    const host = u.hostname.toLowerCase();
-    const path = u.pathname;
-
-    const provider = PROVIDER_HOSTS[host.replace(/^www\./, '')] || '';
-
-    if (!provider) return null;
-
-    const segments = path.split('/').filter(Boolean);
-    const slug = segments[segments.length - 1] || '';
-    if (!slug) return null;
-
-    return { provider, slug, cleanUrl: u.toString() };
-  } catch {
-    return null;
-  }
+async function byTitle(q: string, env: any) {
+  const { rows } = await executeYugabyteSql(
+    // $3: lower-case, accent-free (production has no unaccent extension; search_text already holds that form)
+    `SELECT ${WORK_FIELDS}
+     FROM public.works w
+     WHERE w.search_text ILIKE '%' || $3 || '%' OR w.title ILIKE '%' || $1 || '%' OR w.slug ILIKE '%' || $2 || '%'
+     ORDER BY (lower(w.title) = lower($1) OR w.slug = $2) DESC,
+              (w.slug LIKE $2 || '%') DESC,
+              word_similarity($3, w.search_text) DESC, w.title
+     LIMIT 10`,
+    [q, slugify(q), plain(q)],
+    env
+  );
+  if (rows.length) return { isUrl: false, candidates: rows.map((w: any) => toCandidate(w)) };
+  // typo: nearest titles by trigram word similarity (pg_trgm, index on search_text)
+  const near = await executeYugabyteSql(
+    `SELECT ${WORK_FIELDS}, word_similarity($1, w.search_text) AS score
+     FROM public.works w
+     WHERE $1 <% w.search_text
+     ORDER BY score DESC, w.title
+     LIMIT 5`,
+    [plain(q)],
+    env
+  );
+  return {
+    isUrl: false,
+    didYouMean: near.rows.length > 0,
+    candidates: near.rows.map((w: any) => toCandidate(w, { suggestion: true })),
+    error: near.rows.length ? null : `Nenhuma obra do catálogo corresponde a "${q}". Confira o nome ou cole o link da obra numa fonte suportada.`,
+  };
 }
 
-function cleanSlugTitle(slug: string): string {
-  return slug
-    .replace(/[-_]+/g, ' ')
-    .trim()
-    .replace(/\b\w/g, (char) => char.toUpperCase());
-}
+const plain = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 function slugify(value: string): string {
   return value
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');

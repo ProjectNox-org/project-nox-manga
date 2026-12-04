@@ -32,142 +32,157 @@ export const load: PageServerLoad = async (event) => {
   return loadSnapshot(event);
 };
 
-function slugify(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
 // importer_queue / importer_work_health / importer_work_mappings belong to the retired engine; on PG18
 // (2026-12-03) the queue never had a row, so these actions must not report success when nothing changed.
 const NO_ROWS_AFFECTED =
   'Nenhum registro afetado: este controle atua na fila do motor antigo, que o Importer V3 não usa mais.';
 
 const importerActions = {
+  // M16: prioritizes an existing work. The Importer's own trigger on importer_staff_requests
+  // (importer_lite_staff_priority_sync, production) moves the work's pending tasks to STAFF (P0 stays above) and refreshes
+  // its ready work; the panel only records the request. One active request at a time (replace asks first); the same work
+  // twice is a no-op; a work the Importer does not track is refused, since the request would change nothing.
   prioritize: async ({ request, locals, platform }: any) => {
     const form = await request.formData();
-    let workId = form.get('work_id')?.toString() || null;
-    const candidateTitle = form.get('candidate_title')?.toString()?.trim() || null;
-    const source = form.get('source')?.toString() || 'nexus';
-    const sourceWorkId = form.get('source_work_id')?.toString() || null;
-    const sourceUrl = form.get('source_url')?.toString() || null;
-    const reason = form.get('reason')?.toString() || null;
+    const workId = form.get('work_id')?.toString() || '';
+    const reason = form.get('reason')?.toString().trim().slice(0, 300) || null;
     const forceReplace = form.get('force_replace')?.toString() === 'true';
-    const platformEnv = platform?.env;
+    const env = platform?.env;
+    if (!UUID_RE.test(workId)) return fail(400, { error: 'Selecione uma obra do catálogo para priorizar.' });
 
-    if (source === 'toonlivre' || source === 'nexus_toons') {
-      return fail(400, { error: 'Esta fonte está permanentemente excluída por diretriz do projeto.' });
-    }
-
-    // If workId is not provided but candidate details were passed, resolve or create
-    if (!workId && candidateTitle && sourceWorkId) {
-      const slug = slugify(candidateTitle);
-
-      const existingRes = await executeYugabyteSql(
-        `SELECT id, title, slug FROM public.works WHERE slug = $1 LIMIT 1;`,
-        [slug],
-        platformEnv
-      );
-      const existingWork = existingRes.rows[0];
-
-      if (existingWork?.id) {
-        workId = existingWork.id;
-      } else {
-        const newWorkRes = await executeYugabyteSql(
-          `INSERT INTO public.works (id, title, slug, kind, published, description)
-           VALUES (gen_random_uuid(), $1, $2, 'MANHWA', true, 'Obra descoberta e sincronizada via Prioridade Absoluta')
-           RETURNING id;`,
-          [candidateTitle, slug],
-          platformEnv
-        );
-        workId = newWorkRes.rows[0]?.id;
-      }
-
-      await executeYugabyteSql(
-        `INSERT INTO public.importer_work_mappings (work_id, source, source_work_id, source_slug, source_title, metadata, sync_status)
-         VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'PENDING')
-         ON CONFLICT (source, source_work_id) DO UPDATE SET sync_status = 'PENDING', updated_at = now();`,
-        [workId, source, sourceWorkId, slug, candidateTitle, JSON.stringify(sourceUrl ? { sourceUrl } : {})],
-        platformEnv
-      );
-    }
-
-    if (!workId) {
-      return fail(400, { error: 'Selecione uma obra para priorizar.' });
-    }
-
-    // Check for active conflict
-    const activeReqRes = await executeYugabyteSql(
-      `SELECT r.id, r.work_id, w.title
-       FROM public.importer_staff_requests r
-       LEFT JOIN public.works w ON w.id = r.work_id
-       WHERE r.status IN ('QUEUED', 'IMPORTING')
-       LIMIT 1;`,
-      [],
-      platformEnv
+    const { rows: [work] } = await executeYugabyteSql(
+      `SELECT w.id, w.title,
+              EXISTS (SELECT 1 FROM public.importer_lite_tasks t WHERE t.work_id = w.id) AS tracked
+       FROM public.works w WHERE w.id = $1::uuid`,
+      [workId],
+      env
     );
-    const activeReq = activeReqRes.rows[0];
+    if (!work) return fail(404, { error: 'Obra não encontrada no catálogo. Nada foi registrado.' });
+    if (!work.tracked) {
+      return fail(409, {
+        error: `O Importer não acompanha "${work.title}" (nenhuma tarefa nem fonte ligada a ela), então priorizar não teria efeito. Nada foi registrado.`
+      });
+    }
 
-    if (activeReq && activeReq.work_id !== workId && !forceReplace) {
+    const active = async () =>
+      (await executeYugabyteSql(
+        `SELECT r.id, r.work_id, r.created_at, w.title, m.username
+         FROM public.importer_staff_requests r
+         LEFT JOIN public.works w ON w.id = r.work_id
+         LEFT JOIN public.members m ON m.id = r.requested_by
+         WHERE r.status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+         ORDER BY r.created_at, r.id`,
+        [],
+        env
+      )).rows;
+    const current = (await active())[0];
+    if (current?.work_id === workId) {
+      return {
+        success: true,
+        already: true,
+        message: `"${work.title}" já está em prioridade desde ${new Date(current.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (pedido de @${current.username || 'staff'}). Nada mudou.`
+      };
+    }
+    if (current && !forceReplace) {
       return {
         conflict: true,
         workId,
-        activeWorkId: activeReq.work_id,
-        activeWorkTitle: activeReq.title || 'Outra obra ativa',
-        message: `Já existe uma obra em Prioridade Absoluta (${activeReq.title || 'ativa'}). Deseja substituir?`
+        activeWorkId: current.work_id,
+        activeWorkTitle: current.title || 'Outra obra ativa',
+        message: `Já existe uma obra em prioridade (${current.title || 'ativa'}). Deseja substituir?`
       };
     }
-
-    if (activeReq && activeReq.work_id !== workId && forceReplace) {
+    if (current) {
       await executeYugabyteSql(
-        `UPDATE public.importer_staff_requests
-         SET status = 'CANCELLED', cancelled_by = $1, cancelled_at = now(), cancel_reason = 'Substituída por outra obra prioritária'
-         WHERE id = $2;`,
-        [locals.user?.id || null, activeReq.id],
-        platformEnv
+        `WITH c AS (
+           UPDATE public.importer_staff_requests
+              SET status = 'CANCELLED', cancelled_by = $1, cancelled_at = now(), updated_at = now(),
+                  cancel_reason = 'Substituída por outra obra prioritária'
+            WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+            RETURNING id, work_id, status
+         )
+         INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
+         SELECT $1, 'PRIORITY_REPLACED', 'WORK', c.work_id::text, 'QUEUED', 'CANCELLED', 'Substituída por outra obra prioritária',
+                jsonb_build_object('requestId', c.id, 'replacedBy', $3::text)
+         FROM c`,
+        [locals.user.id, current.id, workId],
+        env
       );
     }
-
-    await executeYugabyteSql(
-      `INSERT INTO public.importer_staff_requests (id, work_id, requested_by, reason, status, created_at, updated_at)
-       VALUES (gen_random_uuid(), $1, $2, $3, 'QUEUED', now(), now());`,
-      [workId, locals.user?.id || null, reason],
-      platformEnv
+    const ins = await executeYugabyteSql(
+      `WITH r AS (
+         INSERT INTO public.importer_staff_requests (id, work_id, requested_by, reason, status, created_at, updated_at)
+         SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3, 'QUEUED', now(), now()
+          WHERE NOT EXISTS (SELECT 1 FROM public.importer_staff_requests
+                             WHERE work_id = $1::uuid AND status IN ('QUEUED', 'IMPORTING', 'RETRYING'))
+         RETURNING id
+       ), a AS (
+         INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
+         SELECT $2::uuid, 'PRIORITY_REQUESTED', 'WORK', $1::text, NULL, 'QUEUED', $3, jsonb_build_object('requestId', r.id)
+         FROM r
+         RETURNING 1
+       )
+       SELECT (SELECT id FROM r) AS id`,
+      [workId, locals.user.id, reason],
+      env
     );
-
-    await executeYugabyteSql(
-      `UPDATE public.importer_queue
-       SET priority = 100, updated_at = now()
-       WHERE (payload->>'workId')::text = $1 AND status IN ('QUEUED', 'RETRY');`,
-      [workId],
-      platformEnv
-    ).catch(() => {});
-
+    const mine = ins.rows[0]?.id;
+    // Two staff confirming at the same moment both pass the checks above; the oldest active request wins and the
+    // others are cancelled here, so there is never more than one.
+    const after = await active();
+    if (mine && after.length > 1 && after[0].id !== mine) {
+      await executeYugabyteSql(
+        `UPDATE public.importer_staff_requests
+            SET status = 'CANCELLED', cancelled_at = now(), updated_at = now(),
+                cancel_reason = 'Pedido simultâneo: outro pedido foi registrado antes'
+          WHERE id = $1 AND status = 'QUEUED'`,
+        [mine],
+        env
+      );
+      invalidateImporterSnapshotCache();
+      return fail(409, {
+        error: `Outro pedido foi registrado no mesmo instante ("${after[0].title}", por @${after[0].username || 'staff'}). O seu foi desfeito; confira a lista.`
+      });
+    }
     invalidateImporterSnapshotCache();
-    return { success: true, message: 'Obra colocada em Prioridade Absoluta com sucesso!' };
+    if (!mine) {
+      return { success: true, already: true, message: `"${work.title}" já estava em prioridade (outro pedido simultâneo). Nada mudou.` };
+    }
+    return {
+      success: true,
+      message: `"${work.title}" em prioridade: as tarefas pendentes dela passam à frente das P1/P2 (o P0 continua acima).`
+    };
   },
 
   cancel: async ({ request, locals, platform }: any) => {
     const form = await request.formData();
-    const requestId = form.get('request_id')?.toString();
-
-    if (!requestId) {
-      return fail(400, { error: 'ID de solicitação inválido.' });
-    }
-
-    await executeYugabyteSql(
-      `UPDATE public.importer_staff_requests
-       SET status = 'CANCELLED', cancelled_by = $1, cancelled_at = now(), cancel_reason = 'Cancelada pela Staff'
-       WHERE id = $2;`,
-      [locals.user?.id || null, requestId],
+    const requestId = form.get('request_id')?.toString() || '';
+    const done = form.get('mode')?.toString() === 'completed';
+    if (!UUID_RE.test(requestId)) return fail(400, { error: 'Pedido inválido.' });
+    const reason = done ? 'Encerrada pela Staff: sem capítulos pendentes' : 'Cancelada pela Staff';
+    const res = await executeYugabyteSql(
+      `WITH c AS (
+         UPDATE public.importer_staff_requests
+            SET status = $3, cancelled_by = $1, cancelled_at = now(), cancel_reason = $4, updated_at = now()
+          WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+          RETURNING id, work_id
+       ), a AS (
+         INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
+         SELECT $1, $5, 'WORK', c.work_id::text, 'QUEUED', $3, $4, jsonb_build_object('requestId', c.id) FROM c
+         RETURNING 1
+       )
+       SELECT count(*)::int AS n FROM c`,
+      [locals.user.id, requestId, done ? 'COMPLETED' : 'CANCELLED', reason, done ? 'PRIORITY_COMPLETED' : 'PRIORITY_CANCELLED'],
       platform?.env
     );
-
+    if (!res.rows[0]?.n) return fail(409, { error: 'Este pedido já não está ativo (encerrado ou cancelado antes). Atualize a lista.' });
     invalidateImporterSnapshotCache();
-    return { success: true, message: 'Prioridade cancelada com sucesso.' };
+    return {
+      success: true,
+      message: done
+        ? 'Prioridade encerrada: as tarefas da obra voltam à prioridade normal.'
+        : 'Prioridade cancelada: as tarefas da obra voltam à prioridade normal.'
+    };
   },
 
   retryBlocked: async ({ request, platform }: any) => {

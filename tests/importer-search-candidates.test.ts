@@ -36,34 +36,43 @@ describe('importer priority search (B-010)', () => {
     const res = await call('solo leveling');
     expect(res.status).toBe(500);
     const body = await res.json();
-    expect(body.error).toBe('Falha ao consultar o catálogo');
+    expect(body.error).toBe('Falha ao consultar o catálogo. Tente novamente.');
     expect(JSON.stringify(body)).not.toContain('statement timeout');
   });
 
   it('finds the canonical work by its accent-free slug and ranks with the slug parameters', async () => {
-    executeYugabyteSql
-      .mockResolvedValueOnce({
-        rows: [{ id: '900ca539', title: 'Upando Sozinho', slug: 'solo-leveling', cover_id: null, importer_work_mappings: null }],
-      })
-      .mockResolvedValueOnce({ rows: [] });
+    executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ id: '900ca539', title: 'Upando Sozinho', slug: 'solo-leveling', cover_id: null, chapters: 204, sources: ['manhastro'], prioritized: false }],
+    });
     const res = await call('Sólo  Leveling!');
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.candidates[0]).toMatchObject({ title: 'Upando Sozinho', existsInNox: true });
+    expect(body.candidates[0]).toMatchObject({ workId: '900ca539', title: 'Upando Sozinho', chapters: 204 });
     const [sql, params] = executeYugabyteSql.mock.calls[0];
     expect(sql).toContain('ORDER BY');
-    expect(params).toContain('solo-leveling');
-    expect(params).toContain('%solo-leveling%');
+    // M16: slug and accent-free lower-case forms (production has no unaccent extension)
+    expect(params).toEqual(['Sólo  Leveling!', 'solo-leveling', 'solo  leveling!']);
   });
 
-  it('accepts only the exact adapter hosts for pasted URLs', async () => {
-    executeYugabyteSql.mockResolvedValue({ rows: [] });
-    const ok = await (await call('https://www.mangaflix.net/obra/solo-leveling')).json();
-    expect(ok).toMatchObject({ isUrl: true, candidates: [{ provider: 'mangaflix', sourceWorkId: 'solo-leveling' }] });
+  it('M16: never invents a work; a typo falls back to trigram suggestions', async () => {
+    executeYugabyteSql.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    const none = await (await call('nxqa inexistente')).json();
+    expect(none.candidates).toEqual([]);
+    expect(none.error).toMatch(/Nenhuma obra do catálogo corresponde a "nxqa inexistente"/);
+    expect(executeYugabyteSql.mock.calls[1][0]).toContain('<% w.search_text');
+  });
 
-    executeYugabyteSql.mockResolvedValue({ rows: [] });
+  it('accepts only the exact adapter hosts for pasted URLs and resolves them through the mappings', async () => {
+    executeYugabyteSql
+      .mockResolvedValueOnce({ rows: [{ enabled: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'w1', title: 'Obra', slug: 'obra', cover_id: null, chapters: 3, sources: ['mangaflix'], prioritized: false, source_work_id: 'solo-leveling', rank: 1 }] });
+    const ok = await (await call('https://www.mangaflix.net/obra/solo-leveling')).json();
+    expect(ok).toMatchObject({ isUrl: true, candidates: [{ workId: 'w1', matchedBy: 'mangaflix · id solo-leveling' }] });
+    expect(executeYugabyteSql.mock.calls[1][1]).toEqual(['mangaflix', ['solo-leveling', 'obra']]);
+
+    executeYugabyteSql.mockReset();
     const spoofed = await (await call('https://mangaflix.net.evil.example/obra/x')).json();
-    expect(spoofed.isUrl).toBe(false);
-    expect(spoofed.candidates.every((c: any) => c.provider !== 'kuro')).toBe(true);
+    expect(spoofed).toMatchObject({ isUrl: true, candidates: [], error: expect.stringMatching(/Domínio não suportado \(mangaflix\.net\.evil\.example\)/) });
+    expect(executeYugabyteSql).not.toHaveBeenCalled();
   });
 });
