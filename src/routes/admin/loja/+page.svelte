@@ -64,6 +64,7 @@
 
   // PROFILE_BANNER and COMMENT_BANNER are one list for ordering (same as the kind filter).
   const orderGroup = (kind: string) => (kind === 'PROFILE_BANNER' ? 'COMMENT_BANNER' : kind);
+  let visibleIds = $derived(new Set((filteredItems as any[]).map((f) => f.id)));
   let orderedByKind = $derived.by(() => {
     const groups: Record<string, any[]> = {};
     for (const i of data.items || []) (groups[orderGroup(i.kind)] ??= []).push(i);
@@ -648,9 +649,13 @@
 
   async function moveItem(it: any, delta: -1 | 1) {
     const list = [...orderedByKind[orderGroup(it.kind)]];
-    const from = list.findIndex((i) => i.id === it.id);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= list.length) return;
+    // Swap with the neighbour the user SEES (search/filters hide items), then renumber the whole group.
+    const visible = list.filter((i) => visibleIds.has(i.id));
+    const vi = visible.findIndex((i) => i.id === it.id);
+    const other = visible[vi + delta];
+    if (vi < 0 || !other) return;
+    const from = list.indexOf(visible[vi]);
+    const to = list.indexOf(other);
     [list[from], list[to]] = [list[to], list[from]];
     busy = true;
     try {
@@ -986,7 +991,7 @@
         <!-- Footer Actions -->
         <div class="item-card-footer">
           {#if kindFilter !== 'ALL'}
-            {@const group = orderedByKind[orderGroup(item.kind)] ?? []}
+            {@const group = (orderedByKind[orderGroup(item.kind)] ?? []).filter((g) => visibleIds.has(g.id))}
             {@const pos = group.findIndex((g) => g.id === item.id)}
             <button
               type="button"
@@ -1055,7 +1060,7 @@
   <!-- Modal Editor -->
   {#if showModal}
     <div class="modal-backdrop" onclick={() => (showModal = false)}>
-      <div class="modal-card" onclick={(e) => e.stopPropagation()}>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="Editar item da loja" tabindex="-1" onclick={(e) => e.stopPropagation()}>
         <div class="modal-header">
           <h2 class="modal-title">{editingItem ? 'Editar Cosmético' : 'Novo Item Cosmético'}</h2>
           <button class="btn-close-modal" onclick={() => (showModal = false)}>
