@@ -2263,6 +2263,7 @@
 
   .item-card-footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     padding: 8px 12px;
     background: rgba(0, 0, 0, 0.2);
@@ -2452,6 +2453,17 @@
     align-items: center;
     gap: 20px;
     padding: 8px 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .avatar-preview-box > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .avatar-preview-meta {
+    overflow-wrap: anywhere;
   }
 
   .avatar-preview-viewport {
