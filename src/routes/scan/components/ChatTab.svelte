@@ -24,7 +24,10 @@
     Archive,
     Menu,
     ArrowUp,
-    ArrowDown
+    ArrowDown,
+    Download,
+    ExternalLink,
+    FileText
   } from '@lucide/svelte';
   import { onMount, onDestroy, tick } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -36,6 +39,10 @@
     createPermissionStateFromRecord,
     type GranularPermissionState
   } from '$lib/scan-chat-permissions-form';
+  import {
+    parseChatAttachmentLink,
+    type ParsedChatAttachment
+  } from '$lib/scan-chat-attachments';
   import { resolveEquippedCommentBanner } from '$lib/comment-banner';
   import { getNameColorInfo } from '$lib/name-colors';
 
@@ -876,11 +883,15 @@
   }
 
   type MessageSegment = {
-    type: 'text' | 'mention_user' | 'mention_role' | 'link';
+    type: 'text' | 'mention_user' | 'mention_role' | 'link' | 'image_attachment' | 'file_attachment';
     value: string;
     href?: string;
     username?: string;
+    attachment?: ParsedChatAttachment;
   };
+
+  let lightboxAttachment = $state<ParsedChatAttachment | null>(null);
+  let brokenChatImageIds = $state<Record<string, boolean>>({});
 
   let teamLookup = $derived.by(() => {
     const byId: Record<string, any> = {};
@@ -983,16 +994,26 @@
   function formatMessageSegments(text: string): MessageSegment[] {
     if (!text) return [];
     const segments: MessageSegment[] = [];
-    const token = /\[([^\]]+)\]\(([^)]+)\)|(@[a-zA-Z0-9_À-ÿ-]+)/g;
+    const token = /(?:📎\s*)?\[([^\]]+)\]\(([^)]+)\)(?:\s*\(([^)]+(?:KB|MB|B|bytes))\))?|(@[a-zA-Z0-9_À-ÿ-]+)/g;
     let cursor = 0;
     for (const match of text.matchAll(token)) {
       const offset = match.index ?? 0;
       if (offset > cursor) segments.push({ type: 'text', value: text.slice(cursor, offset) });
       if (match[1] !== undefined) {
-        const href = safeChatHref(match[2]);
-        segments.push(href ? { type: 'link', value: match[1], href } : { type: 'text', value: match[0] });
+        const attachment = parseChatAttachmentLink(match[1], match[2], match[3]);
+        if (attachment) {
+          segments.push({
+            type: attachment.kind === 'image' ? 'image_attachment' : 'file_attachment',
+            value: attachment.filename,
+            href: attachment.downloadUrl,
+            attachment
+          });
+        } else {
+          const href = safeChatHref(match[2]);
+          segments.push(href ? { type: 'link', value: match[1], href } : { type: 'text', value: match[0] });
+        }
       } else {
-        const rawHandle = match[3];
+        const rawHandle = match[4];
         const cleanLower = rawHandle.slice(1).toLowerCase();
         const userHit = teamLookup.byUsernameLower[cleanLower];
         if (userHit) {
@@ -1108,12 +1129,19 @@
     editingChannelObj = ch;
     newChannelName = ch.name || '';
     newChannelDesc = ch.description || '';
-    newChannelType = ch.type === 'ANNOUNCEMENT' ? 'ANNOUNCEMENT' : 'CHAT';
-    newChannelCategoryId = ch.category_id && orderedChatCategories.some((c) => c.id === String(ch.category_id))
-      ? String(ch.category_id)
-      : 'NONE';
+    newChannelType = ch.type === 'ANNOUNCEMENT' || ch.type === 'ANNOUNCEMENTS' ? 'ANNOUNCEMENT' : 'CHAT';
+    if (ch.category_id && orderedChatCategories.some((c) => c.id === String(ch.category_id))) {
+      newChannelCategoryId = String(ch.category_id);
+    } else {
+      const legacyCatName = String(ch.category || '').trim().toLowerCase();
+      const matchedCat =
+        legacyCatName && legacyCatName !== 'sem categoria'
+          ? orderedChatCategories.find((c) => c.name.toLowerCase() === legacyCatName)
+          : null;
+      newChannelCategoryId = matchedCat ? matchedCat.id : 'NONE';
+    }
     newChannelCustomCategory = '';
-    newChannelInheritCategory = ch.inherit_category_permissions !== false;
+    newChannelInheritCategory = newChannelCategoryId !== 'NONE' && ch.inherit_category_permissions !== false;
     channelPermState = createPermissionStateFromRecord(ch);
     showCreateChannelModal = true;
   }
@@ -1167,6 +1195,10 @@
         }
       }
       appendGranularPermissionsToFormData(fd, categoryPermState, true);
+      if (editingCategoryObj) {
+        fd.set('clear_roles', '1');
+        fd.set('clear_write_roles', '1');
+      }
       const actionName = editingCategoryObj ? 'updateCategory' : 'createCategory';
       const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
         method: 'POST',
@@ -1201,11 +1233,20 @@
         fd.set('category', newChannelCustomCategory.trim());
       }
       fd.set('description', newChannelDesc.trim());
-      fd.set('inherit_category_permissions', newChannelInheritCategory ? 'true' : 'false');
+      const effectiveInherit = newChannelCategoryId !== 'NONE' && newChannelInheritCategory;
+      fd.set('inherit_category_permissions', effectiveInherit ? 'true' : 'false');
       if (editingChannelObj) {
         fd.set('channel_id', editingChannelObj.id);
       }
-      appendGranularPermissionsToFormData(fd, channelPermState, true);
+      if (!effectiveInherit) {
+        appendGranularPermissionsToFormData(fd, channelPermState, true);
+        if (editingChannelObj) {
+          fd.set('clear_roles', '1');
+          fd.set('clear_write_roles', '1');
+        }
+      } else if (editingChannelObj) {
+        appendGranularPermissionsToFormData(fd, createPermissionStateFromRecord({ type: newChannelType }), true);
+      }
       const actionName = editingChannelObj ? 'updateChannel' : 'createChannel';
       const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
         method: 'POST',
@@ -1364,7 +1405,9 @@
 
   function closeOverlayOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
-    if (desktopContextMenu) {
+    if (lightboxAttachment) {
+      lightboxAttachment = null;
+    } else if (desktopContextMenu) {
       closeDesktopContextMenu();
     } else if (adminContextMenu) {
       closeAdminContextMenu();
@@ -1466,7 +1509,17 @@
   let mentionCandidates = $derived.by(() => {
     if (!showMentionMenu) return [];
     const q = mentionQuery.toLowerCase();
-    const res: Array<{ type: 'user' | 'position' | 'all'; id: string; label: string; sub: string }> = [];
+    const res: Array<{
+      type: 'user' | 'position' | 'all';
+      id: string;
+      label: string;
+      sub: string;
+      avatar_id?: string | null;
+      avatar_crop?: any;
+      avatar_frame_id?: string | null;
+      display_name?: string | null;
+      username?: string | null;
+    }> = [];
 
     if (isOwnerOrAdmin && ('todos'.includes(q) || 'everyone'.includes(q))) {
       res.push({ type: 'all', id: 'all', label: '@todos', sub: 'Notifica todos os membros da Scan' });
@@ -1635,6 +1688,17 @@
                 <Shield size={11} class="private-badge" title="Categoria restrita" />
               {/if}
             </button>
+            {#if isOwnerOrAdmin && section.id !== 'NONE'}
+              <button
+                type="button"
+                class="btn-cat-add-ch"
+                title="Permissões e renomear categoria {section.name}"
+                aria-label="Permissões e renomear categoria {section.name}"
+                onclick={(e) => { e.stopPropagation(); openCategoryModal(section); }}
+              >
+                <Edit2 size={11} />
+              </button>
+            {/if}
             {#if isOwnerOrAdmin && section.persisted}
               <button
                 type="button"
@@ -1714,6 +1778,15 @@
 
                   {#if isOwnerOrAdmin}
                     <div class="channel-order-controls">
+                      <button
+                        type="button"
+                        class="btn-order-arrow"
+                        title="Editar canal e permissões"
+                        aria-label="Editar canal #{ch.name}"
+                        onclick={(e) => { e.stopPropagation(); openEditChannelModal(ch); }}
+                      >
+                        <Edit2 size={11} />
+                      </button>
                       <button
                         type="button"
                         class="btn-order-arrow"
@@ -1977,7 +2050,70 @@
                   {:else}
                     <div class="message-content-text">
                       {#each formatMessageSegments(msg.content) as segment, segmentIndex (`${msg.id}:${segmentIndex}`)}
-                        {#if segment.type === 'link' && segment.href}
+                        {#if segment.type === 'image_attachment' && segment.attachment}
+                          {@const att = segment.attachment}
+                          {#if !brokenChatImageIds[att.id]}
+                            <div class="chat-image-attachment-card" data-testid="chat-image-preview">
+                              <button
+                                type="button"
+                                class="chat-img-thumb-btn"
+                                title="Ampliar {att.filename}"
+                                aria-label="Ampliar imagem {att.filename}"
+                                onclick={() => (lightboxAttachment = att)}
+                              >
+                                <img
+                                  src={att.previewUrl}
+                                  alt={att.filename}
+                                  loading="lazy"
+                                  class="chat-img-thumb"
+                                  onerror={() => {
+                                    brokenChatImageIds = { ...brokenChatImageIds, [att.id]: true };
+                                  }}
+                                />
+                              </button>
+                              <div class="chat-img-meta-bar">
+                                <span class="chat-att-name" title={att.filename}>{att.filename}</span>
+                                {#if att.sizeLabel}
+                                  <span class="chat-att-size">{att.sizeLabel}</span>
+                                {/if}
+                                <a
+                                  href={att.downloadUrl}
+                                  download={att.filename}
+                                  class="chat-att-download-link"
+                                  title="Baixar {att.filename}"
+                                >
+                                  <Download size={12} />
+                                  <span>Baixar</span>
+                                </a>
+                              </div>
+                            </div>
+                          {:else}
+                            <div class="chat-file-attachment-card">
+                              <FileText size={16} class="chat-file-ico" />
+                              <div class="chat-file-info">
+                                <span class="chat-att-name">{att.filename}</span>
+                                {#if att.sizeLabel}<span class="chat-att-size">{att.sizeLabel}</span>{/if}
+                              </div>
+                              <a href={att.downloadUrl} download={att.filename} class="chat-att-download-link">
+                                <Download size={13} />
+                                <span>Baixar</span>
+                              </a>
+                            </div>
+                          {/if}
+                        {:else if segment.type === 'file_attachment' && segment.attachment}
+                          {@const att = segment.attachment}
+                          <div class="chat-file-attachment-card" data-testid="chat-file-attachment">
+                            <FileText size={16} class="chat-file-ico" />
+                            <div class="chat-file-info">
+                              <span class="chat-att-name" title={att.filename}>{att.filename}</span>
+                              {#if att.sizeLabel}<span class="chat-att-size">{att.sizeLabel}</span>{/if}
+                            </div>
+                            <a href={att.downloadUrl} download={att.filename} class="chat-att-download-link">
+                              <Download size={13} />
+                              <span>Baixar</span>
+                            </a>
+                          </div>
+                        {:else if segment.type === 'link' && segment.href}
                           <a href={segment.href} target="_blank" rel="noopener noreferrer" class="chat-file-link">{segment.value}</a>
                         {:else if segment.type === 'mention_user' && segment.username}
                           <a href="/u/{segment.username}" class="mention-tag mention-user-link" title="Abrir perfil de {segment.value}">{segment.value}</a>
@@ -2434,66 +2570,67 @@
 
   <!-- Desktop right-click context menu for Categories & Channels -->
   {#if adminContextMenu && isOwnerOrAdmin}
-    {@const targetCatIdx = adminContextMenu.kind === 'category'
-      ? orderedChatCategories.findIndex((c) => c.id === adminContextMenu.target.id)
+    {@const activeAdminMenu = adminContextMenu}
+    {@const targetCatIdx = activeAdminMenu.kind === 'category'
+      ? orderedChatCategories.findIndex((c) => c.id === activeAdminMenu.target?.id)
       : -1}
-    {@const targetChIdx = adminContextMenu.kind === 'channel'
-      ? localChannels.findIndex((c) => c.id === adminContextMenu.target.id)
+    {@const targetChIdx = activeAdminMenu.kind === 'channel'
+      ? localChannels.findIndex((c) => c.id === activeAdminMenu.target?.id)
       : -1}
     <div
       bind:this={adminMenuEl}
       class="desktop-context-menu"
-      data-testid={adminContextMenu.kind === 'category' ? 'cat-context-menu' : 'ch-context-menu'}
+      data-testid={activeAdminMenu.kind === 'category' ? 'cat-context-menu' : 'ch-context-menu'}
       role="menu"
-      aria-label={adminContextMenu.kind === 'category' ? 'Ações da categoria' : 'Ações do canal'}
+      aria-label={activeAdminMenu.kind === 'category' ? 'Ações da categoria' : 'Ações do canal'}
       tabindex="-1"
-      style="left: {adminContextMenu.x}px; top: {adminContextMenu.y}px;"
+      style="left: {activeAdminMenu.x}px; top: {activeAdminMenu.y}px;"
     >
-      {#if adminContextMenu.kind === 'category'}
-        {@const sec = adminContextMenu.target}
-        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { closeAdminContextMenu(); openCategoryModal(sec); }}>
+      {#if activeAdminMenu.kind === 'category'}
+        {@const sec = activeAdminMenu.target}
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = sec; closeAdminContextMenu(); if (target) openCategoryModal(target); }}>
           <Edit2 size={14} />
           <span>Renomear / Permissões</span>
         </button>
-        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { closeAdminContextMenu(); openCreateChannelForCategory(sec.persisted ? sec.id : undefined); }}>
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = sec; closeAdminContextMenu(); if (target) openCreateChannelForCategory(target.persisted ? target.id : undefined); }}>
           <Plus size={14} />
           <span>Novo canal nesta categoria</span>
         </button>
         {#if sec.persisted}
-          <button type="button" role="menuitem" class="context-menu-item" disabled={targetCatIdx <= 0} onclick={() => { closeAdminContextMenu(); moveCategory(sec.id, 'up'); }}>
+          <button type="button" role="menuitem" class="context-menu-item" disabled={targetCatIdx <= 0} onclick={() => { const targetId = sec.id; closeAdminContextMenu(); moveCategory(targetId, 'up'); }}>
             <ArrowUp size={14} />
             <span>Mover categoria para cima</span>
           </button>
-          <button type="button" role="menuitem" class="context-menu-item" disabled={targetCatIdx === -1 || targetCatIdx >= orderedChatCategories.length - 1} onclick={() => { closeAdminContextMenu(); moveCategory(sec.id, 'down'); }}>
+          <button type="button" role="menuitem" class="context-menu-item" disabled={targetCatIdx === -1 || targetCatIdx >= orderedChatCategories.length - 1} onclick={() => { const targetId = sec.id; closeAdminContextMenu(); moveCategory(targetId, 'down'); }}>
             <ArrowDown size={14} />
             <span>Mover categoria para baixo</span>
           </button>
         {/if}
         <div class="context-menu-divider" role="separator"></div>
-        <button type="button" role="menuitem" class="context-menu-item danger" onclick={() => { closeAdminContextMenu(); openDeleteCategoryModal(sec); }}>
+        <button type="button" role="menuitem" class="context-menu-item danger" onclick={() => { const target = sec; closeAdminContextMenu(); if (target) openDeleteCategoryModal(target); }}>
           <Trash2 size={14} />
           <span>Excluir categoria</span>
         </button>
       {:else}
-        {@const ch = adminContextMenu.target}
-        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { closeAdminContextMenu(); openEditChannelModal(ch); }}>
+        {@const ch = activeAdminMenu.target}
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = ch; closeAdminContextMenu(); if (target) openEditChannelModal(target); }}>
           <Edit2 size={14} />
           <span>Editar canal e permissões</span>
         </button>
-        <button type="button" role="menuitem" class="context-menu-item" disabled={targetChIdx <= 0} onclick={() => { closeAdminContextMenu(); moveChannel(ch.id, 'up'); }}>
+        <button type="button" role="menuitem" class="context-menu-item" disabled={targetChIdx <= 0} onclick={() => { const targetId = ch.id; closeAdminContextMenu(); moveChannel(targetId, 'up'); }}>
           <ArrowUp size={14} />
           <span>Mover canal para cima</span>
         </button>
-        <button type="button" role="menuitem" class="context-menu-item" disabled={targetChIdx === -1 || targetChIdx >= localChannels.length - 1} onclick={() => { closeAdminContextMenu(); moveChannel(ch.id, 'down'); }}>
+        <button type="button" role="menuitem" class="context-menu-item" disabled={targetChIdx === -1 || targetChIdx >= localChannels.length - 1} onclick={() => { const targetId = ch.id; closeAdminContextMenu(); moveChannel(targetId, 'down'); }}>
           <ArrowDown size={14} />
           <span>Mover canal para baixo</span>
         </button>
-        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { closeAdminContextMenu(); archiveChannelFromModal(ch); }}>
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = ch; closeAdminContextMenu(); if (target) archiveChannelFromModal(target); }}>
           <Archive size={14} />
           <span>Arquivar canal</span>
         </button>
         <div class="context-menu-divider" role="separator"></div>
-        <button type="button" role="menuitem" class="context-menu-item danger" onclick={() => { closeAdminContextMenu(); openDeleteChannelModal(ch); }}>
+        <button type="button" role="menuitem" class="context-menu-item danger" onclick={() => { const target = ch; closeAdminContextMenu(); if (target) openDeleteChannelModal(target); }}>
           <Trash2 size={14} />
           <span>Excluir canal</span>
         </button>
@@ -2503,65 +2640,66 @@
 
   <!-- Mobile long-press context menu for Categories & Channels -->
   {#if mobileAdminContext && isOwnerOrAdmin}
+    {@const activeMobileAdmin = mobileAdminContext}
     <div class="mobile-msg-menu-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeMobileAdminContext)}>
       <div
         class="mobile-msg-menu"
-        data-testid={mobileAdminContext.kind === 'category' ? 'mobile-cat-context-menu' : 'mobile-ch-context-menu'}
+        data-testid={activeMobileAdmin.kind === 'category' ? 'mobile-cat-context-menu' : 'mobile-ch-context-menu'}
         role="menu"
-        aria-label={mobileAdminContext.kind === 'category' ? 'Ações da categoria' : 'Ações do canal'}
+        aria-label={activeMobileAdmin.kind === 'category' ? 'Ações da categoria' : 'Ações do canal'}
         tabindex="-1"
       >
-        {#if mobileAdminContext.kind === 'category'}
-          {@const sec = mobileAdminContext.target}
+        {#if activeMobileAdmin.kind === 'category'}
+          {@const sec = activeMobileAdmin.target}
           {@const targetCatIdx = orderedChatCategories.findIndex((c) => c.id === sec.id)}
           <div class="mobile-msg-menu-header">
             <span class="mobile-menu-author">Categoria: {sec.name}</span>
           </div>
-          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { closeMobileAdminContext(); showMobileChannelsDrawer = false; openCategoryModal(sec); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = sec; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openCategoryModal(target); }}>
             <Edit2 size={16} />
             <span>Renomear / Permissões</span>
           </button>
-          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { closeMobileAdminContext(); showMobileChannelsDrawer = false; openCreateChannelForCategory(sec.persisted ? sec.id : undefined); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = sec; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openCreateChannelForCategory(target.persisted ? target.id : undefined); }}>
             <Plus size={16} />
             <span>Novo canal nesta categoria</span>
           </button>
           {#if sec.persisted}
-            <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetCatIdx <= 0} onclick={() => { closeMobileAdminContext(); moveCategory(sec.id, 'up'); }}>
+            <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetCatIdx <= 0} onclick={() => { const targetId = sec.id; closeMobileAdminContext(); moveCategory(targetId, 'up'); }}>
               <ArrowUp size={16} />
               <span>Mover categoria para cima</span>
             </button>
-            <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetCatIdx === -1 || targetCatIdx >= orderedChatCategories.length - 1} onclick={() => { closeMobileAdminContext(); moveCategory(sec.id, 'down'); }}>
+            <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetCatIdx === -1 || targetCatIdx >= orderedChatCategories.length - 1} onclick={() => { const targetId = sec.id; closeMobileAdminContext(); moveCategory(targetId, 'down'); }}>
               <ArrowDown size={16} />
               <span>Mover categoria para baixo</span>
             </button>
           {/if}
-          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { closeMobileAdminContext(); showMobileChannelsDrawer = false; openDeleteCategoryModal(sec); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { const target = sec; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openDeleteCategoryModal(target); }}>
             <Trash2 size={16} />
             <span>Excluir categoria</span>
           </button>
         {:else}
-          {@const ch = mobileAdminContext.target}
+          {@const ch = activeMobileAdmin.target}
           {@const targetChIdx = localChannels.findIndex((c) => c.id === ch.id)}
           <div class="mobile-msg-menu-header">
             <span class="mobile-menu-author">#{ch.name}</span>
           </div>
-          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { closeMobileAdminContext(); showMobileChannelsDrawer = false; openEditChannelModal(ch); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = ch; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openEditChannelModal(target); }}>
             <Edit2 size={16} />
             <span>Editar canal e permissões</span>
           </button>
-          <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetChIdx <= 0} onclick={() => { closeMobileAdminContext(); moveChannel(ch.id, 'up'); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetChIdx <= 0} onclick={() => { const targetId = ch.id; closeMobileAdminContext(); moveChannel(targetId, 'up'); }}>
             <ArrowUp size={16} />
             <span>Mover canal para cima</span>
           </button>
-          <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetChIdx === -1 || targetChIdx >= localChannels.length - 1} onclick={() => { closeMobileAdminContext(); moveChannel(ch.id, 'down'); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetChIdx === -1 || targetChIdx >= localChannels.length - 1} onclick={() => { const targetId = ch.id; closeMobileAdminContext(); moveChannel(targetId, 'down'); }}>
             <ArrowDown size={16} />
             <span>Mover canal para baixo</span>
           </button>
-          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { closeMobileAdminContext(); showMobileChannelsDrawer = false; archiveChannelFromModal(ch); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = ch; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) archiveChannelFromModal(target); }}>
             <Archive size={16} />
             <span>Arquivar canal</span>
           </button>
-          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { closeMobileAdminContext(); showMobileChannelsDrawer = false; openDeleteChannelModal(ch); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { const target = ch; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openDeleteChannelModal(target); }}>
             <Trash2 size={16} />
             <span>Excluir canal</span>
           </button>
@@ -3049,6 +3187,61 @@
   </div>
 {/if}
 
+<!-- Modal: Lightbox de Imagem do Chat -->
+{#if lightboxAttachment}
+  <div
+    class="chat-lightbox-backdrop"
+    data-testid="chat-image-lightbox"
+    role="presentation"
+    onclick={(event) => dismissBackdrop(event, () => (lightboxAttachment = null))}
+  >
+    <div class="chat-lightbox-dialog" role="dialog" aria-modal="true" aria-label={lightboxAttachment.filename} tabindex="-1">
+      <div class="chat-lightbox-header">
+        <div class="chat-lightbox-title-wrap">
+          <span class="chat-lightbox-title">{lightboxAttachment.filename}</span>
+          {#if lightboxAttachment.sizeLabel}
+            <span class="chat-lightbox-size">{lightboxAttachment.sizeLabel}</span>
+          {/if}
+        </div>
+        <div class="chat-lightbox-actions">
+          <a
+            href={lightboxAttachment.previewUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="chat-lightbox-btn"
+          >
+            <ExternalLink size={14} />
+            <span>Original</span>
+          </a>
+          <a
+            href={lightboxAttachment.downloadUrl}
+            download={lightboxAttachment.filename}
+            class="chat-lightbox-btn primary"
+          >
+            <Download size={14} />
+            <span>Baixar</span>
+          </a>
+          <button
+            type="button"
+            class="btn-icon-xs"
+            aria-label="Fechar visualização"
+            onclick={() => (lightboxAttachment = null)}
+          >
+            <X size={18} />
+          </button>
+        </div>
+      </div>
+      <div class="chat-lightbox-body">
+        <img
+          src={lightboxAttachment.previewUrl}
+          alt={lightboxAttachment.filename}
+          class="chat-lightbox-img"
+        />
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
   .chat-module-root {
     display: flex;
@@ -3185,7 +3378,17 @@
   }
 
   .channel-order-controls {
-    display: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    flex-shrink: 0;
+  }
+
+  .channel-nav-item-wrapper:hover .channel-order-controls,
+  .channel-nav-item-wrapper:focus-within .channel-order-controls {
+    opacity: 1;
   }
 
   .btn-order-arrow {
@@ -4164,7 +4367,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 100;
+    z-index: 1000;
   }
 
   .modal-card-sm {
@@ -4272,7 +4475,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.7);
-    z-index: 200;
+    z-index: 1100;
     display: flex;
     align-items: flex-end;
   }
@@ -4406,7 +4609,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.75);
-    z-index: 350;
+    z-index: 1200;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -4628,7 +4831,7 @@
 
   .desktop-context-menu {
     position: fixed;
-    z-index: 260;
+    z-index: 1100;
     min-width: 210px;
     max-width: 240px;
     padding: 0.35rem;
@@ -4865,5 +5068,214 @@
     .chat-thread-drawer {
       display: none;
     }
+    .chat-image-attachment-card,
+    .chat-file-attachment-card {
+      max-width: 100%;
+    }
+    .chat-img-thumb {
+      max-height: 220px;
+    }
+  }
+
+  /* Inline Image & File Attachments (Discord-like) */
+  .chat-image-attachment-card {
+    margin-top: 0.4rem;
+    display: inline-flex;
+    flex-direction: column;
+    max-width: min(360px, 100%);
+    border-radius: 10px;
+    overflow: hidden;
+    background: #141418;
+    border: 1px solid #27272a;
+  }
+
+  .chat-img-thumb-btn {
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: #09090b;
+    cursor: zoom-in;
+    display: block;
+    line-height: 0;
+  }
+
+  .chat-img-thumb {
+    display: block;
+    width: auto;
+    max-width: min(360px, 100%);
+    max-height: 300px;
+    object-fit: contain;
+    margin: 0 auto;
+  }
+
+  .chat-img-meta-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.6rem;
+    background: #18181c;
+    border-top: 1px solid #27272a;
+    font-size: 0.72rem;
+  }
+
+  .chat-file-attachment-card {
+    margin-top: 0.4rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    max-width: min(380px, 100%);
+    padding: 0.55rem 0.75rem;
+    border-radius: 10px;
+    background: #141418;
+    border: 1px solid #27272a;
+  }
+
+  :global(.chat-file-ico) {
+    color: #818cf8;
+    flex-shrink: 0;
+  }
+
+  .chat-file-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .chat-att-name {
+    color: #e4e4e7;
+    font-weight: 600;
+    font-size: 0.78rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chat-att-size {
+    color: #71717a;
+    font-size: 0.68rem;
+    white-space: nowrap;
+  }
+
+  .chat-att-download-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.22rem 0.5rem;
+    border-radius: 6px;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: #c7d2fe;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .chat-att-download-link:hover {
+    background: rgba(99, 102, 241, 0.28);
+    color: #ffffff;
+  }
+
+  /* Lightbox */
+  .chat-lightbox-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.88);
+    backdrop-filter: blur(4px);
+    z-index: 1250;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+  }
+
+  .chat-lightbox-dialog {
+    display: flex;
+    flex-direction: column;
+    max-width: 94vw;
+    max-height: 92dvh;
+    background: #111115;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+  }
+
+  .chat-lightbox-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.65rem 0.9rem;
+    background: #18181c;
+    border-bottom: 1px solid #27272a;
+  }
+
+  .chat-lightbox-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .chat-lightbox-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #f4f4f5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-lightbox-size {
+    font-size: 0.72rem;
+    color: #9ca3af;
+    white-space: nowrap;
+  }
+
+  .chat-lightbox-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .chat-lightbox-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.65rem;
+    border-radius: 7px;
+    background: #27272a;
+    color: #e4e4e7;
+    font-size: 0.76rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .chat-lightbox-btn.primary {
+    background: #4f46e5;
+    color: #ffffff;
+  }
+
+  .chat-lightbox-body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.75rem;
+    background: #09090b;
+    overflow: auto;
+  }
+
+  .chat-lightbox-img {
+    display: block;
+    max-width: 88vw;
+    max-height: 78dvh;
+    object-fit: contain;
+    border-radius: 6px;
   }
 </style>

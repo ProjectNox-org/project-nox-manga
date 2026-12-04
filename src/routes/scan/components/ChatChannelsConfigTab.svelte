@@ -190,9 +190,10 @@
     categoryModalOpen = true;
   }
 
-  function openEditCategoryModal(catId: string) {
-    const cat = orderedCategories.find((c) => c.id === catId);
-    if (!cat) return;
+  function openEditCategoryModal(catOrId: any) {
+    const catId = typeof catOrId === 'string' ? catOrId : String(catOrId?.id || '');
+    const cat = orderedCategories.find((c) => c.id === catId) || (typeof catOrId === 'object' ? catOrId : null);
+    if (!cat || cat.id === 'NONE') return;
     editingCategoryObj = cat;
     categoryFormName = cat.name || '';
     categoryFormPerms = createPermissionStateFromRecord(cat);
@@ -244,7 +245,7 @@
     actionName: string,
     fd: FormData
   ): Promise<{ ok: boolean; status?: number; message?: string; data?: any }> {
-    const res = await fetch(`?/${actionName}`, { method: 'POST', body: fd });
+    const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScan?.id || '')}`, { method: 'POST', body: fd });
     let data: any = null;
     try {
       data = await res.json();
@@ -272,7 +273,11 @@
       const fd = new FormData();
       fd.set('scan_id', currentScan.id);
       if (editingCategoryObj) {
-        fd.set('category_id', editingCategoryObj.id);
+        if (editingCategoryObj.persisted) {
+          fd.set('category_id', editingCategoryObj.id);
+        } else {
+          fd.set('old_category', editingCategoryObj.name);
+        }
       }
       fd.set('name', trimmed);
       appendGranularPermissionsToFormData(fd, categoryFormPerms, Boolean(editingCategoryObj));
@@ -333,8 +338,14 @@
       fd.set('inherit_category_permissions', effectiveInherit ? 'true' : 'false');
       if (!effectiveInherit) {
         appendGranularPermissionsToFormData(fd, formPerms, Boolean(editingChannel));
+        if (editingChannel) {
+          fd.set('clear_roles', '1');
+          fd.set('clear_write_roles', '1');
+        }
       } else if (editingChannel) {
         appendGranularPermissionsToFormData(fd, createPermissionStateFromRecord({ type: formType }), true);
+        fd.set('clear_roles', '1');
+        fd.set('clear_write_roles', '1');
       }
 
       const result = await postAction(editingChannel ? 'updateChannel' : 'createChannel', fd);
@@ -702,7 +713,16 @@
                   <button
                     type="button"
                     class="btn-ghost-sm"
-                    onclick={() => openEditCategoryModal(cat.id)}
+                    onclick={() => openEditCategoryModal(cat)}
+                  >
+                    <Shield size={14} />
+                    <span>Permissões</span>
+                  </button>
+                {:else if cat.id !== 'NONE'}
+                  <button
+                    type="button"
+                    class="btn-ghost-sm"
+                    onclick={() => openEditCategoryModal(cat)}
                   >
                     <Shield size={14} />
                     <span>Permissões</span>
@@ -1643,7 +1663,7 @@
     align-items: center;
     justify-content: center;
     padding: 1rem;
-    z-index: 90;
+    z-index: 1000;
   }
 
   .channel-modal-dialog {
@@ -1740,54 +1760,6 @@
   .private-toggle-card span {
     font-size: 0.78rem;
     color: #94a3b8;
-  }
-
-  .permissions-box {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    padding: 0.85rem;
-    border-radius: 10px;
-    background: #0b0d14;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-  }
-
-  .perm-group {
-    display: flex;
-    flex-direction: column;
-    gap: 0.45rem;
-  }
-
-  .perm-label {
-    font-size: 0.76rem;
-    font-weight: 700;
-    color: #94a3b8;
-    text-transform: uppercase;
-  }
-
-  .perm-checks {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-  }
-
-  .check-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.35rem 0.65rem;
-    border-radius: 999px;
-    background: #171a27;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: #cbd5e1;
-    font-size: 0.78rem;
-    cursor: pointer;
-  }
-
-  .check-chip.checked {
-    background: rgba(139, 92, 246, 0.2);
-    border-color: rgba(139, 92, 246, 0.55);
-    color: #ede9fe;
   }
 
   .modal-foot {
