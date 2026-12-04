@@ -26,9 +26,129 @@
     ShieldCheck
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
-  import { enhance } from '$app/forms';
+  import { enhance, deserialize } from '$app/forms';
 
   let { data } = $props();
+
+  // M21 follow-ups: inline form per partner request, profile/members panel per scan
+  const HISTORY_LABELS: Record<string, string> = {
+    scan_partner_approve: 'Aprovada',
+    scan_partner_reject: 'Recusada',
+    scan_partner_reopen: 'Reaberta',
+    scan_partner_revoke: 'Revogada',
+    scan_partner_correction: 'Correção pedida'
+  };
+  let followup = $state<{ id: string; mode: 'reopen' | 'correction' | 'revoke' } | null>(null);
+  let followupText = $state('');
+  let actionBusy = $state(false);
+  let actionNotice = $state('');
+  let actionNoticeType = $state<'success' | 'error'>('success');
+  let profileScanId = $state<string | null>(null);
+  let profileDescription = $state('');
+  let profileLogo = $state<File | null>(null);
+  let membersScanId = $state<string | null>(null);
+  let membersList = $state<any[] | null>(null);
+  let membersLoading = $state(false);
+
+  function setActionNotice(text: string, type: 'success' | 'error') {
+    actionNotice = text;
+    actionNoticeType = type;
+  }
+
+  async function runAdminAction(name: string, fields: Record<string, string>): Promise<boolean> {
+    actionBusy = true;
+    actionNotice = '';
+    try {
+      const fd = new FormData();
+      for (const [k, v] of Object.entries(fields)) fd.set(k, v);
+      const response = await fetch(`/admin/scans?/${name}`, { method: 'POST', body: fd });
+      const result = deserialize(await response.text());
+      const message = (result as any).data?.message || 'Operação concluída.';
+      const ok = result.type === 'success';
+      setActionNotice(message, ok ? 'success' : 'error');
+      if (ok) await invalidateAll();
+      return ok;
+    } catch {
+      setActionNotice('Falha de rede ao executar a ação.', 'error');
+      return false;
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function submitFollowup(req: any) {
+    if (!followup || followup.id !== req.id) return;
+    const text = followupText.trim();
+    if (followup.mode === 'revoke' && !confirm(`Revogar a inscrição da scan "${req.scan_name}"? Ela será cancelada.`)) return;
+    const min = followup.mode === 'correction' ? 5 : 3;
+    if (text.length < min) {
+      setActionNotice(`Preencha ao menos ${min} caracteres.`, 'error');
+      return;
+    }
+    const name = followup.mode === 'reopen' ? 'reopenPartner' : followup.mode === 'correction' ? 'requestPartnerCorrection' : 'revokePartner';
+    const fields: Record<string, string> = { request_id: req.id };
+    if (followup.mode === 'correction') fields.message = text;
+    else fields.reason = text;
+    const ok = await runAdminAction(name, fields);
+    if (ok) {
+      followup = null;
+      followupText = '';
+    }
+  }
+
+  async function savePartnerScanProfile(scan: any) {
+    actionBusy = true;
+    actionNotice = '';
+    try {
+      let logoId = '';
+      if (profileLogo) {
+        const res = await fetch(`/api/upload?purpose=scan_logo&scan_id=${scan.id}`, {
+          method: 'POST',
+          body: profileLogo,
+          headers: { 'x-media-purpose': 'scan_logo' }
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.id) {
+          setActionNotice(json?.error || 'Falha ao enviar o logo.', 'error');
+          return;
+        }
+        logoId = json.id;
+      }
+      const ok = await runAdminAction('updateScan', {
+        scan_id: scan.id,
+        description: profileDescription,
+        logo_id: logoId
+      });
+      if (ok) {
+        profileScanId = null;
+        profileLogo = null;
+      }
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function toggleMembers(scan: any) {
+    if (membersScanId === scan.id) {
+      membersScanId = null;
+      return;
+    }
+    membersScanId = scan.id;
+    membersList = null;
+    membersLoading = true;
+    try {
+      const res = await fetch(`/api/internal/admin/scans/${scan.id}/membros`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        setActionNotice(json?.error || 'Falha ao carregar membros.', 'error');
+        membersScanId = null;
+        return;
+      }
+      membersList = json.members || [];
+    } finally {
+      membersLoading = false;
+    }
+  }
 
   // Navigation sections: Scans, Partner Requests, Project Requests
   let activeSection = $state<'scans' | 'partner_requests' | 'project_requests' | 'audit_log'>('scans');
@@ -47,7 +167,7 @@
 
   let search = $state('');
   let statusFilter = $state<'ALL' | 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED' | 'CLOSED'>('ALL');
-  let partnerFilter = $state<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  let partnerFilter = $state<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED'>('ALL');
   let projectFilter = $state<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
 
   let notice = $state('');
@@ -76,7 +196,8 @@
         r.scan_name.toLowerCase().includes(q) ||
         r.scan_slug.toLowerCase().includes(q) ||
         (r.members?.username || '').toLowerCase().includes(q) ||
-        (r.members?.display_name || '').toLowerCase().includes(q);
+        (r.members?.display_name || '').toLowerCase().includes(q) ||
+        (r.id || '').toLowerCase() === q.trim();
       const matchesStatus = partnerFilter === 'ALL' || r.status === partnerFilter;
       return matchesSearch && matchesStatus;
     })
@@ -301,6 +422,12 @@
     </button>
   </div>
 
+  {#if actionNotice}
+    <div class="followup-feedback" class:error={actionNoticeType === 'error'} role={actionNoticeType === 'error' ? 'alert' : 'status'}>
+      <span>{actionNotice}</span>
+    </div>
+  {/if}
+
   {#if activeSection === 'scans'}
     <!-- Toolbar & Filters -->
     <div class="toolbar-card">
@@ -462,6 +589,25 @@
                 <Users size={14} />
                 <span>Liderança</span>
               </button>
+              <button
+                class="btn-icon"
+                onclick={() => {
+                  if (profileScanId === scan.id) profileScanId = null;
+                  else {
+                    profileScanId = scan.id;
+                    profileDescription = scan.description || '';
+                    profileLogo = null;
+                  }
+                }}
+                aria-label={`Editar perfil da scan ${scan.name}`}
+              >
+                <Edit3 size={14} />
+                <span>Editar perfil</span>
+              </button>
+              <button class="btn-icon" onclick={() => toggleMembers(scan)} aria-label={`Ver membros da scan ${scan.name}`}>
+                <Users size={14} />
+                <span>Membros</span>
+              </button>
               <button class="btn-icon edit" onclick={() => openEditModal(scan)} title="Editar scan" aria-label={`Editar scan ${scan.name}`}>
                 <Edit3 size={14} />
                 <span>Editar</span>
@@ -483,6 +629,45 @@
               {/if}
             </div>
           </div>
+
+          {#if profileScanId === scan.id}
+            <form class="scan-panel" onsubmit={(e) => { e.preventDefault(); savePartnerScanProfile(scan); }}>
+              <label class="followup-label" for={`profile-desc-${scan.id}`}>Descrição (máx. 2000 caracteres)</label>
+              <textarea id={`profile-desc-${scan.id}`} class="followup-input" rows="4" maxlength="2000" bind:value={profileDescription}></textarea>
+              <label class="followup-label" for={`profile-logo-${scan.id}`}>Novo logo (opcional, imagem)</label>
+              <input id={`profile-logo-${scan.id}`} type="file" accept="image/*" onchange={(e) => (profileLogo = (e.currentTarget as HTMLInputElement).files?.[0] ?? null)} />
+              <div class="followup-actions">
+                <button type="submit" class="btn-followup" disabled={actionBusy}>
+                  <Check size={14} />
+                  <span>Salvar perfil</span>
+                </button>
+                <button type="button" class="btn-followup" onclick={() => (profileScanId = null)}>
+                  <X size={14} />
+                  <span>Cancelar</span>
+                </button>
+              </div>
+            </form>
+          {/if}
+
+          {#if membersScanId === scan.id}
+            <div class="scan-panel">
+              {#if membersLoading}
+                <p class="followup-label">Carregando membros…</p>
+              {:else if membersList && membersList.length}
+                <ul class="members-list">
+                  {#each membersList as m (m.id)}
+                    <li>
+                      @{m.username} — {m.role}
+                      {#if m.hidden_by_admin}<span class="history-meta">oculto</span>{/if}
+                      {#if !m.is_public}<span class="history-meta">privado</span>{/if}
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="followup-label">Nenhum membro cadastrado.</p>
+              {/if}
+            </div>
+          {/if}
         </div>
       {/each}
 
@@ -501,7 +686,7 @@
         <Search size={16} class="search-icon" />
         <input
           type="text"
-          placeholder="Buscar pedido por scan ou solicitante…"
+          placeholder="Buscar pedido por scan, solicitante ou ID completo…"
           bind:value={search}
           class="search-input"
         />
@@ -536,6 +721,13 @@
         >
           Rejeitados ({data.partnerRequests.filter((r: any) => r.status === 'REJECTED').length})
         </button>
+        <button
+          class="filter-chip"
+          class:active={partnerFilter === 'CANCELLED'}
+          onclick={() => (partnerFilter = 'CANCELLED')}
+        >
+          Cancelados ({data.partnerRequests.filter((r: any) => r.status === 'CANCELLED').length})
+        </button>
       </div>
     </div>
 
@@ -558,7 +750,7 @@
             </div>
 
             <span class="status-pill status-{req.status.toLowerCase()}">
-              {req.status === 'PENDING' ? 'Pendente' : req.status === 'APPROVED' ? 'Aprovado' : 'Rejeitado'}
+              {req.status === 'PENDING' ? 'Pendente' : req.status === 'APPROVED' ? 'Aprovado' : req.status === 'CANCELLED' ? 'Cancelado' : 'Rejeitado'}
             </span>
           </div>
 
@@ -672,8 +864,59 @@
                 <Ban size={14} />
                 <span>Rejeitar</span>
               </button>
+
+              <button type="button" class="btn-followup" onclick={() => { followup = { id: req.id, mode: 'correction' }; followupText = ''; }}>
+                <AlertTriangle size={14} />
+                <span>Pedir correção</span>
+              </button>
+
+              <button type="button" class="btn-followup danger" onclick={() => { followup = { id: req.id, mode: 'revoke' }; followupText = ''; }}>
+                <Ban size={14} />
+                <span>Revogar</span>
+              </button>
+            {/if}
+
+            {#if req.status === 'REJECTED'}
+              <button type="button" class="btn-followup" onclick={() => { followup = { id: req.id, mode: 'reopen' }; followupText = ''; }}>
+                <Clock size={14} />
+                <span>Reavaliar</span>
+              </button>
             {/if}
           </div>
+
+          {#if followup && followup.id === req.id}
+            <form class="followup-form" onsubmit={(e) => { e.preventDefault(); submitFollowup(req); }}>
+              <label class="followup-label" for={`followup-${req.id}`}>
+                {followup.mode === 'correction' ? 'O que precisa ser corrigido (mín. 5 caracteres)' : followup.mode === 'reopen' ? 'Motivo da reavaliação (mín. 3 caracteres)' : 'Motivo da revogação (mín. 3 caracteres)'}
+              </label>
+              <textarea id={`followup-${req.id}`} class="followup-input" rows="2" maxlength="1000" bind:value={followupText} required></textarea>
+              <div class="followup-actions">
+                <button type="submit" class="btn-followup" disabled={actionBusy}>
+                  <Check size={14} />
+                  <span>Confirmar</span>
+                </button>
+                <button type="button" class="btn-followup" onclick={() => { followup = null; followupText = ''; }}>
+                  <X size={14} />
+                  <span>Cancelar</span>
+                </button>
+              </div>
+            </form>
+          {/if}
+
+          {#if req.history?.length}
+            <div class="request-history">
+              <span class="sample-lbl">Histórico</span>
+              <ul>
+                {#each req.history as h (h.at + h.action)}
+                  <li>
+                    <strong>{HISTORY_LABELS[h.action] || h.action}</strong>
+                    <span class="history-meta">{new Date(h.at).toLocaleString('pt-BR')}{h.by ? ` · @${h.by}` : ''}</span>
+                    {#if h.text}<span class="history-text">{h.text}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
         </div>
       {/each}
 
@@ -2846,6 +3089,93 @@
     font-size: 12px;
     margin-top: 6px;
     font-weight: 500;
+  }
+
+  /* M21 follow-ups */
+  .btn-followup {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #d1cde0;
+  }
+  .btn-followup.danger {
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.3);
+  }
+  .btn-followup:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .followup-form,
+  .scan-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .followup-label {
+    font-size: 12px;
+    color: #9d99ab;
+  }
+  .followup-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.25);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+    font: inherit;
+  }
+  .followup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .followup-feedback {
+    margin: 0 0 12px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    background: rgba(16, 185, 129, 0.12);
+    color: #6ee7b7;
+  }
+  .followup-feedback.error {
+    background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5;
+  }
+  .request-history ul,
+  .members-list {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: #d1cde0;
+  }
+  .history-meta {
+    color: #9d99ab;
+    margin-left: 6px;
+  }
+  .history-text {
+    display: block;
+    color: #9d99ab;
+    overflow-wrap: anywhere;
   }
 
 </style>
