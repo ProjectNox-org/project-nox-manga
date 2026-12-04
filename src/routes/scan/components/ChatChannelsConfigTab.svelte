@@ -557,6 +557,17 @@
   }
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape') {
+      modalOpen = false;
+      categoryModalOpen = false;
+      deletingCategory = null;
+      deletingChannel = null;
+    }
+  }}
+/>
+
 <div class="channels-admin-root">
   <header class="channels-header">
     <div class="channels-header-copy">

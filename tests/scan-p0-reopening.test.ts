@@ -57,7 +57,7 @@ describe('P0 Reopening — BRT Deadline & Extension Rules', () => {
   });
 
   it('allows multi-step extensions strictly up to original claimed_at + 3 days BRT', () => {
-    const claimedAt = new Date(Date.now() - 2 * 3600_000).toISOString();
+    const claimedAt = new Date().toISOString();
     const anchorYmd = getSaoPauloDateKey(new Date(claimedAt));
     const sameDayDue = `${anchorYmd}T23:59:59-03:00`;
 
