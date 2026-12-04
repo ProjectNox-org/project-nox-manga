@@ -1,6 +1,7 @@
 <script lang="ts">
   import { coverFallback } from '$lib/cover-fallback';
   import { goto, invalidateAll } from '$app/navigation';
+  import { deserialize } from '$app/forms';
   import { page } from '$app/state';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import {
@@ -27,6 +28,7 @@
     Sparkles,
     User,
     UserCheck,
+    RotateCcw,
     BookOpen,
     Layers,
     MapPin,
@@ -205,14 +207,15 @@
 
   async function parseActionResult(res: Response) {
     const text = await res.text();
+    // Action failures carry devalue-encoded data: decode with deserialize so data.error/data.message are readable.
     let data: any = null;
     try {
-      data = JSON.parse(text);
+      data = deserialize(text);
     } catch {
-      // not direct JSON
+      // not an action response
     }
     if (!res.ok) {
-      const msg = data?.message || data?.error || (data?.data && (data.data.message || data.data.error)) || `Erro HTTP ${res.status}`;
+      const msg = data?.data?.message || data?.data?.error || data?.message || data?.error || `Erro HTTP ${res.status}`;
       throw new Error(msg);
     }
     if (data && data.type === 'failure') {
@@ -474,6 +477,9 @@
       return;
     }
     if (actionType === 'suspend_user' && !confirm('Confirmar suspensão deste usuário do Project Nox?')) {
+      return;
+    }
+    if (actionType === 'reactivate_user' && !confirm('Reativar a conta deste usuário?')) {
       return;
     }
 
@@ -1600,6 +1606,34 @@
             Todas ({data.moderationStatusCounts.ALL})
           </button>
         </div>
+
+        <div class="toolbar-secondary">
+          <div class="filter-pills-row">
+            <button type="button" class="filter-pill" class:active={currentType === 'ALL'} onclick={() => setTypeFilter('ALL')}>Todos tipos</button>
+            <button type="button" class="filter-pill" class:active={currentType === 'COMMENT'} onclick={() => setTypeFilter('COMMENT')}>Comentário</button>
+            <button type="button" class="filter-pill" class:active={currentType === 'USER'} onclick={() => setTypeFilter('USER')}>Usuário</button>
+          </div>
+        </div>
+
+        <div class="toolbar-search-wrap">
+          <input
+            type="search"
+            class="filter-search-input"
+            aria-label="Buscar moderação"
+            placeholder="Buscar motivo, texto, @usuário ou ID"
+            value={page.url.searchParams.get('q') || ''}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                const url = new URL(page.url);
+                const q = e.currentTarget.value.trim();
+                if (q) url.searchParams.set('q', q);
+                else url.searchParams.delete('q');
+                url.searchParams.delete('antes');
+                goto(url.toString(), { keepFocus: true, noScroll: true });
+              }
+            }}
+          />
+        </div>
       </div>
 
       <!-- Moderation Items List -->
@@ -1769,6 +1803,8 @@
                     </span>
                   {/if}
 
+                  <button type="button" class="btn-secondary btn-touch" onclick={() => (detailReportId = rep.id)}>Detalhes e histórico</button>
+
                   <!-- STAGE 1: UNASSIGNED (NOVO / PENDENTE) -->
                   {#if rep.status === 'NOVO' || (!rep.assigned && rep.status !== 'RESOLVIDO' && rep.status !== 'REJEITADO')}
                     <button
@@ -1814,16 +1850,7 @@
                     <!-- Moderation Content Actions -->
                     <div class="mod-buttons-cluster">
                       {#if rep.visibilityStatus === 'DELETED'}
-                        <button
-                          type="button"
-                          class="btn-mod-action btn-restore"
-                          disabled={busy}
-                          onclick={() => moderate('unhide', { reportId: rep.id, commentId: rep.comment?.id })}
-                          title="Restaurar visibilidade do comentário"
-                        >
-                          <Eye size={13} />
-                          <span>Restaurar</span>
-                        </button>
+                        <span class="mod-location-text">Comentário excluído (não pode ser restaurado)</span>
                       {:else if rep.comment}
                         {#if rep.comment.removed}
                           <button
@@ -1871,6 +1898,17 @@
                             <UserX size={13} />
                             <span>Suspender</span>
                           </button>
+                        {:else if rep.comment.author?.id && rep.isAuthorSuspended}
+                          <button
+                            type="button"
+                            class="btn-mod-action btn-restore"
+                            disabled={busy}
+                            onclick={() => moderate('reactivate_user', { reportId: rep.id, targetUserId: rep.comment.author.id })}
+                            title="Reativar a conta deste usuário"
+                          >
+                            <UserCheck size={13} />
+                            <span>Reativar conta</span>
+                          </button>
                         {/if}
                       {/if}
 
@@ -1909,6 +1947,43 @@
                         <span>Dispensado por <strong>@{rep.resolver?.username || rep.resolver?.display_name || 'Admin'}</strong> {rep.resolved_at ? `em ${formatTicketDate(rep.resolved_at)}` : ''}</span>
                       {/if}
                     </div>
+
+                    <div class="mod-buttons-cluster">
+                      <button
+                        type="button"
+                        class="btn-mod-action"
+                        disabled={busy}
+                        onclick={() => reopenClusterReports([rep.id])}
+                        title="Reabrir esta denúncia para revisão (apelação)"
+                      >
+                        <RotateCcw size={13} />
+                        <span>Reabrir para revisão</span>
+                      </button>
+                      {#if rep.comment?.removed && !rep.comment?.deleted}
+                        <button
+                          type="button"
+                          class="btn-mod-action btn-restore"
+                          disabled={busy}
+                          onclick={() => moderate('unhide', { reportId: rep.id, commentId: rep.comment.id })}
+                          title="Restaurar comentário ocultado"
+                        >
+                          <Eye size={13} />
+                          <span>Restaurar comentário</span>
+                        </button>
+                      {/if}
+                      {#if rep.comment?.author?.id && rep.isAuthorSuspended}
+                        <button
+                          type="button"
+                          class="btn-mod-action btn-restore"
+                          disabled={busy}
+                          onclick={() => moderate('reactivate_user', { targetUserId: rep.comment.author.id })}
+                          title="Reativar a conta deste usuário"
+                        >
+                          <UserCheck size={13} />
+                          <span>Reativar conta</span>
+                        </button>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
 
@@ -1929,8 +2004,26 @@
             </article>
           {/each}
         </div>
+
+        <nav class="reports-pagination" aria-label="Paginação de moderação">
+          {#if data.reportsPaged}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(null)}>Voltar ao início</a>
+          {/if}
+          {#if data.moderationNextCursor}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(data.moderationNextCursor)}>Próxima página</a>
+          {/if}
+          <p class="reports-page-note">Mostrando até 100 denúncias por página</p>
+        </nav>
       {/if}
     </section>
+    {#if detailReportId}
+      <ReportTicketDetail
+        reportId={detailReportId}
+        isAdmin={data.isAdmin}
+        onclose={() => (detailReportId = null)}
+        onchanged={() => invalidateAll()}
+      />
+    {/if}
   {/if}
 
   <!-- TAB 4: ADESÃO DE OBRAS (ADMIN OU GERENTE AUTORIZADO) -->

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { X, Copy, Download, Pencil, Trash2, RotateCcw } from '@lucide/svelte';
+  import { deserialize } from '$app/forms';
 
   let {
     reportId,
@@ -30,7 +31,15 @@
     report_message_add: 'Mensagem',
     report_message_edit: 'Editou mensagem',
     report_message_delete: 'Removeu mensagem',
-    report_attachment_add: 'Anexou'
+    report_attachment_add: 'Anexou',
+    report_attachment_delete: 'Anexo excluído',
+    moderation_hide: 'Comentário ocultado',
+    moderation_unhide: 'Comentário restaurado',
+    moderation_delete: 'Comentário excluído',
+    moderation_suspend_user: 'Conta suspensa',
+    moderation_reactivate_user: 'Conta reativada',
+    moderation_dismiss_report: 'Denúncia dispensada (falso positivo)',
+    moderation_resolve_report: 'Denúncia resolvida'
   };
   const CLOSED = ['RESOLVIDO', 'REJEITADO'];
   const MAX_BODY = 4000;
@@ -83,12 +92,12 @@
     const text = await res.text();
     let parsed: any = null;
     try {
-      parsed = JSON.parse(text);
+      parsed = deserialize(text);
     } catch {
-      // not JSON
+      // not an action response
     }
     if (!res.ok || parsed?.type === 'failure' || parsed?.type === 'error') {
-      throw new Error(parsed?.data?.message || parsed?.error?.message || parsed?.message || `Operação recusada (HTTP ${res.status}).`);
+      throw new Error(parsed?.data?.message || parsed?.data?.error || parsed?.error?.message || parsed?.message || `Operação recusada (HTTP ${res.status}).`);
     }
     return parsed;
   }
@@ -152,6 +161,14 @@
   function removeMessage(id: string) {
     if (!confirm('Remover esta mensagem?')) return;
     runAction('deleteReportMessage', { messageId: id }, 'Mensagem removida.');
+  }
+
+  function deleteAttachment(attachmentId: string) {
+    const reason = prompt('Motivo da exclusão (mínimo 3 caracteres)');
+    if (reason === null) return;
+    const confirmText = prompt('Digite EXCLUIR para confirmar');
+    if (confirmText === null) return;
+    runAction('deleteReportAttachment', { attachmentId, reason: reason.trim(), confirm: confirmText }, 'Anexo excluído.');
   }
 
   async function uploadFile(e: Event) {
@@ -344,6 +361,9 @@
                 <span class="file-name">{a.original_filename}</span>
                 <span class="muted">{fmtSize(a.size)} · {fmtDate(a.created_at)}</span>
                 <a class="btn" href="/api/internal/tickets/anexo/{a.id}" download><Download size={14} /> Baixar</a>
+                {#if isAdmin}
+                  <button type="button" class="btn" disabled={busy} onclick={() => deleteAttachment(a.id)}><Trash2 size={14} /> Excluir</button>
+                {/if}
               </li>
             {/each}
           </ul>
