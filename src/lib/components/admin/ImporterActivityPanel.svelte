@@ -213,7 +213,7 @@
               <dt>Obra</dt>
               <dd>{#if j.work_id}<a href={`/admin/obras/${j.work_id}`}>{j.work_title || j.work_id}</a>{:else}ainda não cadastrada{/if}</dd>
               <dt>Capítulo</dt><dd>{j.chapter_number ?? '—'}{#if j.chapter_key} · <code>{j.chapter_key}</code>{/if}</dd>
-              <dt>Fonte</dt><dd>{j.selected_source || '—'}{#if j.requested_source && j.requested_source !== j.selected_source} (pedida: {j.requested_source}){/if}</dd>
+              <dt>Fonte</dt><dd>{j.selected_source || j.requested_source || '—'}{#if !j.selected_source && j.requested_source} (pedida; ainda não usada){:else if j.requested_source && j.requested_source !== j.selected_source} (pedida: {j.requested_source}){/if}</dd>
               <dt>Tentativas</dt><dd>{j.attempts} de {j.max_attempts}</dd>
               <dt>Motivo</dt><dd>{j.reason || '—'}</dd>
               <dt>Worker</dt><dd>{j.lease_owner ? `${j.lease_owner} (até ${when(j.lease_until)})` : 'nenhum no momento'}</dd>
