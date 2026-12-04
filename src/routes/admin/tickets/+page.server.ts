@@ -1,6 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { decidePartnerRequest } from '$lib/server/scan-partner-review';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { parsePartnerRequestMeta } from '$lib/scans';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
@@ -12,7 +12,7 @@ import {
   withSingleFlightCache
 } from '$lib/server/admin-cache';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { canModerateCommunity, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+import { applyMemberSuspension, canModerateCommunity, invalidateMemberSuspension } from '$lib/server/admin-rbac';
 import type { PageServerLoad, Actions } from './$types';
 import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
 import {
@@ -26,6 +26,7 @@ import {
 } from '$lib/server/report-tickets';
 
 const REPORTS_PAGE = 100;
+const MODERATION_TARGETS = ['COMMENT', 'USER'];
 
 export const load: PageServerLoad = async ({ locals, url, platform }) => {
   if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
@@ -154,12 +155,14 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
       // 3. Moderation Reports Query (Comment & User issues, ADMIN/MODERATOR — only fetched when tab === 'moderacao')
       let rawModeration: any[] = [];
+      let moderationNextCursor: string | null = null;
       if (canModerate && activeTab === 'moderacao') {
         let query = `
           SELECT 
             r.id, r.target_type, r.work_id, r.chapter_id, r.comment_id, r.reason, r.details, r.status,
             r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
             r.created_at, r.updated_at,
+            to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
             CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
             CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
             CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
@@ -187,9 +190,29 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           params.push(statusFilter);
           query += ` AND r.status = $${params.length}`;
         }
-        query += ` ORDER BY r.created_at DESC LIMIT 100;`;
+        if (MODERATION_TARGETS.includes(typeFilter)) {
+          params.push(typeFilter);
+          query += ` AND r.target_type = $${params.length}`;
+        }
+        if (searchQuery && UUID_RE.test(searchQuery)) {
+          params.push(searchQuery);
+          query += ` AND (r.id = $${params.length}::uuid OR r.comment_id = $${params.length}::uuid OR r.target_user_id = $${params.length}::uuid)`;
+        } else if (searchQuery) {
+          // Reason, comment text and the reported person's name; never the reporter's.
+          params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+          const n = params.length;
+          query += ` AND (r.reason ILIKE $${n} OR r.details ILIKE $${n} OR c.body ILIKE $${n} OR tu.username ILIKE $${n} OR ca.username ILIKE $${n})`;
+        }
+        if (cursor) {
+          params.push(cursor.at, cursor.id);
+          query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+        }
+        params.push(REPORTS_PAGE + 1);
+        query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
         const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
-        rawModeration = res.rows;
+        rawModeration = res.rows.slice(0, REPORTS_PAGE);
+        const last = rawModeration[rawModeration.length - 1];
+        moderationNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
       }
 
       // 4. Scan Work Requests Query (SITE MANAGERS: ADMIN OR GERENTE — only fetched when tab === 'obras')
@@ -557,6 +580,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         partnerStatusCounts,
         moderationReports: enrichedModeration,
         moderationStatusCounts,
+        moderationNextCursor,
         workRequests: rawWorkRequests,
         workRequestStatusCounts,
         ticketStats: {
@@ -597,6 +621,9 @@ export const actions: Actions = {
     if (!rep) {
       return fail(404, { error: 'Relatório não encontrado.' });
     }
+    if (MODERATION_TARGETS.includes(rep.target_type) && !canModerateCommunity(locals.role)) {
+      return fail(403, { error: 'Denúncias de comentário/usuário são decididas só por Líder ou Moderador.' });
+    }
 
     // MANDATORY WORKFLOW GUARD: Must assume ticket before issuing a verdict (resolving/rejecting)
     if (newStatus === 'RESOLVIDO' || newStatus === 'REJEITADO') {
@@ -623,7 +650,7 @@ export const actions: Actions = {
 
     // Reopening (closed → open) clears the verdict on the row; the previous verdict stays in the audit event.
     const reopening = CLOSED_REPORT_STATUSES.includes(rep.status) && !CLOSED_REPORT_STATUSES.includes(newStatus);
-    await executeYugabyteSql(
+    const updated = await executeYugabyteSql(
       `UPDATE public.reports
        SET status = $1,
            resolution_notes = COALESCE($2, resolution_notes),
@@ -632,10 +659,12 @@ export const actions: Actions = {
            assigned_to = COALESCE($5, assigned_to),
            assigned_at = COALESCE($6::timestamptz, assigned_at),
            updated_at = now()
-       WHERE id = $7;`,
-      [newStatus, notes || null, resolvedBy, resolvedAt, assignedTo, assignedAt, reportId, reopening],
+       WHERE id = $7 AND status = $9 RETURNING id;`,
+      [newStatus, notes || null, resolvedBy, resolvedAt, assignedTo, assignedAt, reportId, reopening, rep.status],
       platform?.env
     );
+    // Optimistic check: someone else changed the status between our read and this write.
+    if (!updated.rows[0]) return fail(409, { error: 'Este ticket acabou de ser alterado por outra pessoa. Recarregue a página.' });
     await auditReport(platform?.env, locals.user.id, reopening ? 'report_reopen' : 'report_status', reportId, {
       from: rep.status,
       to: newStatus,
@@ -823,8 +852,8 @@ export const actions: Actions = {
       return fail(400, { error: `Escreva entre 1 e ${REPORT_MESSAGE_MAX} caracteres.` });
     }
     const rep = await executeYugabyteSql(
-      `SELECT reporter_id FROM public.reports WHERE id = $1 AND deleted_at IS NULL AND target_type NOT IN ('COMMENT', 'USER')`,
-      [reportId],
+      `SELECT reporter_id FROM public.reports WHERE id = $1 AND deleted_at IS NULL AND (target_type NOT IN ('COMMENT', 'USER') OR $2::boolean)`,
+      [reportId, canModerateCommunity(locals.role)],
       platform?.env
     );
     if (!rep.rows[0]) return fail(404, { error: 'Ticket não encontrado.' });
@@ -995,136 +1024,186 @@ export const actions: Actions = {
     return { success: true, reviewedPartner: { scan_id: createdScanId } };
   },
 
+  deleteReportAttachment: async ({ request, locals, platform }) => {
+    // Evidence removal is a Líder/Moderador decision; the file stays in the vault and the row is soft-deleted.
+    if (!locals.user || !isSiteAdminRole(locals.role)) return fail(403, { error: 'Só Líder ou Moderador podem excluir evidências.' });
+    const form = await request.formData();
+    const attachmentId = String(form.get('attachmentId') || '');
+    const reason = String(form.get('reason') || '').trim();
+    if (!UUID_RE.test(attachmentId)) return fail(400, { error: 'Anexo inválido.' });
+    if (form.get('confirm') !== 'EXCLUIR') return fail(400, { error: 'Confirme a exclusão digitando EXCLUIR.' });
+    if (reason.length < 3 || reason.length > 500) return fail(400, { error: 'Explique o motivo (3 a 500 caracteres).' });
+    const { rows } = await executeYugabyteSql(
+      `UPDATE public.report_attachments SET deleted_at = now(), deleted_by = $2
+        WHERE id = $1 AND deleted_at IS NULL
+      RETURNING report_id, original_filename, checksum, size;`,
+      [attachmentId, locals.user.id],
+      platform?.env
+    );
+    if (!rows[0]) return fail(409, { error: 'Anexo já excluído ou inexistente.' });
+    await auditReport(platform?.env, locals.user.id, 'report_attachment_delete', rows[0].report_id, {
+      attachment_id: attachmentId,
+      file: rows[0].original_filename,
+      checksum: rows[0].checksum,
+      size: rows[0].size,
+      reason
+    });
+    invalidateAdminTicketsCache();
+    return { success: true };
+  },
+
   moderateComment: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only Lider (ADMIN) and Moderador (MODERATOR) can execute community moderation
-    if (!canModerateCommunity(locals.role)) {
+    if (!locals.user || !canModerateCommunity(locals.role)) {
       return fail(403, { message: 'Acesso negado. Apenas Líderes e Moderadores podem moderar a comunidade.' });
     }
+    const user = locals.user;
 
     const formData = await request.formData();
-    const reportId = formData.get('report_id') as string;
-    const commentId = formData.get('comment_id') as string;
-    const actionType = formData.get('action') as string;
-    const notes = (formData.get('notes') as string || '').trim();
+    const reportId = String(formData.get('report_id') || '');
+    const commentId = String(formData.get('comment_id') || '');
+    const targetUserId = String(formData.get('target_user_id') || '');
+    const actionType = String(formData.get('action') || '');
+    const notes = String(formData.get('notes') || '').trim().slice(0, 1000);
 
-    // MANDATORY WORKFLOW GUARD: If operating on a report, must assume it before taking verdict actions
-    if (reportId) {
-      const repRes = await executeYugabyteSql(
-        `SELECT id, assigned_to, status FROM public.reports WHERE id = $1 LIMIT 1;`,
-        [reportId],
-        platform?.env
-      ).catch(() => ({ rows: [] }));
-      const rep = repRes.rows[0];
-
-      if (rep && !rep.assigned_to) {
-        return fail(400, { message: 'Você precisa assumir esta denúncia antes de executar ações de moderação ou emitir um veredito.' });
-      }
-      if (rep && rep.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
-        return fail(403, { message: 'Apenas o moderador responsável pode executar decisões nesta denúncia.' });
-      }
+    const COMMENT_ACTIONS = ['hide', 'unhide', 'delete'];
+    const USER_ACTIONS = ['suspend_user', 'reactivate_user'];
+    const VERDICT: Record<string, string | null> = {
+      hide: 'RESOLVIDO', delete: 'RESOLVIDO', suspend_user: 'RESOLVIDO', resolve_report: 'RESOLVIDO',
+      dismiss_report: 'REJEITADO', unhide: null, reactivate_user: null
+    };
+    if (!(actionType in VERDICT)) return fail(400, { message: 'Ação de moderação desconhecida.' });
+    if (reportId && !UUID_RE.test(reportId)) return fail(400, { message: 'Denúncia inválida.' });
+    if (!reportId && !COMMENT_ACTIONS.includes(actionType) && !USER_ACTIONS.includes(actionType)) {
+      return fail(400, { message: 'Denúncia inválida.' });
     }
+    if (COMMENT_ACTIONS.includes(actionType) && !UUID_RE.test(commentId)) return fail(400, { message: 'Comentário inválido.' });
+    if (USER_ACTIONS.includes(actionType) && !UUID_RE.test(targetUserId)) return fail(400, { message: 'Usuário alvo inválido.' });
 
-    if (actionType === 'hide') {
-      if (!commentId) return fail(400, { message: 'Comentário inválido.' });
-      await executeYugabyteSql(`UPDATE public.comments SET removed = true WHERE id = $1;`, [commentId], platform?.env);
-      if (reportId) {
-        await executeYugabyteSql(
-          `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-          [notes || 'Comentário ocultado pela moderação.', locals.user!.id, reportId],
-          platform?.env
+    type Outcome = { ok: true; suspensionTarget?: string } | { ok: false; status: number; message: string };
+    const no = (status: number, message: string): Outcome => ({ ok: false, status, message });
+    let outcome: Outcome;
+    try {
+      // One transaction with row locks: two moderators deciding the same report serialize, and the
+      // second sees the closed status (409) instead of overwriting the first verdict.
+      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+        let rep: any = null;
+        if (reportId) {
+          rep = (await client.query(
+            `SELECT id, assigned_to, status, comment_id, target_user_id, reporter_id
+               FROM public.reports WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
+            [reportId]
+          )).rows[0];
+          if (!rep) return no(404, 'Denúncia não encontrada.');
+          if (!rep.assigned_to) return no(400, 'Você precisa assumir esta denúncia antes de executar ações de moderação ou emitir um veredito.');
+          if (rep.assigned_to !== user.id && !isSiteAdminRole(locals.role)) {
+            return no(403, 'Apenas o moderador responsável pode executar decisões nesta denúncia.');
+          }
+          if (VERDICT[actionType] && CLOSED_REPORT_STATUSES.includes(rep.status)) {
+            return no(409, 'Esta denúncia já foi decidida (talvez por outro moderador). Recarregue a página.');
+          }
+          if (commentId && rep.comment_id && rep.comment_id !== commentId) return no(400, 'O comentário não pertence a esta denúncia.');
+        }
+
+        const meta: Record<string, unknown> = { report_id: rep?.id ?? null, notes: notes || null };
+        let notifyAuthor: { userId: string; body: string } | null = null;
+
+        if (COMMENT_ACTIONS.includes(actionType)) {
+          const c = (await client.query(
+            `SELECT id, user_id, removed, COALESCE(deleted, false) AS deleted FROM public.comments WHERE id = $1::uuid FOR UPDATE`,
+            [commentId]
+          )).rows[0];
+          if (!c) return no(404, 'Comentário não encontrado.');
+          meta.comment_id = c.id;
+          meta.comment_author_id = c.user_id;
+          if (c.deleted) return no(409, 'Este comentário foi excluído e não pode mais ser alterado.');
+          if (actionType === 'hide') {
+            // A second report on an already hidden comment can still be closed; a bare repeat is a no-op conflict.
+            if (c.removed && !rep) return no(409, 'O comentário já está oculto.');
+            await client.query(`UPDATE public.comments SET removed = true, updated_at = now() WHERE id = $1::uuid`, [commentId]);
+            notifyAuthor = { userId: c.user_id, body: 'Um comentário seu foi ocultado pela moderação por violar as regras da comunidade.' };
+          } else if (actionType === 'unhide') {
+            if (!c.removed) return no(409, 'O comentário já está visível.');
+            await client.query(`UPDATE public.comments SET removed = false, updated_at = now() WHERE id = $1::uuid`, [commentId]);
+          } else {
+            await client.query(
+              `UPDATE public.comments SET removed = true, deleted = true, deleted_at = now(), updated_at = now() WHERE id = $1::uuid`,
+              [commentId]
+            );
+            // Other open reports on the same comment have nothing left to decide.
+            const closed = await client.query(
+              `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, resolved_by = $2, resolved_at = now(), updated_at = now()
+                WHERE comment_id = $3::uuid AND deleted_at IS NULL AND status NOT IN ('RESOLVIDO', 'REJEITADO') AND id IS DISTINCT FROM $4::uuid
+              RETURNING id`,
+              ['Comentário excluído pela moderação (denúncia relacionada).', user.id, commentId, rep?.id ?? null]
+            );
+            meta.closed_related_reports = closed.rows.map((r: any) => r.id);
+            notifyAuthor = { userId: c.user_id, body: 'Um comentário seu foi excluído pela moderação por violar as regras da comunidade.' };
+          }
+        }
+
+        if (USER_ACTIONS.includes(actionType)) {
+          if (rep?.target_user_id && rep.target_user_id !== targetUserId && !rep.comment_id) {
+            return no(400, 'O usuário não corresponde à denúncia.');
+          }
+          const susp = await applyMemberSuspension(client, {
+            actorId: user.id,
+            actorRole: locals.role,
+            targetUserId,
+            suspended: actionType === 'suspend_user',
+            reason: notes || (actionType === 'suspend_user' ? 'Usuário suspenso via fila de moderação.' : 'Conta reativada via fila de moderação.')
+          });
+          if (!susp.ok) return no(susp.status, susp.error);
+          meta.target_user_id = targetUserId;
+          if (actionType === 'reactivate_user') {
+            notifyAuthor = { userId: targetUserId, body: 'Sua conta foi reativada pela moderação.' };
+          }
+        }
+
+        const toStatus = rep ? VERDICT[actionType] : null;
+        if (toStatus) {
+          await client.query(
+            `UPDATE public.reports SET status = $1, resolution_notes = $2, resolved_by = $3, resolved_at = now(), updated_at = now() WHERE id = $4::uuid`,
+            [toStatus, notes || (toStatus === 'REJEITADO' ? 'Denúncia dispensada pela moderação.' : 'Ocorrência resolvida pela moderação.'), user.id, rep.id]
+          );
+          meta.from = rep.status;
+          meta.to = toStatus;
+          if (rep.reporter_id) {
+            await client.query(
+              `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key) VALUES ($1, 'report', $2, '/notificacoes', $3)
+               ON CONFLICT DO NOTHING`,
+              [
+                rep.reporter_id,
+                `Sua denúncia foi ${toStatus === 'RESOLVIDO' ? 'resolvida' : 'encerrada sem ação'} pela moderação.`,
+                `report:${rep.id}:${toStatus}`
+              ]
+            );
+          }
+        }
+        if (notifyAuthor) {
+          await client.query(
+            `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key) VALUES ($1, 'moderation', $2, '/notificacoes', $3)
+             ON CONFLICT DO NOTHING`,
+            [notifyAuthor.userId, notifyAuthor.body, `moderation:${actionType}:${commentId || targetUserId}:${Date.now()}`]
+          );
+        }
+
+        // History is read by report id; without a report the event is keyed by the moderated comment/user.
+        await client.query(
+          `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)`,
+          [user.id, `moderation_${actionType}`, rep?.id || commentId || targetUserId, JSON.stringify(meta)]
         );
-      }
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'hide' };
-    }
-
-    if (actionType === 'unhide') {
-      if (!commentId) return fail(400, { message: 'Comentário inválido.' });
-      await executeYugabyteSql(
-        `UPDATE public.comments SET removed = false, deleted = false, deleted_at = NULL WHERE id = $1;`,
-        [commentId],
-        platform?.env
-      );
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'unhide' };
-    }
-
-    if (actionType === 'delete') {
-      if (!commentId) return fail(400, { message: 'Comentário inválido.' });
-
-      await executeYugabyteSql(
-        `UPDATE public.comments SET removed = true, deleted = true, deleted_at = now() WHERE id = $1;`,
-        [commentId],
-        platform?.env
-      );
-
-      const resolutionNotes = notes || 'Comentário excluído definitivamente pela moderação.';
-      await executeYugabyteSql(
-        `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE comment_id = $3 AND status IN ('NOVO', 'EM_ANALISE');`,
-        [resolutionNotes, locals.user!.id, commentId],
-        platform?.env
-      );
-
-      if (reportId) {
-        await executeYugabyteSql(
-          `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-          [resolutionNotes, locals.user!.id, reportId],
-          platform?.env
-        );
-      }
-
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'delete' };
-    }
-
-    if (actionType === 'suspend_user') {
-      const targetUserId = formData.get('target_user_id') as string;
-      if (!targetUserId) return fail(400, { message: 'Usuário alvo inválido.' });
-      const suspRes = await setMemberSuspensionAndAudit({
-        actorId: locals.user.id,
-        actorRole: locals.role,
-        targetUserId,
-        suspended: true,
-        reason: notes || 'Usuário suspenso via fila de moderação.',
-        platformEnv: platform?.env
+        return { ok: true, suspensionTarget: USER_ACTIONS.includes(actionType) ? targetUserId : undefined };
       });
-      if (!suspRes.ok) {
-        return fail(suspRes.status, { message: suspRes.error });
-      }
-      if (reportId) {
-        await executeYugabyteSql(
-          `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-          [notes || 'Usuário suspenso pela moderação.', locals.user!.id, reportId],
-          platform?.env
-        );
-      }
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'suspend_user' };
+    } catch (e: any) {
+      console.error('[MODERATION_FAIL]', actionType, e?.message || e);
+      return fail(503, { message: 'Não foi possível aplicar a moderação agora. Nada foi alterado; tente de novo.' });
     }
 
-    if (actionType === 'dismiss_report') {
-      if (!reportId) return fail(400, { message: 'Denúncia inválida.' });
-      await executeYugabyteSql(
-        `UPDATE public.reports SET status = 'REJEITADO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-        [notes || 'Denúncia dispensada pela moderação.', locals.user!.id, reportId],
-        platform?.env
-      );
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'dismiss_report' };
-    }
-
-    if (actionType === 'resolve_report') {
-      if (!reportId) return fail(400, { message: 'Denúncia inválida.' });
-      await executeYugabyteSql(
-        `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-        [notes || 'Ocorrência resolvida pela moderação.', locals.user!.id, reportId],
-        platform?.env
-      );
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'resolve_report' };
-    }
-
-    return fail(400, { message: 'Ação de moderação desconhecida.' });
+    if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
+    if (outcome.suspensionTarget) invalidateMemberSuspension(outcome.suspensionTarget);
+    invalidateAdminTicketsCache();
+    return { success: true, action: actionType };
   },
 
   claimTicket: async ({ request, locals, platform }) => {

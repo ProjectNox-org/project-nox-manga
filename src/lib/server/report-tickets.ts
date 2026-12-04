@@ -51,7 +51,7 @@ const MEMBER = (a: string) =>
   `CASE WHEN ${a}.id IS NOT NULL THEN json_build_object('id', ${a}.id, 'username', ${a}.username, 'display_name', ${a}.display_name) ELSE NULL END`;
 
 /** Staff view of one report. Conversation/attachments degrade to unavailable when the M20 migration is absent. */
-export async function loadReportDetail(env: any, id: string) {
+export async function loadReportDetail(env: any, id: string, includeModeration = false) {
   const { rows } = await executeYugabyteSql(
     `SELECT r.id, r.target_type, r.reason, r.details, r.status, COALESCE(to_jsonb(r)->>'priority', 'NORMAL') AS priority,
             r.resolution_notes, r.assigned_at, r.resolved_at, r.created_at, r.updated_at,
@@ -64,8 +64,8 @@ export async function loadReportDetail(env: any, id: string) {
        LEFT JOIN public.members res ON res.id = r.resolved_by
        LEFT JOIN public.chapters ch ON ch.id = r.chapter_id
        LEFT JOIN public.works w ON w.id = COALESCE(r.work_id, ch.work_id)
-      WHERE r.id = $1 AND r.deleted_at IS NULL AND r.target_type NOT IN ('COMMENT', 'USER')`,
-    [id],
+      WHERE r.id = $1 AND r.deleted_at IS NULL AND (r.target_type NOT IN ('COMMENT', 'USER') OR $2::boolean)`,
+    [id, includeModeration],
     env
   );
   const report = rows[0];

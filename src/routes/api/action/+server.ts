@@ -12,7 +12,16 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
-import { setMemberSiteRoleAndAudit, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+import { canModerateCommunity, setMemberSiteRoleAndAudit, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+
+/** Moderator actions on someone else's comment leave an audit row; a failed insert is logged, never silent. */
+async function auditModeration(env: any, actorId: string, action: string, targetId: string, metadata: Record<string, unknown>) {
+  await executeYugabyteSql(
+    `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb);`,
+    [actorId, action, targetId, JSON.stringify(metadata)],
+    env
+  ).catch((e: any) => console.error('[MODERATION_AUDIT_FAIL]', action, targetId, e?.message || e));
+}
 import {
   EDITOR_ACTIONS,
   OWNER_ACTIONS,
@@ -122,7 +131,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const commentId = body.data?.comment_id ? String(body.data.comment_id) : (body.data?.id ? String(body.data.id) : null);
     if (!commentId) error(400, 'ID do comentário obrigatório');
 
-    const isStaff = isSiteStaffRole(locals.role);
+    const isStaff = canModerateCommunity(locals.role);
 
     // 1. Fetch target comment from YugabyteDB
     const targetRes = await executeYugabyteSql<{ id: string; user_id: string; chapter_id: string; work_id: string }>(
@@ -159,6 +168,12 @@ export const POST = async ({ request, locals, platform }: any) => {
     });
 
     const deletedIds = (deleteRes?.rows || []).map((r) => r.id);
+    if (targetComment.user_id !== locals.user.id) {
+      await auditModeration(platform?.env, locals.user.id, 'moderation_comment_delete_api', commentId, {
+        comment_author_id: targetComment.user_id,
+        removed_ids: deletedIds
+      });
+    }
     return json({
       ok: true,
       deleted_id: targetComment.id,
@@ -190,8 +205,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     // Role check: Author or verified Staff/Admin
     const r = (locals.role || '').toUpperCase();
     const isAuthorized =
-      targetComment.user_id === locals.user.id ||
-      ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(r);
+      targetComment.user_id === locals.user.id || canModerateCommunity(r);
 
     if (!isAuthorized) {
       error(403, 'Você não tem permissão para moderar esta mídia');
