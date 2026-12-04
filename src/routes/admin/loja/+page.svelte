@@ -64,7 +64,6 @@
 
   // PROFILE_BANNER and COMMENT_BANNER are one list for ordering (same as the kind filter).
   const orderGroup = (kind: string) => (kind === 'PROFILE_BANNER' ? 'COMMENT_BANNER' : kind);
-  let visibleIds = $derived(new Set((filteredItems as any[]).map((f) => f.id)));
   let orderedByKind = $derived.by(() => {
     const groups: Record<string, any[]> = {};
     for (const i of data.items || []) (groups[orderGroup(i.kind)] ??= []).push(i);
@@ -435,6 +434,8 @@
       return (sortOrder === 'preco_desc' ? -diff : diff) || String(a.name).localeCompare(String(b.name), 'pt-BR');
     })
   );
+
+  let visibleIds = $derived(new Set((filteredItems as any[]).map((f) => f.id)));
 
   function formatXp(n: number = 0) {
     return new Intl.NumberFormat('pt-BR').format(n);
