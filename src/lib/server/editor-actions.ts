@@ -2,6 +2,7 @@ import { error } from '@sveltejs/kit';
 import { withYugabyteTransaction } from '$lib/server/yugabyte';
 import { isSiteAdminRole } from '$lib/role-labels';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
+import { invalidateSiteSettings } from '$lib/server/site-settings-cache';
 
 // Port of the PL/pgSQL public.editor_action (Supabase era). The supabase-zero change (e094f6f, 2026-11-03)
 // dropped the RPC dispatch, and PG18 production never had the function, so saving works, tags and shop items,
@@ -379,19 +380,52 @@ export type OwnerAction = (typeof OWNER_ACTIONS)[number];
 
 // The settings table also holds the Importer's control state (importer_protective_stop, importer_p0_cycle_state…);
 // only the public site keys may be edited from the panel.
-export const PUBLIC_SETTING_KEYS = ['site_name', 'description', 'contact', 'maintenance', 'registration_open'] as const;
+export const PUBLIC_SETTING_KEYS = ['site_name', 'description', 'contact'] as const;
+
+const SETTING_CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F]/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Server-side rules for the panel's public settings; the returned value is the trimmed one to store.
+export function validateSettingValue(key: string, raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (!(PUBLIC_SETTING_KEYS as readonly string[]).includes(key)) {
+    return { ok: false, error: 'Esta configuração não pode ser alterada pelo painel.' };
+  }
+  const value = text(raw).trim();
+  if (SETTING_CONTROL_RE.test(value) || (key !== 'description' && value.includes('\n'))) {
+    return { ok: false, error: 'O valor contém caracteres inválidos.' };
+  }
+  if (key === 'site_name' && (value.length < 2 || value.length > 80)) {
+    return { ok: false, error: 'O nome deve ter entre 2 e 80 caracteres.' };
+  }
+  if (key === 'description' && value.length > 500) {
+    return { ok: false, error: 'A descrição deve ter no máximo 500 caracteres.' };
+  }
+  if (key === 'contact' && value && (value.length > 254 || !EMAIL_RE.test(value))) {
+    return { ok: false, error: 'Informe um e-mail válido (até 254 caracteres) ou deixe em branco.' };
+  }
+  return { ok: true, value };
+}
 
 export async function runOwnerAction(action: OwnerAction, data: Data, actorId: string, platformEnv?: any) {
-  return withYugabyteTransaction(platformEnv, async (client: Client) => {
+  const out = await withYugabyteTransaction(platformEnv, async (client: Client) => {
     let target: string | null = uuidOrNull(data.id);
     let res: { rowCount?: number | null };
     if (action === 'setting') {
       const key = text(data.key);
-      if (!(PUBLIC_SETTING_KEYS as readonly string[]).includes(key)) {
-        throw new EditorActionError('Esta configuração não pode ser alterada pelo painel.');
-      }
-      res = await client.query(`UPDATE public.settings SET value = $2 WHERE key = $1`, [key, text(data.value)]);
-      target = null;
+      const checked = validateSettingValue(key, data.value);
+      if (!checked.ok) throw new EditorActionError(checked.error);
+      const cur = await client.query(`SELECT value FROM public.settings WHERE key = $1 FOR UPDATE`, [key]);
+      if (!cur.rows[0]) throw new EditorActionError('Configuração inexistente.');
+      const before = cur.rows[0].value;
+      if (before === checked.value) return { ok: true, unchanged: true };
+      await client.query(`UPDATE public.settings SET value = $2 WHERE key = $1`, [key, checked.value]);
+      const metadata: Record<string, unknown> = { key, before, after: checked.value };
+      if (typeof data.reverted_audit_id === 'number') metadata.reverted_audit_id = data.reverted_audit_id;
+      await client.query(
+        `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'setting', NULL, $2::jsonb)`,
+        [actorId, JSON.stringify(metadata)]
+      );
+      return { ok: true };
     } else {
       if (!target) throw new EditorActionError('Registro inexistente');
       const sql = {
@@ -407,4 +441,7 @@ export async function runOwnerAction(action: OwnerAction, data: Data, actorId: s
     await client.query(`INSERT INTO public.audit_log (actor_id, action, target_id) VALUES ($1, $2, $3)`, [actorId, action, target]);
     return { ok: true };
   });
+  // After the commit, so a concurrent read cannot re-cache the old value.
+  if (action === 'setting') invalidateSiteSettings();
+  return out;
 }
