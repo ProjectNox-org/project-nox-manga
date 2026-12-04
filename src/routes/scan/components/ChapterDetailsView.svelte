@@ -283,6 +283,8 @@
     QC_REWORK_REQUESTED: 'Correção solicitada no QC',
     QC_APPROVED: 'Aprovado no QC',
     PUBLISHED: 'Capítulo publicado',
+    CHAPTER_PUBLISHED: 'Capítulo publicado',
+    CHAPTER_PUBLISHED_SIMULATION: 'Simulação de publicação',
     UNPUBLISHED: 'Capítulo despublicado',
     STAGE_RESET: 'Etapa reaberta',
     REASSIGNED: 'Responsável reatribuído'
