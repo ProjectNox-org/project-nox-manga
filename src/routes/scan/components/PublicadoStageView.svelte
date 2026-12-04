@@ -529,7 +529,7 @@
           publishedAt: ch.updated_at || ch.created_at || new Date().toISOString(),
           publishedBy: pubEvent?.user_name || 'Equipe Editorial',
           typesetVersion: ch.publication_version || pubEvent?.details?.version || 1,
-          conferenceConfirmedBy: confState?.confirmed_by_name || (confState?.confirmed_at ? 'Administrador' : null),
+          conferenceConfirmedBy: confState?.confirmed_by_name || (confState?.confirmed_at ? 'Gerente' : null),
           conferenceConfirmedAt: confState?.confirmed_at || null,
           isDemo: false,
           originType: 'PRODUCTION_PIPELINE'

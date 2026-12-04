@@ -41,6 +41,9 @@
   import {
     canManageMembers,
     canRemoveMember,
+    formatInviteGrantedSummary,
+    formatInvitePositionDisplayName,
+    getInviteRoleOptionsForCaller,
     normalizePositionName
   } from '$lib/scan-roles';
   import PipelineTab from './components/PipelineTab.svelte';
@@ -147,8 +150,9 @@
   }
 
   let positions = $derived(
-    dynamicModuleData.recruitment?.positions ||
-      dynamicModuleData.channels_admin?.positions ||
+    (dynamicModuleData.recruitment?.positions?.length ? dynamicModuleData.recruitment.positions : null) ||
+      (dynamicModuleData.team_invites?.positions?.length ? dynamicModuleData.team_invites.positions : null) ||
+      (dynamicModuleData.channels_admin?.positions?.length ? dynamicModuleData.channels_admin.positions : null) ||
       data.positions ||
       []
   );
@@ -598,7 +602,6 @@
     applications.filter((a: any) => ['PENDING', 'UNDER_REVIEW'].includes(a.status)).length
   );
 
-  let saving = $state(false);
   let showSuccess = $state(false);
 
   // Non-member request form state
@@ -616,14 +619,43 @@
 
   // Active member modals state
   let showInviteModal = $state(false);
-  let inviteRole = $state('MEMBER');
+  let inviteRole = $state('TRADUTOR');
   let inviteHours = $state(24);
+  let inviteExtraPositionIds = $state<string[]>([]);
+  let inviteError = $state('');
   let inviteSubmitting = $state(false);
   let copiedCode = $state<string | null>(null);
 
+  let inviteRoleOptions = $derived(getInviteRoleOptionsForCaller(data.userRole));
+
+  function openInviteModal() {
+    inviteRole = 'TRADUTOR';
+    inviteHours = 24;
+    inviteExtraPositionIds = [];
+    inviteError = '';
+    showInviteModal = true;
+    if (!positions || positions.length === 0) {
+      ensureModuleLoaded('team_invites');
+    }
+  }
+
+  function toggleInviteExtraPosition(posId: string) {
+    if (inviteExtraPositionIds.includes(posId)) {
+      inviteExtraPositionIds = inviteExtraPositionIds.filter((id) => id !== posId);
+    } else {
+      inviteExtraPositionIds = [...inviteExtraPositionIds, posId];
+    }
+  }
+
   let createdInvite = $derived(
     form && typeof form === 'object' && 'createdInvite' in form && form.createdInvite
-      ? (form.createdInvite as { code: string; expires_at: string; role: string; id: string })
+      ? (form.createdInvite as {
+          code: string;
+          expires_at: string;
+          role: string;
+          id: string;
+          positions?: Array<{ id: string; name: string }>;
+        })
       : null
   );
 
@@ -858,12 +890,6 @@
       settingsPreposition = data.currentScan.display_preposition;
     }
   });
-
-  const ROLE_LABELS: Record<string, string> = {
-    OWNER: 'Dono',
-    ADMIN: 'Gerente',
-    MEMBER: 'Membro'
-  };
 
   function copyInviteLink(code: string) {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://noxscans.com';
@@ -1211,7 +1237,7 @@
               <Settings size={22} />
             </div>
             <h3>Painel Dedicado e Equipe</h3>
-            <p>Gerencie membros da sua scan (Líder, Admins, Uploaders) e personalize a bio e redes do seu grupo.</p>
+            <p>Gerencie membros da sua scan (Dono, Gerentes e Equipe) e personalize a bio e redes do seu grupo.</p>
           </div>
         </div>
 
@@ -1692,7 +1718,7 @@
               <h2>Membros da Equipe ({team.length})</h2>
             </div>
             {#if ['OWNER', 'ADMIN'].includes(data.userRole)}
-              <button type="button" class="btn-sm-action" onclick={() => (showInviteModal = true)}>
+              <button type="button" class="btn-sm-action" onclick={openInviteModal}>
                 <Plus size={14} />
                 <span>Gerar Convite</span>
               </button>
@@ -1703,7 +1729,10 @@
             <div class="created-invite-banner">
               <div class="invite-banner-header">
                 <CheckCircle2 size={16} />
-                <span>Convite gerado com sucesso!</span>
+                <span>
+                  Convite gerado com sucesso!
+                  <strong>({formatInviteGrantedSummary(createdInvite.role, createdInvite.positions || [])})</strong>
+                </span>
               </div>
               <div class="invite-copy-group">
                 <input
@@ -1737,7 +1766,7 @@
                 {#each invites as inv (inv.id)}
                   <div class="active-invite-item">
                     <div class="invite-info-left">
-                      <span class="invite-role-tag">{ROLE_LABELS[inv.role] || inv.role}</span>
+                      <span class="invite-role-tag">{formatInviteGrantedSummary(inv.role, inv.positions || [])}</span>
                       <span class="invite-exp-tag">
                         <Clock size={11} />
                         <span>Expira {relativeTime(inv.expires_at)}</span>
@@ -1834,7 +1863,7 @@
                       {#each member.positions as pos (pos.position_id)}
                         <span class="pos-badge" class:primary={pos.is_primary}>
                           <span class="pos-emoji">{getPositionIcon(pos.name)}</span>
-                          {#if pos.is_primary}★ {/if}{pos.name}
+                          {#if pos.is_primary}★ {/if}{formatInvitePositionDisplayName(pos.name)}
                         </span>
                       {/each}
                     {:else}
@@ -2300,7 +2329,7 @@
             <div>
               <strong>Cargos Editoriais vs Permissões do Sistema</strong>
               <p>
-                Os cargos editoriais (ex: <em>Tradutor</em>, <em>Clean/Redraw</em>, <em>Typer</em>, <em>Revisor (QC)</em>) definem as funções públicas dos membros e são exibidos nos perfis dos usuários como "Tradutor {settingsPreposition} {data.currentScan?.name}" e nos créditos das obras. A permissão técnica de acesso (Líder, Admin, Uploader, Staff) é gerenciada separadamente na aba <strong>Equipe</strong>.
+                Os cargos editoriais (ex: <em>RAW Provider</em>, <em>Tradutor</em>, <em>Clean/Redraw</em>, <em>Typeset</em>, <em>Revisor (QC)</em>) definem as funções públicas dos membros e são exibidos nos perfis dos usuários como "Tradutor {settingsPreposition} {data.currentScan?.name}" e nos créditos das obras. A permissão técnica de acesso (Dono, Gerente, Staff) é gerenciada separadamente na aba <strong>Equipe</strong>.
               </p>
             </div>
           </div>
@@ -2564,99 +2593,19 @@
             </div>
           </div>
 
-          <section class="settings-section-card">
-            <div class="settings-card-heading">
-              <h3>Perfil e Links Públicos</h3>
-              <p>Descrição editorial, preposição de títulos e contatos oficiais exibidos na vitrine pública.</p>
+          {#if showSuccess}
+            <div class="success-banner">
+              <CheckCircle2 size={16} />
+              <span>Configurações salvas com sucesso!</span>
             </div>
+          {/if}
 
-            {#if showSuccess}
-              <div class="success-banner">
-                <CheckCircle2 size={16} />
-                <span>Configurações salvas com sucesso!</span>
-              </div>
-            {/if}
-
-            {#if form?.message}
-              <div class="error-banner">
-                <AlertCircle size={16} />
-                <span>{form.message}</span>
-              </div>
-            {/if}
-
-            <form
-              method="POST"
-              action="?/updateProfile"
-              use:enhance={() => {
-                saving = true;
-                return async ({ update }) => {
-                  saving = false;
-                  await update();
-                };
-              }}
-              class="settings-form"
-            >
-              <input type="hidden" name="scan_id" value={data.currentScan.id} />
-
-              <div class="form-field">
-                <label for="desc">Descrição / Bio da Scan:</label>
-                <textarea
-                  id="desc"
-                  name="description"
-                  rows="4"
-                  maxlength="2000"
-                  placeholder="Apresente sua scan para os leitores, gêneros preferidos, história do grupo..."
-                >{data.currentScan.description || ''}</textarea>
-              </div>
-
-              <!-- Display Preposition with Live Preview -->
-              <div class="form-field">
-                <label for="prep">Preposição Gramatical para Títulos e Perfis:</label>
-                <select
-                  id="prep"
-                  name="display_preposition"
-                  bind:value={settingsPreposition}
-                  class="form-select"
-                >
-                  <option value="de">de — Ex: Tradutor de {data.currentScan.name}</option>
-                  <option value="da">da — Ex: Tradutor da {data.currentScan.name}</option>
-                  <option value="do">do — Ex: Tradutor do {data.currentScan.name}</option>
-                </select>
-                <div class="prep-live-preview">
-                  <span>Prévia no Perfil dos Membros:</span>
-                  <strong>Tradutor {settingsPreposition} {data.currentScan.name}</strong>
-                </div>
-              </div>
-
-              <div class="form-row">
-                <div class="form-field flex-1">
-                  <label for="discord">Link de Convite do Discord:</label>
-                  <input
-                    id="discord"
-                    name="discord"
-                    type="url"
-                    placeholder="https://discord.gg/..."
-                    value={data.currentScan.discord || ''}
-                  />
-                </div>
-
-                <div class="form-field flex-1">
-                  <label for="website">Website Oficial (opcional):</label>
-                  <input
-                    id="website"
-                    name="website"
-                    type="url"
-                    placeholder="https://..."
-                    value={data.currentScan.website || ''}
-                  />
-                </div>
-              </div>
-
-              <button type="submit" class="btn-save" disabled={saving}>
-                {saving ? 'Salvando...' : 'Salvar Alterações'}
-              </button>
-            </form>
-          </section>
+          {#if form?.message}
+            <div class="error-banner">
+              <AlertCircle size={16} />
+              <span>{form.message}</span>
+            </div>
+          {/if}
 
           <SettingsTab
             currentScan={data.currentScan}
@@ -2737,7 +2686,7 @@
           works={data.works}
           scanId={data.currentScan?.id}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          isUploader={data.userRole === 'UPLOADER'}
+          isUploader={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
         />
 
       <!-- TAB PANE: REFERÊNCIAS -->
@@ -2747,7 +2696,7 @@
           works={data.works}
           scanId={data.currentScan?.id}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          isUploader={data.userRole === 'UPLOADER'}
+          isUploader={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
         />
 
       <!-- TAB PANE: WIKI -->
@@ -2961,30 +2910,66 @@
       <div class="modal-card mini-modal">
         <div class="modal-header">
           <h2 class="modal-title">Gerar Convite de Equipe</h2>
-          <button class="btn-close-modal" onclick={() => (showInviteModal = false)}><X size={18} /></button>
+          <button type="button" class="btn-close-modal" onclick={() => (showInviteModal = false)}><X size={18} /></button>
         </div>
         <form
           method="POST"
           action="?/createInvite"
           use:enhance={() => {
             inviteSubmitting = true;
-            return async ({ update }) => {
+            inviteError = '';
+            return async ({ result, update }) => {
               inviteSubmitting = false;
-              showInviteModal = false;
-              await update();
+              if (result.type === 'failure') {
+                inviteError = String((result.data as any)?.message || 'Não foi possível gerar o convite.');
+                await update();
+              } else if (result.type === 'error') {
+                inviteError = 'Erro ao comunicar com o servidor. Tente novamente.';
+              } else {
+                showInviteModal = false;
+                inviteExtraPositionIds = [];
+                await update();
+                await ensureModuleLoaded('team_invites', true);
+              }
             };
           }}
           class="modal-form"
         >
           <input type="hidden" name="scan_id" value={data.currentScan?.id} />
+          {#if inviteError}
+            <div class="modal-alert-error" role="alert">
+              <AlertCircle size={15} />
+              <span>{inviteError}</span>
+            </div>
+          {/if}
           <div class="form-field">
             <label for="inv-role">Cargo Concedido:</label>
             <select id="inv-role" name="role" bind:value={inviteRole} class="form-select">
-              <option value="MEMBER">Membro / Tradutor</option>
-              <option value="UPLOADER">Uploader / Revisor</option>
-              <option value="ADMIN">Administrador</option>
+              {#each inviteRoleOptions as opt (opt.code)}
+                <option value={opt.code}>{opt.label}</option>
+              {/each}
             </select>
           </div>
+          {#if inviteRole !== 'MANAGER' && positions.length > 0}
+            <div class="form-field">
+              <span class="invite-extra-label">Áreas editoriais adicionais (opcional):</span>
+              <div class="invite-extra-grid">
+                {#each positions as pos (pos.id)}
+                  {@const checked = inviteExtraPositionIds.includes(pos.id)}
+                  <label class="invite-extra-chip" class:is-checked={checked}>
+                    <input
+                      type="checkbox"
+                      name="position_ids"
+                      value={pos.id}
+                      checked={checked}
+                      onchange={() => toggleInviteExtraPosition(pos.id)}
+                    />
+                    <span>{formatInvitePositionDisplayName(pos.name)}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
           <div class="form-field">
             <label for="inv-hours">Validade do Link:</label>
             <select id="inv-hours" name="hours" bind:value={inviteHours} class="form-select">
@@ -3569,11 +3554,12 @@
 
               {#if reviewAddToTeam}
                 <div class="form-field mt-2">
-                  <label for="rev-role">Nível de Acesso Técnico:</label>
+                  <label for="rev-role">Nível de Acesso na Scan:</label>
                   <select id="rev-role" name="initial_role" bind:value={reviewInitialRole} class="form-select">
-                    <option value="MEMBER">Staff (Padrão editorial)</option>
-                    <option value="UPLOADER">Uploader (Permissão para postar capítulos)</option>
-                    <option value="ADMIN">Admin da Scan (Gestão de membros e vagas)</option>
+                    <option value="MEMBER">Staff da Scan (Padrão editorial)</option>
+                    {#if data.userRole === 'OWNER'}
+                      <option value="ADMIN">Gerente da Scan (Gestão da equipe)</option>
+                    {/if}
                   </select>
                 </div>
               {/if}
@@ -5080,6 +5066,8 @@
   .member-user {
     font-size: 0.75rem;
     color: #64748b;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .role-pill {
@@ -5564,10 +5552,49 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     padding: 0.6rem 0.85rem;
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 8px;
+  }
+
+  .invite-extra-label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+
+  .invite-extra-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-top: 0.25rem;
+  }
+
+  .invite-extra-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.32rem 0.6rem;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #cbd5e1;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .invite-extra-chip.is-checked {
+    background: rgba(139, 92, 246, 0.2);
+    border-color: rgba(167, 139, 250, 0.5);
+    color: #ede9fe;
+  }
+
+  .invite-extra-chip input {
+    accent-color: #8b5cf6;
   }
 
   .invite-info-left {
@@ -5796,10 +5823,12 @@
     background: rgba(0, 0, 0, 0.75);
     backdrop-filter: blur(8px);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
-    z-index: 999;
-    padding: 20px;
+    overflow-y: auto;
+    z-index: 1200;
+    padding: 90px 16px 24px;
+    box-sizing: border-box;
   }
 
   .modal-card {
@@ -5808,7 +5837,11 @@
     border-radius: 18px;
     width: 100%;
     max-width: 560px;
+    max-height: calc(100dvh - 116px);
+    overflow-y: auto;
+    margin: auto;
     padding: 24px;
+    box-sizing: border-box;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8);
   }
 
@@ -6343,10 +6376,25 @@
   .modal-actions {
     display: flex;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 0.75rem;
     margin-top: 0.5rem;
     padding-top: 1rem;
     border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  @media (max-width: 420px) {
+    .modal-card {
+      padding: 18px 14px;
+    }
+    .modal-actions {
+      flex-direction: column-reverse;
+      align-items: stretch;
+    }
+    .modal-actions > button {
+      width: 100%;
+      justify-content: center;
+    }
   }
 
   .btn-danger-action {
@@ -6756,6 +6804,10 @@
     flex-direction: column;
     gap: 0.9rem;
     height: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
     transition: border-color 0.16s ease, background-color 0.16s ease;
   }
 
@@ -7636,6 +7688,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     padding: 1rem 1.25rem;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.06);
@@ -7647,6 +7701,13 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+
+  .review-candidate-profile > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .review-candidate-profile strong {
@@ -7662,6 +7723,22 @@
 
   .review-vac-badge {
     text-align: right;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 520px) {
+    .review-vac-badge {
+      text-align: left;
+      flex: 1 1 100%;
+    }
+    .app-status-badge-wrap {
+      flex-direction: row;
+      align-items: center;
+      flex-wrap: wrap;
+      width: 100%;
+    }
   }
 
   .review-vac-badge span {

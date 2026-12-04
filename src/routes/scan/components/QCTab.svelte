@@ -1,18 +1,8 @@
 <script lang="ts">
   import {
     CheckCircle2,
-    AlertCircle,
     Plus,
-    Filter,
-    MessageSquare,
-    Check,
-    RotateCcw,
-    X,
-    Layers,
-    User,
-    Clock,
-    Tag,
-    Image as ImageIcon
+    X
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
@@ -20,9 +10,12 @@
   let {
     qcIssues = [],
     chapters = [],
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     works = [],
     team = [],
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     currentUserId = '',
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     isOwnerOrAdmin = false
   } = $props();
 
@@ -36,9 +29,6 @@
   let newIssueDesc = $state('');
   let newIssueChapterId = $state(chapters[0]?.id || '');
   let newIssueAssignee = $state('');
-
-  let activeIssueDetail = $state<any>(null);
-  let newCommentText = $state('');
 
   let filteredIssues = $derived(
     qcIssues.filter((issue: any) => {
@@ -91,7 +81,7 @@
         <label for="qc-chap" class="sr-only">Capítulo</label>
         <select id="qc-chap" bind:value={selectedChapterId} class="form-select-sm">
           <option value="ALL">Todos os Capítulos ({chapters.length})</option>
-          {#each chapters as chap}
+          {#each chapters as chap (chap.id)}
             <option value={chap.id}>Capítulo #{chap.number} {chap.title ? `— ${chap.title}` : ''}</option>
           {/each}
         </select>
@@ -100,19 +90,19 @@
       <div class="filter-col">
         <label for="qc-status" class="sr-only">Status</label>
         <select id="qc-status" bind:value={selectedStatus} class="form-select-sm">
-          <option value="ALL">Status: Todos</option>
+          <option value="ALL">Todos os status</option>
           <option value="OPEN">Abertas (Pendentes)</option>
           <option value="IN_PROGRESS">Em Correção</option>
           <option value="RESOLVED">Resolvidas</option>
-          <option value="WONT_FIX">Ignoradas (Won't Fix)</option>
+          <option value="WONT_FIX">Ignoradas</option>
         </select>
       </div>
 
       <div class="filter-col">
-        <label for="qc-type" class="sr-only">Tipo de Issue</label>
+        <label for="qc-type" class="sr-only">Tipo de Ocorrência</label>
         <select id="qc-type" bind:value={selectedType} class="form-select-sm">
-          <option value="ALL">Tipo de Problema: Todos</option>
-          {#each ISSUE_TYPES as t}
+          <option value="ALL">Todos os tipos</option>
+          {#each ISSUE_TYPES as t (t.code)}
             <option value={t.code}>{t.label}</option>
           {/each}
         </select>
@@ -154,7 +144,7 @@
                   <option value="OPEN" selected={issue.status === 'OPEN'}>Aberta</option>
                   <option value="IN_PROGRESS" selected={issue.status === 'IN_PROGRESS'}>Em Correção</option>
                   <option value="RESOLVED" selected={issue.status === 'RESOLVED'}>Resolvida</option>
-                  <option value="WONT_FIX" selected={issue.status === 'WONT_FIX'}>Won't Fix</option>
+                  <option value="WONT_FIX" selected={issue.status === 'WONT_FIX'}>Ignorada</option>
                 </select>
               </form>
             </div>
@@ -213,7 +203,7 @@
           <div class="form-group">
             <label for="qc-modal-chap" class="form-label">Capítulo</label>
             <select id="qc-modal-chap" name="chapterId" class="form-select" bind:value={newIssueChapterId} required>
-              {#each chapters as chap}
+              {#each chapters as chap (chap.id)}
                 <option value={chap.id}>Capítulo #{chap.number} {chap.title ? `— ${chap.title}` : ''}</option>
               {/each}
             </select>
@@ -237,7 +227,7 @@
           <div class="form-group">
             <label for="qc-modal-type" class="form-label">Tipo do Problema</label>
             <select id="qc-modal-type" name="issueType" class="form-select" bind:value={newIssueType}>
-              {#each ISSUE_TYPES as t}
+              {#each ISSUE_TYPES as t (t.code)}
                 <option value={t.code}>{t.label}</option>
               {/each}
             </select>
@@ -247,7 +237,7 @@
             <label for="qc-modal-assignee" class="form-label">Atribuir a (Opcional)</label>
             <select id="qc-modal-assignee" name="assignedTo" class="form-select" bind:value={newIssueAssignee}>
               <option value="">Ninguém (Fila Geral)</option>
-              {#each team as m}
+              {#each team as m (m.user_id || m.id)}
                 <option value={m.user_id}>{m.member?.display_name || m.member?.username || m.user_id}</option>
               {/each}
             </select>

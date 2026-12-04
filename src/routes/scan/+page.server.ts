@@ -17,6 +17,14 @@ import { withTimeout } from '$lib/server/resilience';
 import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
 import { buildScanWorkspaceUrl, isUuidString, normalizeScanSlug, RESERVED_SCAN_SLUGS } from '$lib/scan-url';
+import { findCanonicalPositionForInviteCode, SCAN_INVITE_ROLE_OPTIONS } from '$lib/scan-roles';
+import {
+  enrichInvitesWithPositions,
+  extractInvitePositionIds,
+  isValidUuid,
+  resolveInviteCreationPlan,
+  validateReviewApplicationRole
+} from '$lib/server/scan-invites';
 import {
   recordScanSlugHistory,
   resolveScanBySlugOrHistory,
@@ -581,7 +589,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       )
     : Promise.resolve(null);
 
-  const chatPositionsPromise = (!needsRecruitment && requestedTab === 'chat')
+  const chatPositionsPromise = (!needsRecruitment && (requestedTab === 'chat' || requestedTab === 'membros'))
     ? withTimeout(
         executeYugabyteSql<any>(`
           SELECT position.*
@@ -1134,7 +1142,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       positions: memberPosMap.get(r.members?.id) || []
     };
   });
-  const invites = invitesRes.data || [];
+  const invitesRaw = invitesRes.data || [];
   const projectRequests = projectRequestsRes.data || [];
   const catalogWorks = catalogWorksRes.data || [];
   const transferRequests = transferRequestsRes.data || [];
@@ -1410,6 +1418,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const adminPositions = adminChannelsSnapshot && adminChannelsSnapshot[1]?.rows?.length
     ? adminChannelsSnapshot[1].rows
     : positions;
+  const invites = enrichInvitesWithPositions(invitesRaw, adminPositions);
   const adminCategories = adminChannelsSnapshot ? (adminChannelsSnapshot[2]?.rows || []) : [];
   const adminMembers = adminChannelsSnapshot ? (adminChannelsSnapshot[3]?.rows || []) : [];
 
@@ -1492,7 +1501,7 @@ export const actions: Actions = {
     const memberRow = memberResult.rows[0] || null;
 
     if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      return fail(403, { message: 'Permissão negada. Apenas Líderes ou Administradores podem editar as informações da scan.' });
+      return fail(403, { message: 'Permissão negada. Apenas o Dono ou Gerentes podem editar as informações da scan.' });
     }
 
     const result = await executeYugabyteSql(
@@ -1530,7 +1539,7 @@ export const actions: Actions = {
 
     if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
       if (locals.role !== 'ADMIN') {
-        return fail(403, { message: 'Apenas Líderes ou Administradores da scan podem editar o perfil e identidade visual.' });
+        return fail(403, { message: 'Apenas o Dono ou Gerentes da scan podem editar o perfil e identidade visual.' });
       }
     }
 
@@ -1694,40 +1703,93 @@ export const actions: Actions = {
   createInvite: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = String(formData.get('scan_id') || '');
-    const rawRole = String(formData.get('role') || 'MEMBER').toUpperCase();
-    const role = rawRole === 'MANAGER' ? 'ADMIN' : rawRole;
-    const hours = parseInt(formData.get('hours') as string, 10) || 24;
-    const positionIdsRaw = formData.getAll('position_ids').map((v) => String(v).trim()).filter(Boolean);
-    const jsonPosRaw = formData.get('position_ids_json') ? String(formData.get('position_ids_json')) : '';
-    let parsedJsonPos: string[] = [];
-    if (jsonPosRaw) {
-      try {
-        const parsed = JSON.parse(jsonPosRaw);
-        if (Array.isArray(parsed)) parsedJsonPos = parsed.map((v) => String(v).trim()).filter(Boolean);
-      } catch { /* ignore */ }
-    }
-    const positionIds = Array.from(new Set([...positionIdsRaw, ...parsedJsonPos])).filter((id) =>
-      /^[0-9a-f-]{36}$/i.test(id)
-    );
+    const scanId = String(formData.get('scan_id') || '').trim();
+    const rawRole = String(formData.get('role') || formData.get('invite_role') || '').trim().toUpperCase();
+    const hoursRaw = formData.get('hours');
+    const { ids: submittedPositionIds, invalidFound } = extractInvitePositionIds(formData);
 
-    if (!scanId || !/^[0-9a-f-]{36}$/i.test(scanId)) {
+    if (!isValidUuid(scanId)) {
       return fail(400, { message: 'Scan inválida para gerar convite.' });
     }
-    if (role === 'OWNER') {
-      return fail(403, { message: 'Não é permitido convidar diretamente como Dono da Scan.' });
+
+    const memberRes = await executeYugabyteSql<{ role: string }>(
+      `SELECT role FROM public.scan_members
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+       LIMIT 1`,
+      [scanId, locals.user.id],
+      platform?.env
+    );
+    const callerRole = memberRes.rows[0]?.role || null;
+
+    const scanPosRes = await executeYugabyteSql<{
+      id: string;
+      name: string;
+      description: string | null;
+      display_order: number | null;
+      is_active: boolean | null;
+    }>(
+      `SELECT id, name, description, display_order, is_active
+       FROM public.scan_positions
+       WHERE scan_id = $1
+       ORDER BY display_order ASC`,
+      [scanId],
+      platform?.env
+    );
+    const scanPositions = scanPosRes.rows;
+
+    const plan = resolveInviteCreationPlan({
+      callerRole,
+      rawRole,
+      hoursRaw,
+      submittedPositionIds,
+      invalidPositionIdFound: invalidFound,
+      scanPositions
+    });
+
+    if (!plan.ok) {
+      return fail(plan.status, { message: plan.message });
     }
-    if (!['ADMIN', 'MEMBER'].includes(role)) {
-      return fail(400, { message: 'Papel administrativo inválido. Escolha Gerente (ADMIN) ou Membro.' });
+
+    let finalPositionIds = [...plan.positionIds];
+
+    // If invite selects an editorial role whose canonical position is not yet created on this scan,
+    // materialize the canonical scan_positions row so acceptance binds it cleanly in scan_member_positions.
+    if (
+      plan.canonicalCode &&
+      plan.canonicalCode !== 'MANAGER' &&
+      !findCanonicalPositionForInviteCode(plan.canonicalCode, scanPositions)
+    ) {
+      const opt = SCAN_INVITE_ROLE_OPTIONS.find((o) => o.code === plan.canonicalCode);
+      if (opt?.canonicalPositionName) {
+        const insertedPos = await executeYugabyteSql<{ id: string; name: string }>(
+          `INSERT INTO public.scan_positions (scan_id, name, description, display_order, is_active)
+           VALUES ($1, $2, $3, $4, true)
+           RETURNING id, name`,
+          [scanId, opt.canonicalPositionName, opt.canonicalDescription, opt.displayOrder],
+          platform?.env
+        );
+        if (insertedPos.rows[0]?.id) {
+          finalPositionIds = Array.from(new Set([insertedPos.rows[0].id, ...finalPositionIds]));
+          scanPositions.push({
+            id: insertedPos.rows[0].id,
+            name: insertedPos.rows[0].name,
+            description: opt.canonicalDescription,
+            display_order: opt.displayOrder,
+            is_active: true
+          });
+        }
+      }
     }
 
     try {
       const result = await executeYugabyteSql<{ result: any }>(
         `SELECT public.create_scan_invite_ysql($1::uuid, $2::uuid, $3::text, $4::integer, $5::uuid[]) AS result`,
-        [scanId, locals.user.id, role, hours, positionIds],
+        [scanId, locals.user.id, plan.dbRole, plan.hours, finalPositionIds],
         platform?.env
       );
-      return { success: true, createdInvite: result.rows[0]?.result };
+      const created = result.rows[0]?.result;
+      const [enriched] = created ? enrichInvitesWithPositions([created], scanPositions) : [created];
+      return { success: true, createdInvite: enriched };
     } catch (error: any) {
       const msg = String(error?.message || '');
       if (msg.includes('INVITE_ADMIN_REQUIRES_OWNER')) {
@@ -1736,6 +1798,9 @@ export const actions: Actions = {
       if (msg.includes('INVITE_OWNER_FORBIDDEN')) {
         return fail(403, { message: 'Não é permitido gerar convite com papel de Dono.' });
       }
+      if (msg.includes('INVITE_ROLE_INVALID')) {
+        return fail(400, { message: 'Cargo de convite inválido.' });
+      }
       return fail(403, { message: msg.slice(0, 240) || 'Não foi possível criar o convite.' });
     }
   },
@@ -1743,8 +1808,12 @@ export const actions: Actions = {
   revokeInvite: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const inviteId = formData.get('invite_id') as string;
-    const scanId = formData.get('scan_id') as string;
+    const inviteId = String(formData.get('invite_id') || '').trim();
+    const scanId = String(formData.get('scan_id') || '').trim();
+
+    if (!isValidUuid(inviteId) || !isValidUuid(scanId)) {
+      return fail(400, { message: 'Identificador de convite inválido.' });
+    }
 
     const memberResult = await executeYugabyteSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
@@ -1757,11 +1826,13 @@ export const actions: Actions = {
     }
 
     const result = await executeYugabyteSql(
-      `UPDATE public.scan_invites SET revoked = true
-       WHERE id = $1 AND scan_id = $2`,
+      `UPDATE public.scan_invites
+       SET revoked = true, status = 'REVOKED', revoked_at = now()
+       WHERE id = $1 AND scan_id = $2 AND used_at IS NULL AND revoked = false
+       RETURNING id`,
       [inviteId, scanId], platform?.env
     );
-    if (result.rowCount === 0) return fail(404, { message: 'Convite não encontrado.' });
+    if (result.rowCount === 0) return fail(400, { message: 'Convite já utilizado, revogado ou não encontrado.' });
     return { success: true, revoked: true };
   },
 
@@ -1981,7 +2052,7 @@ export const actions: Actions = {
     const userScanRole = permRes.rows[0]?.role;
     if (!userScanRole || !['OWNER', 'ADMIN'].includes(userScanRole)) {
       return fail(403, {
-        message: 'Apenas a liderança da scan (Dono ou Administradores) possui permissão para solicitar obras do catálogo.'
+        message: 'Apenas a liderança da scan (Dono ou Gerentes) possui permissão para solicitar obras do catálogo.'
       });
     }
 
@@ -2141,7 +2212,7 @@ export const actions: Actions = {
       [scanId, locals.user.id], platform?.env
     );
     if (!permRes.rows.length || !['OWNER', 'ADMIN'].includes(permRes.rows[0].role)) {
-      return fail(403, { message: 'Apenas o Dono ou Administradores da scan possuem permissão para alterar o status do projeto.' });
+      return fail(403, { message: 'Apenas o Dono ou Gerentes da scan possuem permissão para alterar o status do projeto.' });
     }
 
     // 2. Data Integrity & Safety Guard (Homologation Sandbox):
@@ -2181,7 +2252,7 @@ export const actions: Actions = {
       [scanId, locals.user.id], platform?.env
     );
     if (!permRes.rows.length || !['OWNER', 'ADMIN'].includes(permRes.rows[0].role)) {
-      return fail(403, { message: 'Apenas o Dono ou Administradores da scan possuem permissão para gerenciar esta obra.' });
+      return fail(403, { message: 'Apenas o Dono ou Gerentes da scan possuem permissão para gerenciar esta obra.' });
     }
 
     // 2. Verify work is associated with this scan
@@ -2320,11 +2391,54 @@ export const actions: Actions = {
   reviewApplication: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const applicationId = formData.get('application_id') as string;
-    const action = formData.get('action') as string; // 'APPROVE' | 'REJECT' | 'UNDER_REVIEW'
+    const applicationId = String(formData.get('application_id') || '').trim();
+    const action = String(formData.get('action') || '').trim(); // 'APPROVE' | 'REJECT' | 'UNDER_REVIEW'
     const notes = (formData.get('notes') as string)?.trim() || null;
     const addToTeam = formData.get('add_to_team') === 'true';
-    const initialRole = (formData.get('initial_role') as string) || 'MEMBER';
+    const rawInitialRole = String(formData.get('initial_role') || 'MEMBER').trim().toUpperCase();
+
+    if (!isValidUuid(applicationId)) {
+      return fail(400, { message: 'Candidatura inválida.' });
+    }
+
+    const preCheck = validateReviewApplicationRole({
+      callerRole: 'OWNER',
+      action,
+      addToTeam,
+      initialRole: rawInitialRole
+    });
+    if (!preCheck.ok) {
+      return fail(preCheck.status, { message: preCheck.message });
+    }
+
+    if (action.toUpperCase() === 'APPROVE' && addToTeam && preCheck.initialRole === 'ADMIN') {
+      const appLookup = await executeYugabyteSql<{ scan_id: string; caller_role: string | null }>(
+        `SELECT a.scan_id, m.role AS caller_role
+         FROM public.scan_applications a
+         LEFT JOIN public.scan_members m
+           ON m.scan_id = a.scan_id AND m.user_id = $2 AND COALESCE(m.hidden_by_admin, false) = false
+         WHERE a.id = $1
+         LIMIT 1`,
+        [applicationId, locals.user.id],
+        platform?.env
+      );
+      const appMeta = appLookup.rows[0];
+      if (!appMeta) {
+        return fail(404, { message: 'Candidatura não encontrada.' });
+      }
+
+      const roleCheck = validateReviewApplicationRole({
+        callerRole: appMeta.caller_role,
+        action,
+        addToTeam,
+        initialRole: rawInitialRole
+      });
+      if (!roleCheck.ok) {
+        return fail(roleCheck.status, { message: roleCheck.message });
+      }
+    }
+
+    const initialRole = preCheck.initialRole;
 
     let data: any;
     try {
@@ -2683,7 +2797,7 @@ export const actions: Actions = {
     const existing = lookup.rows[0];
     if (!existing) return fail(404, { message: 'Tarefa não encontrada.' });
     if (!isGlobalAdmin && !['OWNER', 'ADMIN'].includes(String(existing.member_role || ''))) {
-      return fail(403, { message: 'Somente Donos ou Administradores podem excluir tarefas.' });
+      return fail(403, { message: 'Somente o Dono ou Gerentes podem excluir tarefas.' });
     }
 
     const result = await executeYugabyteSql(
@@ -5574,7 +5688,7 @@ export const actions: Actions = {
     const memberRole = memberRes.rows[0]?.role;
     const isOwnerOrAdmin = ['OWNER', 'ADMIN'].includes(memberRole || '') || locals.role === 'ADMIN';
     if (!isOwnerOrAdmin) {
-      return fail(403, { message: 'Apenas Dono e Administrador têm permissão para publicar capítulos a partir do Pré-aprovado.' });
+      return fail(403, { message: 'Apenas Dono e Gerente têm permissão para publicar capítulos a partir do Pré-aprovado.' });
     }
 
     // 2. Validate work association with this scan
@@ -5798,7 +5912,7 @@ export const actions: Actions = {
     const memberRole = memberRes.rows[0]?.role;
     const isOwnerOrAdmin = ['OWNER', 'ADMIN'].includes(memberRole || '') || locals.role === 'ADMIN';
     if (!isOwnerOrAdmin) {
-      return fail(403, { message: 'Apenas Dono e Administrador têm permissão para homologar a conferência editorial.' });
+      return fail(403, { message: 'Apenas Dono e Gerente têm permissão para homologar a conferência editorial.' });
     }
 
     // 3. Fetch latest Typeset package to bind file_key and version
@@ -5840,7 +5954,7 @@ export const actions: Actions = {
     );
 
     // 5. Audit log in scan_chapter_timeline
-    const userName = locals.user.display_name || locals.user.username || (memberRole === 'OWNER' ? 'Dono' : 'Administrador');
+    const userName = locals.user.display_name || locals.user.username || (memberRole === 'OWNER' ? 'Dono' : 'Gerente');
     await executeYugabyteSql(
       `INSERT INTO public.scan_chapter_timeline
          (scan_id, production_chapter_id, event_type, user_id, user_name, details)
@@ -6078,7 +6192,7 @@ export const actions: Actions = {
 
     const isPrivileged = memberRow && ['OWNER', 'ADMIN'].includes(memberRow.role);
     if (!isPrivileged) {
-      return fail(403, { message: 'Permissão negada. Apenas Administradores e Donos podem editar detalhes da produção.' });
+      return fail(403, { message: 'Permissão negada. Apenas Gerentes e Dono podem editar detalhes da produção.' });
     }
 
     await executeYugabyteSql(
@@ -6118,7 +6232,7 @@ export const actions: Actions = {
     const memberRow = memberRows[0] || null;
 
     if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      return fail(403, { message: 'Apenas Administradores ou Donos podem excluir vagas de recrutamento.' });
+      return fail(403, { message: 'Apenas Gerentes ou Dono podem excluir vagas de recrutamento.' });
     }
 
     const result = await executeYugabyteSql(

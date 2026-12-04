@@ -715,6 +715,9 @@
               <option value="da">da — "... da {scanName || 'Nox'}"</option>
               <option value="do">do — "... do {scanName || 'Nox'}"</option>
             </select>
+            <span class="prep-live-hint">
+              Prévia nos perfis: <strong>Tradutor {scanDisplayPrep} {scanName || currentScan?.name || 'Nox'}</strong>
+            </span>
           </div>
         </div>
 

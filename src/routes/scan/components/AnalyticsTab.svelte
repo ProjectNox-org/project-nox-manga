@@ -1,13 +1,10 @@
 <script lang="ts">
   import {
-    BarChart3,
     Eye,
     BookOpen,
     FileText,
     Users,
-    TrendingUp,
-    Sparkles,
-    Calendar
+    TrendingUp
   } from '@lucide/svelte';
 
   let {
@@ -101,7 +98,7 @@
       </div>
     {:else}
       <div class="works-ranking-list">
-        {#each sortedByViews as work, i}
+        {#each sortedByViews as work, i (work.id || i)}
           {@const pct = totalViews > 0 ? Math.round(((work.views_total || 0) / totalViews) * 100) : 0}
           <div class="ranking-row">
             <div class="rank-num">#{i + 1}</div>
@@ -139,12 +136,12 @@
       <div class="dist-card">
         <span class="dist-label">Liderança & Coordenação</span>
         <span class="dist-val">{team.filter((m: any) => ['OWNER', 'ADMIN'].includes(m.role)).length}</span>
-        <span class="dist-sub">Donos e Administradores</span>
+        <span class="dist-sub">Dono e Gerentes</span>
       </div>
       <div class="dist-card">
-        <span class="dist-label">Uploaders Autorizados</span>
-        <span class="dist-val">{team.filter((m: any) => m.role === 'UPLOADER').length}</span>
-        <span class="dist-sub">Envio direto de capítulos</span>
+        <span class="dist-label">Equipe Editorial</span>
+        <span class="dist-val">{team.filter((m: any) => (m.positions && m.positions.length > 0) || m.role === 'MEMBER').length}</span>
+        <span class="dist-sub">Membros com funções no pipeline</span>
       </div>
       <div class="dist-card">
         <span class="dist-label">Membros Staff</span>

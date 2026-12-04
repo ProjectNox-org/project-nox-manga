@@ -377,6 +377,11 @@
     if (ev.status === 'REWORK') return 'Retrabalho';
     if (ev.status === 'IN_PROGRESS') return 'Em andamento';
     if (ev.status === 'AVAILABLE') return 'Disponível';
+    if (ev.status === 'TODO') return 'A fazer';
+    if (ev.status === 'PENDING') return 'Pendente';
+    if (ev.status === 'BLOCKED') return 'Bloqueada';
+    if (ev.status === 'CANCELLED') return 'Cancelada';
+    if (ev.status === 'SCHEDULED') return 'Agendada';
     return ev.status || 'Agendada';
   }
 
@@ -415,7 +420,7 @@
       <input
         type="search"
         bind:value={searchQuery}
-        placeholder="Buscar obra, capítulo, etapa ou membro..."
+        placeholder="Buscar obra, capítulo ou etapa..."
         aria-label="Buscar compromissos no calendário"
       />
     </div>

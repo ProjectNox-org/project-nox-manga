@@ -94,7 +94,7 @@
     const targetId = chapter?.id || chapterId;
     const currentKey = manifest?.typesetFileKey || manifest?.typesetPackage?.file_key || 'v2';
     const currentVer = manifest?.typesetPackage?.version || 2;
-    const confirmedByName = userRole === 'OWNER' ? 'Dono' : (userRole === 'ADMIN' ? 'Administrador' : 'Gerente');
+    const confirmedByName = userRole === 'OWNER' ? 'Dono' : 'Gerente';
     const record = {
       chapterId: targetId,
       confirmedAt: new Date().toISOString(),

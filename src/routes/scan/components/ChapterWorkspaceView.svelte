@@ -234,7 +234,7 @@
         </a>
       {/if}
 
-      {#if ['OWNER', 'ADMIN', 'UPLOADER'].includes(userRole)}
+      {#if ['OWNER', 'ADMIN'].includes(userRole)}
         <form method="POST" action="?/publishProductionChapter" use:enhance>
           <input type="hidden" name="production_chapter_id" value={actualChapterId} />
           <input type="hidden" name="scan_id" value={scanId} />
