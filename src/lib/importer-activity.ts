@@ -66,11 +66,11 @@ const CSV_COLS = ['updated_at', 'status', 'task_type', 'work_title', 'chapter_nu
 const CSV_HEAD = ['horario', 'status', 'tipo', 'obra', 'capitulo', 'fonte', 'tentativas', 'motivo', 'job_id'];
 
 // Quotes every cell; cells starting with = + - @ get a leading ' so spreadsheets do not run them as formulas.
-export function toCsv(rows: any[]): string {
+export function toCsv(rows: any[], cols: readonly string[] = CSV_COLS, head: readonly string[] = CSV_HEAD): string {
   const cell = (v: unknown) => {
     let s = v == null ? '' : v instanceof Date ? v.toISOString() : String(v);
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
     return `"${s.replace(/"/g, '""')}"`;
   };
-  return '﻿' + [CSV_HEAD.join(','), ...rows.map((r) => CSV_COLS.map((c) => cell(r[c])).join(','))].join('\r\n') + '\r\n';
+  return '﻿' + [head.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\r\n') + '\r\n';
 }
