@@ -2912,6 +2912,11 @@
       grid-template-columns: 1fr 1fr;
     }
   }
+  /* M21: with Editar perfil and Membros the labels no longer fit two per row at 320px */
+  .footer-actions .btn-icon { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  @media (max-width: 380px) {
+    .footer-actions { grid-template-columns: 1fr; }
+  }
 
   .scan-owner-info {
     margin-top: 10px;
