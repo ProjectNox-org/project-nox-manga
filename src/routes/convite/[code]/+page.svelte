@@ -1,16 +1,25 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { ShieldCheck, Users, AlertTriangle, CheckCircle2, ArrowRight, Home } from '@lucide/svelte';
+  import { formatInviteGrantedSummary, formatInvitePositionDisplayName } from '$lib/scan-roles';
 
   let { data, form } = $props();
   let isClaiming = $state(false);
 
-  const roleLabels: Record<string, string> = {
-    ADMIN: 'Gerente da Scan',
-    UPLOADER: 'Uploader de Capítulos',
-    MEMBER: 'Staff da Scan',
-    OWNER: 'Dono da Scan'
-  };
+  const grantedRoleLabel = $derived(
+    data.invite ? formatInviteGrantedSummary(data.invite.role, data.invite.positions || []) : ''
+  );
+  const grantedPositionLabels = $derived(
+    data.invite && String(data.invite.role || '').toUpperCase() !== 'ADMIN'
+      ? Array.from(
+          new Set(
+            (data.invite.positions || [])
+              .map((p: any) => formatInvitePositionDisplayName(p?.name))
+              .filter((label: string) => Boolean(label) && label !== 'Staff')
+          )
+        )
+      : []
+  );
 
   function formatTime(iso: string) {
     try {
@@ -39,7 +48,7 @@
 
       <div class="card-content">
         <!-- Scan Logo -->
-        <div class="logo-wrap">
+        <div class="logo-wrap" class:has-banner={Boolean(scan.banner_id)}>
           {#if scan.logo_id}
             <img src="/media/{scan.logo_id}" alt="Logo de {scan.name}" class="scan-logo-img" />
           {:else}
@@ -62,9 +71,20 @@
         {/if}
 
         <div class="role-box">
-          <span class="role-box-label">Cargo Proposto:</span>
-          <strong class="role-box-name">{roleLabels[data.invite.role] || data.invite.role}</strong>
-          <span class="role-box-sub">Você terá permissões de colaboração na biblioteca desta scan.</span>
+          <span class="role-box-label">Cargo Concedido:</span>
+          <strong class="role-box-name">{grantedRoleLabel}</strong>
+          {#if grantedPositionLabels.length > 0}
+            <div class="role-pos-pills">
+              {#each grantedPositionLabels as posLabel (posLabel)}
+                <span class="role-pos-pill">{posLabel}</span>
+              {/each}
+            </div>
+          {/if}
+          <span class="role-box-sub">
+            {String(data.invite.role || '').toUpperCase() === 'ADMIN'
+              ? 'Você terá acesso gerencial à equipe, pipeline e operações internas desta scan.'
+              : 'Você terá acesso à área editorial da scan com atuação nas funções indicadas.'}
+          </span>
         </div>
 
         {#if form?.message}
@@ -139,7 +159,7 @@
           <AlertTriangle size={40} />
         </div>
         <h2 class="status-title">Convite expirado</h2>
-        <p class="status-desc">O prazo deste convite expirou. Solicite um novo link aos administradores da scan.</p>
+        <p class="status-desc">O prazo deste convite expirou. Solicite um novo link aos gestores da scan.</p>
         <a href="/" class="btn-secondary">
           <Home size={16} />
           <span>Voltar ao Início</span>
@@ -152,7 +172,7 @@
           <AlertTriangle size={40} />
         </div>
         <h2 class="status-title">Convite revogado</h2>
-        <p class="status-desc">Este convite foi cancelado pela administração da scan.</p>
+        <p class="status-desc">Este convite foi cancelado pela gerência da scan.</p>
         <a href="/" class="btn-secondary">
           <Home size={16} />
           <span>Voltar ao Início</span>
@@ -214,8 +234,12 @@
   }
 
   .logo-wrap {
-    margin-top: -64px;
+    margin-top: 0;
     margin-bottom: 16px;
+  }
+
+  .logo-wrap.has-banner {
+    margin-top: -64px;
   }
 
   .scan-logo-img {
@@ -294,6 +318,24 @@
     font-size: 18px;
     font-weight: 800;
     color: #ffffff;
+  }
+
+  .role-pos-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    margin: 4px 0 2px;
+  }
+
+  .role-pos-pill {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(139, 92, 246, 0.22);
+    border: 1px solid rgba(167, 139, 250, 0.4);
+    color: #ede9fe;
   }
 
   .role-box-sub {

@@ -672,7 +672,7 @@
         {/if}
 
         <!-- 6. Action button: Publicar capítulo (Dedicated position inside info row) -->
-        {#if ['OWNER', 'ADMIN', 'UPLOADER'].includes(userRole) && !isCatalogPublished && isReadyToPublish}
+        {#if ['OWNER', 'ADMIN'].includes(userRole) && !isCatalogPublished && isReadyToPublish}
           <form method="POST" action="?/publishProductionChapter" use:enhance class="publish-form-inline">
             <input type="hidden" name="production_chapter_id" value={actualChapterId} />
             <input type="hidden" name="scan_id" value={scanId} />

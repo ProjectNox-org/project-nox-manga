@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { enrichInvitesWithPositions } from '$lib/server/scan-invites';
 import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
 import type { RequestHandler } from './$types';
 
@@ -348,15 +349,35 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'team_invites': {
-      const res = await executeYugabyteSql(
-        `SELECT invite.* FROM public.scan_invites invite
-         WHERE invite.scan_id = $1 AND invite.revoked = false
-           AND invite.used_at IS NULL AND invite.expires_at > now()
-         ORDER BY invite.created_at DESC`,
-        [scanId],
-        sessionEnv
-      );
-      return json({ invites: res.rows });
+      const [invitesRes, posRes] = await Promise.all([
+        executeYugabyteSql<any>(
+          `SELECT invite.* FROM public.scan_invites invite
+           WHERE invite.scan_id = $1 AND invite.revoked = false
+             AND invite.used_at IS NULL AND invite.expires_at > now()
+           ORDER BY invite.created_at DESC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql<{
+          id: string;
+          name: string;
+          description: string | null;
+          display_order: number | null;
+          is_active: boolean | null;
+        }>(
+          `SELECT position.id, position.name, position.description, position.display_order, position.is_active
+           FROM public.scan_positions position
+           WHERE position.scan_id = $1
+           ORDER BY position.display_order ASC`,
+          [scanId],
+          sessionEnv
+        )
+      ]);
+      const positions = posRes.rows || [];
+      return json({
+        invites: enrichInvitesWithPositions(invitesRes.rows || [], positions),
+        positions
+      });
     }
 
     case 'obras_metadata': {

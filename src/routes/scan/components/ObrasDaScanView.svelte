@@ -1436,7 +1436,7 @@
               <div class="member-readonly-notice">
                 <Shield size={16} class="shield-ico" />
                 <span>
-                  Você está visualizando em modo de membro comum. Apenas o Dono e Administradores da scan podem alterar o status do projeto.
+                  Você está visualizando em modo de membro comum. Apenas o Dono e Gerentes da scan podem alterar o status do projeto.
                 </span>
               </div>
             {/if}
@@ -1484,7 +1484,7 @@
               <div>
                 <strong>Modo Somente Leitura</strong>
                 <p>
-                  Apenas integrantes com cargo de Dono ou Administrador da scan têm permissão para editar metadados públicos da obra.
+                  Apenas integrantes com cargo de Dono ou Gerente da scan têm permissão para editar metadados públicos da obra.
                 </p>
               </div>
             </div>

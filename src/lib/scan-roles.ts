@@ -323,3 +323,172 @@ export function canDeleteChapter(callerRole?: string | null): boolean {
 export function canUnpublishChapter(callerRole?: string | null): boolean {
   return callerRole === 'OWNER' || callerRole === 'ADMIN';
 }
+
+export type ScanInviteRoleCode =
+  | 'RAW_PROVIDER'
+  | 'TRADUTOR'
+  | 'CLEAN_REDRAW'
+  | 'TYPESET'
+  | 'REVISOR_QC'
+  | 'MANAGER';
+
+export interface ScanInviteRoleOption {
+  code: ScanInviteRoleCode;
+  label: string;
+  dbRole: 'MEMBER' | 'ADMIN';
+  positionAliases: string[];
+  canonicalPositionName: string | null;
+  canonicalDescription: string;
+  displayOrder: number;
+  ownerOnly: boolean;
+}
+
+export const SCAN_INVITE_ROLE_OPTIONS: ScanInviteRoleOption[] = [
+  {
+    code: 'RAW_PROVIDER',
+    label: 'RAW Provider',
+    dbRole: 'MEMBER',
+    positionAliases: ['raw provider', 'raw_provider', 'raws', 'raw'],
+    canonicalPositionName: 'RAW Provider',
+    canonicalDescription: 'Obtenção e tratamento dos arquivos brutos em alta resolução.',
+    displayOrder: 1,
+    ownerOnly: false
+  },
+  {
+    code: 'TRADUTOR',
+    label: 'Tradutor',
+    dbRole: 'MEMBER',
+    positionAliases: ['tradutor', 'tradução', 'traducao', 'translator'],
+    canonicalPositionName: 'Tradutor',
+    canonicalDescription: 'Tradução e localização fiel dos diálogos e narrativas.',
+    displayOrder: 2,
+    ownerOnly: false
+  },
+  {
+    code: 'CLEAN_REDRAW',
+    label: 'Clean/Redraw',
+    dbRole: 'MEMBER',
+    positionAliases: ['clean/redraw', 'clean_redraw', 'cleaner', 'redrawer', 'clean', 'redraw'],
+    canonicalPositionName: 'Clean/Redraw',
+    canonicalDescription: 'Limpeza dos balões e reconstrução artística de fundos.',
+    displayOrder: 3,
+    ownerOnly: false
+  },
+  {
+    code: 'TYPESET',
+    label: 'Typeset',
+    dbRole: 'MEMBER',
+    positionAliases: ['typeset', 'typer', 'typesetter'],
+    canonicalPositionName: 'Typeset',
+    canonicalDescription: 'Diagramação tipográfica e formatação de falas e efeitos sonoros.',
+    displayOrder: 4,
+    ownerOnly: false
+  },
+  {
+    code: 'REVISOR_QC',
+    label: 'Revisor (QC)',
+    dbRole: 'MEMBER',
+    positionAliases: ['revisor (qc)', 'revisor_qc', 'revisor', 'qc', 'proofreader', 'quality control'],
+    canonicalPositionName: 'Revisor (QC)',
+    canonicalDescription: 'Revisão gramatical, coesão editorial e controle de qualidade.',
+    displayOrder: 5,
+    ownerOnly: false
+  },
+  {
+    code: 'MANAGER',
+    label: 'Gerente',
+    dbRole: 'ADMIN',
+    positionAliases: [],
+    canonicalPositionName: null,
+    canonicalDescription: 'Função administrativa da Scan. Gerencia equipe, recrutamento, tarefas e produção.',
+    displayOrder: 6,
+    ownerOnly: true
+  }
+];
+
+export function getInviteRoleOptionsForCaller(callerRole?: string | null): ScanInviteRoleOption[] {
+  if (callerRole === 'OWNER') return SCAN_INVITE_ROLE_OPTIONS;
+  return SCAN_INVITE_ROLE_OPTIONS.filter((opt) => !opt.ownerOnly);
+}
+
+export type ResolvedInviteRole =
+  | { kind: 'CANONICAL'; option: ScanInviteRoleOption; dbRole: 'MEMBER' | 'ADMIN' }
+  | { kind: 'LEGACY_MEMBER_WITH_POSITIONS'; dbRole: 'MEMBER' };
+
+export function getInviteRoleOption(
+  rawCode?: string | null,
+  hasExplicitPositions = false
+): ResolvedInviteRole | null {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return null;
+
+  // Explicitly forbid legacy/privileged/non-scan roles
+  if (['UPLOADER', 'OWNER', 'SITE_ADMIN', 'ADMINISTRADOR', 'ADMIN_SITE'].includes(code)) {
+    return null;
+  }
+
+  if (code === 'ADMIN') {
+    const mgr = SCAN_INVITE_ROLE_OPTIONS.find((opt) => opt.code === 'MANAGER')!;
+    return { kind: 'CANONICAL', option: mgr, dbRole: 'ADMIN' };
+  }
+
+  const canonical = SCAN_INVITE_ROLE_OPTIONS.find((opt) => opt.code === code);
+  if (canonical) {
+    return { kind: 'CANONICAL', option: canonical, dbRole: canonical.dbRole };
+  }
+
+  if (code === 'MEMBER' && hasExplicitPositions) {
+    return { kind: 'LEGACY_MEMBER_WITH_POSITIONS', dbRole: 'MEMBER' };
+  }
+
+  return null;
+}
+
+export function findCanonicalPositionForInviteCode<T extends { id: string; name?: string | null }>(
+  code: ScanInviteRoleCode,
+  scanPositions: T[]
+): T | null {
+  const opt = SCAN_INVITE_ROLE_OPTIONS.find((o) => o.code === code);
+  if (!opt || !opt.canonicalPositionName) return null;
+
+  const targetSlug = normalizePositionName(opt.canonicalPositionName);
+  const aliases = new Set(opt.positionAliases.map((a) => a.toLowerCase()));
+
+  return (
+    scanPositions.find((p) => {
+      const n = String(p.name || '').trim().toLowerCase();
+      if (!n) return false;
+      return aliases.has(n) || normalizePositionName(n) === targetSlug;
+    }) || null
+  );
+}
+
+export function formatInvitePositionDisplayName(name?: string | null): string {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return 'Staff';
+  const norm = normalizePositionName(trimmed);
+  if (norm === 'raw_provider') return 'RAW Provider';
+  if (norm === 'tradutor') return 'Tradutor';
+  if (norm === 'clean_redraw') return 'Clean/Redraw';
+  if (norm === 'typer') return 'Typeset';
+  if (norm === 'revisor_qc') return 'Revisor (QC)';
+  return trimmed;
+}
+
+export function formatInviteGrantedSummary(
+  role?: string | null,
+  positions: Array<{ name?: string | null }> = []
+): string {
+  const r = String(role || '').toUpperCase();
+  if (r === 'OWNER') return 'Dono da Scan';
+  if (r === 'ADMIN' || r === 'MANAGER') return 'Gerente da Scan';
+  const labels = Array.from(
+    new Set(
+      (positions || [])
+        .map((p) => formatInvitePositionDisplayName(p?.name))
+        .filter((label) => label && label !== 'Staff')
+    )
+  );
+  if (labels.length > 0) return labels.join(' + ');
+  return 'Staff da Scan';
+}

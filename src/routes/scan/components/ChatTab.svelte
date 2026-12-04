@@ -2285,7 +2285,7 @@
         <div class="announcement-readonly-banner" data-testid="chat-readonly-banner">
           {#if activeChannel?.type === 'ANNOUNCEMENT'}
             <Megaphone size={14} />
-            <span>Apenas Administradores e Donos da Scan podem postar neste canal de avisos.</span>
+            <span>Apenas Gerentes e o Dono da Scan podem postar neste canal de avisos.</span>
           {:else}
             <Lock size={14} />
             <span>Você tem permissão somente de leitura neste canal.</span>

@@ -20,8 +20,7 @@
   const ROLE_OPTIONS = [
     { id: 'OWNER', label: 'Dono' },
     { id: 'ADMIN', label: 'Gerente' },
-    { id: 'UPLOADER', label: 'Uploader' },
-    { id: 'MEMBER', label: 'Membro' }
+    { id: 'MEMBER', label: 'Staff' }
   ];
 
   let memberFilter = $state('');
