@@ -30,7 +30,9 @@
     ChevronDown,
     Sliders,
     ToggleLeft,
-    ToggleRight
+    ToggleRight,
+    ArrowUp,
+    ArrowDown
   } from '@lucide/svelte';
   import { page } from '$app/state';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
@@ -38,6 +40,8 @@
   import { computeFrameFitFromUrl } from '$lib/frame-fit';
   import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
   import { contrastRatio, contrastLabel } from '$lib/color-contrast';
+  import { preparePage } from '$lib/uploads';
+  import { SITE_TITLE_DEFINITIONS, getSiteRoleLabel } from '$lib/role-labels';
 
   let { data } = $props();
 
@@ -54,6 +58,18 @@
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
+  // Only Líder/Moderador create items or change prices (server rule, M24); Staff sees the hints.
+  let isAdmin = $derived(Boolean(page.data.isAdmin));
+  let uploadResumo = $state('');
+
+  // PROFILE_BANNER and COMMENT_BANNER are one list for ordering (same as the kind filter).
+  const orderGroup = (kind: string) => (kind === 'PROFILE_BANNER' ? 'COMMENT_BANNER' : kind);
+  let orderedByKind = $derived.by(() => {
+    const groups: Record<string, any[]> = {};
+    for (const i of data.items || []) (groups[orderGroup(i.kind)] ??= []).push(i);
+    for (const g of Object.values(groups)) g.sort((a, b) => Number(a.order_index ?? 0) - Number(b.order_index ?? 0));
+    return groups;
+  });
 
   $effect(() => {
     if (currentTab === 'cores') {
@@ -86,6 +102,16 @@
   let formOrderIndex = $state(10);
   let formAssetUrl = $state('');
   let formStyleJson = $state('{}');
+  // Same background the public comment banner gets (Comments.svelte uses cover/center).
+  let modalBannerStyle = $derived(
+    formAssetUrl
+      ? `background-image: url(${formAssetUrl}); background-size: cover; background-position: center;`
+      : CURATED_BANNER_BACKGROUNDS[formId]
+        ? `background: ${CURATED_BANNER_BACKGROUNDS[formId]}; background-size: cover;`
+        : parseStyle(formStyleJson).background
+          ? `background: ${parseStyle(formStyleJson).background};`
+          : 'background: #181928;'
+  );
 
   // Color Variants state for Avatar Frames
   let formColorVariants = $state<Array<{ id: string; label: string; color: string }>>([]);
@@ -319,9 +345,20 @@
 
     uploading = true;
     uploadError = '';
+    uploadResumo = '';
     try {
       const fd = new FormData();
-      fd.append('file', file);
+      const isGif = file.type === 'image/gif' || file.name.toLowerCase().endsWith('.gif');
+      if (isGif) {
+        fd.append('file', file);
+      } else {
+        // Lossless WebP only when it saves >= 5 %, otherwise the original without metadata (M09 rule).
+        const prepared = await preparePage(file, true);
+        const blob = prepared.blobs[0];
+        const ext = blob.type.split('/')[1].replace('jpeg', 'jpg');
+        fd.append('file', blob, `${file.name.replace(/\.[^/.]+$/, '')}.${ext}`);
+        uploadResumo = `Original ${Math.round(prepared.originalBytes / 1024)} KB → enviado ${Math.round(prepared.finalBytes / 1024)} KB`;
+      }
       fd.append('purpose', 'cosmetic');
 
       const res = await fetch('/api/upload', {
@@ -609,6 +646,38 @@
     }
   }
 
+  async function moveItem(it: any, delta: -1 | 1) {
+    const list = [...orderedByKind[orderGroup(it.kind)]];
+    const from = list.findIndex((i) => i.id === it.id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= list.length) return;
+    [list[from], list[to]] = [list[to], list[from]];
+    busy = true;
+    try {
+      await action('editor', 'shop_order', { ids: list.map((i) => i.id) });
+      await invalidateAll();
+      notice = 'Ordem salva';
+      noticeType = 'success';
+    } catch (err: any) {
+      notice = err.message || 'Erro ao salvar a ordem.';
+      noticeType = 'error';
+    } finally {
+      busy = false;
+    }
+  }
+
+  function titleRequisito(it: any): string {
+    if (it.title_category === 'SITE' || String(it.id).startsWith('site_')) {
+      const def = SITE_TITLE_DEFINITIONS.find((d) => d.id === it.id);
+      return def ? `função do site ${getSiteRoleLabel(def.role)} ativa, sem suspensão` : 'função do site ativa, sem suspensão';
+    }
+    if (it.title_category === 'SCAN' || String(it.id).startsWith('scan:')) {
+      return 'membro ativo de uma Scan com cargo editorial, ou Dono/Gerente da Scan';
+    }
+    if (Number(it.price_xp) === 0) return `grátis no Nv. ${it.min_level}, ou no inventário`;
+    return `comprado no inventário (${formatXp(it.price_xp)} XP)`;
+  }
+
   async function handleDelete(it: any) {
     if (it.owners_count > 0) {
       const ok = confirm(
@@ -649,10 +718,13 @@
       </p>
     </div>
     <div class="header-right">
-      <button class="btn-primary" onclick={openCreateModal}>
+      <button class="btn-primary" onclick={openCreateModal} disabled={!isAdmin}>
         <Plus size={16} />
         <span>Novo Cosmético</span>
       </button>
+      {#if !isAdmin}
+        <p class="permission-hint" data-testid="loja-aviso-permissao">Só Líder ou Moderador cria itens</p>
+      {/if}
     </div>
   </header>
 
@@ -892,6 +964,10 @@
 
           <p class="item-desc">{item.description || 'Sem descrição cadastrada.'}</p>
 
+          {#if item.kind === 'TITLE'}
+            <p class="item-desc" data-testid="loja-titulo-requisito"><strong>Requisito:</strong> {titleRequisito(item)}</p>
+          {/if}
+
           <div class="item-stats-row">
             <div class="stat-pill xp" title="Preço em XP">
               <Sparkles size={13} />
@@ -909,6 +985,32 @@
 
         <!-- Footer Actions -->
         <div class="item-card-footer">
+          {#if kindFilter !== 'ALL'}
+            {@const group = orderedByKind[orderGroup(item.kind)] ?? []}
+            {@const pos = group.findIndex((g) => g.id === item.id)}
+            <button
+              type="button"
+              class="btn-card-action"
+              data-testid="loja-move-up"
+              aria-label={`Mover para cima: ${item.name}`}
+              title="Mover para cima"
+              disabled={busy || pos <= 0}
+              onclick={() => moveItem(item, -1)}
+            >
+              <ArrowUp size={14} />
+            </button>
+            <button
+              type="button"
+              class="btn-card-action"
+              data-testid="loja-move-down"
+              aria-label={`Mover para baixo: ${item.name}`}
+              title="Mover para baixo"
+              disabled={busy || pos < 0 || pos >= group.length - 1}
+              onclick={() => moveItem(item, 1)}
+            >
+              <ArrowDown size={14} />
+            </button>
+          {/if}
           <button class="btn-card-action edit" onclick={() => openEditModal(item)} title="Editar cosmético">
             <Edit3 size={14} />
             <span>Editar</span>
@@ -974,7 +1076,7 @@
             </div>
 
             {#if formKind === 'AVATAR_FRAME'}
-              <div class="avatar-preview-box">
+              <div class="avatar-preview-box" data-testid="preview-moldura">
                 <div class="avatar-preview-viewport">
                   <UserAvatar
                     user={data.profile}
@@ -1026,10 +1128,7 @@
               </div>
 
             {:else if formKind === 'COMMENT_BANNER'}
-              <div
-                class="modal-comment-banner-preview"
-                style={formAssetUrl ? `background-image: url(${formAssetUrl}); background-size: cover; background-position: center;` : (CURATED_BANNER_BACKGROUNDS[formId] ? `background: ${CURATED_BANNER_BACKGROUNDS[formId]}; background-size: cover;` : (parseStyle(formStyleJson).background ? `background: ${parseStyle(formStyleJson).background};` : 'background: #181928;'))}
-              >
+              <div class="modal-comment-banner-preview" style={modalBannerStyle}>
                 <div class="comment-preview-glass">
                   <UserAvatar
                     user={data.profile}
@@ -1045,6 +1144,14 @@
                     </div>
                     <p class="comment-preview-text">Que capítulo incrível! Traços e efeitos sensacionais.</p>
                   </div>
+                </div>
+              </div>
+              <div class="banner-preview-row">
+                <div class="banner-preview banner-preview-320" data-testid="preview-banner-320" style={modalBannerStyle}>
+                  <span>Celular (320px)</span>
+                </div>
+                <div class="banner-preview banner-preview-desktop" data-testid="preview-banner-desktop" style={modalBannerStyle}>
+                  <span>Computador</span>
                 </div>
               </div>
 
@@ -1199,8 +1306,12 @@
                 step="1"
                 class="form-input"
                 bind:value={formPriceXp}
+                readonly={!isAdmin}
                 required
               />
+              {#if !isAdmin}
+                <p class="form-hint" data-testid="loja-aviso-permissao">Só Líder ou Moderador altera preço</p>
+              {/if}
             </div>
             <div class="form-group flex-1">
               <label for="item-min-level" class="form-label">Nível Mínimo Requerido</label>
@@ -1423,6 +1534,10 @@
                 {/if}
               </label>
             </div>
+
+            {#if uploadResumo}
+              <p class="form-hint" data-testid="loja-upload-resumo">{uploadResumo}</p>
+            {/if}
 
             {#if uploadError}
               <p class="upload-error-msg">{uploadError}</p>
@@ -2582,6 +2697,40 @@
     border-radius: 10px;
     overflow: hidden;
     padding: 14px;
+  }
+
+  .banner-preview-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .banner-preview {
+    height: 96px;
+    max-width: 100%;
+    border-radius: 8px;
+    display: flex;
+    align-items: flex-end;
+    padding: 6px 8px;
+    box-sizing: border-box;
+    color: white;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+  }
+  .banner-preview-320 {
+    width: 320px;
+  }
+  .banner-preview-desktop {
+    flex: 1 1 320px;
+    max-width: 960px;
+  }
+
+  .permission-hint,
+  .form-hint {
+    margin: 4px 0 0;
+    font-size: 0.78rem;
+    color: #fcd34d;
   }
 
   .comment-preview-glass {
