@@ -4,6 +4,9 @@ import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { upcomingParams, encodeCursor, priorityName, UPCOMING_PAGE } from '$lib/importer-upcoming';
 
 const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
+// Keyset values keep the column's microseconds: a JS Date (milliseconds) cursor re-includes rows of the same
+// millisecond and repeats them on the next page.
+const US = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 const SAFE_REASON = `left(regexp_replace(t.reason, 'https?://\\S+', '<url>', 'g'), 200)`;
 const WORK_MATCH = `($2::text IS NULL OR w.id::text = $2 OR w.title ILIKE $3 ESCAPE '\\' OR array_to_string(w.aliases, ' ') ILIKE $3 ESCAPE '\\')`;
 
@@ -11,7 +14,8 @@ const WORK_MATCH = `($2::text IS NULL OR w.id::text = $2 OR w.title ILIKE $3 ESC
 // walks it (importer_lite_claim_task_focused: priority, operation_rank, last_claimed_at NULLS FIRST, next_run_at,
 // work_key; index importer_lite_ready_works_fair_claim_v2_idx). A work leaves this table when it has nothing left to run.
 const WORKS_SQL = `
-SELECT rw.work_key, rw.priority, rw.operation_rank, rw.next_run_at, rw.last_claimed_at, w.id AS work_id, w.title, w.slug
+SELECT rw.work_key, rw.priority, rw.operation_rank, rw.next_run_at, rw.last_claimed_at, w.id AS work_id, w.title, w.slug,
+       coalesce(${US('rw.last_claimed_at')}, '-infinity') AS k_claimed, ${US('rw.next_run_at')} AS k_next
 FROM public.importer_lite_ready_works rw
 LEFT JOIN public.works w ON rw.work_key ~ '^work:[0-9a-f-]{36}$' AND w.id = substring(rw.work_key from 6)::uuid
 WHERE ($1::smallint IS NULL OR rw.priority = $1)
@@ -60,6 +64,7 @@ function chaptersSql(ordem: keyof typeof CHAPTER_ORDER, withCursor: boolean) {
     : '';
   return `
 SELECT t.id, t.task_type, t.priority, t.next_run_at, t.created_at, t.attempts, t.chapter_key, t.work_id,
+       ${US('t.next_run_at')} AS k_next, ${US('t.created_at')} AS k_created,
        w.title AS work_title, w.slug AS work_slug, t.payload->>'displayNumber' AS chapter_number,
        coalesce(t.checkpoint->>'selectedSource', t.payload->>'source') AS source,
        cs.source_chapter_id, src.name AS source_name,
@@ -111,8 +116,7 @@ export const GET = async ({ locals, platform, url }: any) => {
           last_error: (byKey.get(r.work_key) as any)?.last_reason || null,
         })),
         next: more && last
-          ? encodeCursor([last.priority, last.operation_rank, last.last_claimed_at ? new Date(last.last_claimed_at).toISOString() : '-infinity',
-              new Date(last.next_run_at).toISOString(), last.work_key])
+          ? encodeCursor([last.priority, last.operation_rank, last.k_claimed, last.k_next, last.work_key])
           : null,
       });
     }
@@ -128,7 +132,6 @@ export const GET = async ({ locals, platform, url }: any) => {
     const more = rows.length > UPCOMING_PAGE;
     const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;
     const last: any = page[page.length - 1];
-    const iso = (v: any) => new Date(v).toISOString();
     const total = totalRows[0]?.total ?? 0;
     return json({
       vista: 'capitulos',
@@ -138,8 +141,8 @@ export const GET = async ({ locals, platform, url }: any) => {
       totalCapped: total > 100000,
       items: page.map((r: any) => ({ ...r, priority: priorityName(r.priority) })),
       next: more && last
-        ? encodeCursor(ordem === 'prioridade' ? [last.priority, iso(last.next_run_at), last.id]
-            : ordem === 'criado' ? [iso(last.created_at), last.id] : [iso(last.next_run_at), last.id])
+        ? encodeCursor(ordem === 'prioridade' ? [last.priority, last.k_next, last.id]
+            : ordem === 'criado' ? [last.k_created, last.id] : [last.k_next, last.id])
         : null,
     });
   } catch (e: any) {
