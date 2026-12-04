@@ -77,6 +77,29 @@
     // B-088: the summary shows the same gap totals as the gaps tab (same endpoint, cached 5 min on the server)
     if ((currentTab === 'capitulos-faltando' || currentTab === 'resumo') && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
   });
+  // M11: period filter — one window drives the series and the numbers beside it
+  let periodo = $state<'1h' | '24h' | '7d'>('24h');
+  let periodData = $state<any>(null);
+  let periodError = $state('');
+  let periodLoading = $state(false);
+  async function loadPeriod(janela: '1h' | '24h' | '7d') {
+    periodLoading = true;
+    periodError = '';
+    try {
+      const res = await fetch(`/api/internal/importer/periodo?janela=${janela}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) periodError = body.error || `Falha ao carregar o período (HTTP ${res.status}).`;
+      else if (janela === periodo) periodData = body;
+    } catch {
+      periodError = 'Sem conexão com o servidor. Tente novamente.';
+    } finally {
+      periodLoading = false;
+    }
+  }
+  $effect(() => {
+    if (currentTab === 'resumo') loadPeriod(periodo);
+  });
+  const periodMax = $derived(Math.max(1, ...((periodData?.series ?? []) as any[]).map((b) => b.n)));
   let snapshotUpdatedAt = $state(Date.now());
   let snapshotError = $state('');
   // B-087: throughput bands come from the snapshot (heartbeat or the Importer's code defaults), not from literals here
@@ -1488,6 +1511,40 @@
         <a href="?tab=capitulos-faltando">Ver obras</a>
       </div>
       <p class="lite-gaps-muted">Calculado em {new Date(liteGaps.computedAt).toLocaleString('pt-BR')}</p>
+    {/if}
+  </section>
+  {/if}
+
+  {#if currentTab === 'resumo'}
+  <section class="resumo-period" aria-label="Produção por período">
+    <div class="period-head">
+      <h3>Produção do Importer por período</h3>
+      <div class="period-choices" role="radiogroup" aria-label="Período">
+        {#each [['1h', '1 hora'], ['24h', '24 horas'], ['7d', '7 dias']] as [value, text] (value)}
+          <button type="button" role="radio" aria-checked={periodo === value} class:active={periodo === value}
+            onclick={() => (periodo = value as '1h' | '24h' | '7d')} disabled={periodLoading}>{text}</button>
+        {/each}
+      </div>
+    </div>
+    {#if periodError}
+      <p class="lite-gaps-muted" role="alert">{periodError}</p>
+    {:else if periodData && periodData.janela === periodo}
+      <div class="resumo-gaps-row">
+        <span><strong>{periodData.published.toLocaleString('pt-BR')}</strong> capítulos publicados</span>
+        <span><strong>{periodData.perMinute.toLocaleString('pt-BR')}</strong> cap/min em média</span>
+        <span><strong>{Number(periodData.tasks.done).toLocaleString('pt-BR')}</strong> tarefas concluídas</span>
+        <span><strong>{Number(periodData.tasks.retry).toLocaleString('pt-BR')}</strong> aguardando nova tentativa</span>
+        <span class="is-blocked"><strong>{Number(periodData.tasks.blocked).toLocaleString('pt-BR')}</strong> bloqueadas</span>
+      </div>
+      <div class="period-bars" role="img" aria-label={`Capítulos publicados pelo Importer, ${periodData.label}`}>
+        {#each periodData.series as b (b.at)}
+          <span class="period-bar" style={`height: ${Math.max(2, Math.round((b.n / periodMax) * 100))}%`}
+            class:zero={b.n === 0} title={`${new Date(b.at).toLocaleString('pt-BR')}: ${b.n}`}></span>
+        {/each}
+      </div>
+      <p class="lite-gaps-muted">{periodData.label}; tarefas contadas pela última atualização dentro da janela. Calculado em {new Date(periodData.computedAt).toLocaleTimeString('pt-BR')}.</p>
+    {:else}
+      <p class="lite-gaps-muted">Carregando período…</p>
     {/if}
   </section>
   {/if}
@@ -7921,4 +7978,13 @@
   .resumo-gaps h3 small { font-weight: 400; opacity: 0.7; }
   .resumo-gaps-row { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: baseline; }
   .resumo-gaps-row .is-blocked strong { color: #f87171; }
+.resumo-period { margin: 1rem 0; padding: 0.9rem 1rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; }
+  .period-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
+  .period-head h3 { margin: 0; font-size: 0.95rem; }
+  .period-choices { display: inline-flex; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; overflow: hidden; }
+  .period-choices button { background: none; border: 0; color: inherit; padding: 0.45rem 0.8rem; min-height: 40px; cursor: pointer; }
+  .period-choices button.active { background: rgba(212,175,55,0.2); font-weight: 600; }
+  .period-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 0.75rem 0 0.4rem; }
+  .period-bar { flex: 1; background: #d4af37; border-radius: 2px 2px 0 0; min-width: 2px; }
+  .period-bar.zero { background: rgba(255,255,255,0.12); }
 </style>
