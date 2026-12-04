@@ -207,5 +207,10 @@ describe('P2 visual polish & catalog policy source invariants', () => {
 
     const pubSrc = readSrc('src/routes/scan/components/PublicadoStageView.svelte');
     expect(pubSrc).toContain('draft-work-badge');
+    expect(pubSrc).toContain('resolveWorkMeta');
+
+    const serverSrc = readSrc('src/routes/scan/+page.server.ts');
+    const publishedMatches = serverSrc.match(/'published',\s*work\.published/g) ?? [];
+    expect(publishedMatches.length).toBeGreaterThanOrEqual(3);
   });
 });

@@ -433,7 +433,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       executeYugabyteSql<any>(`
         SELECT production_chapter.*,
           CASE WHEN work.id IS NULL THEN NULL ELSE jsonb_build_object(
-            'id', work.id, 'title', work.title, 'slug', work.slug, 'cover_id', work.cover_id
+            'id', work.id, 'title', work.title, 'slug', work.slug, 'cover_id', work.cover_id, 'published', work.published
           ) END AS work
         FROM public.scan_production_chapters production_chapter
         LEFT JOIN public.works work ON work.id = production_chapter.work_id
@@ -881,7 +881,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
          jsonb_build_object('id', chapter.id, 'number', chapter.number,
            'title', chapter.title, 'published_at', chapter.published_at,
            'views_total', chapter.views_total,
-           'works', jsonb_build_object('id', work.id, 'title', work.title, 'slug', work.slug, 'cover_id', work.cover_id)) AS chapters
+           'works', jsonb_build_object('id', work.id, 'title', work.title, 'slug', work.slug, 'cover_id', work.cover_id, 'published', work.published)) AS chapters
        FROM public.chapter_scans chapter_scan
        JOIN public.chapters chapter ON chapter.id = chapter_scan.chapter_id
        JOIN public.works work ON work.id = chapter.work_id

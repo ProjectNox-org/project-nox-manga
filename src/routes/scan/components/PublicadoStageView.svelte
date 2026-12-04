@@ -487,6 +487,16 @@
     const list: any[] = [];
     const seenTargetIds = new SvelteSet<string>();
 
+    const resolveWorkMeta = (primaryWork: any, workId: string | null | undefined) => {
+      const catalogWork = works.find((w: any) => w.id === (primaryWork?.id || workId));
+      const work = primaryWork || catalogWork;
+      const publishedFlag = work?.published !== undefined ? work.published : catalogWork?.published;
+      return {
+        work,
+        workPublished: publishedFlag !== false
+      };
+    };
+
     // 1. From scan_production_chapters with status = 'PUBLISHED'
     for (const ch of chapters) {
       if (ch.status === 'PUBLISHED') {
@@ -494,7 +504,7 @@
         seenTargetIds.add(targetId);
 
         // Find work details
-        const work = ch.work || works.find((w: any) => w.id === ch.work_id);
+        const { work, workPublished } = resolveWorkMeta(ch.work, ch.work_id);
 
         // Find publication timeline event
         const pubEvent = chapterTimeline.find((tl: any) =>
@@ -514,7 +524,7 @@
           workId: work?.id || ch.work_id,
           workTitle: work?.title || 'Obra Desconhecida',
           workSlug: work?.slug || '',
-          workPublished: work ? work.published !== false : true,
+          workPublished,
           coverId: work?.cover_id || null,
           publishedAt: ch.updated_at || ch.created_at || new Date().toISOString(),
           publishedBy: pubEvent?.user_name || 'Equipe Editorial',
@@ -530,7 +540,7 @@
     // 2. From catalogChapters (chapter_scans) not already matched by a production chapter
     for (const cat of catalogChapters) {
       if (!seenTargetIds.has(cat.id)) {
-        const work = cat.works || works.find((w: any) => w.id === cat.work_id);
+        const { work, workPublished } = resolveWorkMeta(cat.works, cat.work_id);
         list.push({
           id: cat.id,
           productionChapterId: null,
@@ -540,7 +550,7 @@
           workId: work?.id || cat.work_id,
           workTitle: work?.title || 'Obra Desconhecida',
           workSlug: work?.slug || '',
-          workPublished: work ? work.published !== false : true,
+          workPublished,
           coverId: work?.cover_id || null,
           publishedAt: cat.published_at || cat.created_at || new Date().toISOString(),
           publishedBy: 'Catálogo Oficial',
