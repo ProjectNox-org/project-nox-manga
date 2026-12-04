@@ -40,6 +40,7 @@
   import { relativeTime } from '$lib/types';
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
+  import ImporterErrorsPanel from '$lib/components/admin/ImporterErrorsPanel.svelte';
 
   let { data, form } = $props();
 
@@ -2149,7 +2150,11 @@
         <!-- M13: task history with filters, details, auto refresh and CSV -->
         <section class="panel-card" style="margin-top: 24px;"><ImporterActivityPanel /></section>
       {/if}
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'erros'}
+      {#if currentTab === 'erros'}
+        <!-- M14: every V3 error (filters, patterns, paging) with retries that follow the Importer's own rules -->
+        <section class="panel-card" style="margin-top: 24px;"><ImporterErrorsPanel /></section>
+      {/if}
+      {#if currentTab === 'resumo' || currentTab === ''}
       <section class="panel-card" style="margin-top: 24px;" id="sec-retries">
         <div class="panel-header">
           <div>

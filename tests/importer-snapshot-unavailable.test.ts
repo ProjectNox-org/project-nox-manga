@@ -39,7 +39,7 @@ describe('importer snapshot reports what it could not read (B-005)', () => {
   it('counts retries and blocked tasks over the whole queue, and says when it cannot (B-089)', async () => {
     seen.length = 0;
     const snap: any = await loadSnapshot({ locals: { user: { id: 'u' }, role: 'ADMIN' }, platform: { env: {} } }, { forceRefresh: true });
-    const counts = seen.find((q) => /count\(\*\) FILTER \(WHERE state = 'RETRY_WAIT'\)/.test(q));
+    const counts = seen.find((q) => /count\(\*\) FILTER \(WHERE state = 'RETRY_WAIT' AND \(reason IS NOT NULL OR attempts > 0\)\)/.test(q)); // B-092: scheduled monitoring tasks are not retries
     expect(counts).toMatch(/WHERE state IN \('RETRY_WAIT', 'BLOCKED'\)/);
     expect(counts).not.toMatch(/LIMIT/);
     // the mock fails every RETRY query: the counters become null instead of a list length

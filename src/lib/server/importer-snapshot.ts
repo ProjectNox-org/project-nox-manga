@@ -609,11 +609,12 @@ async function buildSnapshot(
                FROM pg_class
                WHERE relname IN ('importer_lite_tasks', 'chapters')`,
             ),
-            // B-089: the counters used to be lengths of the LIMITed lists above (retries ≤ 20, failures from 36 rows
+            // B-092: retry = tasks that failed (monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule:
+            // 65,113 of the 67,956 in production). B-089: the counters used to be lengths of the LIMITed lists above (retries ≤ 20, failures from 36 rows
             // ordered by work): production had 67,956 RETRY_WAIT and 279 BLOCKED in 24 h. ~110 ms on PG18 (2026-12-04).
             safeSql(
               'task_counts',
-              `SELECT count(*) FILTER (WHERE state = 'RETRY_WAIT')::int AS retry,
+              `SELECT count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry,
                       count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked,
                       count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '1 hour')::int AS blocked_1h,
                       count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '24 hours')::int AS blocked_24h

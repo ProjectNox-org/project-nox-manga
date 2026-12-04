@@ -3,6 +3,24 @@ import { fail, error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import type { Actions, PageServerLoad } from './$types';
 import { isSiteStaffRole } from '$lib/role-labels';
+import { ERROR_TASK_SQL, PATTERN_SQL, RATE_LIMIT_SQL, UNSAFE_REASON_SQL, retryBlocker } from '$lib/importer-errors';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// M14 bulk retry cap: one click never releases more than this, so the sources are not hit by thousands of requests at once.
+const RETRY_BATCH = 100;
+
+// The Importer claims work through importer_lite_ready_works, which it rebuilds per work after changing a task
+// (repository.ts refreshReadyWork). Run after the UPDATE commits: inside the same statement the function would
+// still see the old task state.
+async function refreshReadyWorks(workKeys: string[], env: any) {
+  const unique = [...new Set(workKeys.filter(Boolean))];
+  if (unique.length === 0) return;
+  await executeYugabyteSql(
+    `SELECT public.importer_lite_refresh_ready_work(wk) FROM unnest($1::text[]) AS wk`,
+    [unique],
+    env
+  );
+}
 
 // Site staff (Líder, Moderador, Staff); the /admin hook also admits the legacy GERENTE id, the Importer does not.
 function assertImporterRole(locals: App.Locals) {
@@ -240,6 +258,130 @@ const importerActions = {
     if (!res.rowCount) return fail(409, { error: NO_ROWS_AFFECTED });
     invalidateImporterSnapshotCache();
     return { success: true, message: 'Todos os jobs do grupo reenfileirados para retry!' };
+  },
+
+  // M14: retry one Importer V3 task, by the Importer's own rules (lib/importer-errors retryBlocker). RETRY_WAIT: its next
+  // attempt is brought forward (attempts kept). BLOCKED: back to READY, as the Importer's wakeCatalogBlocked does.
+  retryTask: async ({ request, locals, platform }: any) => {
+    const form = await request.formData();
+    const id = form.get('task_id')?.toString() || '';
+    if (!UUID_RE.test(id)) return fail(400, { error: 'Tarefa inválida.' });
+    const env = platform?.env;
+    const { rows } = await executeYugabyteSql(
+      `SELECT t.state, t.reason, t.next_run_at, t.updated_at::text AS updated_at_exact, t.work_key,
+              greatest(s.cooldown_until, h.cooldown_until) AS source_waiting_until
+       FROM public.importer_lite_tasks t
+       LEFT JOIN public.importer_sources s ON s.id = coalesce(t.payload->>'source', t.checkpoint->>'selectedSource')
+       LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
+       WHERE t.id = $1::uuid`,
+      [id],
+      env
+    );
+    const task = rows[0];
+    if (!task) return fail(404, { error: 'Tarefa não encontrada.' });
+    const blocker = retryBlocker(task, task.source_waiting_until);
+    if (blocker) return fail(409, { error: blocker });
+    // updated_at guard: if the Importer touched the task meanwhile (or this is a second click), nothing is changed
+    const res = await executeYugabyteSql(
+      `WITH upd AS (
+         UPDATE public.importer_lite_tasks
+            SET state = CASE WHEN state = 'BLOCKED' THEN 'READY' ELSE state END,
+                reason = CASE WHEN state = 'BLOCKED' THEN NULL ELSE reason END,
+                next_run_at = now(), updated_at = now()
+          WHERE id = $1::uuid AND state = $2 AND updated_at::text = $3
+          RETURNING work_key
+       ), a AS (
+         INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
+         SELECT $4::uuid, 'importer_task_retry', $1::uuid,
+                jsonb_build_object('fromState', $2::text, 'reason', $5::text)
+          WHERE EXISTS (SELECT 1 FROM upd)
+         RETURNING 1
+       )
+       SELECT (SELECT work_key FROM upd) AS work_key`,
+      [id, task.state, task.updated_at_exact, locals.user.id, task.reason ?? null],
+      env
+    );
+    const workKey = res.rows[0]?.work_key;
+    if (!workKey) return fail(409, { error: 'A tarefa mudou enquanto você olhava (o Importer a atualizou ou ela já foi reenviada). Atualize a lista.' });
+    await refreshReadyWorks([workKey], env);
+    invalidateImporterSnapshotCache();
+    return {
+      success: true,
+      message: task.state === 'BLOCKED'
+        ? 'Tarefa desbloqueada e devolvida à fila do Importer.'
+        : 'Nova tentativa antecipada para agora; o Importer a executa no próximo ciclo.'
+    };
+  },
+
+  // M14: retry the errors matching the tab's filters, at most RETRY_BATCH per click, skipping what retryTask refuses.
+  retryErrors: async ({ request, locals, platform }: any) => {
+    const form = await request.formData();
+    const v = (k: string) => form.get(k)?.toString().trim() || null;
+    const estado = v('estado');
+    const tipo = v('tipo');
+    if (estado && !['RETRY_WAIT', 'BLOCKED'].includes(estado)) return fail(400, { error: 'Filtro de estado inválido.' });
+    if (tipo && !['transitorio', 'permanente', 'limite'].includes(tipo)) return fail(400, { error: 'Filtro de tipo inválido.' });
+    const env = platform?.env;
+    const filters = `
+         ${ERROR_TASK_SQL}
+         AND ($1::text IS NULL OR t.state = $1)
+         AND ($2::text IS NULL OR CASE WHEN ${RATE_LIMIT_SQL} THEN 'limite' WHEN t.state = 'BLOCKED' THEN 'permanente' ELSE 'transitorio' END = $2)
+         AND ($3::text IS NULL OR coalesce(t.payload->>'source', t.checkpoint->>'selectedSource') = $3)
+         AND ($4::text IS NULL OR ${PATTERN_SQL} = $4)
+         AND NOT (t.task_type = 'IMPORT_CHAPTER' AND EXISTS (
+           SELECT 1 FROM public.chapters c WHERE c.work_id = t.work_id AND c.canonical_chapter_key = t.chapter_key))`;
+    const eligible = `
+         AND NOT ${UNSAFE_REASON_SQL} AND NOT ${RATE_LIMIT_SQL}
+         AND NOT (t.state = 'RETRY_WAIT' AND t.next_run_at <= now())
+         AND coalesce(greatest(s.cooldown_until, h.cooldown_until), now()) <= now()`;
+    const from = `FROM public.importer_lite_tasks t
+         LEFT JOIN public.importer_sources s ON s.id = coalesce(t.payload->>'source', t.checkpoint->>'selectedSource')
+         LEFT JOIN public.importer_lite_source_health h ON h.source = s.id`;
+    const res = await executeYugabyteSql(
+      `WITH matched AS (
+         SELECT count(*)::int AS n, count(*) FILTER (WHERE TRUE ${eligible})::int AS ok ${from} WHERE ${filters}
+       ), picked AS (
+         SELECT t.id, t.state ${from} WHERE ${filters} ${eligible}
+         ORDER BY t.updated_at DESC LIMIT ${RETRY_BATCH}
+         FOR UPDATE OF t SKIP LOCKED
+       ), upd AS (
+         UPDATE public.importer_lite_tasks x
+            SET state = CASE WHEN x.state = 'BLOCKED' THEN 'READY' ELSE x.state END,
+                reason = CASE WHEN x.state = 'BLOCKED' THEN NULL ELSE x.reason END,
+                next_run_at = now(), updated_at = now()
+           FROM picked WHERE x.id = picked.id AND x.state = picked.state
+         RETURNING x.work_key, picked.state AS was
+       ), a AS (
+         INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
+         SELECT $5::uuid, 'importer_tasks_retry', NULL,
+                jsonb_build_object('count', (SELECT count(*) FROM upd), 'filters',
+                  jsonb_build_object('estado', $1::text, 'tipo', $2::text, 'fonte', $3::text, 'padrao', $4::text))
+          WHERE EXISTS (SELECT 1 FROM upd)
+         RETURNING 1
+       )
+       SELECT (SELECT n FROM matched) AS matched, (SELECT ok FROM matched) AS eligible,
+              (SELECT count(*)::int FROM upd) AS done, (SELECT count(*)::int FROM upd WHERE was = 'BLOCKED') AS unblocked,
+              (SELECT coalesce(array_agg(DISTINCT work_key), '{}') FROM upd) AS work_keys`,
+      [estado, tipo, v('fonte'), v('padrao'), locals.user.id],
+      env
+    );
+    const r = res.rows[0] || {};
+    if (!r.done) {
+      return fail(409, {
+        error: r.matched
+          ? `Nenhuma das ${r.matched} tarefas do filtro pode ser reenviada agora (motivo perigoso, limite de requisições, fonte em espera ou nova tentativa já liberada).`
+          : 'Nenhum erro corresponde a este filtro.'
+      });
+    }
+    await refreshReadyWorks(r.work_keys || [], env);
+    invalidateImporterSnapshotCache();
+    const left = Math.max(0, r.eligible - r.done);
+    return {
+      success: true,
+      message: `${r.done} tarefa(s) reenviada(s) (${r.unblocked} desbloqueada(s)) de ${r.matched} no filtro.` +
+        (left ? ` Restam ${left} reenviáveis: no máximo ${RETRY_BATCH} por clique, para não sobrecarregar as fontes.` : '') +
+        (r.matched - r.eligible > 0 ? ` ${r.matched - r.eligible} não podem ser reenviadas agora (veja o motivo no detalhe).` : '')
+    };
   },
 
   // M12: brings a waiting source's cooldown deadline forward to now. The Importer V3 resumes a COOLDOWN source whose
