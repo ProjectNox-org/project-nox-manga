@@ -25,6 +25,22 @@ export interface CanonicalPublicationSnapshot {
   bucketRows: Array<Record<string, any>>;
   latestPublishedAt: string | null;
   source: 'YSQL_CANONICAL' | 'UNAVAILABLE';
+  exact?: { n1: number; n5: number; n10: number; n30: number } | null;
+}
+
+export function exactRates(exact: CanonicalPublicationSnapshot['exact']) {
+  if (!exact) return {};
+  const n = (v: unknown) => Number(v) || 0;
+  return {
+    rate1m: n(exact.n1),
+    rate5m: Math.round((n(exact.n5) / 5) * 10) / 10,
+    rate10m: Math.round((n(exact.n10) / 10) * 10) / 10,
+    rate30m: Math.round((n(exact.n30) / 30) * 10) / 10,
+    visible1m: n(exact.n1),
+    visible5m: n(exact.n5),
+    visible10m: n(exact.n10),
+    visible30m: n(exact.n30),
+  };
 }
 
 /** Calculate all rate windows from canonical visible publication counts only. */
@@ -105,7 +121,7 @@ export function calculatePublicationRateTelemetry(
 export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Date.now()): Promise<CanonicalPublicationSnapshot> {
   const since = new Date(nowMs - 65 * 60_000).toISOString();
   try {
-    const [publishedResult, pipelineResult] = await Promise.allSettled([
+    const [publishedResult, pipelineResult, exactResult] = await Promise.allSettled([
       executeYugabyteSql(
         `SELECT date_trunc('minute', published_at) AS bucket_minute,
                 MAX(published_at) AS latest_published_at,
@@ -126,6 +142,18 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
          WHERE bucket_minute >= $1::timestamptz
          ORDER BY bucket_minute DESC`,
         [since],
+        platform?.env,
+      ),
+      // Exact windows: minute buckets only count a minute that started inside the window, so a chapter published 30 s ago
+      // in the previous minute made "agora" read 0 (M11 harness, 2026-12-04).
+      executeYugabyteSql(
+        `SELECT count(*) FILTER (WHERE published_at >= now() - interval '1 minute')::int AS n1,
+                count(*) FILTER (WHERE published_at >= now() - interval '5 minutes')::int AS n5,
+                count(*) FILTER (WHERE published_at >= now() - interval '10 minutes')::int AS n10,
+                count(*)::int AS n30
+         FROM public.chapters
+         WHERE published_at >= now() - interval '30 minutes' AND published_at <= now() AND lower(origin) = 'importer'`,
+        [],
         platform?.env,
       ),
     ]);
@@ -172,6 +200,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
         ? new Date(publishedRes.rows[0].latest_published_at).toISOString()
         : null,
       source: 'YSQL_CANONICAL',
+      exact: exactResult.status === 'fulfilled' ? (exactResult.value?.rows?.[0] as any) ?? null : null,
     };
   } catch (error: any) {
     console.warn('[CANONICAL_PUBLICATION_TELEMETRY_UNAVAILABLE]', error?.message || error);
@@ -659,6 +688,7 @@ async function buildSnapshot(
     const bucketRows = canonicalPublication.bucketRows;
     const rateTelemetry = {
       ...calculatePublicationRateTelemetry(bucketRows),
+      ...exactRates(canonicalPublication.exact),
       source: canonicalPublication.source,
     };
 

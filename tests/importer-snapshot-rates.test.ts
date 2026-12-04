@@ -70,3 +70,11 @@ describe('canonical importer publication telemetry', () => {
     expect(rates.latestPublishedAt).toBe('2026-10-05T01:30:59.000Z');
   });
 });
+
+describe('exact publication windows (M11)', () => {
+  it('counts a chapter published 30 s ago in the previous minute as "now"', async () => {
+    const { exactRates } = await import('../src/lib/server/importer-snapshot');
+    expect(exactRates({ n1: 2, n5: 3, n10: 3, n30: 6 })).toMatchObject({ rate1m: 2, rate5m: 0.6, rate30m: 0.2, visible5m: 3 });
+    expect(exactRates(null)).toEqual({});
+  });
+});

@@ -830,8 +830,8 @@
             <Zap size={15} class="text-amber-400" />
           </div>
           <div class="cap-kpi-val-row">
-            <span class="cap-kpi-number">{data.adaptiveCapacity?.concurrency ?? 1}</span>
-            <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? 1} permits</span>
+            <span class="cap-kpi-number">{data.adaptiveCapacity?.concurrency ?? data.telemetry?.concurrency ?? "—"}</span>
+            <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? "—"} permits</span>
           </div>
           <div class="cap-kpi-details">
             <span class="capacity-status-pill status-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
