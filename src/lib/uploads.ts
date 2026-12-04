@@ -155,15 +155,7 @@ export async function expandFiles(input: File[]): Promise<File[]> {
       const unzip = new Unzip((entry) => {
         if (failed) return;
 
-        // Skip directories and common OS junk files
-        if (entry.name.endsWith('/')) return;
-        if (
-          entry.name.includes('__MACOSX') ||
-          entry.name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')
-        ) {
-          return;
-        }
-
+        // Checked before the junk filter: '..' starts with '.', which skipped it silently (B-082)
         // Guard against directory traversal attacks and dangerous payloads
         if (
           entry.name.split('/').includes('..') ||
@@ -172,6 +164,15 @@ export async function expandFiles(input: File[]): Promise<File[]> {
           DANGEROUS_EXT_REGEX.test(entry.name)
         ) {
           abort('O arquivo compactado contém entradas inválidas ou não permitidas.');
+          return;
+        }
+
+        // Skip directories and common OS junk files
+        if (entry.name.endsWith('/')) return;
+        if (
+          entry.name.includes('__MACOSX') ||
+          entry.name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')
+        ) {
           return;
         }
 
@@ -296,18 +297,19 @@ export async function extractChaptersFromZip(file: File): Promise<DetectedChapte
 
     const unzip = new Unzip((entry) => {
       if (failed) return;
-      if (entry.name.endsWith('/')) return;
-      if (
-        entry.name.includes('__MACOSX') ||
-        entry.name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')
-      ) {
-        return;
-      }
       if (
         entry.name.split('/').includes('..') ||
         entry.name.includes('\\') ||
         entry.name.startsWith('/') ||
         DANGEROUS_EXT_REGEX.test(entry.name)
+      ) {
+        abort('O arquivo compactado contém entradas inválidas ou não permitidas.');
+        return;
+      }
+      if (entry.name.endsWith('/')) return;
+      if (
+        entry.name.includes('__MACOSX') ||
+        entry.name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')
       ) {
         return;
       }

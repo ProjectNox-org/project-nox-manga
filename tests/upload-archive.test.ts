@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { zipSync } from 'fflate';
-import { expandFiles, normalizePage } from '../src/lib/uploads';
+import { expandFiles, extractChaptersFromZip, normalizePage } from '../src/lib/uploads';
 
 const png = Uint8Array.from(
   Buffer.from(
@@ -95,4 +95,9 @@ it('keeps nested folders in order instead of interleaving pages by base name (B-
     archive({ 'parte2/01.png': png, 'parte1/10.png': png, 'parte1/2.png': png, 'parte2/02.png': png, 'parte1/1.png': png })
   ]);
   expect(pages.map((f) => f.name)).toEqual(['1.png', '2.png', '10.png', '01.png', '02.png']);
+});
+
+it('refuses an archive mixing a traversal entry with valid pages (B-082)', async () => {
+  await expect(expandFiles([archive({ '../fora.png': png, '1.png': png })])).rejects.toThrow(/inválidas/);
+  await expect(extractChaptersFromZip(archive({ '../fora.png': png, 'cap 1/1.png': png }))).rejects.toThrow(/inválidas/);
 });

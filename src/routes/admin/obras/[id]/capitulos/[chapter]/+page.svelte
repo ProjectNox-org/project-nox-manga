@@ -109,6 +109,8 @@
     element.value = '';
     await uploadFiles(selected);
   }
+  // B-083: repeated pages are legitimate (credit pages), but a file picked twice must not slip by unnoticed
+  let repeatNote = '';
   async function uploadFiles(input: File[]) {
     if (pendingUploads.length) return;
     busy = true;
@@ -117,6 +119,10 @@
     try {
       const files = await expandFiles(input);
       if (pages.length + files.length > 500) throw new Error('Limite de 500 páginas por capítulo.');
+      const repeated = files
+        .filter((f, i) => files.findIndex((g) => g.name === f.name && g.size === f.size) !== i)
+        .map((f) => f.name);
+      repeatNote = repeated.length ? ` Atenção: ${repeated.length} página(s) repetida(s) na seleção: ${repeated.join(', ')}. Remova se não for intencional.` : '';
       pendingUploads = files;
       batchTotal = files.length;
       await resumeUploads();
@@ -236,7 +242,7 @@
       );
       notice = pendingUploads.length
         ? 'Envio pausado. As páginas já enviadas foram preservadas.'
-        : 'Páginas enviadas. Confira a ordem e salve o rascunho.';
+        : `Páginas enviadas. Confira a ordem e salve o rascunho.${repeatNote}`;
     } catch (e) {
       isRateLimited = false;
       isRetryingTransient = false;

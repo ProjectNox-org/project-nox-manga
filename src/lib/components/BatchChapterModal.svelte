@@ -1,7 +1,8 @@
 <script lang="ts">
   import { action } from '$lib/actions';
   import { extractChaptersFromZip, normalizePageSlices, type DetectedChapter } from '$lib/uploads';
-  import { flushUploads, UploadRateLimitError } from '$lib/upload-queue';
+  import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
+  import { canonicalChapterKey, chapterKindForInput, chapterOrderKey } from '$lib/chapter-identity';
   import {
     FolderArchive,
     UploadCloud,
@@ -105,20 +106,10 @@
       currentProgressText = `Capítulo ${ch.number}: preparando páginas…`;
 
       try {
-        // 1. Get or create chapter record
-        let chapterId = ch.id;
-        if (!chapterId) {
-          const createRes = (await action('editor', 'chapter', {
-            work_id: work.id,
-            number: ch.number,
-            title: ch.title || '',
-            pages: []
-          })) as { id: string };
-          chapterId = createRes.id;
-          ch.id = chapterId;
-        }
-
-        // 2. Upload pages
+        // B-081: the chapter used to be created first with no pages and no canonical identity, which the save
+        // refuses ('Identidade canônica do capítulo incompleta'), so every batch failed. Upload first, then one
+        // save with the same identity fields the single-chapter editor sends.
+        // 1. Upload pages
         const pendingFiles = [...ch.files];
         const uploadedMediaIds: string[] = [];
 
@@ -127,7 +118,10 @@
           async (file) => {
             currentProgressText = `Capítulo ${ch.number}: enviando ${file.name} (${uploadedMediaIds.length + 1}/${ch.files.length})…`;
             const results = [];
-            for (const blob of await normalizePageSlices(file)) {
+            const slices = await normalizePageSlices(file).catch((e) => {
+              throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
+            });
+            for (const blob of slices) {
               const res = await fetch('/api/upload?purpose=staff_chapter', {
                 method: 'POST',
                 headers: {
@@ -141,8 +135,12 @@
                 const body = await res.json().catch(() => ({}));
                 throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
               }
-              const data = await res.json();
-              if (!res.ok) throw new Error(data.message || 'Falha no upload da página');
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) {
+                const message = `${file.name}: ${data.message || `erro ${res.status}`}`;
+                if (res.status >= 400 && res.status < 500 && res.status !== 408) throw new UploadPermanentError(message);
+                throw new Error(message);
+              }
               results.push(data);
             }
             return results;
@@ -167,16 +165,24 @@
         ch.status = 'saving';
         currentProgressText = `Capítulo ${ch.number}: salvando e publicando…`;
 
-        // 3. Save chapter pages
-        await action('editor', 'chapter', {
-          id: chapterId,
+        // 2. Save the chapter with its pages and canonical identity
+        const identity = { displayNumber: String(ch.number), title: ch.title || '', kind: 'chapter', edition: 'default', language: 'pt-BR' };
+        const saved = (await action('editor', 'chapter', {
+          id: ch.id,
           work_id: work.id,
-          number: ch.number,
-          title: ch.title || '',
+          number: /^\d+(?:\.\d+)?$/.test(String(ch.number)) ? String(ch.number) : null,
+          display_number: identity.displayNumber,
+          canonical_chapter_key: canonicalChapterKey(identity),
+          chapter_order_key: chapterOrderKey(identity),
+          chapter_kind: chapterKindForInput(identity),
+          edition: identity.edition,
+          language: identity.language,
+          title: identity.title,
           pages: uploadedMediaIds
-        });
-
-        // 4. Publish chapter
+        })) as { id: string };
+        const chapterId = saved.id;
+        ch.id = chapterId;
+        // 3. Publish chapter
         await action('editor', 'publish', {
           id: chapterId,
           confirmed_final: true
