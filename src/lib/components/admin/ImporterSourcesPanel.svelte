@@ -75,7 +75,7 @@
     const times = rows.map((r) => (r.health_updated_at ? Date.parse(r.health_updated_at) : NaN)).filter((t) => !Number.isNaN(t));
     return times.length ? Math.round((now - Math.max(...times)) / 60000) : null;
   });
-  const when = (v: string | null) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+  const when = (v: string | null) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' }) : '—');
   const ago = (v: string | null) => {
     if (!v) return 'nunca';
     const m = Math.round((now - Date.parse(v)) / 60000);
