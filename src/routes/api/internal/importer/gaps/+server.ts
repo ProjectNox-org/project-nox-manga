@@ -2,61 +2,67 @@ import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
+import { GAPS_RECOVERED_SQL, GAPS_SUMMARY_SQL, GAPS_WORK_SQL } from '$lib/server/importer-gaps-sql';
+import { filterGapWorks, GAP_FILTERS, type GapFilter } from '$lib/importer-gaps';
 
 const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
 const store = new Map();
 const flights = new Map();
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PAGE = 25;
 
-// A gap is an Importer V3 (lite) chapter task not yet DONE whose order key sits behind the
-// newest published chapter of the same work: the reader sees a hole. The legacy
-// importer_work_health / importer_chapter_manifest tables are no longer written in production.
-// shortcut: full scan of tasks + chapters (~1.2 s on PG18, 2026-12-03), cached 5 min; move to an Importer-written summary table if it grows.
-const GAPS_SQL = `
-WITH last_pub AS (
-  SELECT work_id, max(chapter_order_key) AS max_key FROM public.chapters GROUP BY work_id
-), gaps AS (
-  SELECT t.work_id, t.state, t.reason, t.payload->>'displayNumber' AS dn, t.payload->>'orderKey' AS ok
-  FROM public.importer_lite_tasks t
-  JOIN last_pub lp ON lp.work_id = t.work_id
-  WHERE t.task_type = 'IMPORT_CHAPTER' AND t.state <> 'DONE' AND (t.payload->>'orderKey') < lp.max_key
-    -- ~30% of stale tasks are chapters already published via another task/source (PG18, 2026-12-03).
-    -- Two NOT EXISTS (not one OR) so each probe uses an index.
-    AND NOT EXISTS (SELECT 1 FROM public.chapters c WHERE c.work_id = t.work_id AND c.canonical_chapter_key = t.chapter_key)
-    AND NOT EXISTS (SELECT 1 FROM public.chapters c WHERE c.work_id = t.work_id AND c.chapter_order_key = t.payload->>'orderKey')
-)
-SELECT g.work_id, w.title, w.slug,
-       count(*)::int AS total,
-       (count(*) FILTER (WHERE g.state = 'BLOCKED'))::int AS blocked,
-       (count(*) FILTER (WHERE g.state IN ('RUNNING', 'RETRY_WAIT')))::int AS recovering,
-       (count(*) FILTER (WHERE g.state = 'READY'))::int AS queued,
-       mode() WITHIN GROUP (ORDER BY g.reason) FILTER (WHERE g.state = 'BLOCKED') AS top_reason,
-       (array_agg(g.dn ORDER BY g.ok))[1:8] AS first_missing,
-       (count(*) OVER ())::int AS works_with_gaps,
-       (sum(count(*)) OVER ())::int AS total_gaps,
-       (sum(count(*) FILTER (WHERE g.state = 'BLOCKED')) OVER ())::int AS total_blocked
-FROM gaps g
-JOIN public.works w ON w.id = g.work_id
-GROUP BY g.work_id, w.title, w.slug
-ORDER BY blocked DESC, total DESC
-LIMIT 60`;
+// shortcut: one full scan of chapters, pages and the 1.5 M source rows (~4.6 s on prod, 2026-12-04, under the 8 s query
+// timeout), shared by every viewer for 5 min; move to an Importer-written summary table if it nears 8 s.
+async function summary(env: any, fresh: boolean) {
+  if (fresh) store.delete('gaps');
+  return withSingleFlightCache(store, flights, 'gaps', 5 * 60_000, async () => {
+    const { rows } = await executeYugabyteSql(GAPS_SUMMARY_SQL, [null], env);
+    return { computedAt: new Date().toISOString(), works: rows };
+  });
+}
 
-export const GET = async ({ locals, platform }: any) => {
+export const GET = async ({ url, locals, platform }: any) => {
   if (!locals.user || !ALLOWED.includes(locals.role || '')) {
     return json({ error: 'Seu cargo não tem acesso às lacunas do Importer.' }, { status: 403 });
   }
+  const env = platform?.env;
   try {
-    const payload = await withSingleFlightCache(store, flights, 'gaps', 5 * 60_000, async () => {
-      const { rows } = await executeYugabyteSql(GAPS_SQL, [], platform?.env);
-      const head = rows[0];
-      return {
-        computedAt: new Date().toISOString(),
-        worksWithGaps: head?.works_with_gaps ?? 0,
-        totalGaps: head?.total_gaps ?? 0,
-        totalBlocked: head?.total_blocked ?? 0,
-        works: rows.map(({ works_with_gaps: _w, total_gaps: _g, total_blocked: _b, ...r }: any) => r),
-      };
+    const workId = url?.searchParams.get('work');
+    if (workId) {
+      if (!UUID_RE.test(workId)) return json({ error: 'Obra inválida.' }, { status: 400 });
+      const [{ rows: [work] }, { rows: chapters }, { rows: recovered }] = await Promise.all([
+        executeYugabyteSql(`SELECT id, title, slug FROM public.works WHERE id = $1::uuid`, [workId], env),
+        executeYugabyteSql(GAPS_WORK_SQL, [workId], env),
+        executeYugabyteSql(GAPS_RECOVERED_SQL, [workId], env),
+      ]);
+      if (!work) return json({ error: 'Obra não encontrada.' }, { status: 404 });
+      return json({ work, chapters, recovered, checkedAt: new Date().toISOString() });
+    }
+    const filter = (GAP_FILTERS as readonly string[]).includes(url?.searchParams.get('filtro')) ? (url.searchParams.get('filtro') as GapFilter) : 'lacunas';
+    const q = (url?.searchParams.get('q') || '').trim().slice(0, 120);
+    const page = Math.max(1, Number.parseInt(url?.searchParams.get('pagina') || '1', 10) || 1);
+    const data = await summary(env, url?.searchParams.get('fresh') === '1');
+    const all = data.works;
+    const withGaps = all.filter((w: any) => w.gaps > 0);
+    const list = filterGapWorks(all, filter, q);
+    return json({
+      computedAt: data.computedAt,
+      analyzed: all.length,
+      healthy: all.length - withGaps.length,
+      worksWithGaps: withGaps.length,
+      totalGaps: withGaps.reduce((n: number, w: any) => n + w.gaps, 0),
+      totalBlocked: all.reduce((n: number, w: any) => n + w.blocked, 0),
+      totalReconciling: all.reduce((n: number, w: any) => n + w.reconciling, 0),
+      worksReconciling: all.filter((w: any) => w.reconciling > 0).length,
+      worksBlocked: all.filter((w: any) => w.blocked > 0).length,
+      specials: all.reduce((n: number, w: any) => n + w.specials, 0),
+      filter,
+      q,
+      page,
+      pages: Math.max(1, Math.ceil(list.length / PAGE)),
+      matching: list.length,
+      works: list.slice((page - 1) * PAGE, page * PAGE),
     });
-    return json(payload);
   } catch (err: any) {
     console.error('[IMPORTER_GAPS_FAIL]', err?.message || err);
     return json({ error: 'Falha ao calcular lacunas' }, { status: 500 });

@@ -42,6 +42,7 @@
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
   import ImporterUpcomingPanel from '$lib/components/admin/ImporterUpcomingPanel.svelte';
   import ImporterErrorsPanel from '$lib/components/admin/ImporterErrorsPanel.svelte';
+  import ImporterGapsPanel from '$lib/components/admin/ImporterGapsPanel.svelte';
   import ImporterPriorityPanel from '$lib/components/admin/ImporterPriorityPanel.svelte';
   import ImporterThroughputPanel from '$lib/components/admin/ImporterThroughputPanel.svelte';
 
@@ -81,7 +82,7 @@
   }
   $effect(() => {
     // B-088: the summary shows the same gap totals as the gaps tab (same endpoint, cached 5 min on the server)
-    if ((currentTab === 'capitulos-faltando' || currentTab === 'resumo') && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
+    if (currentTab === 'resumo' && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
   });
   // M11: period filter — one window drives the series and the numbers beside it
   let periodo = $state<'1h' | '24h' | '7d'>('24h');
@@ -1145,50 +1146,7 @@
 
   <!-- 3. Saúde do Catálogo & Reconciliação Multi-Fonte -->
   {#if currentTab === 'capitulos-faltando'}
-  <section class="lite-gaps" aria-label="Capítulos faltando (Importer V3)">
-    <header class="lite-gaps-head">
-      <div>
-        <h2>Capítulos faltando</h2>
-        <p>Capítulos conhecidos pelo Importer V3 que ficam atrás do último capítulo publicado da obra — o leitor vê um buraco na sequência. Já publicados por outra fonte não contam.</p>
-      </div>
-      <button type="button" class="lite-gaps-refresh" onclick={loadLiteGaps} disabled={liteGapsLoading}>
-        <RefreshCw size={14} /> {liteGapsLoading ? 'Calculando…' : 'Recalcular'}
-      </button>
-    </header>
-    {#if liteGapsError}
-      <p class="lite-gaps-alert" role="alert">{liteGapsError}</p>
-    {:else if liteGapsLoading && !liteGaps}
-      <p class="lite-gaps-muted">Calculando lacunas a partir da fila do Importer…</p>
-    {:else if liteGaps}
-      <div class="lite-gaps-kpis">
-        <div><strong>{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</strong><span>obras com lacunas</span></div>
-        <div><strong>{liteGaps.totalGaps.toLocaleString('pt-BR')}</strong><span>capítulos faltando</span></div>
-        <div class="is-blocked"><strong>{liteGaps.totalBlocked.toLocaleString('pt-BR')}</strong><span>bloqueados (exigem ação)</span></div>
-      </div>
-      <p class="lite-gaps-muted">Calculado em {new Date(liteGaps.computedAt).toLocaleString('pt-BR')} · mostrando as {liteGaps.works.length} obras mais afetadas (bloqueados primeiro).</p>
-      {#if liteGaps.works.length === 0}
-        <p class="lite-gaps-muted">Nenhuma lacuna: toda obra está contínua até o último capítulo publicado.</p>
-      {:else}
-        <ul class="lite-gaps-list">
-          {#each liteGaps.works as w (w.work_id)}
-            <li>
-              <div class="lite-gaps-title">
-                <a href={`/obra/${w.slug}`} target="_blank" rel="noopener">{w.title} <ExternalLink size={12} /></a>
-                <span class="lite-gaps-total">{w.total} faltando</span>
-              </div>
-              <div class="lite-gaps-states">
-                {#if w.blocked}<span class="st-blocked">{w.blocked} bloqueados</span>{/if}
-                {#if w.recovering}<span class="st-recovering">{w.recovering} em recuperação</span>{/if}
-                {#if w.queued}<span class="st-queued">{w.queued} na fila</span>{/if}
-              </div>
-              {#if w.top_reason}<p class="lite-gaps-reason">Motivo principal: <code>{w.top_reason}</code></p>{/if}
-              <p class="lite-gaps-first">Primeiros: {(w.first_missing || []).join(', ')}{w.total > 8 ? '…' : ''}</p>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    {/if}
-  </section>
+    <ImporterGapsPanel />
   {/if}
 
   {#if currentTab === 'resumo'}
@@ -7492,28 +7450,7 @@
   .text-amber { color: #f59e0b; }
   .text-cyan { color: #06b6d4; }
   .text-purple { color: #a855f7; }
-  .lite-gaps { display: grid; gap: 1rem; margin-top: 1.5rem; }
-  .lite-gaps-head { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: flex-start; }
-  .lite-gaps-head h2 { font-size: 1.15rem; font-weight: 700; margin: 0 0 .25rem; }
-  .lite-gaps-head p, .lite-gaps-muted { color: var(--text-muted, #9aa0b4); font-size: .85rem; margin: 0; max-width: 60ch; }
-  .lite-gaps-refresh { display: inline-flex; align-items: center; gap: .4rem; min-height: 44px; padding: 0 1rem; border-radius: .6rem; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.04); color: inherit; }
-  .lite-gaps-alert { color: #fca5a5; background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.35); padding: .75rem 1rem; border-radius: .6rem; margin: 0; }
-  .lite-gaps-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: .75rem; }
-  .lite-gaps-kpis div { display: grid; padding: .9rem 1rem; border-radius: .8rem; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08); }
-  .lite-gaps-kpis strong { font-size: 1.5rem; }
-  .lite-gaps-kpis span { font-size: .8rem; color: var(--text-muted, #9aa0b4); }
-  .lite-gaps-kpis .is-blocked strong { color: #f87171; }
-  .lite-gaps-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; }
-  .lite-gaps-list li { padding: .85rem 1rem; border-radius: .8rem; background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08); display: grid; gap: .35rem; min-width: 0; }
-  .lite-gaps-title { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: space-between; align-items: baseline; }
-  .lite-gaps-title a { color: inherit; font-weight: 600; display: inline-flex; gap: .3rem; align-items: center; overflow-wrap: anywhere; }
-  .lite-gaps-total { font-size: .8rem; color: #fbbf24; white-space: nowrap; }
-  .lite-gaps-states { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .75rem; }
-  .lite-gaps-states span { padding: .15rem .5rem; border-radius: 999px; background: rgba(255,255,255,.06); }
-  .lite-gaps-states .st-blocked { color: #fca5a5; background: rgba(239,68,68,.12); }
-  .lite-gaps-states .st-recovering { color: #fcd34d; background: rgba(245,158,11,.12); }
-  .lite-gaps-states .st-queued { color: #93c5fd; background: rgba(59,130,246,.12); }
-  .lite-gaps-reason, .lite-gaps-first { margin: 0; font-size: .78rem; color: var(--text-muted, #9aa0b4); overflow-wrap: anywhere; }
+  .lite-gaps-muted { color: var(--text-muted, #9aa0b4); font-size: .85rem; margin: 0; max-width: 60ch; }
   .snapshot-partial-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fcd34d; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 0.9rem; }
   .legacy-controls-note { font-size: 0.75rem; color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); border-radius: 8px; padding: 4px 10px; }
 .snapshot-stamp { font-size: 0.75rem; color: var(--text-muted, #94a3b8); align-self: center; }
