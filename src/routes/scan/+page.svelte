@@ -353,7 +353,10 @@
     const rawTab = page.url.searchParams.get('tab');
     const tabParam = normalizeTab(rawTab);
     const stageParam = page.url.searchParams.get('stage') || (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(rawTab || '') ? rawTab : null);
-    const chParam = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id');
+    const chParam =
+      page.url.searchParams.get('id') ||
+      page.url.searchParams.get('chapter_id') ||
+      page.url.searchParams.get('chapterId');
     untrack(() => {
       if (rawTab && tabParam !== currentWorkspaceTab) {
         currentWorkspaceTab = tabParam;
@@ -411,7 +414,10 @@
       const url = new URL(window.location.href);
       const tab = normalizeTab(url.searchParams.get('tab'));
       const stage = url.searchParams.get('stage') || 'clean_redraw';
-      const chParam = url.searchParams.get('id') || url.searchParams.get('chapter_id');
+      const chParam =
+        url.searchParams.get('id') ||
+        url.searchParams.get('chapter_id') ||
+        url.searchParams.get('chapterId');
       currentWorkspaceTab = tab;
       currentPipelineStage = stage;
       if (tab === 'capitulo' && chParam) {
@@ -1523,8 +1529,9 @@
 
           <div class="workspace-view-content">
             {#if currentWorkspaceTab === 'qc_leitor' || activeQcReaderChapter}
-              {@const activeCh = activeQcReaderChapter || (data.productionChapters || []).find((c: any) => c.id === page.url.searchParams.get('id') || c.target_chapter_id === page.url.searchParams.get('id')) || (chapters || []).find((c: any) => c.id === page.url.searchParams.get('id')) || null}
-              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || page.url.searchParams.get('id') || ''}
+              {@const urlChId = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id') || page.url.searchParams.get('chapterId') || ''}
+              {@const activeCh = activeQcReaderChapter || (data.productionChapters || []).find((c: any) => c.id === urlChId || c.target_chapter_id === urlChId) || (chapters || []).find((c: any) => c.id === urlChId) || null}
+              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || urlChId}
               <QcReaderView
                 chapterId={activeChId}
                 chapter={activeCh}
@@ -1537,13 +1544,14 @@
                 onBack={handleBackFromQcReader}
               />
             {:else if activeWorkspaceChapter || currentWorkspaceTab === 'capitulo'}
-              {@const activeCh = activeWorkspaceChapter || (data.productionChapters || []).find((c: any) => c.id === page.url.searchParams.get('id') || c.target_chapter_id === page.url.searchParams.get('id')) || (chapters || []).find((c: any) => c.id === page.url.searchParams.get('id')) || null}
-              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || page.url.searchParams.get('id') || ''}
+              {@const urlChId = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id') || page.url.searchParams.get('chapterId') || ''}
+              {@const activeCh = activeWorkspaceChapter || (data.productionChapters || []).find((c: any) => c.id === urlChId || c.target_chapter_id === urlChId) || (chapters || []).find((c: any) => c.id === urlChId) || null}
+              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || urlChId}
               <ChapterDetailsView
                 chapterId={activeChId}
                 chapter={activeCh}
                 scan={data.currentScan}
-                chapters={[activeCh, ...(data.productionChapters || []), ...(chapters || [])]}
+                chapters={[...(activeCh ? [activeCh] : []), ...(data.productionChapters || []), ...(chapters || [])].filter(Boolean)}
                 stages={data.stages || []}
                 chapterStages={data.chapterStages || []}
                 productionFiles={productionFiles}

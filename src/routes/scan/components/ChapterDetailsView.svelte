@@ -96,8 +96,8 @@
   // Find canonical chapter item
   let chapterItem = $derived(
     chapter ||
-    chapters.find((c: any) => (c.chapters?.id || c.id) === chapterId || c.target_chapter_id === chapterId) ||
-    chapters[0] ||
+    (chapters || []).find((c: any) => c && ((c.chapters?.id || c.id) === chapterId || c.target_chapter_id === chapterId)) ||
+    (chapters || []).find(Boolean) ||
     null
   );
 
