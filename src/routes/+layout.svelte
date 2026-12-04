@@ -537,7 +537,7 @@
   </header>
 {/if}
 
-<main id="conteudo" class:reader-main={reader}>
+<main id="conteudo" class:reader-main={reader} class:admin-main={currentPath.startsWith('/admin')}>
   {@render children()}
 </main>
 
@@ -1358,6 +1358,11 @@
 
   main#conteudo {
     position: relative;
+  }
+
+  /* B-105: app.css `main { z-index: 1 }` makes a stacking context that traps every fixed admin modal under the header (z50) and footer (z10). */
+  main#conteudo.admin-main {
+    z-index: auto;
   }
 
   :global(body:has(.workspace-sidebar.mobile-open)) {
