@@ -34,7 +34,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
       const dbItem = dbMap.get(curated.id);
       if (dbItem) {
         // If explicitly deactivated or archived by admin, exclude from store
-        if (dbItem.is_active === false || dbItem.status === 'ARCHIVED') {
+        if (dbItem.is_active === false || (dbItem.status && dbItem.status !== 'ACTIVE')) {
           continue;
         }
         // Merge database-managed metadata over catalog visual templates
@@ -60,7 +60,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
     // 2. Include genuine custom items added directly via admin panel (excluding unrefurbished legacy placeholders)
     for (const dbItem of dbItems) {
       if (!curatedMap.has(dbItem.id) && !LEGACY_UNREFURBISHED_IDS.has(dbItem.id)) {
-        if (dbItem.is_active !== false && dbItem.status !== 'ARCHIVED') {
+        if (dbItem.is_active !== false && (!dbItem.status || dbItem.status === 'ACTIVE')) {
           activeItems.push({
             id: dbItem.id,
             name: dbItem.name,

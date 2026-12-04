@@ -10,6 +10,7 @@ vi.mock('$lib/server/yugabyte', () => ({
       query: async (sql: string, params: any[] = []) => {
         queries.push(sql);
         calls.push({ sql, params });
+        if (sql.includes('SELECT price_xp FROM public.shop_items')) return { rows: [{ price_xp: 100 }], rowCount: 1 };
         if (sql.includes('SELECT slug FROM public.works')) return { rows: [{ slug: storedSlug }], rowCount: 1 };
         return { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 };
       },
@@ -98,5 +99,17 @@ describe('editor/owner action port (B-044)', () => {
       { at: '2026-12-03T10:00:00Z', actor: 'Ana', fields: ['Título'] },
       { at: '2026-12-02T10:00:00Z', actor: 'Conta removida', fields: ['Primeiro registro no histórico'] },
     ]);
+  });
+
+  it('guards shop pricing: no negative price, bad hex, Staff price change or silent overwrite on create (B24)', async () => {
+    const item = { id: 'qa-cor', name: 'Cor', kind: 'NAME_COLOR', price_xp: 100, style_data: { color: '#aabbcc' } };
+    await expect(runEditorAction('shop_item', { ...item, price_xp: -1 }, 'a', undefined, 'ADMIN')).rejects.toThrow('negativo');
+    await expect(runEditorAction('shop_item', { ...item, style_data: { color: 'red;x' } }, 'a', undefined, 'ADMIN')).rejects.toThrow('hexadecimal');
+    await expect(runEditorAction('shop_item', { ...item, price_xp: 5 }, 'a', undefined, 'STAFF_SITE')).rejects.toMatchObject({ code: '42501' });
+    await expect(runEditorAction('shop_item', item, 'a', undefined, 'STAFF_SITE')).resolves.toMatchObject({ ok: true });
+    await expect(runEditorAction('shop_item', { ...item, price_xp: 5 }, 'a', undefined, 'MODERATOR')).resolves.toMatchObject({ ok: true });
+    calls.length = 0;
+    await runEditorAction('shop_item', { ...item, create: true }, 'a', undefined, 'ADMIN');
+    expect(calls.find((c) => c.sql.includes('INSERT INTO public.shop_items'))?.sql).not.toContain('ON CONFLICT');
   });
 });

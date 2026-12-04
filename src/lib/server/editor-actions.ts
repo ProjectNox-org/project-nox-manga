@@ -1,5 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { isSiteAdminRole } from '$lib/role-labels';
+import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 
 // Port of the PL/pgSQL public.editor_action (Supabase era). The supabase-zero change (e094f6f, 2026-11-03)
 // dropped the RPC dispatch, and PG18 production never had the function, so saving works, tags and shop items,
@@ -270,19 +272,35 @@ async function publishChapter(client: Client, d: Data) {
   return { id };
 }
 
-async function saveShopItem(client: Client, d: Data) {
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+async function saveShopItem(client: Client, d: Data, actorRole?: string) {
   const id = text(d.id).trim();
   const name = text(d.name).trim();
   const price = intOrNull(d.price_xp);
   if (!id || !name || price == null || Number.isNaN(price)) throw new EditorActionError('ID, nome e preço são obrigatórios.');
+  if (price < 0) throw new EditorActionError('O preço não pode ser negativo.');
+  const color = d.style_data && typeof d.style_data === 'object' ? d.style_data.color : undefined;
+  if (d.kind === 'NAME_COLOR' && color !== undefined && !HEX_COLOR.test(String(color))) {
+    throw new EditorActionError('Cor inválida: use o formato hexadecimal #RRGGBB.');
+  }
+  // B24-017: pricing is economic, so Staff edits cosmetics but only Líder/Moderador create items or change prices.
+  if (!isSiteAdminRole(actorRole)) {
+    const row = await client.query(`SELECT price_xp FROM public.shop_items WHERE id = $1 FOR UPDATE`, [id]);
+    const current = row.rows[0] ? Number(row.rows[0].price_xp) : CURATED_COSMETIC_ITEMS.find((c) => c.id === id)?.price_xp;
+    if (current == null || current !== price) {
+      throw Object.assign(new EditorActionError('Somente Líder ou Moderador cria itens ou altera preços da loja.'), { code: '42501' });
+    }
+  }
+  // A create never overwrites: a taken ID fails with 23505 (409) instead of replacing another item.
   await client.query(
     `INSERT INTO public.shop_items (id, name, description, kind, price_xp, rarity, is_animated, min_level, is_active, status, order_index, asset_url, style_data)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
-     ON CONFLICT (id) DO UPDATE SET
+     ${d.create === true ? '' : `ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name, description = EXCLUDED.description, kind = EXCLUDED.kind, price_xp = EXCLUDED.price_xp,
        rarity = EXCLUDED.rarity, is_animated = EXCLUDED.is_animated, min_level = EXCLUDED.min_level,
        is_active = EXCLUDED.is_active, status = EXCLUDED.status, order_index = EXCLUDED.order_index,
-       asset_url = EXCLUDED.asset_url, style_data = EXCLUDED.style_data`,
+       asset_url = EXCLUDED.asset_url, style_data = EXCLUDED.style_data`}`,
     [
       id,
       name,
@@ -315,7 +333,7 @@ async function deleteShopItem(client: Client, d: Data) {
   return { id };
 }
 
-export async function runEditorAction(action: EditorAction, data: Data, actorId: string, platformEnv?: any) {
+export async function runEditorAction(action: EditorAction, data: Data, actorId: string, platformEnv?: any, actorRole?: string) {
   return withYugabyteTransaction(platformEnv, async (client: Client) => {
     let result: Record<string, unknown>;
     if (action === 'work') result = await saveWork(client, data);
@@ -328,7 +346,7 @@ export async function runEditorAction(action: EditorAction, data: Data, actorId:
     } else if (action === 'archive') {
       await client.query(`UPDATE public.works SET published = false, updated_at = now() WHERE id = $1`, [uuidOrNull(data.id)]);
       result = { id: data.id };
-    } else if (action === 'shop_item') result = await saveShopItem(client, data);
+    } else if (action === 'shop_item') result = await saveShopItem(client, data, actorRole);
     else result = await deleteShopItem(client, data);
 
     // target_id is a uuid; shop item ids are text, so they go only in metadata (as the original did, failing instead).

@@ -910,7 +910,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         problem = null;
       } else if (body.scope === 'editor' && (EDITOR_ACTIONS as readonly string[]).includes(body.action)) {
         // The scope check matters: member requests also fall into this branch, and line ~37 only vets 'editor'.
-        data = await runEditorAction(body.action as EditorAction, body.data, locals.user.id, platform?.env);
+        data = await runEditorAction(body.action as EditorAction, body.data, locals.user.id, platform?.env, locals.role);
         problem = null;
       } else {
         error(400, `Ação não suportada: ${body.scope}.${body.action}`);

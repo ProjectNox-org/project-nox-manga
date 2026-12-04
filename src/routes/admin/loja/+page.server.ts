@@ -18,18 +18,23 @@ export const load = async ({ locals, platform }: any) => {
     'admin:loja',
     30_000,
     async () => {
-      const [itemsRes, inventoryCountsRes] = await Promise.all([
-        executeYugabyteSql(
-          `SELECT * FROM public.shop_items ORDER BY order_index ASC;`,
-          [],
-          platform?.env
-        ).catch(() => ({ rows: [] })),
+      // A failed query must not look like an empty shop (owners_count 0 would turn archive into delete).
+      const [itemsRes, inventoryCountsRes, purchasesRes] = await Promise.all([
+        executeYugabyteSql(`SELECT * FROM public.shop_items ORDER BY order_index ASC;`, [], platform?.env),
         executeYugabyteSql(
           `SELECT item_id, count(*)::int AS cnt FROM public.member_inventory GROUP BY item_id;`,
           [],
           platform?.env
-        ).catch(() => ({ rows: [] }))
-      ]);
+        ),
+        executeYugabyteSql(
+          `SELECT count(*)::int AS total,
+                  count(*) FILTER (WHERE acquired_at >= now() - interval '7 days')::int AS last7d,
+                  count(DISTINCT user_id)::int AS buyers
+             FROM public.member_inventory WHERE origin = 'SHOP';`,
+          [],
+          platform?.env
+        )
+      ]).catch(() => error(503, 'Não foi possível carregar a loja agora. Tente novamente.'));
 
       const ownershipMap: Record<string, number> = {};
       for (const row of (inventoryCountsRes.rows || [])) {
@@ -93,8 +98,21 @@ export const load = async ({ locals, platform }: any) => {
       // Sort by order_index
       combinedItems.sort((a, b) => (a.order_index ?? 999) - (b.order_index ?? 999));
 
+      const isOn = (it: any) => it.is_active !== false && (it.status || 'ACTIVE') === 'ACTIVE';
+      const p = purchasesRes.rows[0] || {};
       return {
-        items: combinedItems
+        items: combinedItems,
+        summary: {
+          total: combinedItems.length,
+          active: combinedItems.filter(isOn).length,
+          draft: combinedItems.filter((it) => it.status === 'DRAFT').length,
+          archived: combinedItems.filter((it) => !isOn(it) && it.status !== 'DRAFT').length,
+          owned: combinedItems.filter((it) => it.owners_count > 0).length,
+          purchases: Number(p.total) || 0,
+          purchases7d: Number(p.last7d) || 0,
+          buyers: Number(p.buyers) || 0,
+          generatedAt: new Date().toISOString()
+        }
       };
     }
   );
