@@ -1,6 +1,7 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { invalidateAll } from '$app/navigation';
+  import { invalidateAll, goto } from '$app/navigation';
+  import { onDestroy } from 'svelte';
   import {
     Users,
     Mail,
@@ -20,26 +21,121 @@
   let staffLoaded = $state(false);
   let notice = $state(''),
     busy = $state(false),
-    search = $state('');
+    search = $state(data.q ?? '');
 
-  let members = $derived(
-    (data.members || []).filter((m) =>
-      ((m.username || '') + ' ' + (m.display_name || '')).toLowerCase().includes(search.toLowerCase())
-    )
-  );
+  let members = $derived(data.members || []);
+  let totalPages = $derived(Math.max(1, Math.ceil(data.total / data.pageSize)));
 
-  let adminCount = $derived(
-    (data.members || []).filter((m) => m.access_roles?.role === 'ADMIN').length
-  );
-  let modCount = $derived(
-    (data.members || []).filter((m) => m.access_roles?.role === 'MODERATOR').length
-  );
-  let editorCount = $derived(
-    (data.members || []).filter((m) => m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR').length
-  );
-  let suspendedCount = $derived(
-    (data.members || []).filter((m) => Boolean(m.access_roles?.suspended)).length
-  );
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(searchTimer));
+
+  function buscar(q: string) {
+    clearTimeout(searchTimer);
+    goto(`?q=${encodeURIComponent(q)}&p=1`, { keepFocus: true, noScroll: true, replaceState: true });
+  }
+
+  function aoDigitar(q: string) {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => buscar(q), 350);
+  }
+
+  function irPagina(p: number) {
+    goto(`?q=${encodeURIComponent(data.q)}&p=${p}`);
+  }
+
+  // Ficha do membro (modal): sessões ativas e histórico vêm de /api/internal/users/[id].
+  let fichaOpen = $state(false);
+  let fichaLoading = $state(false);
+  let fichaBusy = $state(false);
+  let fichaError = $state('');
+  let fichaNotice = $state('');
+  let ficha = $state<{ member: any; sessions: any[]; history: any[] } | null>(null);
+
+  const ROLE_LABELS: Record<string, string> = {
+    ADMIN: 'Líder',
+    MODERATOR: 'Moderador',
+    STAFF_SITE: 'Staff do Site',
+    EDITOR: 'Staff do Site',
+    USER: 'Leitor'
+  };
+  const ACAO_LABELS: Record<string, string> = {
+    staff_role_assigned: 'Cargo atribuído',
+    staff_role_revoked: 'Cargo removido',
+    member_suspended: 'Suspenso',
+    member_reactivated: 'Reativado',
+    member_sessions_revoked: 'Sessões encerradas'
+  };
+
+  const fmtData = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR') : '—');
+  const roleLabel = (r?: string | null) => ROLE_LABELS[r || 'USER'] ?? r ?? 'Leitor';
+
+  async function loadFicha(id: string) {
+    fichaLoading = true;
+    fichaError = '';
+    try {
+      const response = await fetch('/api/internal/users/' + id);
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'Não foi possível carregar o membro.');
+      ficha = body;
+    } catch (e) {
+      fichaError = (e as Error).message;
+    } finally {
+      fichaLoading = false;
+    }
+  }
+
+  function abrirFicha(id: string) {
+    fichaOpen = true;
+    ficha = null;
+    fichaNotice = '';
+    loadFicha(id);
+  }
+
+  function fecharFicha() {
+    fichaOpen = false;
+    ficha = null;
+  }
+
+  async function copiarId(id: string) {
+    try {
+      await navigator.clipboard.writeText(id);
+      fichaNotice = 'ID copiado.';
+    } catch {
+      fichaError = 'Não foi possível copiar o ID.';
+    }
+  }
+
+  async function encerrarSessoes(m: any) {
+    if (!confirm(`Encerrar todas as sessões de @${m.username}?`)) return;
+    fichaBusy = true;
+    fichaError = '';
+    fichaNotice = '';
+    try {
+      const response = await fetch(`/api/internal/users/${m.id}/sessoes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'Não foi possível encerrar as sessões.');
+      fichaNotice = body.revoked === 1 ? '1 sessão encerrada.' : `${body.revoked} sessões encerradas.`;
+      await loadFicha(m.id);
+    } catch (e) {
+      fichaError = (e as Error).message;
+    } finally {
+      fichaBusy = false;
+    }
+  }
+
+  // Foco só depois de o modal ser movido para o body (portalToBody), senão o nó ainda está fora do documento.
+  function focarTitulo(node: HTMLElement) {
+    requestAnimationFrame(() => node.focus());
+  }
+
+  // B-105: global `main { z-index: 1 }` traps a fixed modal under the site header/footer; render it in <body>.
+  function portalToBody(node: HTMLElement) {
+    document.body.appendChild(node);
+    return { destroy: () => node.remove() };
+  }
 
   async function staffAccess(id?: string) {
     busy = true;
@@ -147,20 +243,20 @@
     <!-- Quick Stats -->
     <div class="stats-pills">
       <div class="stat-item">
-        <span class="stat-num">{data.members.length}</span>
+        <span class="stat-num">{data.counts.members}</span>
         <span class="stat-label">Usuários</span>
       </div>
       <div class="stat-item">
-        <span class="stat-num">{editorCount + modCount + adminCount}</span>
+        <span class="stat-num">{data.counts.admin + data.counts.moderator + data.counts.staff}</span>
         <span class="stat-label">Equipe</span>
       </div>
       <div class="stat-item">
         <span class="stat-num">{data.invites.length}</span>
         <span class="stat-label">Convites</span>
       </div>
-      {#if suspendedCount > 0}
+      {#if data.counts.suspended > 0}
         <div class="stat-item warning">
-          <span class="stat-num">{suspendedCount}</span>
+          <span class="stat-num">{data.counts.suspended}</span>
           <span class="stat-label">Suspensos</span>
         </div>
       {/if}
@@ -184,21 +280,41 @@
         <h2>Membros Registrados</h2>
       </div>
 
-      <!-- Search Bar -->
+      <!-- Search Bar (busca no servidor) -->
       <div class="search-input-wrap">
         <Search size={15} class="search-icon" />
         <input
           class="control search-control"
           bind:value={search}
+          oninput={(e) => aoDigitar(e.currentTarget.value)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') buscar(search);
+          }}
           aria-label="Buscar usuário"
-          placeholder="Buscar por nome ou username…"
+          placeholder="Nome, usuário ou ID"
         />
         {#if search}
-          <button type="button" class="clear-search-btn" onclick={() => (search = '')}>
+          <button
+            type="button"
+            class="clear-search-btn"
+            aria-label="Limpar busca"
+            onclick={() => {
+              search = '';
+              buscar('');
+            }}
+          >
             <X size={13} />
           </button>
         {/if}
       </div>
+
+      <a
+        class="button secondary"
+        href="/api/internal/users/exportar?q={encodeURIComponent(data.q)}"
+        download
+      >
+        Exportar CSV
+      </a>
     </div>
 
     <!-- Desktop Table View -->
@@ -214,7 +330,7 @@
         </thead>
         <tbody>
           {#each members as m (m.id)}
-            <tr class:suspended-row={m.access_roles?.suspended}>
+            <tr class:suspended-row={m.suspended}>
               <td class="user-cell">
                 <div class="avatar-circle">
                   {m.display_name?.charAt(0)?.toUpperCase() || m.username?.charAt(0)?.toUpperCase() || '?'}
@@ -225,15 +341,15 @@
                 </div>
               </td>
               <td>
-                {#if m.access_roles?.role === 'ADMIN'}
+                {#if m.role === 'ADMIN'}
                   <span class="role-select role-admin" style="display: inline-flex; align-items: center; cursor: default;">
                     Líder
                   </span>
                 {:else}
                   <select
                     class="role-select"
-                    class:role-editor={m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR'}
-                    value={m.access_roles?.role || 'USER'}
+                    class:role-editor={m.role === 'STAFF_SITE' || m.role === 'EDITOR'}
+                    value={m.role || 'USER'}
                     aria-label="Cargo de {m.display_name}"
                     disabled={busy}
                     onchange={(e) => update('role', { id: m.id, role: e.currentTarget.value })}
@@ -245,7 +361,7 @@
                 {/if}
               </td>
               <td>
-                {#if m.access_roles?.suspended}
+                {#if m.suspended}
                   <span class="status-pill suspended">
                     <span class="dot-suspended"></span>
                     Suspenso
@@ -258,14 +374,22 @@
                 {/if}
               </td>
               <td class="actions-cell">
-                {#if m.access_roles?.role !== 'ADMIN'}
+                <button
+                  type="button"
+                  class="button secondary compact"
+                  data-testid="membro-detalhes"
+                  onclick={() => abrirFicha(m.id)}
+                >
+                  Detalhes
+                </button>
+                {#if m.role !== 'ADMIN'}
                   <button
                     class="button secondary compact"
-                    class:danger-btn={!m.access_roles?.suspended}
+                    class:danger-btn={!m.suspended}
                     disabled={busy}
-                    onclick={() => update('suspend', { id: m.id, suspended: !m.access_roles?.suspended })}
+                    onclick={() => update('suspend', { id: m.id, suspended: !m.suspended })}
                   >
-                    {m.access_roles?.suspended ? 'Reativar' : 'Suspender'}
+                    {m.suspended ? 'Reativar' : 'Suspender'}
                   </button>
                 {:else}
                   <span class="status-pill active">Protegido</span>
@@ -276,7 +400,7 @@
           {#if members.length === 0}
             <tr>
               <td colspan="4" class="empty-table-cell">
-                Nenhum usuário encontrado para "{search}".
+                Nenhum usuário encontrado para "{data.q}".
               </td>
             </tr>
           {/if}
@@ -287,7 +411,7 @@
     <!-- Mobile Cards View -->
     <div class="mobile-only mobile-cards-stack">
       {#each members as m (m.id)}
-        <div class="mobile-user-card" class:suspended-card={m.access_roles?.suspended}>
+        <div class="mobile-user-card" class:suspended-card={m.suspended}>
           <div class="card-top">
             <div class="avatar-circle">
               {m.display_name?.charAt(0)?.toUpperCase() || m.username?.charAt(0)?.toUpperCase() || '?'}
@@ -296,23 +420,23 @@
               <strong>{m.display_name}</strong>
               <span class="username-tag">@{m.username}</span>
             </div>
-            <span class="status-pill {m.access_roles?.suspended ? 'suspended' : 'active'}">
-              {m.access_roles?.suspended ? 'Suspenso' : 'Ativo'}
+            <span class="status-pill {m.suspended ? 'suspended' : 'active'}">
+              {m.suspended ? 'Suspenso' : 'Ativo'}
             </span>
           </div>
 
           <div class="card-controls">
             <label class="mobile-role-label">
               <span>Cargo:</span>
-              {#if m.access_roles?.role === 'ADMIN'}
+              {#if m.role === 'ADMIN'}
                 <span class="role-select role-admin" style="display: inline-flex; align-items: center; cursor: default;">
                   Líder
                 </span>
               {:else}
                 <select
                   class="role-select"
-                  class:role-editor={m.access_roles?.role === 'STAFF_SITE' || m.access_roles?.role === 'EDITOR'}
-                  value={m.access_roles?.role || 'USER'}
+                  class:role-editor={m.role === 'STAFF_SITE' || m.role === 'EDITOR'}
+                  value={m.role || 'USER'}
                   aria-label="Cargo de {m.display_name}"
                   disabled={busy}
                   onchange={(e) => update('role', { id: m.id, role: e.currentTarget.value })}
@@ -324,14 +448,23 @@
               {/if}
             </label>
 
-            {#if m.access_roles?.role !== 'ADMIN'}
+            <button
+              type="button"
+              class="button secondary compact"
+              data-testid="membro-detalhes"
+              onclick={() => abrirFicha(m.id)}
+            >
+              Detalhes
+            </button>
+
+            {#if m.role !== 'ADMIN'}
               <button
                 class="button secondary compact"
-                class:danger-btn={!m.access_roles?.suspended}
+                class:danger-btn={!m.suspended}
                 disabled={busy}
-                onclick={() => update('suspend', { id: m.id, suspended: !m.access_roles?.suspended })}
+                onclick={() => update('suspend', { id: m.id, suspended: !m.suspended })}
               >
-                {m.access_roles?.suspended ? 'Reativar' : 'Suspender'}
+                {m.suspended ? 'Reativar' : 'Suspender'}
               </button>
             {:else}
               <span class="status-pill active">Protegido</span>
@@ -340,11 +473,32 @@
         </div>
       {/each}
     </div>
+
+    <nav class="pagination" aria-label="Paginação de membros">
+      <button
+        type="button"
+        class="button secondary compact"
+        disabled={data.page <= 1}
+        onclick={() => irPagina(data.page - 1)}
+      >
+        Anterior
+      </button>
+      <span class="small muted">Página {data.page} de {totalPages} · {data.total} membros</span>
+      <button
+        type="button"
+        class="button secondary compact"
+        disabled={data.page >= totalPages}
+        onclick={() => irPagina(data.page + 1)}
+      >
+        Próxima
+      </button>
+    </nav>
   </section>
 
   <!-- Section 2: Invites & Staff Bridge (2 Columns) -->
   <div class="two-col-grid">
-    <!-- Email Invites Card -->
+    <!-- Email Invites Card (só Líder; e-mails não são enviados ao Moderador) -->
+    {#if data.role === 'ADMIN'}
     <section class="panel invites-panel">
       <div class="panel-heading">
         <div class="title-with-icon">
@@ -395,6 +549,7 @@
         </div>
       {/if}
     </section>
+    {/if}
 
     <!-- Staff Bridge Card -->
     <section class="panel staff-panel">
@@ -490,6 +645,113 @@
     {/if}
   </section>
 </div>
+
+{#if fichaOpen}
+  <div class="modal-backdrop" use:portalToBody>
+    <div
+      class="modal-card"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ficha-titulo"
+      data-testid="membro-ficha"
+      tabindex="-1"
+      onkeydown={(e) => {
+        if (e.key === 'Escape') fecharFicha();
+      }}
+    >
+      <div class="modal-head">
+        <h2 id="ficha-titulo" tabindex="-1" use:focarTitulo>
+          {ficha ? ficha.member.display_name || '@' + ficha.member.username : 'Membro'}
+        </h2>
+        <button type="button" class="close-notice" aria-label="Fechar ficha" onclick={fecharFicha}>
+          <X size={14} />
+        </button>
+      </div>
+
+      {#if fichaLoading}
+        <p class="small muted">Carregando…</p>
+      {/if}
+
+      {#if fichaError}
+        <p class="ficha-error" role="alert">{fichaError}</p>
+      {/if}
+
+      {#if fichaNotice}
+        <p class="ficha-notice" role="status">{fichaNotice}</p>
+      {/if}
+
+      {#if ficha}
+        <dl class="ficha-dados">
+          <dt>ID</dt>
+          <dd>
+            <span class="ficha-id">{ficha.member.id}</span>
+            <button type="button" class="button secondary compact" onclick={() => copiarId(ficha!.member.id)}>
+              Copiar ID
+            </button>
+          </dd>
+          <dt>Usuário</dt>
+          <dd>@{ficha.member.username}</dd>
+          <dt>Nome</dt>
+          <dd>{ficha.member.display_name || '—'}</dd>
+          <dt>Cargo</dt>
+          <dd>{roleLabel(ficha.member.role)}</dd>
+          <dt>Situação</dt>
+          <dd>{ficha.member.suspended ? 'Suspenso' : 'Ativo'}</dd>
+          <dt>Membro desde</dt>
+          <dd>{fmtData(ficha.member.created_at)}</dd>
+        </dl>
+
+        <section class="ficha-bloco" data-testid="membro-sessoes">
+          <h3>Sessões ativas</h3>
+          {#if ficha.sessions.length}
+            <ul class="ficha-lista">
+              {#each ficha.sessions as s, i (i)}
+                <li>
+                  <span>Início: {fmtData(s.created_at)}</span>
+                  <span>Último acesso: {fmtData(s.last_seen_at)}</span>
+                  <span class="muted">{s.user_agent || 'Navegador não identificado'}</span>
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="small muted">Nenhuma sessão ativa</p>
+          {/if}
+
+          {#if ficha.member.role !== 'ADMIN' && ficha.member.id !== data.user?.id}
+            <button
+              type="button"
+              class="button secondary compact danger-text"
+              data-testid="membro-encerrar-sessoes"
+              disabled={fichaBusy}
+              onclick={() => encerrarSessoes(ficha!.member)}
+            >
+              Encerrar todas as sessões
+            </button>
+          {/if}
+        </section>
+
+        <section class="ficha-bloco" data-testid="membro-historico">
+          <h3>Histórico</h3>
+          {#if ficha.history.length}
+            <ul class="ficha-lista">
+              {#each ficha.history as h, i (i)}
+                <li>
+                  <span>{fmtData(h.created_at)} · {ACAO_LABELS[h.action] ?? h.action}</span>
+                  <span class="muted">Por {h.actor_display_name || h.actor_username || '—'}</span>
+                  {#if h.metadata?.old_role && h.metadata?.new_role}
+                    <span class="muted">{roleLabel(h.metadata.old_role)} → {roleLabel(h.metadata.new_role)}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {:else}
+            <p class="small muted">Sem registros</p>
+          {/if}
+        </section>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <style>
   .gestao-view {
@@ -1069,5 +1331,144 @@
     margin-top: auto;
     padding-top: 8px;
     border-top: 1px solid #1a1326;
+  }
+
+  .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 16px;
+  }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 20px;
+    overflow-y: auto;
+  }
+
+  .modal-card {
+    background: #110d1a;
+    border: 1px solid #231b31;
+    border-radius: 12px;
+    width: min(560px, 100%);
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+    padding: 20px;
+    box-sizing: border-box;
+    color: #f8fafc;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .modal-card:focus {
+    outline: none;
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .modal-head h2 {
+    font-size: 18px;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ficha-dados {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 8px 16px;
+    margin: 0;
+    font-size: 14px;
+  }
+
+  .ficha-dados dt {
+    color: var(--muted);
+  }
+
+  .ficha-dados dd {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ficha-id {
+    font-family: monospace;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .ficha-bloco h3 {
+    font-size: 14px;
+    margin: 0 0 8px;
+  }
+
+  .ficha-lista {
+    list-style: none;
+    margin: 0 0 10px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .ficha-lista li {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .ficha-error {
+    color: #f87171;
+    margin: 0;
+    font-size: 13px;
+  }
+
+  .ficha-notice {
+    color: #86efac;
+    margin: 0;
+    font-size: 13px;
+  }
+
+  @media (max-width: 640px) {
+    .modal-backdrop {
+      padding: 0;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-height: 100vh;
+      height: 100vh;
+      border-radius: 0;
+    }
+
+    .gestao-view .button,
+    .modal-card button,
+    .clear-search-btn {
+      min-height: 40px;
+      min-width: 40px;
+    }
+
+    .ficha-dados {
+      grid-template-columns: 1fr;
+    }
   }
 </style>
