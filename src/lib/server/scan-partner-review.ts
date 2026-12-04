@@ -58,7 +58,7 @@ export async function decidePartnerRequest(
       const { rows: [scan] } = await db.query(
         `INSERT INTO public.scans (name, slug, description, website, discord, status, logo_id, banner_id)
          VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7) RETURNING id`,
-        [req.scan_name, slug, req.description || '', req.website || null, req.discord || null, args.meta.logo_id || null, args.meta.banner_id || null]
+        [req.scan_name, slug, req.description || '', req.website || '', req.discord || '', args.meta.logo_id || null, args.meta.banner_id || null]
       );
       if (req.user_id) {
         await db.query(`INSERT INTO public.scan_members (scan_id, user_id, role) VALUES ($1, $2, 'OWNER')`, [scan.id, req.user_id]);

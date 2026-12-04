@@ -240,17 +240,18 @@ export const actions: Actions = {
     }
 
     try {
-      await executeYugabyteSql(
-        `UPDATE public.scans SET status = $1 WHERE id = $2;`,
-        [status, scanId],
-        platform?.env
-      );
-      await executeYugabyteSql(
-        `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, target_scan_id, details)
-         VALUES ($1, $2, $3, $3, $4::jsonb);`,
-        [locals.user.id, 'SET_SCAN_STATUS', scanId, JSON.stringify({ status, reason })],
-        platform?.env
-      ).catch(() => {});
+      const changed = await withYugabyteTransaction(platform?.env, async (db: any) => {
+        const { rows: [prev] } = await db.query(`SELECT name, status FROM public.scans WHERE id = $1 FOR UPDATE`, [scanId]);
+        if (!prev) return false;
+        await db.query(`UPDATE public.scans SET status = $1, updated_at = now() WHERE id = $2`, [status, scanId]);
+        await db.query(
+          `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, scan_name, reason, metadata)
+           VALUES ($1, 'SET_SCAN_STATUS', $2, $3, $4, $5::jsonb)`,
+          [locals.user.id, scanId, prev.name, reason, JSON.stringify({ status, previous_status: prev.status })]
+        );
+        return true;
+      });
+      if (!changed) return fail(404, { message: 'Scan não encontrada.' });
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao atualizar status da scan.' });
     }
@@ -286,11 +287,11 @@ export const actions: Actions = {
         platform?.env
       );
       await executeYugabyteSql(
-        `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, target_scan_id, details)
-         VALUES ($1, $2, $3, $3, $4::jsonb);`,
-        [locals.user.id, 'RECOVER_OWNERSHIP', scanId, JSON.stringify({ new_owner_id: newOwnerId, reason })],
+        `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, reason, metadata)
+         VALUES ($1, 'RECOVER_OWNERSHIP', $2, $3, $4::jsonb)`,
+        [locals.user.id, scanId, reason, JSON.stringify({ new_owner_id: newOwnerId })],
         platform?.env
-      ).catch(() => {});
+      ).catch((e: any) => console.error('[ADMIN_SCANS_AUDIT_FAIL]', 'RECOVER_OWNERSHIP', e?.message || e));
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao recuperar ownership da scan.' });
     }
@@ -535,16 +536,17 @@ export const actions: Actions = {
       const { rows: [media] } = await executeYugabyteSql(`SELECT storage_ready FROM public.media WHERE id = $1`, [logoId], env);
       if (!media?.storage_ready) return fail(400, { message: 'O logo ainda não terminou de enviar. Tente de novo.' });
     }
-    await executeYugabyteSql(
-      `UPDATE public.scans SET description = $2, logo_id = coalesce($3::uuid, logo_id), updated_at = now() WHERE id = $1`,
-      [scanId, description, logoId],
-      env
-    );
-    await executeYugabyteSql(
-      `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, target_scan_id, details) VALUES ($1, 'UPDATE_SCAN_PROFILE', $2, $2, $3::jsonb)`,
-      [locals.user.id, scanId, JSON.stringify({ previous_description: before.description, previous_logo_id: before.logo_id, logo_id: logoId })],
-      env
-    );
+    await withYugabyteTransaction(env, async (db: any) => {
+      await db.query(
+        `UPDATE public.scans SET description = $2, logo_id = coalesce($3::uuid, logo_id), updated_at = now() WHERE id = $1`,
+        [scanId, description, logoId]
+      );
+      await db.query(
+        `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, scan_name, metadata)
+         SELECT $1, 'UPDATE_SCAN_PROFILE', id, name, $3::jsonb FROM public.scans WHERE id = $2`,
+        [locals.user.id, scanId, JSON.stringify({ previous_description: before.description, previous_logo_id: before.logo_id, logo_id: logoId })]
+      );
+    });
     invalidateAdminScansCache();
     invalidateScansDirectoryCache();
     return { success: true, message: 'Perfil da Scan atualizado.' };
