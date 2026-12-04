@@ -509,6 +509,7 @@ async function buildSnapshot(
             pendingNewWorksRows,
             pendingNewWorksTotalRows,
             reltuplesRows,
+            taskCountRows,
           ] = await Promise.all([
             timed('canonical_publications', () => loadCanonicalPublicationSnapshot(sessionPlatform)),
             timed('ysql_heartbeat', () => loadYsqlImporterHeartbeat(sessionPlatform)),
@@ -598,6 +599,17 @@ async function buildSnapshot(
                FROM pg_class
                WHERE relname IN ('importer_lite_tasks', 'chapters')`,
             ),
+            // B-089: the counters used to be lengths of the LIMITed lists above (retries ≤ 20, failures from 36 rows
+            // ordered by work): production had 67,956 RETRY_WAIT and 279 BLOCKED in 24 h. ~110 ms on PG18 (2026-12-04).
+            safeSql(
+              'task_counts',
+              `SELECT count(*) FILTER (WHERE state = 'RETRY_WAIT')::int AS retry,
+                      count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked,
+                      count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '1 hour')::int AS blocked_1h,
+                      count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '24 hours')::int AS blocked_24h
+               FROM public.importer_lite_tasks
+               WHERE state IN ('RETRY_WAIT', 'BLOCKED')`,
+            ),
           ]);
 
           const neededWorkIds = Array.from(
@@ -631,6 +643,7 @@ async function buildSnapshot(
             pendingNewWorksRows,
             pendingNewWorksTotalRows,
             reltuplesRows,
+            taskCountRows,
             jobWorksRows,
             sqlFailures,
           };
@@ -652,9 +665,12 @@ async function buildSnapshot(
       pendingNewWorksRows,
       pendingNewWorksTotalRows,
       reltuplesRows,
+      taskCountRows,
       jobWorksRows,
       sqlFailures,
     } = ysqlBundle;
+    // null when the count query failed: the page then shows "indisponível" and unavailableParts names it
+    const taskCounts = (taskCountRows as any[])?.[0] ?? null;
 
     const sourcesList = sourcesRows || [];
     const catalogWorks = catalogWorksRows || [];
@@ -879,12 +895,6 @@ async function buildSnapshot(
     const cooldownSources = sourcesWithBlockedCounts.filter(
       (s: any) => s.enabled === true && classifyEnabledSource(s, nowMs) === 'cooldown',
     );
-    const failed1hCount = blockedMapped.filter(
-      (r) => r.updated_at && nowMs - new Date(r.updated_at).getTime() <= 3_600_000,
-    ).length;
-    const failed24hCount = blockedMapped.filter(
-      (r) => r.updated_at && nowMs - new Date(r.updated_at).getTime() <= 86_400_000,
-    ).length;
     const completedTotal = Number(
       heartbeatData?.ysqlTelemetry?.completedChapters ??
         reltuplesMap.chapters ??
@@ -920,7 +930,7 @@ async function buildSnapshot(
       counts: {
         queued: eligibleBacklog,
         importing: Math.max(activeWorkersCount, importingJobs.length),
-        retry: retryJobs.length,
+        retry: taskCounts ? Number(taskCounts.retry) : null,
         paused: pausedJobs.length,
         cancelled: 0,
         blockedByUpstream: blockedMapped.length,
@@ -928,9 +938,9 @@ async function buildSnapshot(
         completed: completedTotal,
         // B-087: total since ever (not the active window); pg_class reltuples is an estimate, the heartbeat count is exact
         completedEstimated: heartbeatData?.ysqlTelemetry?.completedChapters == null,
-        failed: blockedMapped.length,
-        failed1h: failed1hCount,
-        failed24h: failed24hCount,
+        failed: taskCounts ? Number(taskCounts.blocked) : null,
+        failed1h: taskCounts ? Number(taskCounts.blocked_1h) : null,
+        failed24h: taskCounts ? Number(taskCounts.blocked_24h) : null,
       },
       providerBlockers,
       blockedCountBySource,

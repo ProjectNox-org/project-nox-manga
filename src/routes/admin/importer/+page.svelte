@@ -1405,8 +1405,8 @@
 
     <div class="count-pill">
       <div class="dot amber"></div>
-      <span class="label">Retries:</span>
-      <strong class="value">{data.counts.retry}</strong>
+      <span class="label">Aguardando nova tentativa:</span>
+      <strong class="value">{data.counts.retry != null ? Number(data.counts.retry).toLocaleString('pt-BR') : 'indisponível'}</strong>
     </div>
 
     {#if data.counts.paused > 0}
@@ -1439,10 +1439,10 @@
 
     <div class="count-pill" class:has-failures={data.counts.failed1h > 0}>
       <div class="dot red"></div>
-      <span class="label">Falhas Técnicas (1h / 24h):</span>
-      <strong class="value">{data.counts.failed1h} / {data.counts.failed24h}</strong>
+      <span class="label">Bloqueadas (1h / 24h):</span>
+      <strong class="value">{data.counts.failed1h != null ? `${Number(data.counts.failed1h).toLocaleString('pt-BR')} / ${Number(data.counts.failed24h).toLocaleString('pt-BR')}` : 'indisponível'}</strong>
       {#if data.counts.failed > 0}
-        <span class="sub-val" title="Total histórico de falhas técnicas">({data.counts.failed})</span>
+        <span class="sub-val" title="Tarefas bloqueadas no total (exigem ação)">({Number(data.counts.failed).toLocaleString('pt-BR')} no total)</span>
       {/if}
     </div>
   </section>
@@ -2815,10 +2815,12 @@
               <Activity size={16} />
               <h2 class="panel-title-inline">Diagnóstico Avançado & Falhas</h2>
             </div>
-            {#if data.counts.failed1h > 0}
-              <span class="badge-red-mini">{data.counts.failed1h} falhas recentes</span>
+            {#if data.counts.failed1h == null}
+              <span class="badge-red-mini">Contagem de falhas indisponível</span>
+            {:else if data.counts.failed1h > 0}
+              <span class="badge-red-mini">{data.counts.failed1h} bloqueadas na última hora</span>
             {:else}
-              <span class="badge-green-mini">Sem falhas na última hora</span>
+              <span class="badge-green-mini">Sem bloqueios na última hora</span>
             {/if}
           </summary>
 

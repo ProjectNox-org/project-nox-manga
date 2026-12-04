@@ -35,4 +35,16 @@ describe('importer snapshot reports what it could not read (B-005)', () => {
     const rate = seen.find((q) => /date_trunc\('minute', published_at\)/.test(q));
     expect(rate).toMatch(/lower\(origin\) = 'importer'/);
   });
+
+  it('counts retries and blocked tasks over the whole queue, and says when it cannot (B-089)', async () => {
+    seen.length = 0;
+    const snap: any = await loadSnapshot({ locals: { user: { id: 'u' }, role: 'ADMIN' }, platform: { env: {} } }, { forceRefresh: true });
+    const counts = seen.find((q) => /count\(\*\) FILTER \(WHERE state = 'RETRY_WAIT'\)/.test(q));
+    expect(counts).toMatch(/WHERE state IN \('RETRY_WAIT', 'BLOCKED'\)/);
+    expect(counts).not.toMatch(/LIMIT/);
+    // the mock fails every RETRY query: the counters become null instead of a list length
+    expect(snap.counts.retry).toBeNull();
+    expect(snap.counts.failed24h).toBeNull();
+    expect(snap.unavailableParts).toContain('task_counts');
+  });
 });
