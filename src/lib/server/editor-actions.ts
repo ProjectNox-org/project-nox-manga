@@ -7,7 +7,7 @@ import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 // dropped the RPC dispatch, and PG18 production never had the function, so saving works, tags and shop items,
 // publishing and archiving answered 400 (B-044). Role checks stay in /api/action, before this is called.
 // 'scan' is not ported: the admin Scans screen belongs to the Scans rework.
-export const EDITOR_ACTIONS = ['work', 'tag', 'chapter', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item'] as const;
+export const EDITOR_ACTIONS = ['work', 'tag', 'chapter', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item', 'shop_order'] as const;
 export type EditorAction = (typeof EDITOR_ACTIONS)[number];
 
 export class EditorActionError extends Error {}
@@ -320,6 +320,19 @@ async function saveShopItem(client: Client, d: Data, actorRole?: string) {
   return { id };
 }
 
+// B25-017: one transaction renumbers the given items (10, 20, ...) so a reorder never half-applies.
+// shortcut: curated items without a shop_items row are skipped (keep catalog order); save them once to make them reorderable.
+async function reorderShopItems(client: Client, d: Data) {
+  const ids = Array.isArray(d.ids) ? d.ids.map((v: unknown) => text(v).trim()).filter(Boolean) : [];
+  if (!ids.length || ids.length > 300 || new Set(ids).size !== ids.length) throw new EditorActionError('Lista de ordem inválida.');
+  const res = await client.query(
+    `UPDATE public.shop_items s SET order_index = o.pos * 10
+       FROM unnest($1::text[]) WITH ORDINALITY AS o(id, pos) WHERE s.id = o.id`,
+    [ids]
+  );
+  return { id: 'shop_order', updated: res.rowCount ?? 0 };
+}
+
 async function deleteShopItem(client: Client, d: Data) {
   const id = text(d.id).trim();
   if (!id) throw new EditorActionError('Item inexistente');
@@ -347,6 +360,7 @@ export async function runEditorAction(action: EditorAction, data: Data, actorId:
       await client.query(`UPDATE public.works SET published = false, updated_at = now() WHERE id = $1`, [uuidOrNull(data.id)]);
       result = { id: data.id };
     } else if (action === 'shop_item') result = await saveShopItem(client, data, actorRole);
+    else if (action === 'shop_order') result = await reorderShopItems(client, data);
     else result = await deleteShopItem(client, data);
 
     // target_id is a uuid; shop item ids are text, so they go only in metadata (as the original did, failing instead).

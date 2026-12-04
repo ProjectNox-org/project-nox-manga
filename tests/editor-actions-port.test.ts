@@ -112,4 +112,12 @@ describe('editor/owner action port (B-044)', () => {
     await runEditorAction('shop_item', { ...item, create: true }, 'a', undefined, 'ADMIN');
     expect(calls.find((c) => c.sql.includes('INSERT INTO public.shop_items'))?.sql).not.toContain('ON CONFLICT');
   });
+
+  it('reorders shop items in one statement and rejects duplicate ids (B25-017)', async () => {
+    calls.length = 0;
+    await runEditorAction('shop_order', { ids: ['b', 'a'] }, 'a', undefined, 'STAFF_SITE');
+    const upd = calls.find((c) => c.sql.includes('order_index = o.pos * 10'));
+    expect(upd?.params[0]).toEqual(['b', 'a']);
+    await expect(runEditorAction('shop_order', { ids: ['a', 'a'] }, 'a')).rejects.toThrow('inválida');
+  });
 });
