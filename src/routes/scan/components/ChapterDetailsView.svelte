@@ -262,8 +262,53 @@
     if (fromStage === 'typeset') return 'Typeset';
     if (fromStage === 'raw') return 'Raw Provider';
     if (fromStage === 'qc' || fromStage === 'revisor_qc') return 'Revisor (QC)';
+    if (fromStage === 'pre_aprovado') return 'Pré-aprovado';
+    if (fromStage === 'publicado') return 'Publicado';
     return 'Pipeline';
   });
+
+  const TIMELINE_EVENT_LABELS: Record<string, string> = {
+    CREATED: 'Criado na pipeline',
+    CLAIMED: 'Etapa assumida',
+    RELEASED: 'Devolvida à fila',
+    VOLUNTARY_RELEASE: 'Devolução voluntária',
+    EXPIRED_DEVOLUTION: 'Devolvida por prazo expirado',
+    DEADLINE_EXTENDED: 'Prazo prorrogado',
+    EXTENDED: 'Prazo prorrogado',
+    FILE_UPLOADED: 'Entrega enviada',
+    DELIVERED: 'Etapa entregue',
+    STAGE_COMPLETED: 'Etapa concluída',
+    COMPLETED: 'Concluído',
+    QC_ISSUE_CREATED: 'Apontamento de QC aberto',
+    QC_REWORK_REQUESTED: 'Correção solicitada no QC',
+    QC_APPROVED: 'Aprovado no QC',
+    PUBLISHED: 'Capítulo publicado',
+    UNPUBLISHED: 'Capítulo despublicado',
+    STAGE_RESET: 'Etapa reaberta',
+    REASSIGNED: 'Responsável reatribuído'
+  };
+
+  function formatTimelineEventLabel(eventType: string | null | undefined): string {
+    const key = String(eventType || '').trim().toUpperCase();
+    return TIMELINE_EVENT_LABELS[key] || key || 'Evento';
+  }
+
+  const STAGE_SLUG_LABELS: Record<string, string> = {
+    raw: 'RAW Provider',
+    raw_provider: 'RAW Provider',
+    traducao: 'Tradução',
+    clean_redraw: 'Clean/Redraw',
+    typeset: 'Typeset',
+    revisor_qc: 'Revisor (QC)',
+    qc: 'Revisor (QC)',
+    pre_aprovado: 'Pré-aprovado',
+    publicado: 'Publicado'
+  };
+
+  function formatStageSlugLabel(slug: string | null | undefined): string {
+    const key = String(slug || '').trim().toLowerCase();
+    return STAGE_SLUG_LABELS[key] || slug || 'Etapa';
+  }
 
   // Comments composer state
   let newNoteBody = $state('');
@@ -1187,9 +1232,9 @@
                 <span class="event-time" title={new Date(ev.created_at).toLocaleString('pt-BR')}>
                   {relativeTime(ev.created_at)}
                 </span>
-                <span class="event-type-badge">{ev.event_type}</span>
+                <span class="event-type-badge" data-event-type={ev.event_type}>{formatTimelineEventLabel(ev.event_type)}</span>
                 <span class="event-desc">
-                  <strong>{ev.user_name || 'Membro'}</strong>: {ev.stage_slug ? `Etapa ${ev.stage_slug}` : 'Ação editorial'}
+                  <strong>{ev.user_name || 'Membro'}</strong>: {ev.stage_slug ? `Etapa ${formatStageSlugLabel(ev.stage_slug)}` : 'Ação editorial'}
                 </span>
               </div>
             {/each}

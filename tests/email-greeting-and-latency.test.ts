@@ -243,15 +243,15 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
     expect(outboxClaims).toEqual(['outbox-2fa-1']);
     expect(mocks.sendBrevoEmail).toHaveBeenCalledTimes(1);
 
-    // Bounded concurrency guard rejects overflow (>4 concurrent tasks) safely
+    // Bounded concurrency + burst queue guard rejects overflow (> 12 active + 32 queued) safely
     let release!: () => void;
     const gate = new Promise<void>((r) => {
       release = r;
     });
-    const scheduled = [1, 2, 3, 4, 5].map(() => scheduleImmediateOutboxTask(() => gate));
-    expect(scheduled.slice(0, 4)).toEqual([true, true, true, true]);
-    expect(scheduled[4]).toBe(false);
+    const scheduled = Array.from({ length: 45 }, () => scheduleImmediateOutboxTask(() => gate));
+    expect(scheduled.slice(0, 44).every(Boolean)).toBe(true);
+    expect(scheduled[44]).toBe(false);
     release();
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 20));
   });
 });

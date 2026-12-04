@@ -514,6 +514,7 @@
           workId: work?.id || ch.work_id,
           workTitle: work?.title || 'Obra Desconhecida',
           workSlug: work?.slug || '',
+          workPublished: work ? work.published !== false : true,
           coverId: work?.cover_id || null,
           publishedAt: ch.updated_at || ch.created_at || new Date().toISOString(),
           publishedBy: pubEvent?.user_name || 'Equipe Editorial',
@@ -539,6 +540,7 @@
           workId: work?.id || cat.work_id,
           workTitle: work?.title || 'Obra Desconhecida',
           workSlug: work?.slug || '',
+          workPublished: work ? work.published !== false : true,
           coverId: work?.cover_id || null,
           publishedAt: cat.published_at || cat.created_at || new Date().toISOString(),
           publishedBy: 'Catálogo Oficial',
@@ -997,6 +999,8 @@
                       </span>
                       {#if item.isDemo}
                         <span class="demo-pill-badge" title="Material isolado para homologação visual">Homologação</span>
+                      {:else if item.workPublished === false}
+                        <span class="demo-pill-badge" data-testid="draft-work-badge" title="A obra associada ainda não está publicada no catálogo">Obra em rascunho (não visível no catálogo público)</span>
                       {/if}
                     </div>
                   </div>
@@ -1180,7 +1184,12 @@
                     <div class="info-kv-cell">
                       <span class="info-kv-label">Situação no Catálogo:</span>
                       <span class="info-kv-value">
-                        {#if getOfficialReaderUrl(item)}
+                        {#if item.workPublished === false && !item.isDemo}
+                          <span class="status-pill-demo">
+                            <Info size={12} />
+                            Obra em rascunho (página /obra/ oculta até publicação)
+                          </span>
+                        {:else if getOfficialReaderUrl(item)}
                           <span class="status-pill-ok">
                             <CheckCircle2 size={12} />
                             Disponível no leitor público

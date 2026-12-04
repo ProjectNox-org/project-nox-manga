@@ -378,8 +378,9 @@
       return cId === chId && matchesStageSlug(slug, 'typeset') && f.is_current;
     });
     if (!typesetFile) return true;
-    const size = typesetFile.byte_size || typesetFile.file_size || 0;
-    if (size < 50_000) return true;
+    const size = typesetFile.byte_size ?? typesetFile.file_size;
+    if (typeof size === 'number' && size <= 0) return true;
+    if (typesetFile.is_invalid) return true;
     if (typesetFile.file_key === 'prod_type_85_v2_1789173310574') return true;
     if (typesetFile.note && (typesetFile.note.includes('sem falas diagramadas') || typesetFile.note.includes('balões em branco'))) return true;
     return false;
@@ -387,6 +388,8 @@
 
   let publishingPrimaryFile = $derived(publishingItem ? getPrimaryPackage(publishingItem.ch.id) : null);
   let publishingMaterialIncomplete = $derived(publishingItem ? isItemIncomplete(publishingItem) : false);
+  let selectedTargetWork = $derived(works.find((w: any) => w.id === publishTargetWorkId) || publishingItem?.work || null);
+  let isSelectedWorkUnpublished = $derived(selectedTargetWork?.published === false);
 
   // Auto-dismiss success feedback after 6 seconds
   $effect(() => {
@@ -924,7 +927,9 @@
                   type: 'success',
                   message: isSim
                     ? `${workTitle} — Capítulo #${chapterNum}: Publicação simulada com sucesso! Nenhuma alteração foi realizada no catálogo oficial.`
-                    : `${workTitle} — Capítulo #${chapterNum} publicado com sucesso no catálogo oficial!`
+                    : targetWork?.published === false
+                      ? `${workTitle} — Capítulo #${chapterNum} processado e salvo em rascunho. A obra ainda não foi publicada no catálogo oficial (/obra/ permanece oculta até a publicação da obra).`
+                      : `${workTitle} — Capítulo #${chapterNum} publicado com sucesso no catálogo oficial!`
                 };
               } else {
                 const msg = (result as any).data?.message || 'Falha ao processar publicação. Tente novamente ou revise as permissões.';
@@ -1146,6 +1151,18 @@
                   </div>
                   <p class="alert-desc">
                     O pacote vinculado possui páginas com balões em branco sem as falas diagramadas. Publicações reais com material incompleto são estritamente rejeitadas pelo servidor. Para homologação, utilize o modo de simulação abaixo.
+                  </p>
+                </div>
+              {/if}
+
+              {#if isSelectedWorkUnpublished && !isSimulationMode}
+                <div class="security-alert-box is-warning" data-testid="unpublished-work-warning">
+                  <div class="alert-header">
+                    <AlertTriangle size={18} class="text-amber" />
+                    <h5 class="alert-title">Obra ainda não publicada no catálogo público</h5>
+                  </div>
+                  <p class="alert-desc">
+                    Esta obra está marcada como rascunho (<code>published = false</code>). Publicar o capítulo conclui a etapa na Scan, mas a página pública da obra (<code>/obra/</code>) continuará indisponível (HTTP 404) até que a obra seja publicada separadamente no catálogo.
                   </p>
                 </div>
               {/if}
