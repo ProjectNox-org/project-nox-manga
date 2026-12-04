@@ -588,4 +588,13 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
     const cats = await db.query<{ name: string; write_mode: string }>(`SELECT name, write_mode FROM public.scan_chat_categories`);
     expect(cats.rows.some((c) => c.name === 'GERAL' && c.write_mode === 'ALL')).toBe(true);
   });
+
+  it('mounts admin context menus and mobile drawer exactly once in ChatTab.svelte', () => {
+    const src = readRepo('src/routes/scan/components/ChatTab.svelte');
+    expect(src.split(`'cat-context-menu'`).length - 1).toBe(1);
+    expect(src.split(`'ch-context-menu'`).length - 1).toBe(1);
+    expect(src.split(`'mobile-cat-context-menu'`).length - 1).toBe(1);
+    expect(src.split(`'mobile-ch-context-menu'`).length - 1).toBe(1);
+    expect(src.split(`"mobile-channels-drawer"`).length - 1).toBe(1);
+  });
 });
