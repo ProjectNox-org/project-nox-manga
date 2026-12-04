@@ -609,4 +609,12 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
     expect(renSlice).toContain('category_id IS NULL');
     expect(renSlice).toContain('category_id = $2');
   });
+
+  it('supports ?tab=capitulo&chapterId= without passing null entries into ChapterDetailsView', () => {
+    const pageSvelte = readRepo('src/routes/scan/+page.svelte');
+    expect(pageSvelte).toContain("searchParams.get('chapterId')");
+    expect(pageSvelte).not.toContain('chapters={[activeCh,');
+    const chView = readRepo('src/routes/scan/components/ChapterDetailsView.svelte');
+    expect(chView).toContain('c && ((c.chapters?.id || c.id) === chapterId');
+  });
 });

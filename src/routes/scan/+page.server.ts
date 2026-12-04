@@ -358,7 +358,12 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   const isHome = requestedTab === 'home';
   const isPipeline = requestedTab === 'pipeline';
-  const isCapitulo = requestedTab === 'capitulo' || requestedTab === 'detalhes_capitulo' || url.searchParams.has('chapter_id') || (requestedTab === 'pipeline' && url.searchParams.has('id'));
+  const isCapitulo =
+    requestedTab === 'capitulo' ||
+    requestedTab === 'detalhes_capitulo' ||
+    url.searchParams.has('chapter_id') ||
+    url.searchParams.has('chapterId') ||
+    (requestedTab === 'pipeline' && url.searchParams.has('id'));
   const isMyQueue = requestedTab === 'minha_fila';
   const isWorks = requestedTab === 'obras';
   const isTeam = requestedTab === 'membros';
