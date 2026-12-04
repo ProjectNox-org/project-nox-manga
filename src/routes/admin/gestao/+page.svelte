@@ -341,9 +341,9 @@
                 </div>
               </td>
               <td>
-                {#if m.role === 'ADMIN'}
-                  <span class="role-select role-admin" style="display: inline-flex; align-items: center; cursor: default;">
-                    Líder
+                {#if m.role === 'ADMIN' || (m.role === 'MODERATOR' && data.role !== 'ADMIN')}
+                  <span class="role-select" class:role-admin={m.role === 'ADMIN'} style="display: inline-flex; align-items: center; cursor: default;">
+                    {m.role === 'ADMIN' ? 'Líder' : 'Moderador'}
                   </span>
                 {:else}
                   <select
@@ -356,7 +356,7 @@
                   >
                     <option value="USER">Leitor</option>
                     <option value="STAFF_SITE">Staff do Site</option>
-                    <option value="MODERATOR">Moderador</option>
+                    {#if data.role === 'ADMIN'}<option value="MODERATOR">Moderador</option>{/if}
                   </select>
                 {/if}
               </td>
@@ -428,9 +428,9 @@
           <div class="card-controls">
             <label class="mobile-role-label">
               <span>Cargo:</span>
-              {#if m.role === 'ADMIN'}
-                <span class="role-select role-admin" style="display: inline-flex; align-items: center; cursor: default;">
-                  Líder
+              {#if m.role === 'ADMIN' || (m.role === 'MODERATOR' && data.role !== 'ADMIN')}
+                <span class="role-select" class:role-admin={m.role === 'ADMIN'} style="display: inline-flex; align-items: center; cursor: default;">
+                  {m.role === 'ADMIN' ? 'Líder' : 'Moderador'}
                 </span>
               {:else}
                 <select
@@ -443,7 +443,7 @@
                 >
                   <option value="USER">Leitor</option>
                   <option value="STAFF_SITE">Staff do Site</option>
-                  <option value="MODERATOR">Moderador</option>
+                  {#if data.role === 'ADMIN'}<option value="MODERATOR">Moderador</option>{/if}
                 </select>
               {/if}
             </label>
@@ -1019,6 +1019,14 @@
   .user-info {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+  }
+
+  .user-info strong,
+  .username-tag {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .user-info strong {
@@ -1138,6 +1146,7 @@
 
   .card-top .status-pill {
     margin-left: auto;
+    flex-shrink: 0;
   }
 
   .card-controls {
