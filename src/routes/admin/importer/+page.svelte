@@ -41,6 +41,7 @@
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
   import ImporterErrorsPanel from '$lib/components/admin/ImporterErrorsPanel.svelte';
+  import ImporterThroughputPanel from '$lib/components/admin/ImporterThroughputPanel.svelte';
 
   let { data, form } = $props();
 
@@ -174,43 +175,6 @@
       snapshotRefreshing = false;
     }
   }
-
-  // Chart computation for Cap/min view
-  const chartBuckets = $derived.by(() => {
-    const bucketsMap = new Map<string, { visible: number; completed: number }>();
-    for (const b of (data.rateBuckets || [])) {
-      if (b.bucket_minute) {
-        const minKey = new Date(b.bucket_minute).toISOString().slice(0, 16);
-        bucketsMap.set(minKey, {
-          // Cap/min is canonical visibility, not fresh-only releases nor
-          // pipeline completion. The latter remains a diagnostic overlay.
-          visible: Number(b.visible_published || 0),
-          completed: Number(b.completed_jobs || 0)
-        });
-      }
-    }
-
-    const result = [];
-    const now = Date.now();
-    for (let i = 59; i >= 0; i--) {
-      const t = new Date(now - i * 60 * 1000);
-      const key = t.toISOString().slice(0, 16);
-      const timeLabel = t.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      const val = bucketsMap.get(key) || { visible: 0, completed: 0 };
-      result.push({
-        time: timeLabel,
-        visible: val.visible,
-        completed: val.completed
-      });
-    }
-    // Keep the displayed peak truthful: a floor of 1 is only for bar scaling,
-    // never for the telemetry value shown to operators.
-    const maxVal = Math.max(0, ...result.map((r) => Math.max(r.visible, r.completed)));
-    const scaleMax = Math.max(1, maxVal);
-    const totalVisible60m = result.reduce((acc, r) => acc + r.visible, 0);
-    const totalCompleted60m = result.reduce((acc, r) => acc + r.completed, 0);
-    return { buckets: result, maxVal, scaleMax, totalVisible60m, totalCompleted60m };
-  });
 
   function formatPublishedAt(value: string | null | undefined): string {
     if (!value) return 'nenhuma na janela';
@@ -868,64 +832,8 @@
         </div>
       </div>
 
-      <!-- 60-Minute Throughput Histogram Chart -->
-      <section class="chart-section-card">
-        <div class="chart-header">
-          <div>
-            <h3 class="chart-title">Vazão Minuto a Minuto (Últimos 60 Minutos)</h3>
-            <p class="chart-sub">Publicações canônicas visíveis no site vs execuções do pipeline</p>
-          </div>
-          <div class="chart-legend">
-            <div class="legend-item">
-              <span class="legend-color-box color-fresh"></span>
-              <span>Canônico visível (Site)</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-color-box color-completed"></span>
-              <span>Pipeline Concluído</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="chart-bars-wrap">
-          <div class="chart-bars-container">
-            {#each chartBuckets.buckets as b}
-              {@const visiblePct = Math.min(100, Math.round((b.visible / chartBuckets.scaleMax) * 100))}
-              {@const compPct = Math.min(100, Math.round((b.completed / chartBuckets.scaleMax) * 100))}
-              <div class="bar-col" title="{b.time} — Canônico: {b.visible} cap | Pipeline: {b.completed} jobs">
-                <div class="bar-track">
-                  {#if b.completed > 0}
-                    <div class="bar-fill comp-fill" style="height: {compPct}%;"></div>
-                  {/if}
-                  {#if b.visible > 0}
-                    <div class="bar-fill fresh-fill" style="height: {visiblePct}%;"></div>
-                  {/if}
-                </div>
-                <span class="bar-time-tick">{b.time.slice(3)}</span>
-              </div>
-            {/each}
-          </div>
-        </div>
-
-        <div class="chart-footer-metrics">
-          <div class="footer-metric">
-            <span class="f-label">Acumulado 60m (canônico):</span>
-            <span class="f-val text-gold">{chartBuckets.totalVisible60m} capítulos</span>
-          </div>
-          <div class="footer-metric">
-            <span class="f-label">Acumulado 60m (Pipeline):</span>
-            <span class="f-val text-purple">{chartBuckets.totalCompleted60m} jobs</span>
-          </div>
-          <div class="footer-metric">
-            <span class="f-label">Pico de Vazão:</span>
-            <span class="f-val font-mono">{chartBuckets.maxVal} cap/min</span>
-          </div>
-          <div class="footer-metric">
-            <span class="f-label">Intervalo de Atualização:</span>
-            <span class="f-val">20s (Always-On SWR)</span>
-          </div>
-        </div>
-      </section>
+      <!-- M15: series by window (1h/6h/24h/7d), by source/priority/work, durations, idle vs stalled, CSV -->
+      <section class="chart-section-card"><ImporterThroughputPanel {bands} /></section>
 
       <!-- Architecture Governance Summary -->
       <section class="governance-card">
