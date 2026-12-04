@@ -41,6 +41,19 @@
   let selected = $state<string[]>(initial.selected);
   // ~9k tags in production: show selected chips plus a bounded search instead of every checkbox (B-014).
   const TAG_RESULTS_LIMIT = 40;
+  // B-076: works reach 3.8k chapters in production; search by number/title and render 100 rows at a time.
+  const CHAPTER_PAGE = 100;
+  let chapterQuery = $state('');
+  let chapterLimit = $state(CHAPTER_PAGE);
+  let filteredChapters = $derived.by(() => {
+    const q = foldTag(chapterQuery.trim());
+    if (!q) return data.chapters;
+    const label = (ch: any) => foldTag(chapterIdentityLabel(ch));
+    const hits = data.chapters.filter((ch: any) => label(ch).includes(q) || foldTag(ch.title || '').includes(q));
+    // exact number first ('10' before '10.5' and '100'), list order otherwise
+    return [...hits.filter((ch: any) => label(ch) === q), ...hits.filter((ch: any) => label(ch) !== q)];
+  });
+  let shownChapters = $derived(filteredChapters.slice(0, chapterLimit));
   // B-073: set by the age rating field, never picked by hand.
   const RATING_TAG_SLUGS = ['adulto-18', 'pornhwa'];
   let tagQuery = $state('');
@@ -796,6 +809,17 @@
       </div>
 
       {#if data.chapters.length > 0}
+        <div class="chapter-search-row">
+          <input
+            type="search"
+            class="field-input"
+            placeholder="Buscar por número ou título…"
+            aria-label="Buscar capítulo"
+            bind:value={chapterQuery}
+            oninput={() => (chapterLimit = CHAPTER_PAGE)}
+          />
+          <span class="field-hint">{filteredChapters.length} de {data.chapters.length}</span>
+        </div>
         <div class="chapters-table-card">
           <table class="chapters-table">
             <thead>
@@ -808,7 +832,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each data.chapters as ch (ch.id)}
+              {#each shownChapters as ch (ch.id)}
                 <tr class="chapter-row">
                   <td class="td-ch-title">
                     <strong class="ch-num">Capítulo {chapterIdentityLabel(ch)}</strong>
@@ -898,7 +922,15 @@
               {/each}
             </tbody>
           </table>
+          {#if !filteredChapters.length}
+            <p class="field-hint">Nenhum capítulo encontrado para “{chapterQuery}”.</p>
+          {/if}
         </div>
+        {#if filteredChapters.length > chapterLimit}
+          <button type="button" class="btn-add-chapter" onclick={() => (chapterLimit += CHAPTER_PAGE)}>
+            Mostrar mais capítulos ({filteredChapters.length - chapterLimit} restantes)
+          </button>
+        {/if}
       {:else}
         <div class="empty-chapters-card">
           <BookOpen size={30} class="empty-ch-icon" />
@@ -2177,6 +2209,8 @@
   }
   .tag-search-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 12px 0 8px; }
   ul.tag-chips-wrap { list-style: none; margin: 0; padding: 0; }
+  .chapter-search-row { display: flex; gap: 10px; align-items: center; margin: 0 0 12px; }
+  .chapter-search-row .field-input { flex: 1; min-width: 0; }
   button.tag-chip-label { font: inherit; min-height: 36px; cursor: pointer; }
   @media (max-width: 480px) { .tag-search-row { grid-template-columns: 1fr; } }
   .history-panel summary {

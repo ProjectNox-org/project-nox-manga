@@ -40,6 +40,9 @@ export interface FlushOptions {
   onProgress?: (stats: ProgressStats) => void;
 }
 
+/** B-077: a file that will never upload (unreadable image, 4xx validation): fail at once instead of 6 network retries. */
+export class UploadPermanentError extends Error {}
+
 export class UploadRateLimitError extends Error {
   constructor(
     readonly retryAfter: number,
@@ -287,7 +290,7 @@ export async function flushUploads<T>(
           break;
         } catch (err) {
           attempt++;
-          if (attempt > maxRetries) {
+          if (attempt > maxRetries || err instanceof UploadPermanentError) {
             throw err;
           }
 
@@ -361,7 +364,7 @@ export async function flushUploads<T>(
             break;
           } catch (err) {
             attempt++;
-            if (attempt > maxRetries) {
+            if (attempt > maxRetries || err instanceof UploadPermanentError) {
               abortError = err;
               throw err;
             }

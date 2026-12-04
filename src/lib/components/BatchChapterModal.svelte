@@ -128,11 +128,11 @@
             currentProgressText = `Capítulo ${ch.number}: enviando ${file.name} (${uploadedMediaIds.length + 1}/${ch.files.length})…`;
             const results = [];
             for (const blob of await normalizePageSlices(file)) {
-              const res = await fetch('/api/upload?purpose=staff_manual', {
+              const res = await fetch('/api/upload?purpose=staff_chapter', {
                 method: 'POST',
                 headers: {
                   'Content-Type': blob.type,
-                  'x-media-purpose': 'staff_manual'
+                  'x-media-purpose': 'staff_chapter'
                 },
                 body: blob
               });

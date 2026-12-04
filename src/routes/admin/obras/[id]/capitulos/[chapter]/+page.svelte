@@ -4,7 +4,7 @@
   import { action } from '$lib/actions';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey, chapterIdentityLabel } from '$lib/chapter-identity';
   import { expandFiles, normalizePageSlices } from '$lib/uploads';
-  import { flushUploads, UploadRateLimitError } from '$lib/upload-queue';
+  import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
   import {
     CheckCircle2,
@@ -158,12 +158,15 @@
           notice = `Enviando página ${pages.length + 1} de ${batchTotal}: ${file.name}`;
           // shortcut: a retry re-sends every slice of the page, leaving orphan media for slices already sent; fine while retries are rare.
           const results = [];
-          for (const image of await normalizePageSlices(file)) {
-            const response = await fetch('/api/upload?purpose=staff_manual', {
+          const slices = await normalizePageSlices(file).catch((e) => {
+            throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
+          });
+          for (const image of slices) {
+            const response = await fetch('/api/upload?purpose=staff_chapter', {
               method: 'POST',
               headers: {
                 'Content-Type': image.type,
-                'x-media-purpose': 'staff_manual'
+                'x-media-purpose': 'staff_chapter'
               },
               body: image
             });
@@ -172,8 +175,13 @@
               const retryAfter = Number(response.headers.get('Retry-After') || body.retryAfter) || 15;
               throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
             }
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.message);
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              const message = `${file.name}: ${result.message || `erro ${response.status}`}`;
+              // 4xx (except timeout) is a verdict on this file; only network/5xx errors are worth retrying.
+              if (response.status >= 400 && response.status < 500 && response.status !== 408) throw new UploadPermanentError(message);
+              throw new Error(message);
+            }
             results.push(result);
           }
           return results;
@@ -648,7 +656,7 @@
         </div>
       {:else}
         <div class="page-grid">
-          {#each pages as page, index (page.id)}
+          {#each pages as page, index (`${index}:${page.id}`)}<!-- B-078: position in the key; the same media can repeat in a chapter (4k cases in production) -->
             <div class="page-tile">
               <img
                 src="/media/{page.id}"
