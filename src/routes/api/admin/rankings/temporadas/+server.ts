@@ -20,7 +20,9 @@ export const POST = async ({ locals, request, platform }: any) => {
       const id = `season_${n}`;
       await client.query(
         `INSERT INTO public.seasons (id, name, number, starts_at, ends_at, is_active, rules_text)
-         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, false, NULLIF($6, ''))`,
+         VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, false,
+                 -- rules_text is NOT NULL: an empty field inherits the latest season's text
+                 COALESCE(NULLIF($6, ''), (SELECT rules_text FROM public.seasons ORDER BY number DESC LIMIT 1), ''))`,
         [id, v.value.name, n, v.value.startsAt.toISOString(), v.value.endsAt.toISOString(), v.value.rulesText]
       );
       await client.query(

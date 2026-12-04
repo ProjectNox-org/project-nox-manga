@@ -28,10 +28,10 @@ export const PATCH = async ({ locals, params, request, platform }: any) => {
       const clash = await findOverlap(client, v.value, before.id);
       if (clash) return { status: 409, body: { error: `O período se sobrepõe à temporada "${clash.name}".` } };
       await client.query(
-        `UPDATE public.seasons SET name = $2, starts_at = $3::timestamptz, ends_at = $4::timestamptz, rules_text = NULLIF($5, '') WHERE id = $1`,
+        `UPDATE public.seasons SET name = $2, starts_at = $3::timestamptz, ends_at = $4::timestamptz, rules_text = COALESCE(NULLIF($5, ''), rules_text) WHERE id = $1`,
         [before.id, v.value.name, v.value.startsAt.toISOString(), v.value.endsAt.toISOString(), v.value.rulesText]
       );
-      const after = { name: v.value.name, starts_at: v.value.startsAt, ends_at: v.value.endsAt, rules_text: v.value.rulesText || null };
+      const after = { name: v.value.name, starts_at: v.value.startsAt, ends_at: v.value.endsAt, rules_text: v.value.rulesText || before.rules_text };
       await client.query(
         `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, 'season_updated', NULL, $2::jsonb)`,
         [locals.user.id, JSON.stringify({ season_id: before.id, before: { name: before.name, starts_at: before.starts_at, ends_at: before.ends_at, rules_text: before.rules_text }, after })]
