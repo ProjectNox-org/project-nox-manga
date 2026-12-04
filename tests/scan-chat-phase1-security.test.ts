@@ -273,4 +273,58 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
       `/scan/project-nox?tab=chat&channelId=${CH_ID}&messageId=${MSG_ID}#msg-${MSG_ID}`
     );
   });
+
+  it('returns 403 (not 404) in postMessage when active channel exists but user is not a Scan member', async () => {
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [
+        {
+          scan_id: SCAN_ID,
+          name: 'geral',
+          type: 'CHAT',
+          category_id: null,
+          inherit_category_permissions: false,
+          is_archived: false,
+          member_role: null
+        }
+      ],
+      rowCount: 1
+    });
+
+    const fd = new FormData();
+    fd.set('channelId', CH_ID);
+    fd.set('content', 'Tentativa externa');
+    const res: any = await scanActions.postMessage({
+      request: { formData: async () => fd },
+      locals: { user: { id: USER_ID }, role: 'USER' },
+      platform: {}
+    } as any);
+    expect(res.status).toBe(403);
+  });
+
+  it('migrates legacy category_id IS NULL channels when updateCategory runs with old_category', async () => {
+    const LEGACY_CAT_ID = '55555555-2222-4333-8444-555555555555';
+    mocks.executeYugabyteSql
+      .mockResolvedValueOnce({ rows: [{ role: 'OWNER' }], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [{ id: LEGACY_CAT_ID, name: 'Produção', display_order: 10 }], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+      .mockResolvedValueOnce({ rows: [{ id: LEGACY_CAT_ID, name: 'Produção Editada' }], rowCount: 1 })
+      .mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    const fd = new FormData();
+    fd.set('scan_id', SCAN_ID);
+    fd.set('old_category', 'Produção');
+    fd.set('name', 'Produção Editada');
+    const res: any = await scanActions.updateCategory({
+      request: { formData: async () => fd },
+      locals: { user: { id: USER_ID }, role: 'USER' },
+      url: new URL(`https://projectnox.org/scan/project-nox`),
+      params: { slug: 'project-nox' },
+      platform: {}
+    } as any);
+
+    expect(res.success).toBe(true);
+    const lastCall = mocks.executeYugabyteSql.mock.calls.at(-1) as unknown as [string, any[]];
+    expect(lastCall[0]).toContain('category_id IS NULL');
+    expect(lastCall[1]).toEqual([SCAN_ID, LEGACY_CAT_ID, 'Produção Editada', 'Produção']);
+  });
 });

@@ -3166,7 +3166,7 @@ export const actions: Actions = {
               channel.write_user_ids, channel.denied_write_user_ids,
               member.role AS member_role
        FROM public.scan_channels channel
-       JOIN public.scan_members member
+       LEFT JOIN public.scan_members member
          ON member.scan_id = channel.scan_id
         AND member.user_id = $2
         AND COALESCE(member.hidden_by_admin, false) = false
@@ -3176,6 +3176,9 @@ export const actions: Actions = {
     );
     const ch = channelResult.rows[0] || null;
     if (!ch || ch.is_archived) return fail(404, { message: 'Canal não encontrado' });
+    if (!ch.member_role) {
+      return fail(403, { message: 'Acesso negado. Você não é membro ativo desta Scan.' });
+    }
 
     let catRow: any = null;
     if (ch.inherit_category_permissions !== false && ch.category_id) {
@@ -3916,10 +3919,17 @@ export const actions: Actions = {
     );
     if (updated.rowCount === 0) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
 
-    if (name) {
+    if (name || oldCategory) {
       await executeYugabyteSql(
-        `UPDATE public.scan_channels SET category = $3 WHERE scan_id = $1 AND category_id = $2`,
-        [scanId, categoryId, name],
+        `UPDATE public.scan_channels
+         SET category = COALESCE(NULLIF($3, ''), category),
+             category_id = $2
+         WHERE scan_id = $1
+           AND (
+             category_id = $2
+             OR (category_id IS NULL AND $4 <> '' AND lower(btrim(COALESCE(category, ''))) = lower(btrim($4)))
+           )`,
+        [scanId, categoryId, name || '', oldCategory || name || ''],
         platform?.env
       );
     }

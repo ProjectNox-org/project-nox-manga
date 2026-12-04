@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import { invalidateAll } from '$app/navigation';
   import {
     AlertCircle,
     AlertTriangle,
@@ -1756,6 +1757,9 @@
                           stageId={item.cs.stage_id}
                           stageSlug={canonicalSlug}
                           currentFiles={deliverables}
+                          onFilesChanged={async () => {
+                            await invalidateAll();
+                          }}
                         />
                       </div>
                     {/if}

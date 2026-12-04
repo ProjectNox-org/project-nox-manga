@@ -1370,8 +1370,6 @@
     background: rgba(6, 7, 12, 0.95);
     padding: 48px 0 32px;
     margin-top: 64px;
-    position: relative;
-    z-index: 10;
   }
 
   .footer-inner {
