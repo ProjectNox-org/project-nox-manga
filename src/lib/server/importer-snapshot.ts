@@ -694,57 +694,35 @@ async function buildSnapshot(
           ? heartbeatData.workers.filter((w: any) => Boolean(w?.taskId)).length
           : importingJobs.length),
     );
-    const configuredConcurrency = Number(
+    // B-086: a field the heartbeat does not report stays null (shown as "não reportado"), never a made-up 0/20/GREEN
+    const reported = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+    const configuredConcurrency = reported(
       heartbeatData?.chapterAdmission?.capacity ??
+        heartbeatData?.adaptiveAdmission?.effectiveCap ??
         heartbeatData?.capacity?.concurrency ??
-        heartbeatData?.chapterWorkers ??
-        20,
+        heartbeatData?.chapterWorkers,
     );
     const manualStopActive = Boolean(heartbeatData?.manualProtectiveStop?.active);
 
     const telemetry = heartbeatData
       ? {
           worker_id: heartbeatData.runtimeInstanceId || 'importer-r842',
-          rss_mb: Math.round(
-            Number(
-              heartbeatData.memoryPressure?.rssMiB ??
-                heartbeatData.liveness?.memoryMiB?.rss ??
-                0,
-            ),
-          ),
-          heap_used_mb: Math.round(
-            Number(
-              heartbeatData.memoryPressure?.heapUsedMiB ??
-                heartbeatData.liveness?.memoryMiB?.heapUsed ??
-                0,
-            ),
-          ),
-          heap_total_mb: Math.round(
-            Number(
-              heartbeatData.memoryPressure?.heapTotalMiB ??
-                heartbeatData.liveness?.memoryMiB?.heapTotal ??
-                0,
-            ),
-          ),
-          array_buffers_mb: Math.round(
-            Number(heartbeatData.liveness?.memoryMiB?.arrayBuffers ?? 0),
-          ),
-          event_loop_lag_ms: Math.round(
-            Number(heartbeatData.liveness?.eventLoopLagMs ?? heartbeatData.eventLoopLagMs ?? 0),
-          ),
+          rss_mb: reported(heartbeatData.memoryPressure?.rssMiB ?? heartbeatData.liveness?.memoryMiB?.rss),
+          heap_used_mb: reported(heartbeatData.memoryPressure?.heapUsedMiB ?? heartbeatData.liveness?.memoryMiB?.heapUsed),
+          heap_total_mb: reported(heartbeatData.memoryPressure?.heapTotalMiB ?? heartbeatData.liveness?.memoryMiB?.heapTotal),
+          array_buffers_mb: reported(heartbeatData.memoryPressure?.arrayBuffersMiB ?? heartbeatData.liveness?.memoryMiB?.arrayBuffers),
+          event_loop_lag_ms: reported(heartbeatData.liveness?.eventLoopLagMs ?? heartbeatData.eventLoopLagMs),
           concurrency: configuredConcurrency,
           active_jobs: activeWorkersCount,
           cycle_action:
             heartbeatData.adaptiveAdmission?.action ??
             heartbeatData.adaptiveAdmission?.mode ??
             (manualStopActive ? 'MANUAL_STOP' : 'ALWAYS_ON'),
-          cycle_reason:
-            heartbeatData.adaptiveAdmission?.reason ??
-            heartbeatData.capacity?.pressureReason ??
-            'Operação contínua Always-On',
+          cycle_reason: heartbeatData.adaptiveAdmission?.reason ?? heartbeatData.capacity?.pressureReason ?? null,
           protective_stop: manualStopActive,
           protective_stop_reason: heartbeatData.manualProtectiveStop?.reason ?? null,
-          created_at: heartbeatData.observedAt || new Date().toISOString(),
+          // B-086: a heartbeat without observedAt used to get "now", so a dead worker always looked Online
+          created_at: heartbeatData.observedAt || null,
         }
       : null;
 
@@ -757,21 +735,10 @@ async function buildSnapshot(
       state:
         heartbeatData?.capacity?.state ??
         heartbeatData?.adaptiveAdmission?.state ??
-        (manualStopActive ? 'MANUAL_STOP' : 'RUNNING_STABLE'),
-      pressureScore: Number(
-        heartbeatData?.capacity?.pressureScore ??
-          heartbeatData?.adaptiveAdmission?.pressureScore ??
-          0,
-      ),
-      siteHealth:
-        heartbeatData?.capacity?.siteHealth ??
-        heartbeatData?.site?.status ??
-        'GREEN',
-      reason:
-        heartbeatData?.capacity?.pressureReason ??
-        heartbeatData?.adaptiveAdmission?.reason ??
-        telemetry?.cycle_reason ??
-        'Operação contínua Always-On',
+        (manualStopActive ? 'MANUAL_STOP' : null),
+      pressureScore: reported(heartbeatData?.capacity?.pressureScore ?? heartbeatData?.adaptiveAdmission?.pressureScore),
+      siteHealth: heartbeatData?.capacity?.siteHealth ?? heartbeatData?.site?.status ?? null,
+      reason: heartbeatData?.capacity?.pressureReason ?? heartbeatData?.adaptiveAdmission?.reason ?? telemetry?.cycle_reason ?? null,
       noProgressReason: heartbeatData?.noProgressReason ?? null,
       manualStopActive,
       targetFloor: heartbeatData?.capacity?.targetFloor ?? 5,

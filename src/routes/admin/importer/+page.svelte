@@ -77,6 +77,7 @@
     if (currentTab === 'capitulos-faltando' && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
   });
   let snapshotUpdatedAt = $state(Date.now());
+  let snapshotError = $state('');
   // B-043: these job controls write to importer_queue/importer_work_health, tables of the retired engine that the
   // Importer V3 (importer_lite_tasks) never reads, so they could only fail. Hidden until V3 controls exist.
   const LEGACY_QUEUE_CONTROLS = false;
@@ -124,14 +125,15 @@
         ? '/api/internal/importer/snapshot?refresh=1'
         : '/api/internal/importer/snapshot';
       const res = await fetch(endpoint);
-      if (!res.ok) return;
-      const body = await res.json();
-      if (body.success && body.data) {
+      const body = res.ok ? await res.json().catch(() => null) : null;
+      if (body?.success && body.data) {
         data = body.data;
         snapshotUpdatedAt = Date.now();
-      }
+        snapshotError = '';
+      } else snapshotError = `Falha ao atualizar (HTTP ${res.status}); exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
     } catch (error) {
       console.warn('Não foi possível atualizar o painel do Importer', error);
+      snapshotError = `Sem conexão; exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
     } finally {
       snapshotRefreshing = false;
     }
@@ -580,19 +582,19 @@
         <div class="telemetry-pills-row">
           <div class="telemetry-pill">
             <Cpu size={12} />
-            <span>RSS: <strong>{data.telemetry.rss_mb} MB</strong></span>
+            <span>RSS: <strong>{data.telemetry.rss_mb != null ? `${data.telemetry.rss_mb} MB` : 'não reportado'}</strong></span>
           </div>
           <div class="telemetry-pill">
             <Zap size={12} />
-            <span>Lag: <strong>{data.telemetry.event_loop_lag_ms} ms</strong></span>
+            <span>Lag: <strong>{data.telemetry.event_loop_lag_ms != null ? `${data.telemetry.event_loop_lag_ms} ms` : 'não reportado'}</strong></span>
           </div>
           <div class="telemetry-pill">
             <Activity size={12} />
-            <span>Concorrência: <strong>{data.telemetry.concurrency}</strong></span>
+            <span>Concorrência: <strong>{data.telemetry.concurrency ?? 'não reportada'}</strong></span>
           </div>
           <div class="telemetry-pill">
             <Clock size={12} />
-            <span>Heartbeat: <strong>{relativeTime(data.telemetry.created_at)}</strong></span>
+            <span>Heartbeat: <strong>{data.telemetry.created_at ? relativeTime(data.telemetry.created_at) : 'sem horário (vida não comprovada)'}</strong></span>
           </div>
         </div>
       {/if}
@@ -611,6 +613,9 @@
         <RotateCw size={15} class={snapshotRefreshing ? 'spin' : ''} />
         <span>{snapshotRefreshing ? 'Atualizando…' : 'Atualizar'}</span>
       </button>
+      <span class="snapshot-stamp" class:snapshot-error={!!snapshotError} role="status">
+        {snapshotError || `Dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}`}
+      </span>
       <button
         type="button"
         class="btn-prioritize"
@@ -794,8 +799,8 @@
             <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? 1} permits</span>
           </div>
           <div class="cap-kpi-details">
-            <span class="capacity-status-pill status-{(data.adaptiveCapacity?.state || 'RUNNING_STABLE').toLowerCase()}">
-              {data.adaptiveCapacity?.state ?? 'RUNNING_STABLE'}
+            <span class="capacity-status-pill status-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
+              {data.adaptiveCapacity?.state ?? 'estado não reportado'}
             </span>
             {#if data.pipelineCapacity?.slots}
               <span class="detail-sep">·</span>
@@ -814,8 +819,8 @@
             <Shield size={15} class="text-green" />
           </div>
           <div class="cap-kpi-val-row">
-            <span class="cap-kpi-number text-site-health health-{(data.adaptiveCapacity?.siteHealth || 'GREEN').toLowerCase()}">
-              Site {data.adaptiveCapacity?.siteHealth ?? 'GREEN'}
+            <span class="cap-kpi-number text-site-health health-{(data.adaptiveCapacity?.siteHealth || 'unknown').toLowerCase()}">
+              Site {data.adaptiveCapacity?.siteHealth ?? 'não reportado'}
             </span>
           </div>
           <div class="cap-kpi-details">
@@ -965,8 +970,8 @@
             <span class="card-title">CAPACIDADE ADAPTATIVA</span>
           </div>
           <div class="state-badge-wrap">
-            <span class="state-badge state-{(data.adaptiveCapacity?.state || 'RUNNING_STABLE').toLowerCase()}">
-              {data.adaptiveCapacity?.state || 'RUNNING_STABLE'}
+            <span class="state-badge state-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
+              {data.adaptiveCapacity?.state || 'estado não reportado'}
             </span>
           </div>
         </div>
@@ -975,8 +980,8 @@
             <div class="capacity-block">
               <span class="metric-label">Concorrência Global</span>
               <div class="metric-value-row">
-                <span class="metric-value">{data.adaptiveCapacity?.concurrency ?? 1}</span>
-                <span class="metric-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? 1} permits</span>
+                <span class="metric-value">{data.adaptiveCapacity?.concurrency ?? '—'}</span>
+                <span class="metric-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? '—'} permits</span>
               </div>
               <span class="metric-sub">Piso mínimo = 1 (nunca 0 automático)</span>
             </div>
@@ -984,16 +989,16 @@
             <div class="capacity-block">
               <span class="metric-label">Pressão do Sistema</span>
               <div class="metric-value-row">
-                <span class="metric-value">{data.adaptiveCapacity?.pressureScore ?? 0}</span>
+                <span class="metric-value">{data.adaptiveCapacity?.pressureScore ?? '—'}</span>
                 <span class="metric-unit">/ 100</span>
               </div>
-              <span class="metric-sub">Saúde: <strong class="health-pill health-{(data.adaptiveCapacity?.siteHealth || 'GREEN').toLowerCase()}">{data.adaptiveCapacity?.siteHealth || 'GREEN'}</strong></span>
+              <span class="metric-sub">Saúde: <strong class="health-pill health-{(data.adaptiveCapacity?.siteHealth || 'unknown').toLowerCase()}">{data.adaptiveCapacity?.siteHealth || 'não reportada'}</strong></span>
             </div>
           </div>
 
           <div class="capacity-reason-row">
             <span class="reason-label">Decisão do Autotuner:</span>
-            <span class="reason-text">{data.adaptiveCapacity?.reason || 'Sistema operando com capacidade adaptativa contínua.'}</span>
+            <span class="reason-text">{data.adaptiveCapacity?.reason || 'Nenhuma decisão reportada pelo heartbeat.'}</span>
           </div>
 
           {#if data.pipelineCapacity}
@@ -2726,7 +2731,7 @@
             {#if data.counts.failed1h > 0}
               <span class="badge-red-mini">{data.counts.failed1h} falhas recentes</span>
             {:else}
-              <span class="badge-green-mini">Estável</span>
+              <span class="badge-green-mini">Sem falhas na última hora</span>
             {/if}
           </summary>
 
@@ -2736,7 +2741,7 @@
               <div class="diag-meta-grid">
                 <div class="diag-stat">
                   <span class="diag-label">Heap Usado</span>
-                  <strong class="diag-val">{data.telemetry.heap_used_mb} MB / {data.telemetry.heap_total_mb} MB</strong>
+                  <strong class="diag-val">{data.telemetry.heap_used_mb != null ? `${data.telemetry.heap_used_mb} MB / ${data.telemetry.heap_total_mb ?? '?'} MB` : 'não reportado'}</strong>
                 </div>
                 <div class="diag-stat">
                   <span class="diag-label">Array Buffers</span>
@@ -7879,4 +7884,6 @@
   .lite-gaps-reason, .lite-gaps-first { margin: 0; font-size: .78rem; color: var(--text-muted, #9aa0b4); overflow-wrap: anywhere; }
   .snapshot-partial-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fcd34d; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 0.9rem; }
   .legacy-controls-note { font-size: 0.75rem; color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); border-radius: 8px; padding: 4px 10px; }
+.snapshot-stamp { font-size: 0.75rem; color: var(--text-muted, #94a3b8); align-self: center; }
+  .snapshot-stamp.snapshot-error { color: #fbbf24; }
 </style>
