@@ -112,6 +112,8 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
                 COUNT(*) FILTER (WHERE COALESCE(is_fresh_release, false))::int AS fresh_visible
          FROM public.chapters
          WHERE published_at >= $1::timestamptz
+           -- B-087: Importer throughput only; panel/Scans chapters default to origin MANUAL (both casings exist)
+           AND lower(origin) = 'importer'
          GROUP BY date_trunc('minute', published_at)
          ORDER BY bucket_minute DESC`,
         [since],
@@ -741,6 +743,8 @@ async function buildSnapshot(
       reason: heartbeatData?.capacity?.pressureReason ?? heartbeatData?.adaptiveAdmission?.reason ?? telemetry?.cycle_reason ?? null,
       noProgressReason: heartbeatData?.noProgressReason ?? null,
       manualStopActive,
+      // B-087: the production heartbeat has no 'capacity'; then these are the Importer's code defaults (core/concurrency.js)
+      thresholdsReported: heartbeatData?.capacity?.targetFloor != null,
       targetFloor: heartbeatData?.capacity?.targetFloor ?? 5,
       optimalLow: heartbeatData?.capacity?.optimalLow ?? 7,
       optimalHigh: heartbeatData?.capacity?.optimalHigh ?? 9,
@@ -778,6 +782,7 @@ async function buildSnapshot(
     let activeFocusStats: {
       totalDiscovered: number;
       completed: number;
+      completedEstimated?: boolean;
       staged: number;
       pending: number;
       published: number;
@@ -921,6 +926,8 @@ async function buildSnapshot(
         blockedByUpstream: blockedMapped.length,
         staged: auxMeta.stagedCount || 0,
         completed: completedTotal,
+        // B-087: total since ever (not the active window); pg_class reltuples is an estimate, the heartbeat count is exact
+        completedEstimated: heartbeatData?.ysqlTelemetry?.completedChapters == null,
         failed: blockedMapped.length,
         failed1h: failed1hCount,
         failed24h: failed24hCount,

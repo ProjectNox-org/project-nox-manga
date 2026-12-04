@@ -74,10 +74,20 @@
     }
   }
   $effect(() => {
-    if (currentTab === 'capitulos-faltando' && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
+    // B-088: the summary shows the same gap totals as the gaps tab (same endpoint, cached 5 min on the server)
+    if ((currentTab === 'capitulos-faltando' || currentTab === 'resumo') && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
   });
   let snapshotUpdatedAt = $state(Date.now());
   let snapshotError = $state('');
+  // B-087: throughput bands come from the snapshot (heartbeat or the Importer's code defaults), not from literals here
+  const bands = $derived({
+    floor: data.adaptiveCapacity?.targetFloor ?? 5,
+    low: data.adaptiveCapacity?.optimalLow ?? 7,
+    high: data.adaptiveCapacity?.optimalHigh ?? 9,
+    preferred: data.adaptiveCapacity?.preferredHigh ?? 10,
+    ceiling: data.adaptiveCapacity?.ceiling ?? 12,
+    source: data.adaptiveCapacity?.thresholdsReported ? 'informadas pelo heartbeat' : 'padrão do Importer (heartbeat não informa a configuração em uso)'
+  });
   // B-043: these job controls write to importer_queue/importer_work_health, tables of the retired engine that the
   // Importer V3 (importer_lite_tasks) never reads, so they could only fail. Hidden until V3 controls exist.
   const LEGACY_QUEUE_CONTROLS = false;
@@ -740,16 +750,16 @@
           <div class="cap-kpi-val-row">
             <span class="cap-kpi-number">{data.rateTelemetry?.rate1m ?? 0}</span>
             <span class="cap-kpi-unit">cap/min</span>
-            {#if (data.rateTelemetry?.rate1m ?? 0) >= 12}
-              <span class="status-pill status-ceiling">TETO 12</span>
-            {:else if (data.rateTelemetry?.rate1m ?? 0) >= 10}
-              <span class="status-pill status-preferred">PREFERIDO 10</span>
-            {:else if (data.rateTelemetry?.rate1m ?? 0) >= 7}
-              <span class="status-pill status-optimal">IDEAL 7–9</span>
-            {:else if (data.rateTelemetry?.rate1m ?? 0) >= 5}
-              <span class="status-pill status-floor">PISO 5</span>
+            {#if (data.rateTelemetry?.rate1m ?? 0) >= bands.ceiling}
+              <span class="status-pill status-ceiling">TETO {bands.ceiling}</span>
+            {:else if (data.rateTelemetry?.rate1m ?? 0) >= bands.preferred}
+              <span class="status-pill status-preferred">PREFERIDO {bands.preferred}</span>
+            {:else if (data.rateTelemetry?.rate1m ?? 0) >= bands.low}
+              <span class="status-pill status-optimal">IDEAL {bands.low}–{bands.high}</span>
+            {:else if (data.rateTelemetry?.rate1m ?? 0) >= bands.floor}
+              <span class="status-pill status-floor">PISO {bands.floor}</span>
             {:else}
-              <span class="status-pill status-subfloor">SUB-PISO &lt;5</span>
+              <span class="status-pill status-subfloor">SUB-PISO &lt;{bands.floor}</span>
             {/if}
           </div>
           <div class="cap-kpi-details">
@@ -760,10 +770,11 @@
             <span class="detail-published">Última publicação: {formatPublishedAt(data.rateTelemetry?.latestPublishedAt)}</span>
           </div>
           <div class="cap-kpi-targets">
-            <span class="target-tick">Piso: 5</span>
-            <span class="target-tick">Ideal: 7-9</span>
-            <span class="target-tick">Preferido: 10</span>
-            <span class="target-tick">Teto: 12</span>
+            <span class="target-tick">Piso: {bands.floor}</span>
+            <span class="target-tick">Ideal: {bands.low}-{bands.high}</span>
+            <span class="target-tick">Preferido: {bands.preferred}</span>
+            <span class="target-tick">Teto: {bands.ceiling}</span>
+            <span class="target-tick" title="Origem das faixas">Faixas: {bands.source}</span>
           </div>
         </div>
 
@@ -899,7 +910,7 @@
           <h4 class="gov-title">Princípios da Arquitetura Always-On</h4>
           <div class="gov-bullets">
             <div class="gov-bullet">
-              <strong>Faixas Operacionais de Vazão:</strong> Piso operacional de <strong>5 cap/min</strong>, faixa de cruzeiro ideal entre <strong>7–9 cap/min</strong>, throughput preferido de <strong>10 cap/min</strong> e teto máximo de segurança de <strong>12 cap/min</strong> (proteção do Yugabyte e site).
+              <strong>Faixas Operacionais de Vazão:</strong> Piso operacional de <strong>{bands.floor} cap/min</strong>, faixa de cruzeiro ideal entre <strong>{bands.low}–{bands.high} cap/min</strong>, throughput preferido de <strong>{bands.preferred} cap/min</strong> e teto máximo de segurança de <strong>{bands.ceiling} cap/min</strong> (proteção do Yugabyte e site) — {bands.source}.
             </div>
             <div class="gov-bullet">
               <strong>Throughput Governor (AIMD):</strong> A concorrência escala se a vazão estiver abaixo do piso e a infraestrutura estiver verde. Se houver gargalo de memória, lag ou fila, o status expõe <code>THROUGHPUT_CONSTRAINED</code> com o fator limitante.
@@ -1399,8 +1410,8 @@
 
     <div class="count-pill">
       <div class="dot green"></div>
-      <span class="label">Concluídos:</span>
-      <strong class="value">{data.counts.completed}</strong>
+      <span class="label">Concluídos (total histórico{data.counts.completedEstimated ? ', estimativa' : ''}):</span>
+      <strong class="value" title={data.counts.completedEstimated ? 'Estimativa do catálogo do PostgreSQL (pg_class), não contagem exata' : 'Contagem informada pelo heartbeat'}>{data.counts.completedEstimated ? '≈ ' : ''}{Number(data.counts.completed).toLocaleString('pt-BR')}</strong>
     </div>
 
     <div class="count-pill" class:has-failures={data.counts.failed1h > 0}>
@@ -1458,6 +1469,25 @@
           {/each}
         </ul>
       {/if}
+    {/if}
+  </section>
+  {/if}
+
+  {#if currentTab === 'resumo'}
+  <section class="resumo-gaps" aria-label="Saúde do catálogo">
+    <h3>Saúde do catálogo <small>(mesma fonte da aba Capítulos faltando)</small></h3>
+    {#if liteGapsLoading}
+      <p class="lite-gaps-muted">Calculando lacunas…</p>
+    {:else if liteGapsError}
+      <p class="lite-gaps-muted" role="alert">{liteGapsError}</p>
+    {:else if liteGaps}
+      <div class="resumo-gaps-row">
+        <span><strong>{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</strong> obras com lacunas</span>
+        <span><strong>{liteGaps.totalGaps.toLocaleString('pt-BR')}</strong> capítulos faltando</span>
+        <span class="is-blocked"><strong>{liteGaps.totalBlocked.toLocaleString('pt-BR')}</strong> bloqueados</span>
+        <a href="?tab=capitulos-faltando">Ver obras</a>
+      </div>
+      <p class="lite-gaps-muted">Calculado em {new Date(liteGaps.computedAt).toLocaleString('pt-BR')}</p>
     {/if}
   </section>
   {/if}
@@ -7886,4 +7916,9 @@
   .legacy-controls-note { font-size: 0.75rem; color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); border-radius: 8px; padding: 4px 10px; }
 .snapshot-stamp { font-size: 0.75rem; color: var(--text-muted, #94a3b8); align-self: center; }
   .snapshot-stamp.snapshot-error { color: #fbbf24; }
+.resumo-gaps { margin: 1rem 0; padding: 0.9rem 1rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; }
+  .resumo-gaps h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+  .resumo-gaps h3 small { font-weight: 400; opacity: 0.7; }
+  .resumo-gaps-row { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: baseline; }
+  .resumo-gaps-row .is-blocked strong { color: #f87171; }
 </style>

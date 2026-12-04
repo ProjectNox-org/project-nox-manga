@@ -28,4 +28,11 @@ describe('importer snapshot reports what it could not read (B-005)', () => {
     const ready = seen.find((q) => /state = 'READY'/.test(q) && /IMPORT_CHAPTER/.test(q));
     expect(ready).toMatch(/ORDER BY priority ASC, next_run_at ASC/);
   });
+
+  it('counts cap/min only from Importer chapters, not panel or Scans publications (B-087)', async () => {
+    seen.length = 0;
+    await loadSnapshot({ locals: { user: { id: 'u' }, role: 'ADMIN' }, platform: { env: {} } }, { forceRefresh: true });
+    const rate = seen.find((q) => /date_trunc\('minute', published_at\)/.test(q));
+    expect(rate).toMatch(/lower\(origin\) = 'importer'/);
+  });
 });
