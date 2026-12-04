@@ -2,6 +2,7 @@
   import { coverFallback } from '$lib/cover-fallback';
   import { goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import {
     Ticket,
     Flag,
@@ -34,8 +35,33 @@
     ArrowRight
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import ReportTicketDetail from '$lib/components/admin/ReportTicketDetail.svelte';
 
   let { data } = $props();
+
+  // M20: ticket detail dialog (conversation, attachments, priority, assignment).
+  let detailReportId = $state<string | null>(null);
+  const PRIORITY_RANK: Record<string, number> = { BAIXA: 0, NORMAL: 1, ALTA: 2, URGENTE: 3 };
+  const PRIORITY_LABEL: Record<string, string> = { BAIXA: 'Baixa', ALTA: 'Alta', URGENTE: 'Urgente' };
+  function clusterPriority(cluster: any): string {
+    let best = 'NORMAL';
+    for (const r of cluster.reports) {
+      if ((PRIORITY_RANK[r.priority] ?? 1) > (PRIORITY_RANK[best] ?? 1)) best = r.priority;
+    }
+    return best;
+  }
+  function reportsPageHref(cursor: string | null): string {
+    const url = new URL(page.url);
+    if (cursor) url.searchParams.set('antes', cursor);
+    else url.searchParams.delete('antes');
+    return url.pathname + url.search;
+  }
+  let reportsExportHref = $derived.by(() => {
+    const params = new SvelteURLSearchParams({ status: currentStatus, type: currentType });
+    const q = page.url.searchParams.get('q');
+    if (q) params.set('q', q);
+    return `/api/internal/tickets/exportar?${params.toString()}`;
+  });
 
   // B-025: no auto-reload here (open forms would lose context); show the data age and offer a refresh.
   const TICKETS_STALE_MS = 300_000;
@@ -74,6 +100,7 @@
   // Resolution modal state
   let resolveModalOpen = $state(false);
   let resolveReportId = $state<string | null>(null);
+  let resolveReportIds = $state<string[]>([]);
   let resolveNewStatus = $state<'RESOLVIDO' | 'REJEITADO' | 'EM_ANALISE'>('RESOLVIDO');
   let resolveNotes = $state('');
 
@@ -329,8 +356,9 @@
     }
   }
 
-  function openResolveModal(reportId: string, status: 'RESOLVIDO' | 'REJEITADO') {
-    resolveReportId = reportId;
+  function openResolveModal(reportIds: string[], status: 'RESOLVIDO' | 'REJEITADO') {
+    resolveReportIds = reportIds;
+    resolveReportId = reportIds[0];
     resolveNewStatus = status;
     resolveNotes = '';
     resolveModalOpen = true;
@@ -339,7 +367,46 @@
   async function submitResolveModal(event: SubmitEvent) {
     event.preventDefault();
     if (!resolveReportId) return;
+    if (resolveReportIds.length > 1) {
+      busy = true;
+      try {
+        const fd = new FormData();
+        fd.append('reportIds', resolveReportIds.join(','));
+        fd.append('status', resolveNewStatus);
+        if (resolveNotes) fd.append('notes', resolveNotes);
+        const res = await fetch('?/resolveBatchReports', { method: 'POST', body: fd });
+        await parseActionResult(res);
+        showFeedback('success', `${resolveReportIds.length} denúncias atualizadas.`);
+        await invalidateAll();
+      } catch (e: any) {
+        showFeedback('error', e.message || 'Erro ao processar');
+      } finally {
+        busy = false;
+        resolveModalOpen = false;
+      }
+      return;
+    }
     await quickUpdateReportStatus(resolveReportId, resolveNewStatus, resolveNotes);
+  }
+
+  async function reopenClusterReports(reportIds: string[]) {
+    if (!confirm('Reabrir este ticket para nova análise?')) return;
+    busy = true;
+    try {
+      for (const id of reportIds) {
+        const fd = new FormData();
+        fd.append('reportId', id);
+        fd.append('status', 'EM_ANALISE');
+        const res = await fetch('?/updateReportStatus', { method: 'POST', body: fd });
+        await parseActionResult(res);
+      }
+      showFeedback('success', 'Ticket reaberto para análise.');
+      await invalidateAll();
+    } catch (e: any) {
+      showFeedback('error', e.message || 'Erro ao reabrir ticket');
+    } finally {
+      busy = false;
+    }
   }
 
   // --- SCAN ACTIONS ---
@@ -840,6 +907,29 @@
             <option value="CHAPTER">Capítulos</option>
             <option value="WORK">Obras</option>
           </select>
+          {#if data.isAdmin}
+            <a class="btn-secondary btn-touch" href={reportsExportHref} download>Exportar CSV</a>
+          {/if}
+        </div>
+
+        <div class="toolbar-search-wrap">
+          <input
+            type="search"
+            class="filter-search-input"
+            aria-label="Buscar tickets"
+            placeholder="Buscar por obra, motivo ou ID do ticket"
+            value={page.url.searchParams.get('q') || ''}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                const url = new URL(page.url);
+                const q = e.currentTarget.value.trim();
+                if (q) url.searchParams.set('q', q);
+                else url.searchParams.delete('q');
+                url.searchParams.delete('antes');
+                goto(url.toString(), { keepFocus: true, noScroll: true });
+              }
+            }}
+          />
         </div>
       </div>
 
@@ -866,6 +956,7 @@
         <div class="reports-feed">
           {#each data.clusters as cluster (cluster.clusterKey)}
             {@const leadRep = cluster.reports[0]}
+            {@const topPriority = clusterPriority(cluster)}
             <article class="report-ticket-card" class:has-new={cluster.newCount > 0}>
               <!-- Header Strip: Target Work, Chapter & Page Badges -->
               <div class="ticket-top-row">
@@ -895,6 +986,9 @@
                           <Layers size={11} />
                           Página {leadRep.pageNumber}
                         </span>
+                      {/if}
+                      {#if topPriority !== 'NORMAL'}
+                        <span class="priority-pill priority-{topPriority.toLowerCase()}">{PRIORITY_LABEL[topPriority]}</span>
                       {/if}
                     </div>
 
@@ -962,6 +1056,10 @@
                   <span>Reportado por: <strong>{leadRep?.reporter?.display_name || leadRep?.reporter?.username || 'Leitor anônimo'}</strong></span>
                 </div>
 
+                {#if leadRep}
+                  <button type="button" class="btn-touch btn-secondary" onclick={() => (detailReportId = leadRep.id)}>Detalhes</button>
+                {/if}
+
                 {#if cluster.count > 1}
                   <button
                     type="button"
@@ -1000,6 +1098,7 @@
                           {#if subRep.pageNumber}
                             <span class="page-pill-mini">Página {subRep.pageNumber}</span>
                           {/if}
+                          <button type="button" class="btn-touch btn-secondary" onclick={() => (detailReportId = subRep.id)}>Detalhes</button>
                         </div>
                         <div class="subreport-content">
                           <span class="subreport-reason">{subRep.reason}</span>
@@ -1077,7 +1176,7 @@
                         type="button"
                         class="btn-verdict-success"
                         disabled={busy}
-                        onclick={() => openResolveModal(cluster.reportIds[0], 'RESOLVIDO')}
+                        onclick={() => openResolveModal(cluster.reportIds, 'RESOLVIDO')}
                         title="Marcar defeito como corrigido/resolvido"
                       >
                         <Check size={14} />
@@ -1087,7 +1186,7 @@
                         type="button"
                         class="btn-verdict-danger"
                         disabled={busy}
-                        onclick={() => openResolveModal(cluster.reportIds[0], 'REJEITADO')}
+                        onclick={() => openResolveModal(cluster.reportIds, 'REJEITADO')}
                         title="Dispensar relatório por não procedência"
                       >
                         <X size={14} />
@@ -1106,6 +1205,15 @@
                         <span>Rejeitado por <strong>@{cluster.resolver?.username || cluster.resolver?.display_name || 'Admin'}</strong> {cluster.resolved_at ? `em ${formatTicketDate(cluster.resolved_at)}` : ''}</span>
                       {/if}
                     </div>
+                    <button
+                      type="button"
+                      class="btn-touch btn-secondary"
+                      disabled={busy}
+                      onclick={() => reopenClusterReports(cluster.reportIds)}
+                      title="Voltar o ticket para análise"
+                    >
+                      Reabrir
+                    </button>
                   {/if}
                 </div>
 
@@ -1126,8 +1234,26 @@
             </article>
           {/each}
         </div>
+
+        <nav class="reports-pagination" aria-label="Paginação de tickets">
+          {#if data.reportsPaged}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(null)}>Voltar ao início</a>
+          {/if}
+          {#if data.reportsNextCursor}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(data.reportsNextCursor)}>Próxima página</a>
+          {/if}
+          <p class="reports-page-note">Mostrando até 100 tickets por página</p>
+        </nav>
       {/if}
     </section>
+    {#if detailReportId}
+      <ReportTicketDetail
+        reportId={detailReportId}
+        isAdmin={data.isAdmin}
+        onclose={() => (detailReportId = null)}
+        onchanged={() => invalidateAll()}
+      />
+    {/if}
   {/if}
 
   <!-- TAB 2: INSCRIÇÕES DE SCANS (ADMIN ONLY) -->
@@ -5142,4 +5268,12 @@
   .tickets-freshness.stale { color: #fbbf24; }
   .tickets-refresh { min-height: 32px; padding: 4px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.15); background: transparent; color: inherit; cursor: pointer; }
   .tickets-refresh:disabled { opacity: 0.6; cursor: wait; }
+  /* M20: priority badge, touch-sized buttons, pagination */
+  .priority-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: #e2e8f0; }
+  .priority-pill.priority-urgente { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .priority-pill.priority-alta { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+  .priority-pill.priority-baixa { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
+  .btn-touch { min-height: 40px; display: inline-flex; align-items: center; }
+  .reports-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+  .reports-page-note { margin: 0; font-size: 0.8rem; color: rgba(255, 255, 255, 0.55); }
 </style>
