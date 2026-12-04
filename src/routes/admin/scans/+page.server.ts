@@ -1,4 +1,5 @@
 import { error, fail } from '@sveltejs/kit';
+import { decidePartnerRequest } from '$lib/server/scan-partner-review';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { parsePartnerRequestMeta } from '$lib/scans';
 import { createNotification } from '$lib/server/notifications';
@@ -186,9 +187,6 @@ export const actions: Actions = {
       invalidateScansDirectoryCache();
       invalidateAdminScansCache();
       invalidateAdminTicketsCache();
-      if (partnerReq.user_id) {
-        invalidateUserSession(partnerReq.user_id);
-      }
       invalidateUserSession(locals.user.id);
       return { success: true, scanCreated: created };
     } catch (err: any) {
@@ -352,16 +350,16 @@ export const actions: Actions = {
           );
         }
 
+        // members lose their Scan role with the cascade: their cached sessions must be dropped after commit
+        const { rows: members } = await client.query('SELECT user_id FROM public.scan_members WHERE scan_id = $1', [scanId]);
         await client.query('DELETE FROM public.scans WHERE id = $1', [scanId]);
-        return { deleted_scan_name: scanName, public_content_preserved: true };
+        return { deleted_scan_name: scanName, public_content_preserved: true, member_ids: members.map((m: any) => m.user_id) };
       });
       invalidateAdminScansCache();
       invalidateScansDirectoryCache();
       invalidateAdminScansCache();
       invalidateAdminTicketsCache();
-      if (partnerReq.user_id) {
-        invalidateUserSession(partnerReq.user_id);
-      }
+      for (const id of result.member_ids) invalidateUserSession(id);
       return { success: true, hardDeleted: true, result };
     } catch (err: any) {
       const message = String(err?.message || 'Falha ao excluir a Scan.').slice(0, 240);
@@ -402,75 +400,26 @@ export const actions: Actions = {
     }
 
     const meta = parsePartnerRequestMeta(partnerReq.sample_links);
-    let createdScanId: string | null = null;
-
+    let decision;
     try {
-      if (actionType === 'APPROVE') {
-        const slug = partnerReq.scan_name
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/(^-|-$)+/g, '') || `scan-${Date.now().toString(36)}`;
-
-        const scanInsert = await executeYugabyteSql(
-          `INSERT INTO public.scans (name, slug, description, website, discord, status, logo_id, banner_id)
-           VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7)
-           ON CONFLICT (slug) DO UPDATE SET status = 'ACTIVE'
-           RETURNING id;`,
-          [
-            partnerReq.scan_name,
-            slug,
-            partnerReq.description || '',
-            partnerReq.website || null,
-            partnerReq.discord || null,
-            meta.logo_id || null,
-            meta.banner_id || null
-          ],
-          platform?.env
-        );
-
-        createdScanId = scanInsert.rows[0]?.id;
-
-        if (createdScanId && partnerReq.user_id) {
-          await executeYugabyteSql(
-            `INSERT INTO public.scan_members (scan_id, user_id, role)
-             VALUES ($1, $2, 'OWNER')
-             ON CONFLICT (scan_id, user_id) DO UPDATE SET role = 'OWNER';`,
-            [createdScanId, partnerReq.user_id],
-            platform?.env
-          );
-        }
-
-        await executeYugabyteSql(
-          `UPDATE public.scan_partner_requests
-           SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now()
-           WHERE id = $1;`,
-          [requestId, locals.user!.id],
-          platform?.env
-        );
-      } else {
-        await executeYugabyteSql(
-          `UPDATE public.scan_partner_requests
-           SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
-           WHERE id = $1;`,
-          [requestId, locals.user!.id, reason],
-          platform?.env
-        );
-      }
+      decision = await decidePartnerRequest(platform?.env, {
+        requestId,
+        reviewerId: locals.user!.id,
+        action: actionType as 'APPROVE' | 'REJECT',
+        reason,
+        meta
+      });
     } catch (e: any) {
-      return fail(400, { message: e?.message || 'Falha ao processar solicitação de parceria' });
+      console.error('[ADMIN_SCANS_PARTNER_REVIEW_FAIL]', e?.message || e);
+      return fail(500, { message: 'Erro ao avaliar parceria. Nada foi alterado; tente novamente.' });
     }
+    if (!decision.ok) return fail(decision.status, { message: decision.message });
+    const createdScanId = decision.scanId;
 
     if (actionType === 'APPROVE') {
       invalidateScansDirectoryCache();
       invalidateAdminScansCache();
-      invalidateAdminTicketsCache();
-      if (partnerReq.user_id) {
-        invalidateUserSession(partnerReq.user_id);
-      }
-
-      // 4. Dispatch congratulatory in-app notification
+      if (partnerReq.user_id) invalidateUserSession(partnerReq.user_id);
       try {
         await createNotification({
           recipientUserId: partnerReq.user_id,
@@ -480,11 +429,8 @@ export const actions: Actions = {
           deepLink: '/scan',
           scanId: createdScanId || undefined
         }, platform);
-      } catch (e: any) {
-        console.warn('Failed to send approval notification:', e?.message);
-      }
+      } catch { /* best effort */ }
     } else {
-      // Dispatch rejection notification with reason
       try {
         await createNotification({
           recipientUserId: partnerReq.user_id,
@@ -493,9 +439,7 @@ export const actions: Actions = {
           body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
           deepLink: '/scans/cadastrar'
         }, platform);
-      } catch (e: any) {
-        console.warn('Failed to send rejection notification:', e?.message);
-      }
+      } catch { /* best effort */ }
     }
 
     invalidateAdminScansCache();

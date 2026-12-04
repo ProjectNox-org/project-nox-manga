@@ -1,4 +1,5 @@
 import { fail, redirect } from '@sveltejs/kit';
+import { decidePartnerRequest } from '$lib/server/scan-partner-review';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { parsePartnerRequestMeta } from '$lib/scans';
 import { createNotification } from '$lib/server/notifications';
@@ -948,92 +949,46 @@ export const actions: Actions = {
     }
 
     const meta = parsePartnerRequestMeta(partnerReq.sample_links);
-    let createdScanId: string | null = null;
-
+    let decision;
     try {
-      if (actionType === 'APPROVE') {
-        const slug = partnerReq.scan_name
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/(^-|-$)+/g, '') || `scan-${Date.now().toString(36)}`;
-
-        const scanInsert = await executeYugabyteSql(
-          `INSERT INTO public.scans (name, slug, description, website, discord, status, logo_id, banner_id)
-           VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7)
-           ON CONFLICT (slug) DO UPDATE SET status = 'ACTIVE'
-           RETURNING id;`,
-          [
-            partnerReq.scan_name,
-            slug,
-            partnerReq.description || '',
-            partnerReq.website || null,
-            partnerReq.discord || null,
-            meta.logo_id || null,
-            meta.banner_id || null
-          ],
-          platform?.env
-        );
-
-        createdScanId = scanInsert.rows[0]?.id;
-
-        if (createdScanId && partnerReq.user_id) {
-          await executeYugabyteSql(
-            `INSERT INTO public.scan_members (scan_id, user_id, role)
-             VALUES ($1, $2, 'OWNER')
-             ON CONFLICT (scan_id, user_id) DO UPDATE SET role = 'OWNER';`,
-            [createdScanId, partnerReq.user_id],
-            platform?.env
-          );
-        }
-
-        await executeYugabyteSql(
-          `UPDATE public.scan_partner_requests
-           SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now()
-           WHERE id = $1;`,
-          [requestId, locals.user!.id],
-          platform?.env
-        );
-
-        invalidateScansDirectoryCache();
-        invalidateAdminScansCache();
-        if (partnerReq.user_id) {
-          invalidateUserSession(partnerReq.user_id);
-        }
-
-        try {
-          await createNotification({
-            recipientUserId: partnerReq.user_id,
-            type: 'SYSTEM_ANNOUNCEMENT',
-            title: 'Parceria de Scan Aprovada! 🎉',
-            body: `Parabéns! Sua solicitação para a scan "${partnerReq.scan_name}" foi aprovada pela administração do Project Nox. Seu painel de gestão (/scan) já está liberado!`,
-            deepLink: '/scan',
-            scanId: createdScanId
-          }, platform);
-        } catch { /* best effort */ }
-      } else {
-        await executeYugabyteSql(
-          `UPDATE public.scan_partner_requests
-           SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
-           WHERE id = $1;`,
-          [requestId, locals.user!.id, reason],
-          platform?.env
-        );
-
-        try {
-          await createNotification({
-            recipientUserId: partnerReq.user_id,
-            type: 'SYSTEM_ANNOUNCEMENT',
-            title: 'Solicitação de Parceria de Scan',
-            body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
-            deepLink: '/scans/cadastrar'
-          }, platform);
-        } catch { /* best effort */ }
-      }
+      decision = await decidePartnerRequest(platform?.env, {
+        requestId,
+        reviewerId: locals.user!.id,
+        action: actionType as 'APPROVE' | 'REJECT',
+        reason,
+        meta
+      });
     } catch (e: any) {
       console.error('[TICKETS_PARTNER_REVIEW_FAIL]', e?.message || e);
-      return fail(500, { message: e?.code ? 'Erro ao avaliar parceria. Tente novamente.' : 'Erro ao avaliar parceria: ' + (e?.message || e) });
+      return fail(500, { message: 'Erro ao avaliar parceria. Nada foi alterado; tente novamente.' });
+    }
+    if (!decision.ok) return fail(decision.status, { message: decision.message });
+    const createdScanId = decision.scanId;
+
+    if (actionType === 'APPROVE') {
+      invalidateScansDirectoryCache();
+      invalidateAdminScansCache();
+      if (partnerReq.user_id) invalidateUserSession(partnerReq.user_id);
+      try {
+        await createNotification({
+          recipientUserId: partnerReq.user_id,
+          type: 'SYSTEM_ANNOUNCEMENT',
+          title: 'Parceria de Scan Aprovada! 🎉',
+          body: `Parabéns! Sua solicitação para a scan "${partnerReq.scan_name}" foi aprovada pela administração do Project Nox. Seu painel de gestão (/scan) já está liberado!`,
+          deepLink: '/scan',
+          scanId: createdScanId || undefined
+        }, platform);
+      } catch { /* best effort */ }
+    } else {
+      try {
+        await createNotification({
+          recipientUserId: partnerReq.user_id,
+          type: 'SYSTEM_ANNOUNCEMENT',
+          title: 'Solicitação de Parceria de Scan',
+          body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
+          deepLink: '/scans/cadastrar'
+        }, platform);
+      } catch { /* best effort */ }
     }
 
     invalidateAdminTicketsCache();
