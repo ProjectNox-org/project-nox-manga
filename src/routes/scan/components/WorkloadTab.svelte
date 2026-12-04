@@ -411,17 +411,14 @@
               <span class="metric-val" class:high-load={member.isOverloaded}>{member.activeTasksCount}</span>
               <span class="metric-desc">Em andamento</span>
             </div>
-            <div class="metric-divider"></div>
             <div class="metric-col">
               <span class="metric-val">{member.distinctWorksCount}</span>
               <span class="metric-desc">Obras</span>
             </div>
-            <div class="metric-divider"></div>
             <div class="metric-col">
               <span class="metric-val done">{member.completedTasksCount}</span>
               <span class="metric-desc">Concluídas</span>
             </div>
-            <div class="metric-divider"></div>
             <div class="metric-col">
               <span class="metric-val" class:urgent={member.overdueCount > 0}>{member.overdueCount}</span>
               <span class="metric-desc">Atrasadas</span>
@@ -957,26 +954,34 @@
   }
 
   .task-metrics-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding-top: 0.75rem;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.55rem;
+    align-items: stretch;
+    padding-top: 0.85rem;
     margin-top: auto;
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .metric-col {
-    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     text-align: center;
+    padding: 0.25rem 0.4rem;
+    position: relative;
   }
 
-  .metric-divider {
+  .metric-col + .metric-col::before {
+    content: '';
+    position: absolute;
+    left: -0.28rem;
+    top: 15%;
+    height: 70%;
     width: 1px;
-    height: 26px;
-    background: rgba(255, 255, 255, 0.07);
+    background: rgba(255, 255, 255, 0.08);
   }
 
   .metric-val {
@@ -1002,6 +1007,8 @@
     font-size: 0.69rem;
     color: #94a3b8;
     margin-top: 0.15rem;
+    line-height: 1.25;
+    white-space: nowrap;
   }
 
   .workload-empty-box {
@@ -1033,6 +1040,22 @@
       justify-content: flex-start;
       gap: 0.4rem;
       margin-top: 0.25rem;
+    }
+
+    .task-metrics-row {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.6rem;
+    }
+
+    .metric-col {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      border-radius: 8px;
+      padding: 0.5rem 0.45rem;
+    }
+
+    .metric-col + .metric-col::before {
+      display: none;
     }
   }
 </style>

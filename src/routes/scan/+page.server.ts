@@ -2368,6 +2368,9 @@ export const actions: Actions = {
         const roleLabel = String(posRes.rows[0]?.position_name || data.opening_title || 'Membro da equipe');
 
         if (action === 'APPROVE' && data.status === 'APPROVED') {
+          const scanRef = await resolveScanSlugById(data.scan_id, platform?.env).catch(() => null);
+          const scanSlug = scanRef?.slug ? String(scanRef.slug).trim() : null;
+          const approvedDeepLink = scanSlug ? `/scan/${scanSlug}` : `/scan?id=${data.scan_id}`;
           const welcomeBody = `Parabéns! Sua inscrição para a função ${roleLabel} na scan ${scanName} foi aprovada. Seja muito bem-vindo(a) à equipe! Acesse o painel da scan para começar a colaborar.`;
           await createScanNotification({
             recipientUserId: data.applicant_id,
@@ -2375,7 +2378,7 @@ export const actions: Actions = {
             type: 'APPLICATION_APPROVED',
             title: `Inscrição aprovada na ${scanName}!`,
             body: notes ? `${welcomeBody}\n\nObservações da equipe: ${notes}` : welcomeBody,
-            deepLink: `/scan?id=${data.scan_id}`,
+            deepLink: approvedDeepLink,
             scanId: data.scan_id,
             context: scanName,
             meta: {
@@ -3320,15 +3323,55 @@ export const actions: Actions = {
   editMessage: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const messageId = String(formData.get('messageId') || '');
+    const messageId = String(formData.get('messageId') || '').trim();
     const content = String(formData.get('content') || '').trim();
-    if (!messageId || !content) return fail(400, { message: 'Conteúdo obrigatório' });
+    if (!messageId || !content || !isUuidString(messageId)) {
+      return fail(400, { message: 'Conteúdo ou identificador inválido.' });
+    }
+
+    const msgAccessRes = await executeYugabyteSql<any>(
+      `SELECT m.id AS message_id, m.user_id AS message_user_id, m.scan_id, m.channel_id, m.deleted_at,
+              ch.*, member.role AS member_role
+       FROM public.scan_messages m
+       JOIN public.scan_channels ch ON ch.id = m.channel_id
+       JOIN public.scan_members member
+         ON member.scan_id = m.scan_id AND member.user_id = $2 AND COALESCE(member.hidden_by_admin, false) = false
+       WHERE m.id = $1 LIMIT 1`,
+      [messageId, locals.user.id],
+      platform?.env
+    );
+    const accessRow = msgAccessRes.rows[0];
+    if (!accessRow || accessRow.deleted_at || accessRow.message_user_id !== locals.user.id) {
+      return fail(403, { message: 'Mensagem inexistente ou sem permissão.' });
+    }
+
+    let editCat: any = null;
+    if (accessRow.inherit_category_permissions !== false && accessRow.category_id) {
+      const cr = await executeYugabyteSql<any>(
+        'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
+        [accessRow.category_id, accessRow.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as any[] }));
+      editCat = cr.rows[0] || null;
+    }
+    const editPosRes = await executeYugabyteSql<{ position_id: string }>(
+      `SELECT position_id FROM public.scan_member_positions
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+      [accessRow.scan_id, locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
+    const editPosIds = new Set(editPosRes.rows.map((r) => String(r.position_id)));
+    const effectiveEdit = resolveEffectiveChannelPermissions(accessRow, editCat);
+    if (!canUserPostInChannel(effectiveEdit, accessRow.member_role, editPosIds, locals.user.id)) {
+      return fail(403, { message: 'Você não tem permissão para editar mensagens neste canal.' });
+    }
 
     const messageResult = await executeYugabyteSql<any>(
       `UPDATE public.scan_messages message SET content = $2, edited_at = now()
        WHERE message.id = $1 AND message.user_id = $3 AND message.deleted_at IS NULL
        RETURNING message.*`,
-      [messageId, content, locals.user.id], platform?.env
+      [messageId, content, locals.user.id],
+      platform?.env
     );
     const data = messageResult.rows[0];
     if (!data) return fail(403, { message: 'Mensagem inexistente ou sem permissão.' });
@@ -3338,6 +3381,21 @@ export const actions: Actions = {
       const currentMsg = data;
 
       if (currentMsg) {
+        const [scanInfoRes, scanRef] = await Promise.all([
+          executeYugabyteSql<{ name: string | null }>(
+            'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
+            [currentMsg.scan_id],
+            platform?.env
+          ).catch(() => ({ rows: [] as Array<{ name: string | null }> })),
+          resolveScanSlugById(currentMsg.scan_id, platform?.env).catch(() => null)
+        ]);
+        const scanSlug = scanRef?.slug ? String(scanRef.slug).trim() : null;
+        const scanName = String(scanInfoRes.rows[0]?.name || 'Scan');
+        const channelName = String(accessRow.name || 'canal');
+        const editDeepLink = scanSlug
+          ? `/scan/${scanSlug}?tab=chat&channelId=${currentMsg.channel_id}&messageId=${messageId}#msg-${messageId}`
+          : `/scan?id=${currentMsg.scan_id}&tab=chat&channelId=${currentMsg.channel_id}&messageId=${messageId}#msg-${messageId}`;
+
         let editMentionsData = null;
         try {
           const rawEditMentions = formData.get('mentionsData');
@@ -3351,9 +3409,12 @@ export const actions: Actions = {
           text: content,
           messageId,
           scanId: currentMsg.scan_id,
+          scanName,
           channelId: currentMsg.channel_id,
+          channelName,
           authorId: locals.user.id,
-          deepLink: `/scan?id=${currentMsg.scan_id}&tab=chat&channelId=${currentMsg.channel_id}#msg-${messageId}`,
+          title: `Nova menção em #${channelName}`,
+          deepLink: editDeepLink,
           contextType: 'CHAT',
           mentionsData: editMentionsData,
           platform
@@ -3644,16 +3705,62 @@ export const actions: Actions = {
   reactMessage: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const messageId = String(formData.get('messageId') || '');
+    const messageId = String(formData.get('messageId') || '').trim();
     const emoji = String(formData.get('emoji') || '👍').trim();
+    if (!messageId || !emoji || !isUuidString(messageId)) {
+      return fail(400, { message: 'Dados inválidos' });
+    }
+
+    const msgAccessRes = await executeYugabyteSql<any>(
+      `SELECT m.scan_id, m.deleted_at, ch.*, member.role AS member_role
+       FROM public.scan_messages m
+       JOIN public.scan_channels ch ON ch.id = m.channel_id
+       JOIN public.scan_members member
+         ON member.scan_id = m.scan_id AND member.user_id = $2 AND COALESCE(member.hidden_by_admin, false) = false
+       WHERE m.id = $1 LIMIT 1`,
+      [messageId, locals.user.id],
+      platform?.env
+    );
+    const accessRow = msgAccessRes.rows[0];
+    if (!accessRow || accessRow.deleted_at) {
+      return fail(403, { message: 'Sem permissão para reagir nesta mensagem.' });
+    }
+    let reactCat: any = null;
+    if (accessRow.inherit_category_permissions !== false && accessRow.category_id) {
+      const cr = await executeYugabyteSql<any>(
+        'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
+        [accessRow.category_id, accessRow.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as any[] }));
+      reactCat = cr.rows[0] || null;
+    }
+    const reactPosRes = await executeYugabyteSql<{ position_id: string }>(
+      `SELECT position_id FROM public.scan_member_positions
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+      [accessRow.scan_id, locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
+    const reactPosIds = new Set(reactPosRes.rows.map((r) => String(r.position_id)));
+    const effectiveReact = resolveEffectiveChannelPermissions(accessRow, reactCat);
+    if (!canUserAccessChannel(effectiveReact, accessRow.member_role, reactPosIds, locals.user.id)) {
+      return fail(403, { message: 'Você não tem acesso a este canal privado.' });
+    }
 
     const existing = await executeYugabyteSql<{ id: string }>(
       `SELECT reaction.id FROM public.scan_message_reactions reaction
        WHERE reaction.message_id = $1 AND reaction.user_id = $2 AND reaction.emoji = $3`,
       [messageId, locals.user.id, emoji], platform?.env
     );
-    if (existing.rows[0]) await executeYugabyteSql('DELETE FROM public.scan_message_reactions WHERE id = $1', [existing.rows[0].id], platform?.env);
-    else await executeYugabyteSql('INSERT INTO public.scan_message_reactions (message_id, user_id, emoji) VALUES ($1,$2,$3)', [messageId, locals.user.id, emoji], platform?.env);
+    if (existing.rows[0]) {
+      await executeYugabyteSql('DELETE FROM public.scan_message_reactions WHERE id = $1', [existing.rows[0].id], platform?.env);
+    } else {
+      await executeYugabyteSql(
+        `INSERT INTO public.scan_message_reactions (message_id, user_id, emoji)
+         SELECT $1,$2,$3 WHERE EXISTS (SELECT 1 FROM public.scan_messages WHERE id = $1 AND deleted_at IS NULL)`,
+        [messageId, locals.user.id, emoji],
+        platform?.env
+      );
+    }
     const data = { toggled: true };
     return { success: true, reactionToggled: true, data };
   },
@@ -4028,12 +4135,20 @@ export const actions: Actions = {
         description,
         inheritCatPerms,
         isPrivate,
-        allowedRolesRaw.length > 0 ? allowedRolesRaw : null,
+        allowedRolesRaw.length > 0
+          ? normalizeRoleArray(allowedRolesRaw, ['OWNER', 'ADMIN', 'MANAGER'])
+          : formData.has('clear_roles')
+            ? ['OWNER', 'ADMIN', 'MANAGER']
+            : null,
         formData.has('allowed_position_ids') || formData.has('clear_positions') ? allowedPosIds : null,
         formData.has('allowed_user_ids') || formData.has('clear_users') ? allowedUserIds : null,
         formData.has('denied_user_ids') || formData.has('clear_denied_users') ? deniedUserIds : null,
         writeMode,
-        writeRolesRaw.length > 0 ? writeRolesRaw : null,
+        writeRolesRaw.length > 0
+          ? normalizeRoleArray(writeRolesRaw, ['OWNER', 'ADMIN', 'MANAGER'])
+          : formData.has('clear_write_roles')
+            ? ['OWNER', 'ADMIN', 'MANAGER']
+            : null,
         formData.has('write_position_ids') || formData.has('clear_write_positions') ? writePosIds : null,
         formData.has('write_user_ids') || formData.has('clear_write_users') ? writeUserIds : null,
         formData.has('denied_write_user_ids') || formData.has('clear_denied_write_users') ? deniedWriteUserIds : null

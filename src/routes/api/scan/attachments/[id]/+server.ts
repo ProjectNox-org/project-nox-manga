@@ -1,6 +1,12 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { buildVaultFileResponse, statVaultObject } from '$lib/server/private-vault';
+import {
+  canUserAccessChannel,
+  resolveEffectiveChannelPermissions
+} from '$lib/server/scan-chat-admin';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const GET = async ({ locals, params, url, request, platform }: any) => {
   if (!/^[0-9a-f-]{36}$/i.test(params.id)) {
@@ -42,6 +48,44 @@ export const GET = async ({ locals, params, url, request, platform }: any) => {
         },
         { status: 403 }
       );
+    }
+
+    if (
+      String(attachment.context_type || '').toUpperCase() === 'SCAN_CHAT' &&
+      UUID.test(String(attachment.context_id || ''))
+    ) {
+      const chRes = await executeYugabyteSql<any>(
+        `SELECT * FROM public.scan_channels WHERE id = $1 AND scan_id = $2 LIMIT 1`,
+        [attachment.context_id, attachment.scan_id],
+        platform?.env
+      );
+      const ch = chRes.rows[0];
+      if (!ch) {
+        return json({ error: 'Canal do anexo não encontrado.' }, { status: 404 });
+      }
+      let cat: any = null;
+      if (ch.inherit_category_permissions !== false && ch.category_id) {
+        const cr = await executeYugabyteSql<any>(
+          `SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
+          [ch.category_id, attachment.scan_id],
+          platform?.env
+        ).catch(() => ({ rows: [] as any[] }));
+        cat = cr.rows[0] || null;
+      }
+      const posRes = await executeYugabyteSql<{ position_id: string }>(
+        `SELECT position_id FROM public.scan_member_positions
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
+        [attachment.scan_id, locals.user.id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ position_id: string }> }));
+      const posIds = new Set(posRes.rows.map((r) => String(r.position_id)));
+      const effective = resolveEffectiveChannelPermissions(ch, cat);
+      if (!canUserAccessChannel(effective, member.role, posIds, locals.user.id)) {
+        return json(
+          { error: 'Acesso negado. Você não tem permissão neste canal privado.' },
+          { status: 403 }
+        );
+      }
     }
   }
 

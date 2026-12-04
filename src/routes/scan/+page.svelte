@@ -70,7 +70,7 @@
   import './scan-design-system.css';
   import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
-  import { pushState } from '$app/navigation';
+  import { invalidateAll, pushState } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Menu,
@@ -127,6 +127,8 @@
       if (!data.integrations || data.integrations.length === 0) ensureModuleLoaded('settings');
     } else if (tab === 'canais_config') {
       ensureModuleLoaded('channels_admin');
+    } else if (tab === 'chat' && ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)) {
+      if (!dynamicModuleData.channels_admin) ensureModuleLoaded('channels_admin');
     } else if (tab === 'membros') {
       if (!data.invites || data.invites.length === 0) ensureModuleLoaded('team_invites');
     } else if (tab === 'obras' || tab === 'capitulos') {
@@ -569,12 +571,24 @@
   let newStaffNotePinned = $state(false);
   let isPostingStaffNote = $state(false);
 
-  // Application filter
-  let appFilter = $state<'ALL' | 'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED'>('ALL');
+  // Application filter (default PENDING so closed apps stay in history tabs without cluttering queue)
+  let appFilter = $state<'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
   let filteredApplications = $derived(
     appFilter === 'ALL'
       ? applications
       : applications.filter((a: any) => a.status === appFilter)
+  );
+  let pendingOnlyAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'PENDING').length
+  );
+  let underReviewAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'UNDER_REVIEW').length
+  );
+  let approvedAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'APPROVED').length
+  );
+  let rejectedAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'REJECTED').length
   );
   let pendingAppsCount = $derived(
     applications.filter((a: any) => ['PENDING', 'UNDER_REVIEW'].includes(a.status)).length
@@ -1974,7 +1988,7 @@
                         type="button"
                         class="btn-op-action"
                         onclick={() => {
-                          appFilter = 'ALL';
+                          appFilter = 'PENDING';
                           handleSelectTab('candidaturas');
                         }}
                       >
@@ -2075,23 +2089,15 @@
               <FileText size={18} />
               <h2>Candidaturas Recebidas ({applications.length})</h2>
             </div>
-            <!-- Status Filter Tabs -->
+            <!-- Status Filter Tabs (Pendentes padrão) -->
             <div class="filter-pills-row">
-              <button
-                type="button"
-                class="filter-pill"
-                class:active={appFilter === 'ALL'}
-                onclick={() => (appFilter = 'ALL')}
-              >
-                Todas ({applications.length})
-              </button>
               <button
                 type="button"
                 class="filter-pill"
                 class:active={appFilter === 'PENDING'}
                 onclick={() => (appFilter = 'PENDING')}
               >
-                Pendentes ({pendingAppsCount})
+                Pendentes ({pendingOnlyAppsCount})
               </button>
               <button
                 type="button"
@@ -2099,7 +2105,7 @@
                 class:active={appFilter === 'UNDER_REVIEW'}
                 onclick={() => (appFilter = 'UNDER_REVIEW')}
               >
-                Em Análise
+                Em Análise ({underReviewAppsCount})
               </button>
               <button
                 type="button"
@@ -2107,7 +2113,7 @@
                 class:active={appFilter === 'APPROVED'}
                 onclick={() => (appFilter = 'APPROVED')}
               >
-                Aprovadas
+                Aprovadas ({approvedAppsCount})
               </button>
               <button
                 type="button"
@@ -2115,7 +2121,15 @@
                 class:active={appFilter === 'REJECTED'}
                 onclick={() => (appFilter = 'REJECTED')}
               >
-                Recusadas
+                Recusadas ({rejectedAppsCount})
+              </button>
+              <button
+                type="button"
+                class="filter-pill"
+                class:active={appFilter === 'ALL'}
+                onclick={() => (appFilter = 'ALL')}
+              >
+                Todas ({applications.length})
               </button>
             </div>
           </div>
@@ -2219,7 +2233,7 @@
                     {/if}
                   </div>
 
-                  {#if ['OWNER', 'ADMIN'].includes(data.userRole)}
+                  {#if ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                     <div class="app-card-footer">
                       <button
                         type="button"
@@ -2235,10 +2249,28 @@
               {/each}
             </div>
           {:else}
-            <div class="empty-tab-state">
+            <div class="empty-tab-state" data-testid="applications-empty-state">
               <FileText size={36} />
-              <h4>Nenhuma Candidatura Encontrada</h4>
-              <p>Não há nenhuma candidatura nesta categoria no momento.</p>
+              <h4>
+                {#if appFilter === 'PENDING'}
+                  Nenhuma candidatura pendente no momento
+                {:else if appFilter === 'UNDER_REVIEW'}
+                  Nenhuma candidatura em análise no momento
+                {:else if appFilter === 'APPROVED'}
+                  Nenhuma candidatura aprovada ainda
+                {:else if appFilter === 'REJECTED'}
+                  Nenhuma candidatura recusada ainda
+                {:else}
+                  Nenhuma Candidatura Encontrada
+                {/if}
+              </h4>
+              <p>
+                {#if appFilter === 'PENDING' && applications.length > 0}
+                  Todas as candidaturas atuais já foram triadas. Consulte <strong>Em Análise</strong>, <strong>Aprovadas</strong> ou <strong>Recusadas</strong> para ver o histórico.
+                {:else}
+                  Não há nenhuma candidatura nesta categoria no momento.
+                {/if}
+              </p>
             </div>
           {/if}
         </section>
@@ -3496,6 +3528,8 @@
               reviewSubmitting = false;
               reviewingApp = null;
               await update();
+              await ensureModuleLoaded('recruitment', true);
+              await invalidateAll();
             };
           }}
           class="modal-form review-form"
@@ -7096,7 +7130,8 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
     gap: 1.25rem;
-    margin-top: 1rem;
+    margin-top: 1.25rem;
+    align-items: stretch;
   }
 
   .app-card {
@@ -7106,7 +7141,7 @@
     padding: 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.9rem;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
@@ -7123,7 +7158,7 @@
     align-items: flex-start;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 0.5rem;
+    gap: 0.75rem;
   }
 
   .applicant-profile-row {
@@ -7131,6 +7166,7 @@
     align-items: center;
     gap: 0.75rem;
     min-width: 0;
+    flex: 1 1 200px;
   }
 
   .applicant-names {
