@@ -37,13 +37,20 @@
   import { getNameColorInfo } from '$lib/name-colors';
   import { computeFrameFitFromUrl } from '$lib/frame-fit';
   import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
+  import { contrastRatio, contrastLabel } from '$lib/color-contrast';
 
   let { data } = $props();
 
   let currentTab = $derived(page.url.searchParams.get('tab') || '');
   let search = $state('');
   let kindFilter = $state<string>('ALL');
-  let statusFilter = $state<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL');
+  let statusFilter = $state<'ALL' | 'ACTIVE' | 'DRAFT' | 'ARCHIVED'>('ALL');
+  let sortOrder = $state<'ordem' | 'preco_asc' | 'preco_desc'>('ordem');
+  const CONTRAST_LIGHT_BG = '#ffffff';
+  const CONTRAST_DARK_BG = '#0f0f14';
+  let updatedAt = $derived(
+    data.summary?.generatedAt ? new Date(data.summary.generatedAt).toLocaleTimeString('pt-BR') : '—'
+  );
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
@@ -88,6 +95,25 @@
   let formAnimEngine = $state<string>('nox-color-static');
   let formColorHex = $state<string>('#c084fc');
   let formGradientStops = $state<string>('#a855f7, #ec4899, #3b82f6, #a855f7');
+  let hexValid = $derived(/^#[0-9a-fA-F]{6}$/.test(formColorHex));
+  // Repeated hex is allowed (IDs are unique on the server); only warn.
+  let sameHexNames = $derived(
+    hexValid && formKind === 'NAME_COLOR' && !formIsAnimated
+      ? (data.items || [])
+          .filter(
+            (i: any) =>
+              i.kind === 'NAME_COLOR' &&
+              i.id !== editingItem?.id &&
+              String(i.style_data?.color || '').toLowerCase() === formColorHex.toLowerCase()
+          )
+          .map((i: any) => i.name)
+      : []
+  );
+
+  function contrastCaption(prefix: string, ratio: number) {
+    const shown = Math.floor(ratio * 10 + 1e-9) / 10; // truncate so the shown value never overstates
+    return `${prefix} ${shown.toFixed(1).replace('.', ',')}:1 · ${contrastLabel(ratio)}`;
+  }
 
   // Auto-slug & upload state
   let slugTouched = $state(false);
@@ -339,7 +365,7 @@
   const ITEMS_PAGE = 48;
   let itemsLimit = $state(ITEMS_PAGE);
   $effect(() => {
-    void [search, kindFilter, statusFilter]; // a new filter starts from the first page
+    void [search, kindFilter, statusFilter, sortOrder]; // a new filter starts from the first page
     itemsLimit = ITEMS_PAGE;
   });
 
@@ -353,11 +379,22 @@
         it.kind === kindFilter ||
         (kindFilter === 'COMMENT_BANNER' && it.kind === 'PROFILE_BANNER') ||
         (kindFilter === 'PROFILE_BANNER' && it.kind === 'COMMENT_BANNER');
+      const isActiveSale = Boolean(it.is_active) && it.status === 'ACTIVE';
+      const isDraft = it.status === 'DRAFT';
       const matchesStatus =
         statusFilter === 'ALL' ||
-        (statusFilter === 'ACTIVE' && it.is_active && it.status !== 'ARCHIVED') ||
-        (statusFilter === 'ARCHIVED' && (!it.is_active || it.status === 'ARCHIVED'));
+        (statusFilter === 'ACTIVE' && isActiveSale) ||
+        (statusFilter === 'DRAFT' && isDraft) ||
+        (statusFilter === 'ARCHIVED' && !isActiveSale && !isDraft);
       return matchesSearch && matchesKind && matchesStatus;
+    })
+  );
+
+  let sortedItems = $derived(
+    [...filteredItems].sort((a: any, b: any) => {
+      if (sortOrder === 'ordem') return Number(a.order_index ?? 0) - Number(b.order_index ?? 0);
+      const diff = Number(a.price_xp) - Number(b.price_xp);
+      return (sortOrder === 'preco_desc' ? -diff : diff) || String(a.name).localeCompare(String(b.name), 'pt-BR');
     })
   );
 
@@ -484,6 +521,12 @@
       return;
     }
 
+    if (formKind === 'NAME_COLOR' && !formIsAnimated && !hexValid) {
+      notice = 'Use #RRGGBB para a cor do nome.';
+      noticeType = 'error';
+      return;
+    }
+
     // Attach color variants and framing settings if Avatar Frame
     if (formKind === 'AVATAR_FRAME') {
       parsedStyle.color_variants = formColorVariants;
@@ -517,7 +560,8 @@
         is_active: formStatus === 'ACTIVE',
         order_index: formOrderIndex,
         asset_url: formAssetUrl.trim(),
-        style_data: parsedStyle
+        style_data: parsedStyle,
+        create: editingItem == null
       });
 
       await invalidateAll();
@@ -525,7 +569,10 @@
       notice = `Cosmético "${formName}" salvo com sucesso!`;
       noticeType = 'success';
     } catch (err: any) {
-      notice = err.message || 'Erro ao salvar item da loja.';
+      // action() throws a plain Error (no status); the server's 409 text is "Já existe um registro..."
+      notice = /Já existe/.test(err.message || '')
+        ? `Já existe um item com o ID "${formId.trim()}". Escolha outro ID.`
+        : err.message || 'Erro ao salvar item da loja.';
       noticeType = 'error';
     } finally {
       busy = false;
@@ -537,7 +584,17 @@
     busy = true;
     try {
       await action('editor', 'shop_item', {
-        ...it,
+        id: it.id,
+        name: it.name,
+        description: it.description,
+        kind: it.kind,
+        rarity: it.rarity,
+        price_xp: it.price_xp,
+        min_level: it.min_level,
+        is_animated: it.is_animated,
+        order_index: it.order_index,
+        asset_url: it.asset_url,
+        style_data: it.style_data,
         status: isNowActive ? 'ACTIVE' : 'ARCHIVED',
         is_active: isNowActive
       });
@@ -630,6 +687,66 @@
     </div>
   {/if}
 
+  {#snippet contrastBlock(hex: string | null, name: string)}
+    {#if !hex}
+      <p class="contrast-note">Contraste não calculável (cor animada)</p>
+    {:else if contrastRatio(hex, CONTRAST_LIGHT_BG) === null}
+      <p class="contrast-note">Contraste não calculável (cor inválida)</p>
+    {:else}
+      {@const onLight = contrastRatio(hex, CONTRAST_LIGHT_BG) as number}
+      {@const onDark = contrastRatio(hex, CONTRAST_DARK_BG) as number}
+      <div class="contrast-pair">
+        <div class="contrast-sample" style="background: {CONTRAST_LIGHT_BG};">
+          <span class="contrast-name" style="color: {hex};">{name}</span>
+          <small data-testid="contraste-claro" data-ratio={onLight}>{contrastCaption('Claro', onLight)}</small>
+        </div>
+        <div class="contrast-sample" style="background: {CONTRAST_DARK_BG};">
+          <span class="contrast-name" style="color: {hex};">{name}</span>
+          <small data-testid="contraste-escuro" data-ratio={onDark}>{contrastCaption('Escuro', onDark)}</small>
+        </div>
+      </div>
+    {/if}
+  {/snippet}
+
+  <!-- Resumo: indicators from the server summary (aba sem tab ou ?tab=resumo) -->
+  {#if (!currentTab || currentTab === 'resumo') && data.summary}
+    <section class="loja-kpi-grid" aria-label="Resumo da loja">
+      <div class="loja-kpi" data-testid="loja-kpi-total">
+        <span class="kpi-label">Itens</span>
+        <strong class="kpi-value">{formatXp(data.summary.total)}</strong>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-active">
+        <span class="kpi-label">À venda</span>
+        <strong class="kpi-value">{formatXp(data.summary.active)}</strong>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-draft">
+        <span class="kpi-label">Rascunhos</span>
+        <strong class="kpi-value">{formatXp(data.summary.draft)}</strong>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-archived">
+        <span class="kpi-label">Desativados</span>
+        <strong class="kpi-value">{formatXp(data.summary.archived)}</strong>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-owned">
+        <span class="kpi-label">Com dono</span>
+        <strong class="kpi-value">{formatXp(data.summary.owned)}</strong>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-purchases">
+        <span class="kpi-label">Compras</span>
+        <strong class="kpi-value">{formatXp(data.summary.purchases)}</strong>
+        <span class="kpi-sub">últimos 7 dias: {formatXp(data.summary.purchases7d)}</span>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-buyers">
+        <span class="kpi-label">Compradores</span>
+        <strong class="kpi-value">{formatXp(data.summary.buyers)}</strong>
+      </div>
+      <div class="loja-kpi" data-testid="loja-kpi-updated">
+        <span class="kpi-label">Atualizado às</span>
+        <strong class="kpi-value">{updatedAt}</strong>
+      </div>
+    </section>
+  {/if}
+
   <!-- Toolbar & Filters -->
   <div class="toolbar-card">
     <div class="search-box">
@@ -641,6 +758,18 @@
         class="search-input"
       />
     </div>
+    <select class="form-select toolbar-select" data-testid="loja-sort" aria-label="Ordenar itens" bind:value={sortOrder}>
+      <option value="ordem">Ordem da loja</option>
+      <option value="preco_asc">Preço: menor primeiro</option>
+      <option value="preco_desc">Preço: maior primeiro</option>
+    </select>
+    <select class="form-select toolbar-select" aria-label="Filtrar por status" bind:value={statusFilter}>
+      <option value="ALL">Todos os status</option>
+      <option value="ACTIVE">À venda</option>
+      <option value="DRAFT">Rascunho</option>
+      <option value="ARCHIVED">Desativado</option>
+    </select>
+    <span class="loja-count" data-testid="loja-count">{formatXp(sortedItems.length)} itens</span>
 
     <div class="filter-group">
       <button
@@ -683,7 +812,7 @@
 
   <!-- Items Grid -->
   <div class="items-grid">
-    {#each filteredItems.slice(0, itemsLimit) as item (item.id)}
+    {#each sortedItems.slice(0, itemsLimit) as item (item.id)}
       {@const style = item.style_data || {}}
       {@const isArchived = !item.is_active || item.status === 'ARCHIVED'}
       {@const colorInfo = item.kind === 'NAME_COLOR' ? getNameColorInfo(item.id) : null}
@@ -753,9 +882,13 @@
         <!-- Info Block -->
         <div class="item-info">
           <div class="info-top">
-            <h3 class="item-name">{item.name}</h3>
+            <h3 class="item-name" title={item.name}>{item.name}</h3>
             <span class="item-id">{item.id}</span>
           </div>
+
+          {#if item.kind === 'NAME_COLOR' && currentTab === 'cores'}
+            {@render contrastBlock(item.is_animated || style.gradient ? null : (style.color ?? null), item.name)}
+          {/if}
 
           <p class="item-desc">{item.description || 'Sem descrição cadastrada.'}</p>
 
@@ -804,16 +937,16 @@
       </div>
     {/each}
 
-    {#if !filteredItems.length}
+    {#if !sortedItems.length}
       <div class="empty-state">
         <ShoppingBag size={40} class="empty-icon" />
         <p class="empty-text">Nenhum cosmético encontrado com os filtros selecionados.</p>
       </div>
     {/if}
   </div>
-  {#if filteredItems.length > itemsLimit}
+  {#if sortedItems.length > itemsLimit}
     <button type="button" class="items-show-more" onclick={() => (itemsLimit += ITEMS_PAGE)}>
-      Mostrar mais ({filteredItems.length - itemsLimit} restantes)
+      Mostrar mais ({sortedItems.length - itemsLimit} restantes)
     </button>
   {/if}
 
@@ -936,6 +1069,7 @@
                   </span>
                 </div>
               </div>
+              {@render contrastBlock(formIsAnimated ? null : formColorHex, formName || 'ProjetoNox')}
 
             {:else if formKind === 'TITLE'}
               <div class="modal-title-preview-box">
@@ -1062,7 +1196,7 @@
                 id="item-price"
                 type="number"
                 min="0"
-                step="50"
+                step="1"
                 class="form-input"
                 bind:value={formPriceXp}
                 required
@@ -1196,9 +1330,16 @@
                         class="form-input font-mono"
                         bind:value={formColorHex}
                         placeholder="#c084fc"
+                        pattern={'#[0-9a-fA-F]{6}'}
+                        aria-invalid={!hexValid}
                         oninput={handleStaticColorChange}
                       />
                     </div>
+                    {#if !hexValid}
+                      <span class="field-error">Use #RRGGBB</span>
+                    {:else if sameHexNames.length}
+                      <span class="field-hint">Mesma cor já usada por: {sameHexNames.join(', ')}</span>
+                    {/if}
                   </div>
                 {:else}
                   <div class="form-group flex-1">
@@ -1645,6 +1786,84 @@
     opacity: 0.8;
   }
 
+  .loja-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
+  }
+
+  .loja-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .kpi-label,
+  .kpi-sub {
+    font-size: 11.5px;
+    color: #94a3b8;
+  }
+
+  .kpi-value {
+    font-size: 20px;
+    color: #ffffff;
+    overflow-wrap: anywhere;
+  }
+
+  .toolbar-select {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .loja-count {
+    font-size: 12.5px;
+    color: #94a3b8;
+  }
+
+  .contrast-pair {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 8px 0;
+  }
+
+  .contrast-sample {
+    flex: 1 1 140px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .contrast-name {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .contrast-sample small,
+  .contrast-note {
+    font-size: 11.5px;
+    color: #cbd5e1;
+  }
+
+  .field-error {
+    font-size: 12px;
+    color: #f87171;
+  }
+
+  .field-hint {
+    font-size: 12px;
+    color: #fbbf24;
+  }
+
   .toolbar-card {
     display: flex;
     gap: 16px;
@@ -1859,6 +2078,12 @@
     font-weight: 700;
     color: #ffffff;
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .item-preview-box span {
+    overflow-wrap: anywhere;
   }
 
   .item-id {
