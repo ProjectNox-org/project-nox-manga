@@ -1,14 +1,14 @@
 import { CURATED_COSMETIC_ITEMS, LEGACY_UNREFURBISHED_IDS } from '$lib/cosmetics-catalog';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { publicShopCache } from '$lib/server/admin-cache';
 
-let cachedShopItems: { timestamp: number; data: any[] } | null = null;
 const SHOP_CACHE_TTL_MS = 300_000;
 
 export const load = async ({ locals, setHeaders, platform }: any) => {
   let items: any[];
-  if (cachedShopItems && Date.now() - cachedShopItems.timestamp < SHOP_CACHE_TTL_MS) {
-    items = cachedShopItems.data;
+  if (publicShopCache.entry && Date.now() - publicShopCache.entry.timestamp < SHOP_CACHE_TTL_MS) {
+    items = publicShopCache.entry.data;
   } else {
     let dbItems: any[];
     try {
@@ -82,7 +82,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
     activeItems.sort((a, b) => (a.order_index ?? 999) - (b.order_index ?? 999));
     items = activeItems;
 
-    cachedShopItems = { timestamp: Date.now(), data: items };
+    publicShopCache.entry = { timestamp: Date.now(), data: items };
   }
 
   let userInventory: string[] = [];
