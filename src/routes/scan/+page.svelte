@@ -515,10 +515,14 @@
   }
 
   function handleBackFromChapter() {
+    const resolvedFromStage =
+      activeWorkspaceChapter?.current_stage_slug ||
+      currentPipelineStage ||
+      'raw';
     activeWorkspaceChapter = null;
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
-      const fromStage = url.searchParams.get('from_stage') || currentPipelineStage || 'traducao';
+      const fromStage = url.searchParams.get('from_stage') || resolvedFromStage;
       url.searchParams.set('tab', 'pipeline');
       url.searchParams.set('stage', fromStage);
       url.searchParams.delete('id');
@@ -1577,7 +1581,7 @@
                 userPositions={data.userPositions || []}
                 scanId={data.currentScan.id}
                 qcIssues={qcIssues.filter((q: any) => q.chapter_id === activeChId || (activeCh && (q.chapter_id === activeCh.id || q.chapter_id === activeCh.target_chapter_id)))}
-                fromStage={page.url.searchParams.get('from_stage') || currentPipelineStage}
+                fromStage={page.url.searchParams.get('from_stage') || activeCh?.current_stage_slug || currentPipelineStage || 'raw'}
                 onBackToPipeline={handleBackFromChapter}
               />
             {:else if currentWorkspaceTab === 'home'}
@@ -7388,11 +7392,18 @@
     color: #cbd5e1;
   }
 
-  .callout-info-box strong {
+  .callout-info-box > div > strong {
     display: block;
     color: #f1f5f9;
     font-size: 0.95rem;
     margin-bottom: 0.25rem;
+  }
+
+  .callout-info-box p strong {
+    display: inline;
+    font-size: inherit;
+    margin-bottom: 0;
+    color: #f1f5f9;
   }
 
   .positions-grid {

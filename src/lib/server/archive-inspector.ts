@@ -513,7 +513,7 @@ export async function validateStageDeliverable(options: {
   mimeType: string;
   bytes: Uint8Array;
 }): Promise<{ ok: true; pageCount?: number; format?: string } | { ok: false; code: string; message: string }> {
-  const { stageSlug, fileName, bytes } = options;
+  const { stageSlug, fileName, mimeType, bytes } = options;
   const ext = getExtension(fileName);
 
   if (BLOCKED_EXTENSIONS.has(ext)) {
@@ -595,7 +595,34 @@ export async function validateStageDeliverable(options: {
         message: 'Envie documentos de tradução suportados: TXT, MD, DOCX, ODT ou RTF.'
       };
     }
+    const normMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    const CONFLICTING_TEXT_MIMES = new Set([
+      'application/pdf',
+      'application/zip',
+      'application/x-zip-compressed',
+      'application/x-rar-compressed',
+      'application/vnd.rar',
+      'application/x-7z-compressed',
+      'application/x-msdownload',
+      'application/x-dosexec',
+      'application/x-elf',
+      'application/x-executable',
+      'application/octet-stream'
+    ]);
     if (ext === '.txt' || ext === '.md' || ext === '.markdown') {
+      if (
+        normMime &&
+        (normMime.startsWith('image/') ||
+          normMime.startsWith('video/') ||
+          normMime.startsWith('audio/') ||
+          CONFLICTING_TEXT_MIMES.has(normMime))
+      ) {
+        return {
+          ok: false,
+          code: 'INVALID_TEXT_MIME',
+          message: `Tipo MIME "${normMime}" incompatível com documento textual ${ext.toUpperCase()}.`
+        };
+      }
       if (magic !== 'text') {
         return {
           ok: false,
@@ -614,17 +641,38 @@ export async function validateStageDeliverable(options: {
         };
       }
       try {
+        let unsafePathFound = false;
         const unzipped = fflate.unzipSync(bytes, {
-          filter: (f) => !isUnsafeArchivePath(f.name) && (f.originalSize || 0) < 25 * 1024 * 1024
+          filter: (f) => {
+            if (isUnsafeArchivePath(f.name)) {
+              unsafePathFound = true;
+              return false;
+            }
+            return (f.originalSize || 0) < 25 * 1024 * 1024;
+          }
         });
-        const hasDoc = Object.keys(unzipped).some(
-          (k) => k === 'word/document.xml' || k === 'content.xml'
-        );
-        if (!hasDoc) {
+        if (unsafePathFound) {
+          return {
+            ok: false,
+            code: 'UNSAFE_OFFICE_ARCHIVE_PATH',
+            message: `O arquivo ${ext.toUpperCase()} contém caminho inseguro dentro do pacote.`
+          };
+        }
+        const expectedEntry = ext === '.docx' ? 'word/document.xml' : 'content.xml';
+        const docBytes = unzipped[expectedEntry];
+        if (!docBytes || docBytes.byteLength === 0) {
           return {
             ok: false,
             code: 'INVALID_OFFICE_STRUCTURE',
             message: `O arquivo ${ext.toUpperCase()} não contém documento editorial válido.`
+          };
+        }
+        const headText = new TextDecoder('utf-8', { fatal: false }).decode(docBytes.subarray(0, 64)).trimStart();
+        if (!headText.startsWith('<')) {
+          return {
+            ok: false,
+            code: 'INVALID_OFFICE_STRUCTURE',
+            message: `O conteúdo principal do arquivo ${ext.toUpperCase()} está malformado.`
           };
         }
         return { ok: true, format: ext.slice(1) };

@@ -241,6 +241,13 @@
   };
 
   let stageConfig = $derived(STAGE_PRESETS[canonicalSlug] || STAGE_PRESETS.traducao);
+  let stageModalLabel = $derived(
+    stageConfig?.title
+      ? stageConfig.roleRequiredName && stageConfig.roleRequiredName !== stageConfig.title
+        ? `${stageConfig.title} · ${stageConfig.roleRequiredName}`
+        : stageConfig.title
+      : 'Etapa'
+  );
 
   // Active Stage Claim Evaluation based on user role and permissions
   let claimEvaluation = $derived(
@@ -421,12 +428,15 @@
     if (canonicalSlug === 'revisor_qc') {
       const rawTypesetFiles = files.filter((f: any) => matchesStageSlug(f.stage_slug || f.stage?.slug, 'typeset'));
       const typesetFiles = rawTypesetFiles.map((f: any) => {
-        const isInvalid = (f.byte_size && f.byte_size < 50_000) || f.file_key === 'prod_type_85_v1_1789173275882' || f.is_invalid;
+        const hasZeroBytes = typeof f.byte_size === 'number' && f.byte_size <= 0;
+        const isInvalid = hasZeroBytes || f.file_key === 'prod_type_85_v1_1789173275882' || Boolean(f.is_invalid);
         const isIncomplete = !isInvalid && (f.is_incomplete_typeset || f.file_key === 'prod_type_85_v2_1789173310574' || f.id === '64f6372d-7f27-46b6-9b5c-8a2dfb97d8c3' || (f.note && f.note.includes('sem falas diagramadas')));
         return {
           ...f,
           is_invalid: isInvalid,
-          invalid_reason: isInvalid ? 'Arquivo de teste antigo (placeholder de 4.5 KB)' : '',
+          invalid_reason: isInvalid
+            ? (hasZeroBytes ? 'Arquivo enviado está vazio (0 bytes)' : 'Arquivo inválido ou placeholder legado detectado')
+            : '',
           is_incomplete: isIncomplete,
           incomplete_reason: isIncomplete ? 'Páginas limpas do Clean/Redraw sem falas diagramadas' : ''
         };
@@ -2791,7 +2801,7 @@
   stageId={claimModalItem?.cs?.id || ''}
   workTitle={claimModalItem?.work?.title || 'Obra'}
   chapterLabel={claimModalItem?.ch?.chapter_number ? `Cap. #${claimModalItem.ch.chapter_number}` : (claimModalItem?.ch?.chapter_label || 'Capítulo')}
-  stageLabel={stageConfig?.name || 'Etapa'}
+  stageLabel={stageModalLabel}
   busy={p0ModalBusy}
   errorMessage={p0ModalError}
   onCancel={() => { if (!p0ModalBusy) { claimModalItem = null; p0ModalError = null; } }}
@@ -2803,7 +2813,7 @@
   stage={extendModalItem?.cs || null}
   workTitle={extendModalItem?.work?.title || 'Obra'}
   chapterLabel={extendModalItem?.ch?.chapter_number ? `Cap. #${extendModalItem.ch.chapter_number}` : (extendModalItem?.ch?.chapter_label || 'Capítulo')}
-  stageLabel={stageConfig?.name || 'Etapa'}
+  stageLabel={stageModalLabel}
   busy={p0ModalBusy}
   errorMessage={p0ModalError}
   onCancel={() => { if (!p0ModalBusy) { extendModalItem = null; p0ModalError = null; } }}
@@ -2815,7 +2825,7 @@
   stageId={releaseModalItem?.cs?.id || ''}
   workTitle={releaseModalItem?.work?.title || 'Obra'}
   chapterLabel={releaseModalItem?.ch?.chapter_number ? `Cap. #${releaseModalItem.ch.chapter_number}` : (releaseModalItem?.ch?.chapter_label || 'Capítulo')}
-  stageLabel={stageConfig?.name || 'Etapa'}
+  stageLabel={stageModalLabel}
   busy={p0ModalBusy}
   errorMessage={p0ModalError}
   onCancel={() => { if (!p0ModalBusy) { releaseModalItem = null; p0ModalError = null; } }}

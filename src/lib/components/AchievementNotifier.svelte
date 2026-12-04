@@ -160,10 +160,10 @@
 <style>
   .ach-toast-layer {
     position: fixed;
-    top: calc(86px + env(safe-area-inset-top));
+    top: auto;
     right: 20px;
     left: auto;
-    bottom: auto;
+    bottom: calc(20px + env(safe-area-inset-bottom));
     z-index: 9999;
     display: flex;
     justify-content: flex-end;
@@ -265,7 +265,7 @@
 
   @keyframes ach-in {
     from {
-      transform: translate3d(0, -14px, 0) scale(0.96);
+      transform: translate3d(0, 14px, 0) scale(0.96);
       opacity: 0;
     }
     to {
