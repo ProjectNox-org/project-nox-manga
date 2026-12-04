@@ -14,6 +14,31 @@ import {
 import { invalidateUserSession } from '$lib/server/session-cache';
 import type { PageServerLoad, Actions } from './$types';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// one partner-request follow-up: the statement ($1 id, $2 admin, $3 text) RETURNs user_id and scan_name, or no row
+async function partnerFollowUp(platform: any, adminId: string, id: string, action: string, text: string, sql: string, note: (name: string) => string, ok: string) {
+  const env = platform?.env;
+  const params: unknown[] = [id];
+  if (sql.includes('$2') || sql.includes('$3')) params.push(adminId);
+  if (sql.includes('$3')) params.push(text);
+  const { rows: [row] } = await executeYugabyteSql(sql, params, env);
+  if (!row) return fail(409, { message: 'A inscrição não está no estado esperado para esta ação (já avaliada, cancelada ou excluída). Nada foi alterado.' });
+  await executeYugabyteSql(
+    `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb)`,
+    [adminId, action, id, JSON.stringify({ text, scan_name: row.scan_name, previous_reason: row.previous_reason ?? undefined })],
+    env
+  );
+  if (row.user_id) {
+    try {
+      await createNotification({ recipientUserId: row.user_id, type: 'SYSTEM_ANNOUNCEMENT', title: 'Solicitação de Parceria de Scan', body: note(row.scan_name), deepLink: '/scans/cadastrar' }, platform);
+    } catch { /* best effort */ }
+  }
+  invalidateAdminScansCache();
+  invalidateAdminTicketsCache();
+  return { success: true, message: ok };
+}
+
 export const load: PageServerLoad = async ({ locals, platform }) => {
   // STRICT ACCESS: Only global ADMIN can access Global Scan Management
   if (locals.role !== 'ADMIN') {
@@ -55,7 +80,10 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         ).catch(() => ({ rows: [] })),
 
         executeYugabyteSql(
-          `SELECT spr.*, to_jsonb(m.*) AS members
+          `SELECT spr.*, to_jsonb(m.*) AS members,
+                  (SELECT coalesce(json_agg(json_build_object('action', a.action, 'at', a.created_at, 'by', am.username, 'text', a.metadata->>'text') ORDER BY a.created_at), '[]')
+                     FROM public.audit_log a LEFT JOIN public.members am ON am.id = a.actor_id
+                    WHERE a.target_id = spr.id AND a.action LIKE 'scan_partner_%') AS history
            FROM public.scan_partner_requests spr
            LEFT JOIN public.members m ON m.id = spr.user_id
            ORDER BY spr.created_at DESC
@@ -445,6 +473,81 @@ export const actions: Actions = {
     invalidateAdminScansCache();
     invalidateAdminTicketsCache();
     return { success: true, reviewedPartner: { scan_id: createdScanId } };
+  },
+
+  // M21: follow-ups on a partner request. Each one only applies from the state named in its WHERE (0 rows -> 409),
+  // is audited in audit_log and tells the applicant through an in-app notification.
+  reopenPartner: async ({ request, locals, platform }: any) => {
+    if (locals.role !== 'ADMIN') return fail(403, { message: 'Acesso negado. Apenas ADMIN global.' });
+    const form = await request.formData();
+    const id = String(form.get('request_id') || '');
+    const reason = String(form.get('reason') || '').trim().slice(0, 500);
+    if (!UUID_RE.test(id) || reason.length < 3) return fail(400, { message: 'Informe o motivo da reavaliação (mínimo 3 caracteres).' });
+    return partnerFollowUp(platform, locals.user.id, id, 'scan_partner_reopen', reason,
+      `UPDATE public.scan_partner_requests r SET status = 'PENDING', reviewed_by = NULL, reviewed_at = NULL, rejection_reason = NULL
+       FROM (SELECT id, rejection_reason FROM public.scan_partner_requests WHERE id = $1 FOR UPDATE) old
+       WHERE r.id = old.id AND r.status = 'REJECTED' AND r.deleted_at IS NULL
+       RETURNING r.user_id, r.scan_name, old.rejection_reason AS previous_reason`,
+      (n) => `Sua solicitação para a scan "${n}" voltou para análise. Motivo: ${reason}`,
+      'Inscrição reaberta: voltou para Pendentes. Nenhuma Scan foi criada.');
+  },
+
+  revokePartner: async ({ request, locals, platform }: any) => {
+    if (locals.role !== 'ADMIN') return fail(403, { message: 'Acesso negado. Apenas ADMIN global.' });
+    const form = await request.formData();
+    const id = String(form.get('request_id') || '');
+    const reason = String(form.get('reason') || '').trim().slice(0, 500);
+    if (!UUID_RE.test(id) || reason.length < 3) return fail(400, { message: 'Informe o motivo da revogação (mínimo 3 caracteres).' });
+    return partnerFollowUp(platform, locals.user.id, id, 'scan_partner_revoke', reason,
+      `UPDATE public.scan_partner_requests SET status = 'CANCELLED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
+       WHERE id = $1 AND status = 'PENDING' AND deleted_at IS NULL
+       RETURNING user_id, scan_name`,
+      (n) => `Sua solicitação para a scan "${n}" foi cancelada pela administração. Motivo: ${reason}`,
+      'Inscrição revogada (cancelada). Nenhuma Scan existente foi alterada.');
+  },
+
+  requestPartnerCorrection: async ({ request, locals, platform }: any) => {
+    if (locals.role !== 'ADMIN') return fail(403, { message: 'Acesso negado. Apenas ADMIN global.' });
+    const form = await request.formData();
+    const id = String(form.get('request_id') || '');
+    const message = String(form.get('message') || '').trim().slice(0, 1000);
+    if (!UUID_RE.test(id) || message.length < 5) return fail(400, { message: 'Escreva o que precisa ser corrigido (mínimo 5 caracteres).' });
+    // no status of its own (the CHECK has none): the request stays PENDING and the ask is kept in its history (audit_log)
+    return partnerFollowUp(platform, locals.user.id, id, 'scan_partner_correction', message,
+      `SELECT user_id, scan_name FROM public.scan_partner_requests WHERE id = $1 AND status = 'PENDING' AND deleted_at IS NULL`,
+      (n) => `A administração pediu uma correção na sua solicitação para a scan "${n}": ${message}`,
+      'Pedido de correção enviado ao solicitante; a inscrição segue Pendente.');
+  },
+
+  updateScan: async ({ request, locals, platform }: any) => {
+    if (locals.role !== 'ADMIN') return fail(403, { message: 'Acesso negado. Apenas ADMIN global.' });
+    const form = await request.formData();
+    const scanId = String(form.get('scan_id') || '');
+    const description = String(form.get('description') ?? '').trim();
+    const logoId = String(form.get('logo_id') || '').trim() || null;
+    if (!UUID_RE.test(scanId)) return fail(400, { message: 'Scan inválida.' });
+    if (description.length > 2000) return fail(400, { message: 'A descrição passa de 2000 caracteres.' });
+    if (logoId && !UUID_RE.test(logoId)) return fail(400, { message: 'Logo inválido.' });
+    const env = platform?.env;
+    const { rows: [before] } = await executeYugabyteSql(`SELECT description, logo_id FROM public.scans WHERE id = $1`, [scanId], env);
+    if (!before) return fail(404, { message: 'Scan não encontrada.' });
+    if (logoId) {
+      const { rows: [media] } = await executeYugabyteSql(`SELECT storage_ready FROM public.media WHERE id = $1`, [logoId], env);
+      if (!media?.storage_ready) return fail(400, { message: 'O logo ainda não terminou de enviar. Tente de novo.' });
+    }
+    await executeYugabyteSql(
+      `UPDATE public.scans SET description = $2, logo_id = coalesce($3::uuid, logo_id), updated_at = now() WHERE id = $1`,
+      [scanId, description, logoId],
+      env
+    );
+    await executeYugabyteSql(
+      `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, target_scan_id, details) VALUES ($1, 'UPDATE_SCAN_PROFILE', $2, $2, $3::jsonb)`,
+      [locals.user.id, scanId, JSON.stringify({ previous_description: before.description, previous_logo_id: before.logo_id, logo_id: logoId })],
+      env
+    );
+    invalidateAdminScansCache();
+    invalidateScansDirectoryCache();
+    return { success: true, message: 'Perfil da Scan atualizado.' };
   },
 
   reviewProject: async ({ request, locals, platform }: any) => {
