@@ -437,6 +437,12 @@
 
   let visibleIds = $derived(new Set((filteredItems as any[]).map((f) => f.id)));
 
+  // B-105: global `main { z-index: 1 }` traps a fixed modal under the site header/footer; render it in <body>.
+  function portalToBody(node: HTMLElement) {
+    document.body.appendChild(node);
+    return { destroy: () => node.remove() };
+  }
+
   function formatXp(n: number = 0) {
     return new Intl.NumberFormat('pt-BR').format(n);
   }
@@ -1060,7 +1066,7 @@
 
   <!-- Modal Editor -->
   {#if showModal}
-    <div class="modal-backdrop" onclick={() => (showModal = false)}>
+    <div class="modal-backdrop" use:portalToBody onclick={() => (showModal = false)}>
       <div class="modal-card" role="dialog" aria-modal="true" aria-label="Editar item da loja" tabindex="-1" onclick={(e) => e.stopPropagation()}>
         <div class="modal-header">
           <h2 class="modal-title">{editingItem ? 'Editar Cosmético' : 'Novo Item Cosmético'}</h2>
