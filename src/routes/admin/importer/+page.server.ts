@@ -1,6 +1,6 @@
 import { invalidateImporterSnapshotCache, loadSnapshot } from "$lib/server/importer-snapshot";
 import { fail, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import type { Actions, PageServerLoad } from './$types';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { ERROR_TASK_SQL, PATTERN_SQL, RATE_LIMIT_SQL, UNSAFE_REASON_SQL, retryBlocker } from '$lib/importer-errors';
@@ -64,90 +64,69 @@ const importerActions = {
       });
     }
 
-    const active = async () =>
-      (await executeYugabyteSql(
+    // One transaction under an advisory lock: two staff confirming at the same instant are serialized, so the check
+    // below always sees the other's request (there is never more than one active, and a repeat is a no-op).
+    const outcome = await withYugabyteTransaction(env, async (db) => {
+      await db.query(`SELECT pg_advisory_xact_lock(hashtext('importer_staff_requests'))`);
+      const { rows: [current] } = await db.query(
         `SELECT r.id, r.work_id, r.created_at, w.title, m.username
          FROM public.importer_staff_requests r
          LEFT JOIN public.works w ON w.id = r.work_id
          LEFT JOIN public.members m ON m.id = r.requested_by
          WHERE r.status IN ('QUEUED', 'IMPORTING', 'RETRYING')
-         ORDER BY r.created_at, r.id`,
-        [],
-        env
-      )).rows;
-    const current = (await active())[0];
-    if (current?.work_id === workId) {
+         ORDER BY r.created_at, r.id
+         LIMIT 1`
+      );
+      if (current?.work_id === workId) return { kind: 'already' as const, current };
+      if (current && !forceReplace) return { kind: 'conflict' as const, current };
+      if (current) {
+        await db.query(
+          `WITH c AS (
+             UPDATE public.importer_staff_requests
+                SET status = 'CANCELLED', cancelled_by = $1, cancelled_at = now(), updated_at = now(),
+                    cancel_reason = 'Substituída por outra obra prioritária'
+              WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+              RETURNING id, work_id
+           )
+           INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
+           SELECT $1, 'PRIORITY_REPLACED', 'WORK', c.work_id::text, 'QUEUED', 'CANCELLED', 'Substituída por outra obra prioritária',
+                  jsonb_build_object('requestId', c.id, 'replacedBy', $3::text)
+           FROM c`,
+          [locals.user.id, current.id, workId]
+        );
+      }
+      await db.query(
+        `WITH r AS (
+           INSERT INTO public.importer_staff_requests (id, work_id, requested_by, reason, status, created_at, updated_at)
+           VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3, 'QUEUED', now(), now())
+           RETURNING id
+         )
+         INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
+         SELECT $2::uuid, 'PRIORITY_REQUESTED', 'WORK', $1::text, NULL, 'QUEUED', $3, jsonb_build_object('requestId', r.id)
+         FROM r`,
+        [workId, locals.user.id, reason]
+      );
+      return { kind: 'created' as const };
+    });
+    if (outcome.kind === 'already') {
+      const c = outcome.current;
       return {
         success: true,
         already: true,
-        message: `"${work.title}" já está em prioridade desde ${new Date(current.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (pedido de @${current.username || 'staff'}). Nada mudou.`
+        message: `"${work.title}" já está em prioridade desde ${new Date(c.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (pedido de @${c.username || 'staff'}). Nada mudou.`
       };
     }
-    if (current && !forceReplace) {
+    if (outcome.kind === 'conflict') {
+      const c = outcome.current;
       return {
         conflict: true,
         workId,
-        activeWorkId: current.work_id,
-        activeWorkTitle: current.title || 'Outra obra ativa',
-        message: `Já existe uma obra em prioridade (${current.title || 'ativa'}). Deseja substituir?`
+        activeWorkId: c.work_id,
+        activeWorkTitle: c.title || 'Outra obra ativa',
+        message: `Já existe uma obra em prioridade (${c.title || 'ativa'}). Deseja substituir?`
       };
     }
-    if (current) {
-      await executeYugabyteSql(
-        `WITH c AS (
-           UPDATE public.importer_staff_requests
-              SET status = 'CANCELLED', cancelled_by = $1, cancelled_at = now(), updated_at = now(),
-                  cancel_reason = 'Substituída por outra obra prioritária'
-            WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING')
-            RETURNING id, work_id, status
-         )
-         INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
-         SELECT $1, 'PRIORITY_REPLACED', 'WORK', c.work_id::text, 'QUEUED', 'CANCELLED', 'Substituída por outra obra prioritária',
-                jsonb_build_object('requestId', c.id, 'replacedBy', $3::text)
-         FROM c`,
-        [locals.user.id, current.id, workId],
-        env
-      );
-    }
-    const ins = await executeYugabyteSql(
-      `WITH r AS (
-         INSERT INTO public.importer_staff_requests (id, work_id, requested_by, reason, status, created_at, updated_at)
-         SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3, 'QUEUED', now(), now()
-          WHERE NOT EXISTS (SELECT 1 FROM public.importer_staff_requests
-                             WHERE work_id = $1::uuid AND status IN ('QUEUED', 'IMPORTING', 'RETRYING'))
-         RETURNING id
-       ), a AS (
-         INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
-         SELECT $2::uuid, 'PRIORITY_REQUESTED', 'WORK', $1::text, NULL, 'QUEUED', $3, jsonb_build_object('requestId', r.id)
-         FROM r
-         RETURNING 1
-       )
-       SELECT (SELECT id FROM r) AS id`,
-      [workId, locals.user.id, reason],
-      env
-    );
-    const mine = ins.rows[0]?.id;
-    // Two staff confirming at the same moment both pass the checks above; the oldest active request wins and the
-    // others are cancelled here, so there is never more than one.
-    const after = await active();
-    if (mine && after.length > 1 && after[0].id !== mine) {
-      await executeYugabyteSql(
-        `UPDATE public.importer_staff_requests
-            SET status = 'CANCELLED', cancelled_at = now(), updated_at = now(),
-                cancel_reason = 'Pedido simultâneo: outro pedido foi registrado antes'
-          WHERE id = $1 AND status = 'QUEUED'`,
-        [mine],
-        env
-      );
-      invalidateImporterSnapshotCache();
-      return fail(409, {
-        error: `Outro pedido foi registrado no mesmo instante ("${after[0].title}", por @${after[0].username || 'staff'}). O seu foi desfeito; confira a lista.`
-      });
-    }
     invalidateImporterSnapshotCache();
-    if (!mine) {
-      return { success: true, already: true, message: `"${work.title}" já estava em prioridade (outro pedido simultâneo). Nada mudou.` };
-    }
     return {
       success: true,
       message: `"${work.title}" em prioridade: as tarefas pendentes dela passam à frente das P1/P2 (o P0 continua acima).`
