@@ -537,7 +537,7 @@ async function buildSnapshot(
               `SELECT id, task_type, work_id, work_key, chapter_key, priority, state, attempts,
                       next_run_at, lease_owner, lease_until, reason, payload, checkpoint, created_at, updated_at
                FROM public.importer_lite_tasks
-               WHERE state = 'RETRY_WAIT'
+               WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0) -- B-093: not the monitoring schedule
                ORDER BY lease_until ASC NULLS LAST, next_run_at ASC NULLS LAST
                LIMIT 20`,
             ),

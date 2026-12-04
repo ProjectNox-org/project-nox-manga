@@ -32,7 +32,8 @@ SELECT
   (SELECT coalesce(sum(n), 0)::int FROM pub) AS published,
   (SELECT json_build_object(
      'done', count(*) FILTER (WHERE state = 'DONE'),
-     'retry', count(*) FILTER (WHERE state = 'RETRY_WAIT'),
+     -- B-093: monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule; only failures count
+     'retry', count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0)),
      'blocked', count(*) FILTER (WHERE state = 'BLOCKED'))
    FROM public.importer_lite_tasks, bounds WHERE updated_at >= bounds.start) AS tasks`;
 

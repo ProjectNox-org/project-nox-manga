@@ -17,7 +17,8 @@ WITH t AS (
          count(*) FILTER (WHERE state = 'RUNNING')::int AS running,
          count(DISTINCT lease_owner) FILTER (WHERE state = 'RUNNING')::int AS workers,
          count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked,
-         count(*) FILTER (WHERE state = 'RETRY_WAIT')::int AS retry
+         -- B-093: failed retries only; monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule
+         count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry
   FROM public.importer_lite_tasks
   WHERE state IN ('RUNNING', 'BLOCKED', 'RETRY_WAIT')
   GROUP BY 1
@@ -43,7 +44,7 @@ LEFT JOIN d ON d.src = s.id
 ORDER BY s.name ASC`;
 
 const UNASSIGNED_SQL = `
-SELECT count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked, count(*) FILTER (WHERE state = 'RETRY_WAIT')::int AS retry
+SELECT count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked, count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry
 FROM public.importer_lite_tasks WHERE state IN ('BLOCKED', 'RETRY_WAIT') AND NOT (payload ? 'source')`;
 
 export const GET = async ({ locals, platform, url }: any) => {
