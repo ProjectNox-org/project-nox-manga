@@ -283,7 +283,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     if (event.url.pathname.startsWith('/admin/gestao/configuracoes') && event.locals.role !== 'ADMIN') {
       return adminForbidden(event.request, 'Esta área é exclusiva da liderança do site.');
     }
-    if (event.url.pathname.startsWith('/admin/gestao') && !isSiteAdminRole(event.locals.role)) {
+    if ((event.url.pathname.startsWith('/admin/gestao') || event.url.pathname.startsWith('/admin/rankings')) && !isSiteAdminRole(event.locals.role)) {
       return adminForbidden(event.request, 'Esta área é exclusiva da liderança e da moderação do site.');
     }
   }
