@@ -25,6 +25,15 @@
   import DeleteChapterModal from './DeleteChapterModal.svelte';
   import { submitScanAction } from '$lib/scan-actions';
 
+  function portalToBody(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      }
+    };
+  }
+
   interface Props {
     stages?: any[];
     chapterStages?: any[];
@@ -879,7 +888,7 @@
 
   <!-- 4. MODAL / BOTTOM SHEET DE PUBLICAÇÃO -->
   {#if publishModalOpen && publishingItem}
-    <div class="modal-backdrop" onclick={closePublishModal} role="presentation">
+    <div class="modal-backdrop" use:portalToBody onclick={closePublishModal} role="presentation">
       <div
         class="publish-modal-card"
         onclick={(e) => e.stopPropagation()}
@@ -2392,7 +2401,7 @@
     to { opacity: 1; transform: translateY(0); }
   }
   @keyframes modalPop {
-    from { opacity: 0; transform: scale(0.97); }
+    from { opacity: 1; transform: scale(0.985); }
     to { opacity: 1; transform: scale(1); }
   }
   @keyframes sheetSlideUp {
