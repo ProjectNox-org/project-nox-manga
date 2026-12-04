@@ -40,6 +40,7 @@
   import { relativeTime } from '$lib/types';
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
+  import ImporterUpcomingPanel from '$lib/components/admin/ImporterUpcomingPanel.svelte';
   import ImporterErrorsPanel from '$lib/components/admin/ImporterErrorsPanel.svelte';
   import ImporterPriorityPanel from '$lib/components/admin/ImporterPriorityPanel.svelte';
   import ImporterThroughputPanel from '$lib/components/admin/ImporterThroughputPanel.svelte';
@@ -1582,11 +1583,12 @@
   {/if}
 
   {#if currentTab === 'proximas-obras'}
+    <section class="panel-card" style="margin-top: 16px;"><ImporterUpcomingPanel vista="obras" /></section>
     <section class="panel-card" style="margin-top: 16px;">
       <div class="panel-header">
         <div>
           <div class="title-with-badge">
-            <h2 class="panel-title">Próximas Obras · Pipeline de Ingestão</h2>
+            <h2 class="panel-title">Obras novas aguardando admissão</h2>
             <span class="badge-accent">{data.pendingNewWorksTotal == null ? '—' : data.pendingNewWorksTotal.toLocaleString('pt-BR')} aguardando admissão</span>
           </div>
           <!-- B-047: this tab used to list the 32 most recently updated published works, unrelated to the pipeline. -->
@@ -1611,6 +1613,10 @@
         </div>
       {/if}
     </section>
+  {/if}
+
+  {#if currentTab === 'proximos-capitulos'}
+    <section class="panel-card" style="margin-top: 16px;"><ImporterUpcomingPanel vista="capitulos" /></section>
   {/if}
 
   {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'fontes' || currentTab === 'atividade' || currentTab === 'erros' || currentTab === 'prioridades' || currentTab === 'proximos-capitulos'}
@@ -2315,7 +2321,7 @@
     <!-- Right Column: Próximos na Fila & Saúde das Fontes -->
     <div class="grid-secondary-col">
       <!-- 1. Próximos da Fila -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'proximos-capitulos'}
+      {#if currentTab === 'resumo' || currentTab === ''}
       <section class="panel-card">
         <div class="panel-header">
           <div>
