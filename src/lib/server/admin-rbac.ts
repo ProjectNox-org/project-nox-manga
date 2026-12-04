@@ -341,7 +341,7 @@ export async function applyMemberSuspension(
   return { ok: true, suspended };
 }
 
-export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any) {
+export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any, memberId?: string) {
   try {
     const res = await executeYugabyteSql(
       `SELECT al.id, al.action, al.created_at, al.metadata,
@@ -350,10 +350,11 @@ export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any) {
        FROM public.audit_log al
        LEFT JOIN public.members actor ON actor.id = al.actor_id
        LEFT JOIN public.members target ON target.id = al.target_id
-       WHERE al.action IN ('staff_role_assigned', 'staff_role_revoked', 'member_suspended', 'member_reactivated', 'role', 'suspend')
+       WHERE al.action IN ('staff_role_assigned', 'staff_role_revoked', 'member_suspended', 'member_reactivated', 'role', 'suspend', 'member_sessions_revoked')
+         AND ($2::uuid IS NULL OR al.target_id = $2::uuid OR al.actor_id = $2::uuid)
        ORDER BY al.created_at DESC
        LIMIT $1;`,
-      [limit],
+      [limit, memberId ?? null],
       platformEnv
     );
 

@@ -36,7 +36,8 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
       return { rowCount: 1, rows: [] };
     }
     if (sql.includes('FROM public.member_sessions') && sql.includes('AS active')) {
-      return { rows: [{ active: true }] };
+      const r = userRoles.get(params[0]);
+      return { rows: [{ active: true, role_fp: r ? `${r.role}|${r.suspended}` : null }] };
     }
     if (sql.includes('FROM members WHERE id = $1')) {
       const userId = params[0];
@@ -74,17 +75,22 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
     expect(firstSession.role).toBe('EDITOR');
     expect(sqlQueryCount).toBe(queryCountBefore + 1);
 
-    // Second call still returns the cached profile but re-validates the row
-    userRoles.set(userId, { role: 'USER', suspended: false });
+    // Unchanged role: cache hit costs only the persistence check
     const cachedSession = await resolveSessionData(null, decoded, token);
-    expect(cachedSession.role).toBe('EDITOR');
-    expect(sqlQueryCount).toBe(queryCountBefore + 2); // cache hit + persistence check
+    expect(cachedSession).toBe(firstSession);
+    expect(sqlQueryCount).toBe(queryCountBefore + 2);
+
+    // M26: a role change made elsewhere (no local invalidation) is honoured on the very next request
+    userRoles.set(userId, { role: 'USER', suspended: false });
+    const demoted = await resolveSessionData(null, decoded, token);
+    expect(demoted.role).toBe('USER');
+    expect(sqlQueryCount).toBe(queryCountBefore + 4); // persistence check + full reload
 
     // Calling invalidateUserSession immediately revokes both sessionCache and verifiedTokens
     invalidateUserSession(userId);
     const refreshedSession = await resolveSessionData(null, decoded, token);
     expect(refreshedSession.role).toBe('USER');
-    expect(sqlQueryCount).toBe(queryCountBefore + 3); // DB query executed again
+    expect(sqlQueryCount).toBe(queryCountBefore + 5); // DB query executed again
   });
 
   it('rejects ANONYMOUS callers on /api/action with 401', async () => {
