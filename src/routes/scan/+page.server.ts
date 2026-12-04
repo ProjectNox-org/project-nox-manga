@@ -3205,7 +3205,7 @@ export const actions: Actions = {
     const msg = messageResult.rows[0];
     if (!msg) return fail(503, { message: 'Não foi possível publicar a mensagem agora.' });
 
-    const [scanInfoRes, scanSlug] = await Promise.all([
+    const [scanInfoRes, scanRef] = await Promise.all([
       executeYugabyteSql<{ name: string | null }>(
         'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
         [ch.scan_id],
@@ -3214,6 +3214,7 @@ export const actions: Actions = {
       resolveScanSlugById(ch.scan_id, platform?.env).catch(() => null)
     ]);
     const scanName = String(scanInfoRes.rows[0]?.name || 'Scan');
+    const scanSlug = scanRef?.slug ? String(scanRef.slug).trim() : null;
     const channelName = String(ch.name || 'canal');
     const deepLink = scanSlug
       ? `/scan/${scanSlug}?tab=chat&channelId=${channelId}&messageId=${msg.id}#msg-${msg.id}`
@@ -4149,9 +4150,14 @@ export const actions: Actions = {
 
     await executeYugabyteSql(
       `UPDATE public.scan_channels
-       SET category = $3
-       WHERE scan_id = $1 AND category_id = $2`,
-      [scanId, targetCatId, newCategory],
+       SET category = $3,
+           category_id = $2
+       WHERE scan_id = $1
+         AND (
+           category_id = $2
+           OR (category_id IS NULL AND lower(btrim(COALESCE(category, ''))) = lower(btrim($4)))
+         )`,
+      [scanId, targetCatId, newCategory, oldCategory || newCategory],
       platform?.env
     );
     return { success: true, categoryRenamed: true, category: updCat.rows[0] };
