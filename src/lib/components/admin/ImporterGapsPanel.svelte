@@ -157,7 +157,7 @@
       <div class="is-blocked"><strong>{n(data.totalBlocked)}</strong><span>irresolvíveis agora</span></div>
     </div>
     <p class="gp-muted">
-      Calculado em {new Date(data.computedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })} (vale por 5 min; "Recalcular agora" refaz).{#if data.specials}{' '}{n(data.specials)} extras/especiais confirmados por fontes ainda não estão no leitor (não contam como lacuna).{/if}
+      Calculado em {new Date(data.computedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })} (vale por 5 min; "Recalcular agora" refaz).{#if data.specials}&nbsp;{n(data.specials)} extras/especiais confirmados por fontes ainda não estão no leitor (não contam como lacuna).{/if}
     </p>
 
     <div class="gp-filters" role="radiogroup" aria-label="Filtro de obras">
