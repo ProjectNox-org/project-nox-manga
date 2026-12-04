@@ -38,6 +38,7 @@
     ListOrdered
   } from '@lucide/svelte';
   import { relativeTime } from '$lib/types';
+  import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
 
   let { data, form } = $props();
 
@@ -2703,6 +2704,10 @@
           </div>
         {/if}
 
+        {#if currentTab === 'fontes'}
+          <!-- M12: full list (enabled and disabled), filters, details and per-source retry -->
+          <ImporterSourcesPanel />
+        {:else}
         <div class="sources-list">
           {#each (data.operationalSources || data.sources) as src (src.id)}
             <div class="source-card {src.status === 'DEGRADED' ? 'source-card-degraded' : ''}">
@@ -2736,7 +2741,9 @@
           {/each}
         </div>
 
-        {#if data.cooldownSources?.length}
+        {/if}
+
+        {#if data.cooldownSources?.length && currentTab !== 'fontes'}
           <div class="policy-group" style="margin-top: 16px;">
             <h4 style="font-size: 0.8rem; color: #fbbf24; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
               <Clock size={13} />

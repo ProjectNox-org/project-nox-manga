@@ -242,6 +242,42 @@ const importerActions = {
     return { success: true, message: 'Todos os jobs do grupo reenfileirados para retry!' };
   },
 
+  // M12: brings a waiting source's cooldown deadline forward to now. The Importer V3 resumes a COOLDOWN source whose
+  // deadline passed and probes it on its next recovery cycle (src/lite/executor.ts, runtime.ts); state and rules stay its own.
+  retrySource: async ({ request, locals, platform }: any) => {
+    const form = await request.formData();
+    const source = form.get('source')?.toString() || '';
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(source)) return fail(400, { error: 'Fonte inválida.' });
+    const res = await executeYugabyteSql(
+      `WITH src AS (
+         SELECT id, cooldown_until FROM public.importer_sources WHERE id = $1 AND enabled = true FOR UPDATE
+       ), s AS (
+         UPDATE public.importer_sources x SET cooldown_until = now()
+           FROM src WHERE x.id = src.id AND x.cooldown_until > now() RETURNING src.cooldown_until AS was
+       ), h AS (
+         UPDATE public.importer_lite_source_health x SET cooldown_until = now()
+           FROM src WHERE x.source = src.id AND x.cooldown_until > now()
+           RETURNING (SELECT y.cooldown_until FROM public.importer_lite_source_health y WHERE y.source = src.id) AS was
+       ), a AS (
+         INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
+         SELECT $2::uuid, 'importer_source_retry', NULL,
+                jsonb_build_object('source', $1::text, 'sourceCooldownWas', (SELECT was FROM s), 'healthCooldownWas', (SELECT was FROM h))
+          WHERE EXISTS (SELECT 1 FROM s) OR EXISTS (SELECT 1 FROM h)
+         RETURNING 1
+       )
+       SELECT (SELECT count(*) FROM src)::int AS found, ((SELECT count(*) FROM s) + (SELECT count(*) FROM h))::int AS changed`,
+      [source, locals.user.id],
+      platform?.env
+    );
+    const row = res.rows[0] || {};
+    if (!row.found) return fail(404, { error: 'Fonte não encontrada ou desativada.' });
+    if (!row.changed) {
+      return fail(409, { error: 'Esta fonte não está aguardando prazo: não há espera a antecipar. Se o prazo já venceu, o Importer a testa no próximo ciclo de recuperação (a cada 5 min).' });
+    }
+    invalidateImporterSnapshotCache();
+    return { success: true, message: `Espera de ${source} encerrada: o Importer volta a testá-la no próximo ciclo (até 5 min).` };
+  },
+
   pauseJob: async ({ request, platform }: any) => {
     const form = await request.formData();
     const jobId = form.get('job_id')?.toString();

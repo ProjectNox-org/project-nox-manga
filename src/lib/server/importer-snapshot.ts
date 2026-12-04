@@ -1,4 +1,5 @@
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { classifyEnabledSource } from '$lib/importer-sources';
 
 export interface PublicationRateTelemetry {
   rate1m: number;
@@ -377,27 +378,6 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
   return promise;
 }
 
-const BLOCKED_SOURCE_STATUSES = new Set(['UPSTREAM_BLOCKED', 'EXCLUDED_BY_POLICY', 'DISABLED', 'PAUSED']);
-
-function classifyEnabledSource(row: any, nowMs: number): string {
-  const cooldownUntil = row.cooldown_until ? Date.parse(row.cooldown_until) : NaN;
-  if (row.status === 'COOLDOWN' || (!Number.isNaN(cooldownUntil) && cooldownUntil > nowMs)) return 'cooldown';
-  if (BLOCKED_SOURCE_STATUSES.has(row.status)) return 'blocked';
-  switch (row.health_state) {
-    case 'HEALTHY':
-      return 'healthy';
-    case 'DEGRADED':
-      return 'degraded';
-    case 'RATE_LIMITED':
-      return 'rateLimited';
-    case 'BROKEN':
-      return 'broken';
-    case 'DISABLED':
-      return 'blocked';
-    default:
-      return 'unmeasured';
-  }
-}
 
 export function summarizeSourceHealth(rows: any[], nowMs = Date.now()) {
   const summary = {
@@ -558,6 +538,7 @@ async function buildSnapshot(
             safeSql(
               'ysql_sources',
               `SELECT s.*,
+                      s.cooldown_until AS source_cooldown_until,
                       h.consecutive_failures,
                       h.cooldown_until,
                       h.health AS health_state,
@@ -863,7 +844,8 @@ async function buildSnapshot(
       }
     }
 
-    const sourcesWithBlockedCounts = sourcesList.map((s: any) => ({
+    // config is Importer-internal (API/CDN endpoints, audit notes): never sent to the browser
+    const sourcesWithBlockedCounts = sourcesList.map(({ config: _config, ...s }: any) => ({
       ...s,
       last_sync_at: s.health_last_success_at || s.last_sync_at || null,
       blockedJobsCount: blockedCountBySource[s.id] || 0,
