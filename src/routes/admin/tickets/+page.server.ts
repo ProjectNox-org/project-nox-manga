@@ -217,6 +217,8 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
       // 4. Scan Work Requests Query (SITE MANAGERS: ADMIN OR GERENTE — only fetched when tab === 'obras')
       let rawWorkRequests: any[] = [];
+      let workLinks: any[] = [];
+      let workLinkHistory: any[] = [];
       if (isSiteManager && activeTab === 'obras') {
         let query = `
           SELECT 
@@ -277,17 +279,47 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           WHERE 1=1
         `;
         const params: any[] = [];
-        if (statusFilter !== 'ALL') {
+        if (statusFilter === 'FINALIZADOS') {
+          query += ` AND r.status IN ('APPROVED', 'REJECTED', 'CANCELLED')`;
+        } else if (statusFilter !== 'ALL') {
           params.push(statusFilter);
           query += ` AND r.status = $${params.length}`;
         }
         if (searchQuery) {
-          params.push(`%${searchQuery}%`);
+          params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
           query += ` AND (s.name ILIKE $${params.length} OR w.title ILIKE $${params.length} OR m.username ILIKE $${params.length} OR m.display_name ILIKE $${params.length})`;
         }
         query += ` ORDER BY r.created_at DESC LIMIT 100;`;
         const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawWorkRequests = res.rows || [];
+
+        // Current links (what revoke / set responsible act on) and the latest link decisions as history.
+        const linkParams: any[] = [];
+        let linkWhere = '';
+        if (searchQuery) {
+          linkParams.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+          linkWhere = ` WHERE s.name ILIKE $1 OR w.title ILIKE $1`;
+        }
+        const [linksRes, histRes] = await Promise.all([
+          executeYugabyteSql(
+            `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, ws.created_at, w.title AS work_title, w.slug AS work_slug, s.name AS scan_name, s.slug AS scan_slug
+               FROM public.work_scans ws JOIN public.works w ON w.id = ws.work_id JOIN public.scans s ON s.id = ws.scan_id${linkWhere}
+              ORDER BY w.title, ws.is_primary DESC, s.name LIMIT 200`,
+            linkParams, platform?.env
+          ).catch(failed),
+          executeYugabyteSql(
+            `SELECT a.id, a.action, a.created_at, a.metadata, w.title AS work_title, s.name AS scan_name, m.username AS actor_username
+               FROM public.audit_log a
+               LEFT JOIN public.works w ON w.id::text = a.metadata->>'work_id'
+               LEFT JOIN public.scans s ON s.id::text = a.metadata->>'scan_id'
+               LEFT JOIN public.members m ON m.id = a.actor_id
+              WHERE a.action IN ('scan_project_request_approve', 'scan_project_request_reject', 'work_scan_revoke', 'work_scan_set_primary')
+              ORDER BY a.created_at DESC LIMIT 50`,
+            [], platform?.env
+          ).catch(failed)
+        ]);
+        workLinks = linksRes.rows || [];
+        workLinkHistory = histRes.rows || [];
       }
 
       // 5. Overall counts for badges and stats
@@ -582,6 +614,8 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         moderationStatusCounts,
         moderationNextCursor,
         workRequests: rawWorkRequests,
+        workLinks,
+        workLinkHistory,
         workRequestStatusCounts,
         ticketStats: {
           totalTicketsCount,
@@ -1462,185 +1496,203 @@ export const actions: Actions = {
     }
   },
 
+  // M23 rule: a work may have several linked Scans but at most one responsible (is_primary).
+  // Every link change runs in one transaction under a per-work advisory lock, so concurrent
+  // approvals/revocations/swaps on the same work serialize and cannot leave two responsibles.
   reviewWorkRequest: async ({ request, locals, platform }) => {
     if (!locals.user || !(isSiteAdminRole(locals.role) || locals.role === 'GERENTE')) {
       return fail(403, { message: 'Acesso negado. Apenas administradores e gerentes do site possuem autorização para avaliar adesão de obras.' });
     }
-
+    const user = locals.user;
     const formData = await request.formData();
     const requestId = (formData.get('request_id') as string)?.trim();
     const actionType = (formData.get('action') as string)?.trim();
     const reason = (formData.get('reason') as string)?.trim() || null;
-    const isPrimary = formData.get('is_primary') === 'true';
+    const wantsPrimary = formData.get('is_primary') === 'true';
 
-    if (!requestId || !['APPROVE', 'REJECT'].includes(actionType)) {
+    if (!requestId || !UUID_RE.test(requestId) || !['APPROVE', 'REJECT'].includes(actionType)) {
       return fail(400, { message: 'Dados de avaliação da solicitação inválidos.' });
     }
-
     if (actionType === 'REJECT' && !reason) {
       return fail(400, { message: 'A justificativa administrativa é obrigatória para rejeitar a solicitação.' });
     }
 
-    // 1. Fetch current request state
-    const reqRes = await executeYugabyteSql<any>(
-      `SELECT r.*, w.title as work_title, s.name as scan_name
-       FROM public.scan_project_requests r
-       JOIN public.works w ON w.id = r.work_id
-       JOIN public.scans s ON s.id = r.scan_id
-       WHERE r.id = $1`,
-      [requestId],
-      platform?.env
-    ).catch(() => ({ rows: [] }));
-
-    const targetReq = reqRes.rows[0];
-    if (!targetReq) {
-      return fail(404, { message: 'Solicitação de obra não encontrada.' });
-    }
-
-    if (targetReq.status !== 'PENDING') {
-      return fail(400, {
-        message: `Esta solicitação já foi finalizada anteriormente (Status atual: ${targetReq.status}).`
-      });
-    }
-
+    type Outcome = { ok: true; req: any; isPrimary: boolean } | { ok: false; status: number; message: string };
+    let outcome: Outcome;
     try {
-      if (actionType === 'APPROVE') {
-        // Atomic approval: update request status checking status = 'PENDING'
-        const updateRes = await executeYugabyteSql(
-          `UPDATE public.scan_project_requests
-           SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now()
-           WHERE id = $1 AND status = 'PENDING'
-           RETURNING id;`,
-          [requestId, locals.user.id],
-          platform?.env
-        );
-
-        if (!updateRes.rows || updateRes.rows.length === 0) {
-          return fail(409, { message: 'Esta solicitação já foi respondida ou alterada por outro administrador.' });
+      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+        const head = (await client.query(`SELECT work_id FROM public.scan_project_requests WHERE id = $1::uuid`, [requestId])).rows[0];
+        if (!head) return { ok: false, status: 404, message: 'Solicitação de obra não encontrada.' };
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('work_scans:' || $1::text))`, [head.work_id]);
+        const req = (await client.query(
+          `SELECT r.*, w.title AS work_title, s.name AS scan_name
+             FROM public.scan_project_requests r
+             JOIN public.works w ON w.id = r.work_id
+             JOIN public.scans s ON s.id = r.scan_id
+            WHERE r.id = $1::uuid FOR UPDATE OF r`,
+          [requestId]
+        )).rows[0];
+        if (!req) return { ok: false, status: 404, message: 'Solicitação de obra não encontrada.' };
+        if (req.status !== 'PENDING') {
+          return { ok: false, status: 409, message: `Esta solicitação já foi finalizada (status atual: ${req.status}). Recarregue a página.` };
         }
 
-        // If marked as primary, ensure other scans for this work are not primary
-        if (isPrimary) {
-          await executeYugabyteSql(
-            `UPDATE public.work_scans SET is_primary = false WHERE work_id = $1;`,
-            [targetReq.work_id],
-            platform?.env
-          ).catch(() => {});
-        }
-
-        // Insert or update link in work_scans
-        await executeYugabyteSql(
-          `INSERT INTO public.work_scans (work_id, scan_id, is_primary, status)
-           VALUES ($1, $2, $3, 'ACTIVE')
-           ON CONFLICT (work_id, scan_id) DO UPDATE
-           SET status = 'ACTIVE', is_primary = EXCLUDED.is_primary;`,
-          [targetReq.work_id, targetReq.scan_id, isPrimary],
-          platform?.env
-        );
-
-        // Audit log
-        try {
-          await executeYugabyteSql(
-            `INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
-             VALUES ($1, 'scan_project_request_approve', $2, $3::jsonb);`,
-            [
-              locals.user.id,
-              requestId,
-              JSON.stringify({
-                work_id: targetReq.work_id,
-                scan_id: targetReq.scan_id,
-                is_primary: isPrimary
-              })
-            ],
-            platform?.env
+        let isPrimary = false;
+        if (actionType === 'APPROVE') {
+          const other = (await client.query(
+            `SELECT 1 FROM public.work_scans WHERE work_id = $1 AND scan_id <> $2 AND is_primary LIMIT 1`,
+            [req.work_id, req.scan_id]
+          )).rows[0];
+          // Without a current responsible the approved Scan becomes it; otherwise only on explicit request.
+          isPrimary = wantsPrimary || !other;
+          if (isPrimary) {
+            await client.query(`UPDATE public.work_scans SET is_primary = false WHERE work_id = $1 AND scan_id <> $2 AND is_primary`, [req.work_id, req.scan_id]);
+          }
+          await client.query(
+            `INSERT INTO public.work_scans (work_id, scan_id, is_primary, status)
+             VALUES ($1, $2, $3, 'ACTIVE')
+             ON CONFLICT (work_id, scan_id) DO UPDATE SET status = 'ACTIVE', is_primary = EXCLUDED.is_primary`,
+            [req.work_id, req.scan_id, isPrimary]
           );
-        } catch { /* best effort */ }
-
-        // Send approval notification
-        try {
-          await createNotification({
-            recipientUserId: targetReq.user_id,
-            type: 'SYSTEM',
-            title: 'Obra vinculada com sucesso!',
-            body: `Sua solicitação para vincular a obra "${targetReq.work_title}" à scan "${targetReq.scan_name}" foi aprovada pela administração.`,
-            deepLink: '/scan?tab=obras'
-          }, platform);
-        } catch (e: any) {
-          console.warn('Failed to send work approval notification:', e?.message);
-        }
-
-        invalidateAdminTicketsCache();
-        invalidateAdminScansCache();
-        invalidateScansDirectoryCache();
-
-        return {
-          success: true,
-          action: 'APPROVE',
-          requestId,
-          workTitle: targetReq.work_title,
-          scanName: targetReq.scan_name
-        };
-      } else {
-        // Atomic rejection: update request status with reason checking status = 'PENDING'
-        const updateRes = await executeYugabyteSql(
-          `UPDATE public.scan_project_requests
-           SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
-           WHERE id = $1 AND status = 'PENDING'
-           RETURNING id;`,
-          [requestId, locals.user.id, reason],
-          platform?.env
-        );
-
-        if (!updateRes.rows || updateRes.rows.length === 0) {
-          return fail(409, { message: 'Esta solicitação já foi respondida ou alterada por outro administrador.' });
-        }
-
-        // Audit log
-        try {
-          await executeYugabyteSql(
-            `INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
-             VALUES ($1, 'scan_project_request_reject', $2, $3::jsonb);`,
-            [
-              locals.user.id,
-              requestId,
-              JSON.stringify({
-                work_id: targetReq.work_id,
-                scan_id: targetReq.scan_id,
-                reason
-              })
-            ],
-            platform?.env
+          await client.query(
+            `UPDATE public.scan_project_requests SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now() WHERE id = $1::uuid`,
+            [requestId, user.id]
           );
-        } catch { /* best effort */ }
-
-        // Send rejection notification with reason
-        try {
-          await createNotification({
-            recipientUserId: targetReq.user_id,
-            type: 'SYSTEM',
-            title: 'Solicitação de obra recusada',
-            body: `Sua solicitação para vincular a obra "${targetReq.work_title}" à scan "${targetReq.scan_name}" foi recusada pela administração. Motivo: ${reason}`,
-            deepLink: '/scan?tab=obras'
-          }, platform);
-        } catch (e: any) {
-          console.warn('Failed to send work rejection notification:', e?.message);
+        } else {
+          await client.query(
+            `UPDATE public.scan_project_requests SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3 WHERE id = $1::uuid`,
+            [requestId, user.id, reason]
+          );
         }
-
-        invalidateAdminTicketsCache();
-        invalidateAdminScansCache();
-
-        return {
-          success: true,
-          action: 'REJECT',
-          requestId,
-          workTitle: targetReq.work_title,
-          scanName: targetReq.scan_name
-        };
-      }
+        await client.query(
+          `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)`,
+          [
+            user.id,
+            actionType === 'APPROVE' ? 'scan_project_request_approve' : 'scan_project_request_reject',
+            requestId,
+            JSON.stringify({ work_id: req.work_id, scan_id: req.scan_id, ...(actionType === 'APPROVE' ? { is_primary: isPrimary } : { reason }) })
+          ]
+        );
+        return { ok: true, req, isPrimary };
+      });
     } catch (err: any) {
-      console.error('Error reviewing work request:', err);
       console.error('[TICKETS_WORK_REQUEST_FAIL]', err?.message || err);
-      return fail(500, { message: (!err?.code && err?.message) || 'Falha ao processar avaliação do pedido de obra.' });
+      return fail(500, { message: 'Falha ao processar avaliação do pedido de obra. Nada foi alterado; tente novamente.' });
     }
+    if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
+
+    const req = outcome.req;
+    const approved = actionType === 'APPROVE';
+    try {
+      // dedupeKey: one notification per decision even if the action is replayed.
+      await createNotification({
+        recipientUserId: req.user_id,
+        actorUserId: user.id,
+        type: 'SYSTEM',
+        title: approved ? 'Obra vinculada com sucesso!' : 'Solicitação de obra recusada',
+        body: approved
+          ? `Sua solicitação para vincular a obra "${req.work_title}" à scan "${req.scan_name}" foi aprovada pela administração.`
+          : `Sua solicitação para vincular a obra "${req.work_title}" à scan "${req.scan_name}" foi recusada pela administração. Motivo: ${reason}`,
+        deepLink: '/scan?tab=obras',
+        dedupeKey: `scan_project_request:${requestId}:${approved ? 'APPROVED' : 'REJECTED'}`
+      }, platform);
+    } catch (e: any) {
+      console.warn('Failed to send work request notification:', e?.message);
+    }
+
+    invalidateAdminTicketsCache();
+    invalidateAdminScansCache();
+    invalidateScansDirectoryCache();
+    return { success: true, action: actionType, requestId, workTitle: req.work_title, scanName: req.scan_name, isPrimary: outcome.isPrimary };
+  },
+
+  // Revoke removes only the work_scans link (no FK/trigger depends on it): chapters, credits and
+  // the original request stay; the audit row keeps the removed link for history.
+  // Set responsible moves is_primary between already linked Scans; member roles are untouched.
+  manageWorkLink: async ({ request, locals, platform }) => {
+    if (!locals.user || !(isSiteAdminRole(locals.role) || locals.role === 'GERENTE')) {
+      return fail(403, { message: 'Acesso negado. Apenas administradores e gerentes do site podem alterar vínculos de obras.' });
+    }
+    const user = locals.user;
+    const fd = await request.formData();
+    const op = String(fd.get('op') || '');
+    const workId = String(fd.get('work_id') || '').trim();
+    const scanId = String(fd.get('scan_id') || '').trim();
+    const reason = String(fd.get('reason') || '').trim();
+    if (!['revoke', 'set_primary'].includes(op) || !UUID_RE.test(workId) || !UUID_RE.test(scanId)) {
+      return fail(400, { message: 'Dados do vínculo inválidos.' });
+    }
+    if (op === 'revoke' && reason.length < 5) {
+      return fail(400, { message: 'Informe o motivo da revogação (mínimo 5 caracteres).' });
+    }
+    if (reason.length > 1000) return fail(400, { message: 'Motivo muito longo (máximo 1000 caracteres).' });
+
+    type Outcome = { ok: true; notify: { userId: string; body: string }[]; title: string; scanName: string } | { ok: false; status: number; message: string };
+    let outcome: Outcome;
+    try {
+      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('work_scans:' || $1::text))`, [workId]);
+        const link = (await client.query(
+          `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, w.title, s.name AS scan_name
+             FROM public.work_scans ws
+             JOIN public.works w ON w.id = ws.work_id
+             JOIN public.scans s ON s.id = ws.scan_id
+            WHERE ws.work_id = $1::uuid AND ws.scan_id = $2::uuid FOR UPDATE OF ws`,
+          [workId, scanId]
+        )).rows[0];
+        if (!link) return { ok: false, status: 404, message: 'Vínculo não encontrado (talvez já revogado). Recarregue a página.' };
+        const previousPrimary = (await client.query(
+          `SELECT scan_id FROM public.work_scans WHERE work_id = $1::uuid AND is_primary AND scan_id <> $2::uuid`,
+          [workId, scanId]
+        )).rows.map((r: any) => r.scan_id);
+        let meta: Record<string, unknown>;
+        if (op === 'revoke') {
+          await client.query(`DELETE FROM public.work_scans WHERE work_id = $1::uuid AND scan_id = $2::uuid`, [workId, scanId]);
+          meta = { work_id: workId, scan_id: scanId, reason, removed: { is_primary: link.is_primary, status: link.status } };
+        } else {
+          if (link.is_primary) return { ok: false, status: 409, message: 'Esta Scan já é a responsável pela obra.' };
+          await client.query(`UPDATE public.work_scans SET is_primary = false WHERE work_id = $1::uuid AND is_primary`, [workId]);
+          await client.query(`UPDATE public.work_scans SET is_primary = true WHERE work_id = $1::uuid AND scan_id = $2::uuid`, [workId, scanId]);
+          meta = { work_id: workId, scan_id: scanId, previous_primary: previousPrimary, reason: reason || null };
+        }
+        await client.query(
+          `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)`,
+          [user.id, op === 'revoke' ? 'work_scan_revoke' : 'work_scan_set_primary', workId, JSON.stringify(meta)]
+        );
+        const leaders = (await client.query(
+          `SELECT user_id FROM public.scan_members WHERE scan_id = $1::uuid AND role IN ('OWNER', 'ADMIN')`,
+          [scanId]
+        )).rows.map((r: any) => r.user_id);
+        const body = op === 'revoke'
+          ? `O vínculo da obra "${link.title}" com a scan "${link.scan_name}" foi revogado pela administração. Motivo: ${reason}`
+          : `A scan "${link.scan_name}" agora é a responsável pela obra "${link.title}".`;
+        return { ok: true, notify: leaders.map((id: string) => ({ userId: id, body })), title: link.title, scanName: link.scan_name };
+      });
+    } catch (err: any) {
+      console.error('[TICKETS_WORK_LINK_FAIL]', err?.message || err);
+      return fail(500, { message: 'Falha ao alterar o vínculo. Nada foi alterado; tente novamente.' });
+    }
+    if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
+
+    const stamp = Date.now();
+    for (const n of outcome.notify) {
+      try {
+        await createNotification({
+          recipientUserId: n.userId,
+          actorUserId: user.id,
+          type: 'SYSTEM',
+          title: op === 'revoke' ? 'Vínculo de obra revogado' : 'Scan responsável atualizada',
+          body: n.body,
+          deepLink: '/scan?tab=obras',
+          dedupeKey: `work_scan:${op}:${workId}:${scanId}:${stamp}`
+        }, platform);
+      } catch (e: any) {
+        console.warn('Failed to send work link notification:', e?.message);
+      }
+    }
+    invalidateAdminTicketsCache();
+    invalidateAdminScansCache();
+    invalidateScansDirectoryCache();
+    return { success: true, op, workId, scanId, workTitle: outcome.title, scanName: outcome.scanName };
   }
 };

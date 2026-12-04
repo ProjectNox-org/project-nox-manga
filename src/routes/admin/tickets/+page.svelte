@@ -161,7 +161,7 @@
       });
 
       const parsed = await parseActionResult(res);
-      if (parsed.success) {
+      if (parsed?.type === 'success') {
         showFeedback(
           'success',
           action === 'APPROVE'
@@ -180,6 +180,64 @@
       busy = false;
     }
   }
+
+  // Work link (Vínculos ativos) modal state: revoke or set primary
+  let workLinkModalOpen = $state(false);
+  let workLinkOp = $state<'revoke' | 'set_primary'>('revoke');
+  let workLinkTarget = $state<any>(null);
+  let workLinkReason = $state('');
+
+  function openWorkLinkModal(op: 'revoke' | 'set_primary', link: any) {
+    workLinkOp = op;
+    workLinkTarget = link;
+    workLinkReason = '';
+    workLinkModalOpen = true;
+  }
+
+  async function submitWorkLink(op: 'revoke' | 'set_primary', link: any, reason: string) {
+    if (!link) return;
+    const trimmed = reason.trim();
+    if (op === 'revoke' && trimmed.length < 5) {
+      showFeedback('error', 'Informe o motivo da revogação (mínimo 5 caracteres).');
+      return;
+    }
+
+    busy = true;
+    try {
+      const fd = new FormData();
+      fd.set('op', op);
+      fd.set('work_id', link.work_id);
+      fd.set('scan_id', link.scan_id);
+      fd.set('reason', trimmed);
+
+      const res = await fetch('?/manageWorkLink', {
+        method: 'POST',
+        body: fd
+      });
+
+      // parseActionResult throws on failure, so reaching here means the link change was applied
+      await parseActionResult(res);
+      showFeedback(
+        'success',
+        op === 'revoke'
+          ? `Vínculo da scan "${link.scan_name}" com a obra "${link.work_title}" revogado.`
+          : `"${link.scan_name}" agora é a responsável pela obra "${link.work_title}".`
+      );
+      workLinkModalOpen = false;
+      await invalidateAll();
+    } catch (e: any) {
+      showFeedback('error', e.message || 'Falha ao alterar o vínculo.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  const workLinkHistoryLabels: Record<string, string> = {
+    scan_project_request_approve: 'Aprovado',
+    scan_project_request_reject: 'Recusado',
+    work_scan_revoke: 'Revogado',
+    work_scan_set_primary: 'Responsável alterado'
+  };
 
   // Administrative Ticket Deletion Modal state (ADMIN ONLY)
   let deleteModalOpen = $state(false);
@@ -2059,6 +2117,14 @@
           <button
             type="button"
             class="filter-pill"
+            class:active={currentStatus === 'FINALIZADOS'}
+            onclick={() => setStatusFilter('FINALIZADOS')}
+          >
+            Finalizadas ({(data.workRequestStatusCounts?.APPROVED ?? 0) + (data.workRequestStatusCounts?.REJECTED ?? 0) + (data.workRequestStatusCounts?.CANCELLED ?? 0)})
+          </button>
+          <button
+            type="button"
+            class="filter-pill"
             class:active={currentStatus === 'ALL'}
             onclick={() => setStatusFilter('ALL')}
           >
@@ -2070,7 +2136,7 @@
           <input
             type="search"
             class="filter-search-input"
-            placeholder="Buscar por scan ou obra..."
+            placeholder="Buscar por scan, obra ou @usuário..."
             value={data.searchQuery || ''}
             onkeydown={(e) => {
               if (e.key === 'Enter') {
@@ -2264,6 +2330,73 @@
           {/each}
         </div>
       {/if}
+
+      <section aria-label="Vínculos ativos" class="work-links-section">
+        <h3 class="work-links-title">Vínculos ativos ({data.workLinks?.length ?? 0})</h3>
+        {#if !data.workLinks || data.workLinks.length === 0}
+          <p class="work-links-empty">Nenhum vínculo ativo.</p>
+        {:else}
+          <ul class="work-links-list">
+            {#each data.workLinks as link (link.work_id + ':' + link.scan_id)}
+              <li class="work-link-row">
+                <div class="work-link-info">
+                  <strong class="work-link-work">{link.work_title}</strong>
+                  <span class="work-link-scan">{link.scan_name}</span>
+                  <span class="work-link-badge" class:is-primary={link.is_primary}>
+                    {link.is_primary ? 'Responsável' : 'Colaboradora'}
+                  </span>
+                  <span class="work-link-status">{link.status}</span>
+                </div>
+                <div class="work-link-actions">
+                  {#if !link.is_primary}
+                    <button
+                      type="button"
+                      class="btn-outline-sm btn-touch"
+                      disabled={busy}
+                      aria-label="Tornar responsável: {link.scan_name} na obra {link.work_title}"
+                      onclick={() => openWorkLinkModal('set_primary', link)}
+                    >
+                      Tornar responsável
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="btn-reject-work btn-touch"
+                    disabled={busy}
+                    aria-label="Revogar: {link.scan_name} da obra {link.work_title}"
+                    onclick={() => openWorkLinkModal('revoke', link)}
+                  >
+                    Revogar
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+
+      <details class="work-links-history">
+        <summary>Histórico de vínculos ({data.workLinkHistory?.length ?? 0})</summary>
+        {#if !data.workLinkHistory || data.workLinkHistory.length === 0}
+          <p class="work-links-empty">Nenhum registro no histórico.</p>
+        {:else}
+          <ul class="work-links-list">
+            {#each data.workLinkHistory as h (h.id)}
+              <li class="work-link-row">
+                <div class="work-link-info">
+                  <span class="work-link-status">{h.created_at ? new Date(h.created_at).toLocaleString('pt-BR') : ''}</span>
+                  <strong>{workLinkHistoryLabels[h.action] ?? h.action}</strong>
+                  <span>{h.work_title} · {h.scan_name}</span>
+                  <span class="work-link-status">@{h.actor_username}</span>
+                </div>
+                {#if h.metadata?.reason}
+                  <p class="work-link-reason">Motivo: "{h.metadata.reason}"</p>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </details>
     </section>
   {/if}
 </div>
@@ -2616,6 +2749,69 @@
           <X size={15} />
           <span>{busy ? 'Processando...' : 'Confirmar Recusa'}</span>
         </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if workLinkModalOpen && workLinkTarget}
+  <div class="modal-backdrop" onclick={() => (workLinkModalOpen = false)}></div>
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-header" class:modal-header-danger={workLinkOp === 'revoke'}>
+      <h3>{workLinkOp === 'revoke' ? 'Revogar Vínculo' : 'Tornar Responsável'}</h3>
+      <button type="button" class="btn-close" onclick={() => (workLinkModalOpen = false)}><X size={18} /></button>
+    </div>
+    <div class="modal-form">
+      {#if workLinkOp === 'revoke'}
+        <p class="modal-prompt-text">
+          O vínculo será removido. Capítulos já publicados e créditos não são apagados.
+        </p>
+        <p class="modal-prompt-text">
+          Scan <strong>{workLinkTarget.scan_name}</strong> · Obra <strong>{workLinkTarget.work_title}</strong>
+        </p>
+      {:else}
+        <p class="modal-prompt-text">
+          A scan <strong>{workLinkTarget.scan_name}</strong> passa a ser a responsável pela obra <strong>{workLinkTarget.work_title}</strong>; a responsável atual vira colaboradora.
+        </p>
+      {/if}
+
+      <div class="form-field">
+        <label for="work-link-reason">
+          {workLinkOp === 'revoke' ? 'Motivo (obrigatório, mínimo 5 caracteres):' : 'Motivo (opcional):'}
+        </label>
+        <textarea
+          id="work-link-reason"
+          bind:value={workLinkReason}
+          rows={3}
+          class="form-textarea"
+        ></textarea>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary btn-touch" onclick={() => (workLinkModalOpen = false)} disabled={busy}>
+          Cancelar
+        </button>
+        {#if workLinkOp === 'revoke'}
+          <button
+            type="button"
+            class="btn-danger-solid btn-touch"
+            disabled={busy || workLinkReason.trim().length < 5}
+            onclick={() => submitWorkLink('revoke', workLinkTarget, workLinkReason)}
+          >
+            <X size={15} />
+            <span>{busy ? 'Processando...' : 'Revogar vínculo'}</span>
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="btn-approve-work btn-touch"
+            disabled={busy}
+            onclick={() => submitWorkLink('set_primary', workLinkTarget, workLinkReason)}
+          >
+            <Check size={15} />
+            <span>{busy ? 'Processando...' : 'Confirmar'}</span>
+          </button>
+        {/if}
       </div>
     </div>
   </div>
@@ -5369,4 +5565,16 @@
   .btn-touch { min-height: 40px; display: inline-flex; align-items: center; }
   .reports-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
   .reports-page-note { margin: 0; font-size: 0.8rem; color: rgba(255, 255, 255, 0.55); }
+  .work-links-section, .work-links-history { margin-top: 20px; min-width: 0; }
+  .work-links-title { margin: 0 0 10px; font-size: 1rem; }
+  .work-links-empty { margin: 0; font-size: 0.85rem; color: rgba(255, 255, 255, 0.55); }
+  .work-links-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .work-link-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; min-width: 0; }
+  .work-link-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; overflow-wrap: anywhere; }
+  .work-link-badge { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  .work-link-badge.is-primary { background: rgba(34, 211, 238, 0.15); color: #67e8f9; }
+  .work-link-status, .work-link-reason { font-size: 0.8rem; color: rgba(255, 255, 255, 0.6); margin: 0; }
+  .work-link-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .work-link-actions button { min-height: 44px; }
+  .work-links-history summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; }
 </style>
