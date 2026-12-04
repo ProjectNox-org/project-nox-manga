@@ -134,7 +134,7 @@ export function stripMetadata(bytes: Uint8Array, mime: string): Uint8Array {
   return out;
 }
 
-export type PreparedPage = { blobs: Blob[]; originalBytes: number; finalBytes: number; converted: boolean };
+export type PreparedPage = { blobs: Blob[]; originalBytes: number; finalBytes: number; converted: boolean; fallback?: string };
 const prepared = new WeakMap<File, { optimize: boolean; page: PreparedPage }>();
 
 /**
@@ -147,22 +147,27 @@ export async function preparePage(file: File, optimize: boolean): Promise<Prepar
   const hit = prepared.get(file);
   if (hit && hit.optimize === optimize) return hit.page;
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const { mime } = inspectImage(bytes);
-  const bitmap = await decodePage(file); // validates decodability and dimensions in both modes
+  const { mime } = inspectImage(bytes); // magic bytes and header dimensions, also when the browser cannot decode
+  const original = (fallback?: string): PreparedPage => {
+    const clean = stripMetadata(bytes, mime);
+    return { blobs: [new Blob([clean as BlobPart], { type: mime })], originalBytes: bytes.length, finalBytes: clean.length, converted: false, fallback };
+  };
   let page: PreparedPage;
-  try {
-    const original = () => {
-      const clean = stripMetadata(bytes, mime);
-      return { blobs: [new Blob([clean as BlobPart], { type: mime })], originalBytes: bytes.length, finalBytes: clean.length, converted: false };
-    };
-    if (!optimize) page = original();
-    else {
-      const slices = await encodeSlices(bitmap);
-      const size = slices.reduce((n, blob) => n + blob.size, 0);
-      page = size <= bytes.length * 0.95 ? { blobs: slices, originalBytes: bytes.length, finalBytes: size, converted: true } : original();
+  if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') {
+    page = original('navegador sem suporte a conversão de imagem');
+  } else {
+    const bitmap = await decodePage(file); // validates decodability and dimensions in both modes
+    try {
+      if (!optimize) page = original();
+      else {
+        const slices = await encodeSlices(bitmap).catch(() => null);
+        const size = slices ? slices.reduce((n, blob) => n + blob.size, 0) : 0;
+        if (!slices) page = original('falha na conversão para WebP');
+        else page = size <= bytes.length * 0.95 ? { blobs: slices, originalBytes: bytes.length, finalBytes: size, converted: true } : original();
+      }
+    } finally {
+      bitmap.close();
     }
-  } finally {
-    bitmap.close();
   }
   prepared.set(file, { optimize, page });
   return page;

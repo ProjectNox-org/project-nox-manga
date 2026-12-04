@@ -43,6 +43,9 @@
     transientRetrySeconds = $state(0),
     transientAttempt = $state(0),
     lastProgressTime = $state(Date.now());
+  // B-085: counters are per batch; pages.length also counts pages the chapter already had, and uploads run 2 at a time
+  let batchFiles: File[] = [];
+  let batchDone = $state(0);
   let batchTotal = $state(0),
     savedNavigation = false;
 
@@ -113,11 +116,12 @@
   let repeatNote = '';
   // M09: manual-upload preference only (covers and Scans keep their own pipelines)
   let optimizeWebp = $state(typeof localStorage === 'undefined' || localStorage.getItem('nox-optimize-webp') !== '0');
-  let sizeStats = { original: 0, final: 0, converted: 0, kept: 0 };
-  const mb = (n: number) => `${(n / 1_048_576).toFixed(1)} MB`;
+  let sizeStats = { original: 0, final: 0, converted: 0, kept: 0, fallbacks: [] as string[] };
+  const mb = (n: number) => (n < 1_048_576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
   const sizeSummary = () =>
     sizeStats.converted + sizeStats.kept
-      ? ` ${mb(sizeStats.original)} → ${mb(sizeStats.final)} (${Math.round((1 - sizeStats.final / sizeStats.original) * 100)}% menor); ${sizeStats.converted} convertida(s) para WebP, ${sizeStats.kept} original(is) preservada(s).`
+      ? ` ${mb(sizeStats.original)} → ${mb(sizeStats.final)} (${Math.round((1 - sizeStats.final / sizeStats.original) * 100)}% menor); ${sizeStats.converted} convertida(s) para WebP, ${sizeStats.kept} original(is) preservada(s).` +
+        (sizeStats.fallbacks.length ? ` Enviadas no original por ${sizeStats.fallbacks.slice(0, 3).join('; ')}${sizeStats.fallbacks.length > 3 ? ` e mais ${sizeStats.fallbacks.length - 3}` : ''}.` : '')
       : '';
   async function uploadFiles(input: File[]) {
     if (pendingUploads.length) return;
@@ -131,9 +135,11 @@
         .filter((f, i) => files.findIndex((g) => g.name === f.name && g.size === f.size) !== i)
         .map((f) => f.name);
       repeatNote = repeated.length ? ` Atenção: ${repeated.length} página(s) repetida(s) na seleção: ${repeated.join(', ')}. Remova se não for intencional.` : '';
-      sizeStats = { original: 0, final: 0, converted: 0, kept: 0 };
+      sizeStats = { original: 0, final: 0, converted: 0, kept: 0, fallbacks: [] };
       pendingUploads = files;
       batchTotal = files.length;
+      batchFiles = files;
+      batchDone = 0;
       await resumeUploads();
     } catch (e) {
       notice = (e as Error).message;
@@ -170,13 +176,13 @@
       await flushUploads(
         pendingUploads,
         async (file) => {
-          notice = `Página ${pages.length + 1}/${batchTotal}: ${optimizeWebp ? 'otimizando' : 'preparando'} ${file.name}`;
+          notice = `Página ${batchFiles.indexOf(file) + 1}/${batchTotal}: ${optimizeWebp ? 'otimizando' : 'preparando'} ${file.name}`;
           // shortcut: a retry re-sends every slice of the page, leaving orphan media for slices already sent; fine while retries are rare.
           const results = [];
           const prepared = await preparePage(file, optimizeWebp).catch((e) => {
             throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
           });
-          notice = `Página ${pages.length + 1}/${batchTotal}: enviando ${file.name} (${prepared.converted ? 'WebP' : 'original'}, ${mb(prepared.finalBytes)})`;
+          notice = `Página ${batchFiles.indexOf(file) + 1}/${batchTotal}: enviando ${file.name} — ${prepared.converted ? 'convertida para WebP' : 'original preservado'}, ${mb(prepared.originalBytes)} → ${mb(prepared.finalBytes)} (${Math.round((1 - prepared.finalBytes / prepared.originalBytes) * 100)}% menor)`;
           for (const image of prepared.blobs) {
             const response = await fetch('/api/upload?purpose=staff_chapter', {
               method: 'POST',
@@ -203,13 +209,15 @@
           sizeStats.original += prepared.originalBytes;
           sizeStats.final += prepared.finalBytes;
           sizeStats[prepared.converted ? 'converted' : 'kept']++;
+          if (prepared.fallback) sizeStats.fallbacks.push(`${prepared.fallback} (${file.name})`);
           return results;
         },
         (results, file) => {
           results.forEach((result: any, n: number) =>
             pages.push({ id: result.id, name: results.length > 1 ? `${file.name} (parte ${n + 1}/${results.length})` : file.name })
           );
-          progress = Math.round((pages.length / batchTotal) * 100);
+          batchDone++;
+          progress = Math.round((batchDone / batchTotal) * 100);
           lastProgressTime = Date.now();
           isRateLimited = false;
           rateLimitSeconds = 0;
@@ -598,7 +606,7 @@
         <div class="upload-live-metrics-card">
           <div class="metrics-header-row">
             <span class="metrics-title">
-              Enviando página <strong>{Math.min(batchTotal, pages.length + 1)}</strong> de <strong>{batchTotal}</strong>
+              Enviando página <strong>{Math.min(batchTotal, batchDone + 1)}</strong> de <strong>{batchTotal}</strong>
             </span>
             <div class="metrics-chips">
               {#if uploadSpeedMBs > 0}
