@@ -17,7 +17,7 @@ const component = (id: string, title: string, icon: string, details: Record<stri
   icon,
   status: 'SEM_DADOS' as HealthSeverity,
   statusLabel: 'Sem dados',
-  summary: 'Métricas em coleta.',
+  summary: 'Sem coletor para este componente.',
   trend24h: 'Sem histórico',
   trend7d: 'Sem histórico',
   derivation: 'Métricas reais agregadas do banco e telemetria.',
@@ -54,14 +54,16 @@ const emptyPayload = (message: string) => ({
   fetchedAt: new Date().toISOString(),
 });
 
-export const load = async ({ locals, platform }: { locals: App.Locals; platform?: App.Platform }) => {
+export const load = async ({ locals, platform, url }: { locals: App.Locals; platform?: App.Platform; url?: URL }) => {
   if (!locals.user || !isSiteAdminRole(locals.role))
     error(403, 'Acesso exclusivo para administradores globais.');
 
   const now = Date.now();
+  // "Atualizar" asks for a fresh collection; still at most one per 10 s so repeated clicks cannot load the database
+  const forced = Boolean(url?.searchParams.has('atualizar'));
   if (cached) {
     const age = now - cached.at;
-    if (age < HEALTH_STALE_TTL_MS) return cached.payload;
+    if (age < (forced ? 10_000 : HEALTH_STALE_TTL_MS)) return cached.payload;
   }
   if (flight) return flight;
 
@@ -79,7 +81,12 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
       platform?.env,
       async (sessionEnv) => {
         const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
-        const [hb, relRows, connRows] = await Promise.all([
+        const pingStart = Date.now();
+        const pingMs = await executeYugabyteSql('SELECT 1', [], sessionEnv).then(
+          () => Date.now() - pingStart,
+          () => null,
+        );
+        const [hb, relRows, connRows, opsRows] = await Promise.all([
           loadYsqlImporterHeartbeat(sessionPlatform),
           executeYugabyteSql(
             `SELECT relname, GREATEST(0, reltuples::bigint)::int AS est
@@ -100,11 +107,49 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
             console.warn('[HEALTH_DB_STATS_FAIL]', err?.message || err);
             return { rows: [] };
           }),
+          // M10 collectors: aggregates only (no tokens, IPs, bot references or channel ids leave the database)
+          executeYugabyteSql(
+            `SELECT
+               (SELECT coalesce(json_agg(x ORDER BY x.pool), '[]') FROM (
+                  SELECT p.key AS pool, count(*)::int AS shards,
+                         count(*) FILTER (WHERE s.write_status <> 'HEALTHY' OR s.read_status <> 'HEALTHY')::int AS unhealthy,
+                         count(*) FILTER (WHERE s.cooldown_until > now())::int AS cooling,
+                         max(s.error_rate)::float AS max_error_rate,
+                         max(s.last_success_at) AS last_success_at,
+                         max(s.updated_at) AS updated_at
+                  FROM storage_shards s JOIN storage_pools p ON p.id = s.pool_id
+                  WHERE s.enabled AND p.enabled GROUP BY p.key) x) AS storage,
+               (SELECT json_build_object(
+                  'healthy', count(*) FILTER (WHERE health = 'HEALTHY'),
+                  'degraded', count(*) FILTER (WHERE health <> 'HEALTHY'),
+                  'cooling', count(*) FILTER (WHERE cooldown_until > now()),
+                  'updated_at', max(updated_at))
+                FROM importer_lite_source_health) AS sources,
+               (SELECT json_build_object(
+                  'sent24h', count(*) FILTER (WHERE sent_at > now() - interval '24 hours'),
+                  'failed24h', count(*) FILTER (WHERE terminal_at > now() - interval '24 hours' AND sent_at IS NULL),
+                  'pending', count(*) FILTER (WHERE sent_at IS NULL AND terminal_at IS NULL),
+                  'oldest_pending', min(created_at) FILTER (WHERE sent_at IS NULL AND terminal_at IS NULL),
+                  'last_sent', max(sent_at))
+                FROM account_email_outbox) AS emails,
+               (SELECT json_build_object(
+                  'active', count(*) FILTER (WHERE revoked_at IS NULL AND expires_at > now()),
+                  'seen1h', count(*) FILTER (WHERE revoked_at IS NULL AND last_seen_at > now() - interval '1 hour'),
+                  'last_seen', max(last_seen_at))
+                FROM member_sessions) AS sessions`,
+            [],
+            sessionEnv,
+          ).catch((err: any) => {
+            console.warn('[HEALTH_OPS_STATS_FAIL]', err?.message || err);
+            return { rows: [] };
+          }),
         ]);
         return {
           hb,
+          pingMs,
           relRows: relRows.rows || [],
           connRow: connRows.rows?.[0] || null,
+          ops: opsRows.rows?.[0] || null,
         };
       },
       1,
@@ -223,21 +268,104 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
     });
     storage.summary = 'Sem coletor de mídia/armazenamento.';
 
-    const web = component('web', 'Web & Desktop', 'Globe');
-    const mobile = component('mobile', 'Experiência Mobile', 'Smartphone');
-    const sources = component('sources', 'Fontes de Mídia', 'Layers');
-    const auth = component('auth', 'Autenticação & Sessões', 'ShieldCheck');
-    // Latency/errors used to be hard-coded ("66ms", "0"); nothing measures the reader yet.
-    const reader = component('reader', 'Reader (Páginas)', 'BookOpen');
-    reader.summary = 'Sem coletor de latência do leitor.';
-    const postgrest = component('postgrest', 'API / PostgREST', 'Zap');
-    const emails = component('emails', 'Serviço de Emails', 'Mail');
-    const readiness = component(
-      'readiness',
-      'Capacidade & Expansão de Fontes',
-      'TrendingUp',
-    );
+    const ops = ysqlStats?.ops || null;
+    const ago = (iso: string | null | undefined) => {
+      if (!iso) return 'nunca registrado';
+      const min = Math.round((Date.now() - Date.parse(iso)) / 60000);
+      return min < 60 ? `há ${min} min` : min < 2880 ? `há ${Math.round(min / 60)} h` : `há ${Math.round(min / 1440)} dias`;
+    };
+    const setStatus = (c: ReturnType<typeof component>, status: HealthSeverity, summary: string) => {
+      c.status = status;
+      c.statusLabel = status;
+      c.summary = summary;
+    };
 
+    // Storage: the router's own shard state (write/read status, cooldown, error rate)
+    const pools: any[] = ops?.storage || [];
+    for (const pool of pools) {
+      storage.details[pool.pool] =
+        `${pool.shards - pool.unhealthy}/${pool.shards} shards saudáveis` +
+        (pool.cooling ? `, ${pool.cooling} em pausa` : '') +
+        `; último envio ok ${ago(pool.last_success_at)}`;
+    }
+    if (pools.length) {
+      const bad = pools.filter((p) => p.unhealthy >= p.shards || p.max_error_rate >= 0.5);
+      const warn = pools.filter((p) => p.unhealthy > 0 || p.cooling > 0 || p.max_error_rate >= 0.1);
+      if (bad.length) setStatus(storage, 'CRITICO', `Sem shard saudável ou erro ≥50%: ${bad.map((p) => p.pool).join(', ')}.`);
+      else if (warn.length) setStatus(storage, 'ATENCAO', `Shards degradados ou em pausa: ${warn.map((p) => p.pool).join(', ')}.`);
+      else setStatus(storage, 'BOM', `${pools.length} pools, todos os shards ativos saudáveis (estado do roteador de armazenamento).`);
+    } else storage.summary = 'Estado dos shards não pôde ser lido.';
+    storage.title = 'Armazenamento (Telegram)';
+
+    const sources = component('sources', 'Fontes de Mídia', 'Layers');
+    if (ops?.sources && ops.sources.healthy + ops.sources.degraded > 0) {
+      const sh = ops.sources;
+      sources.details = { Saudáveis: sh.healthy, Degradadas: sh.degraded, 'Em pausa (cooldown)': sh.cooling, 'Atualizado em': sh.updated_at };
+      const total = sh.healthy + sh.degraded;
+      const staleMin = (Date.now() - Date.parse(sh.updated_at)) / 60000;
+      if (staleMin > 360) setStatus(sources, 'SEM_DADOS', `Estado das fontes não é atualizado ${ago(sh.updated_at)}.`);
+      else if (sh.degraded / total >= 0.5) setStatus(sources, 'CRITICO', `${sh.degraded} de ${total} fontes degradadas.`);
+      else if (sh.degraded > 0) setStatus(sources, 'ATENCAO', `${sh.degraded} de ${total} fontes degradadas; ${sh.healthy} saudáveis.`);
+      else setStatus(sources, 'BOM', `${total} fontes saudáveis.`);
+    } else sources.summary = 'Nenhuma fonte com estado registrado.';
+
+    const auth = component('auth', 'Autenticação & Sessões', 'ShieldCheck');
+    if (ops?.sessions) {
+      const ss = ops.sessions;
+      auth.details = { 'Sessões ativas': ss.active, 'Usadas na última hora': ss.seen1h, 'Último uso': ss.last_seen ?? missing };
+      // Sessions in use prove logins work; their absence alone is not a failure (low traffic), so it stays unknown.
+      if (ss.seen1h > 0) setStatus(auth, 'BOM', `${ss.seen1h} sessão(ões) em uso na última hora; ${ss.active} ativas.`);
+      else auth.summary = `Nenhuma sessão usada na última hora (último uso ${ago(ss.last_seen)}): sem evidência recente.`;
+    }
+
+    // Reader/web/mobile need client-side telemetry (RUM), which does not exist; say so instead of inventing a score.
+    const web = component('web', 'Web & Desktop', 'Globe');
+    web.summary = 'Sem coletor de desempenho no navegador (RUM): nenhuma amostra para avaliar.';
+    const mobile = component('mobile', 'Experiência Mobile', 'Smartphone');
+    mobile.summary = 'Sem coletor de desempenho em celulares (RUM): nenhuma amostra para avaliar.';
+    const reader = component('reader', 'Reader (Páginas)', 'BookOpen');
+    reader.summary = 'Sem coletor de latência do leitor: nenhuma amostra para avaliar.';
+
+    // The site queries PostgreSQL directly (no PostgREST in use): measure that round trip now.
+    const postgrest = component('postgrest', 'API → PostgreSQL', 'Zap', {
+      'Latência medida agora': ysqlStats?.pingMs != null ? `${ysqlStats.pingMs} ms` : missing,
+      Limites: 'Bom < 150 ms · Atenção < 500 ms · Ruim ≥ 500 ms',
+      'Medido em': new Date().toISOString(),
+    });
+    if (ysqlStats?.pingMs != null) {
+      const ms = ysqlStats.pingMs;
+      setStatus(postgrest, ms < 150 ? 'BOM' : ms < 500 ? 'ATENCAO' : 'RUIM', `Consulta de teste respondeu em ${ms} ms.`);
+    } else setStatus(postgrest, 'CRITICO', 'Consulta de teste ao PostgreSQL falhou.');
+
+    const emails = component('emails', 'Serviço de Emails', 'Mail');
+    if (ops?.emails) {
+      const em = ops.emails;
+      emails.details = {
+        'Aceitos pelo provedor (24h)': em.sent24h,
+        'Falhas definitivas (24h)': em.failed24h,
+        'Na fila': em.pending,
+        'Mais antigo na fila': em.oldest_pending ?? '—',
+        'Último aceito': em.last_sent ?? missing,
+        Observação: 'Aceito pelo provedor não confirma entrega na caixa do destinatário.',
+      };
+      const oldestMin = em.oldest_pending ? (Date.now() - Date.parse(em.oldest_pending)) / 60000 : 0;
+      if (em.failed24h > 0 && em.sent24h === 0) setStatus(emails, 'CRITICO', `${em.failed24h} falha(s) e nenhum e-mail aceito nas últimas 24h.`);
+      else if (em.failed24h > 0 || oldestMin > 30) setStatus(emails, 'ATENCAO', `${em.failed24h} falha(s) em 24h; ${em.pending} na fila${oldestMin > 30 ? `, a mais antiga ${ago(em.oldest_pending)}` : ''}.`);
+      else if (em.sent24h > 0) setStatus(emails, 'BOM', `${em.sent24h} aceito(s) pelo provedor em 24h, fila em dia.`);
+      else emails.summary = `Nenhum e-mail nas últimas 24h (último aceito ${ago(em.last_sent)}): sem evidência recente.`;
+    }
+
+    const readiness = component('readiness', 'Capacidade & Expansão de Fontes', 'TrendingUp', {
+      'Capacidade de capítulos (worker)': t?.concurrency ?? missing,
+      'Jobs ativos': t?.active_jobs ?? missing,
+      'Fontes saudáveis': ops?.sources?.healthy ?? missing,
+    });
+    if (fresh && t?.concurrency) {
+      const use = t.active_jobs / t.concurrency;
+      setStatus(readiness, use >= 1 ? 'ATENCAO' : 'BOM', `${t.active_jobs}/${t.concurrency} vagas do worker em uso${use >= 1 ? ': sem folga para novas fontes' : ''}.`);
+    } else readiness.summary = 'Sem heartbeat recente do Importer: capacidade não confirmada.';
+
+    if (!t) importer.summary = 'Nenhum heartbeat do Importer encontrado: estado desconhecido.';
     const allComponents = [
       database,
       web,
@@ -252,6 +380,8 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
       emails,
       readiness,
     ];
+    const LABELS: Record<HealthSeverity, string> = { OTIMO: 'Ótimo', BOM: 'Bom', ATENCAO: 'Atenção', RUIM: 'Ruim', CRITICO: 'Crítico', SEM_DADOS: 'Sem dados' };
+    for (const c of allComponents) if (c.statusLabel === c.status) c.statusLabel = LABELS[c.status];
     const hasCritical = allComponents.some((c) => c.status === 'CRITICO');
     const hasWarningOrMissing = allComponents.some(
       (c) => c.status === 'ATENCAO' || c.status === 'SEM_DADOS' || c.status === 'RUIM',

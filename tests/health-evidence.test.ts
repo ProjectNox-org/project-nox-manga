@@ -104,4 +104,41 @@ describe('health requires evidence', () => {
     expect(data.components.importer.status).toBe('SEM_DADOS');
     expect(data.components.importer.statusLabel).not.toBe('Online');
   });
+
+  it('derives storage, sources, e-mail and session status from real aggregates, never claiming delivery (M10)', async () => {
+    vi.resetModules();
+    mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
+    const recent = new Date(Date.now() - 5 * 60000).toISOString();
+    const old = new Date(Date.now() - 90 * 60000).toISOString();
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string) =>
+      sql.includes('storage_shards')
+        ? {
+            rows: [
+              {
+                storage: [
+                  { pool: 'MANGA_STORAGE', shards: 3, unhealthy: 0, cooling: 0, max_error_rate: 0, last_success_at: recent },
+                  { pool: 'STAFF_STORAGE', shards: 2, unhealthy: 2, cooling: 0, max_error_rate: 0, last_success_at: old }
+                ],
+                sources: { healthy: 4, degraded: 1, cooling: 1, updated_at: recent },
+                emails: { sent24h: 3, failed24h: 1, pending: 2, oldest_pending: old, last_sent: recent },
+                sessions: { active: 9, seen1h: 0, last_seen: old }
+              }
+            ]
+          }
+        : { rows: [] }
+    );
+    const { load } = await import('../src/routes/admin/health/+page.server');
+    const data = await load({ locals: { user: { id: 'admin' }, role: 'ADMIN' }, platform: { env: {} } } as any);
+    const c = data.components;
+    expect(c.storage.status).toBe('CRITICO');
+    expect(c.storage.summary).toContain('STAFF_STORAGE');
+    expect(c.sources.status).toBe('ATENCAO');
+    expect(c.emails.status).toBe('ATENCAO');
+    expect(Object.keys(c.emails.details).join()).not.toMatch(/entreg/i);
+    expect(c.emails.details['Observação']).toMatch(/não confirma entrega/);
+    expect(c.auth.status).toBe('SEM_DADOS');
+    expect(c.postgrest.status).toBe('BOM');
+    expect(data.overall.status).toBe('CRITICO');
+    expect(JSON.stringify(data)).not.toMatch(/bot_reference|channel_id|token|ip"/i);
+  });
 });

@@ -22,7 +22,7 @@
     Info,
     Check
   } from '@lucide/svelte';
-  import { invalidateAll } from '$app/navigation';
+  import { goto } from '$app/navigation';
 
   let { data } = $props();
   let refreshing = $state(false);
@@ -69,7 +69,7 @@
     if (refreshing) return;
     refreshing = true;
     try {
-      await invalidateAll();
+      await goto(`?atualizar=${Date.now()}`, { replaceState: true, noScroll: true, keepFocus: true });
     } finally {
       refreshing = false;
     }
