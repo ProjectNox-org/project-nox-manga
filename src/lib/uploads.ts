@@ -120,6 +120,7 @@ export async function isZipOrCbzFile(file: File): Promise<boolean> {
 
 export async function expandFiles(input: File[]): Promise<File[]> {
   const result: File[] = [];
+  const sortPath = new WeakMap<File, string>();
   let total = 0;
   for (const file of input) {
     const isArchive = await isZipOrCbzFile(file);
@@ -204,7 +205,10 @@ export async function expandFiles(input: File[]): Promise<File[]> {
           if (final) {
             active.delete(entry);
             const cleanName = entry.name.split('/').filter(Boolean).pop() || entry.name;
-            result.push(new File(chunks as BlobPart[], cleanName));
+            const page = new File(chunks as BlobPart[], cleanName);
+            // B-080: order by the folder path (traversal refused above); the base name alone interleaved parte1/01, parte2/01…
+            sortPath.set(page, entry.name);
+            result.push(page);
             pending--;
             complete();
           }
@@ -240,7 +244,8 @@ export async function expandFiles(input: File[]): Promise<File[]> {
     throw new Error('Selecione até 500 páginas e 400 MB por capítulo.');
   if (!result.length)
     throw new Error('Nenhuma página encontrada. Selecione imagens ou um arquivo ZIP/CBZ com páginas.');
-  return result.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' }));
+  const key = (f: File) => sortPath.get(f) ?? f.name;
+  return result.sort((a, b) => key(a).localeCompare(key(b), 'pt-BR', { numeric: true, sensitivity: 'base' }));
 }
 
 export interface DetectedChapter {

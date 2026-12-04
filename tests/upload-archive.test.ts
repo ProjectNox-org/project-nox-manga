@@ -89,3 +89,10 @@ it('supports .avif files both directly and inside zip/cbz archives', async () =>
   expect(pages.length).toBe(2);
 });
 
+
+it('keeps nested folders in order instead of interleaving pages by base name (B-080)', async () => {
+  const pages = await expandFiles([
+    archive({ 'parte2/01.png': png, 'parte1/10.png': png, 'parte1/2.png': png, 'parte2/02.png': png, 'parte1/1.png': png })
+  ]);
+  expect(pages.map((f) => f.name)).toEqual(['1.png', '2.png', '10.png', '01.png', '02.png']);
+});
