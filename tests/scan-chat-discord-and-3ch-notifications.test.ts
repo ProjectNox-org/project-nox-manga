@@ -597,4 +597,16 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
     expect(src.split(`'mobile-ch-context-menu'`).length - 1).toBe(1);
     expect(src.split(`"mobile-channels-drawer"`).length - 1).toBe(1);
   });
+
+  it('extracts .slug from resolveScanSlugById in postMessage and links legacy category_id IS NULL rows in renameCategory', () => {
+    const srv = readRepo('src/routes/scan/+page.server.ts');
+    const postIdx = srv.indexOf('postMessage: async');
+    const postSlice = srv.slice(postIdx, postIdx + 4500);
+    expect(postSlice).toContain('resolveScanSlugById(ch.scan_id');
+    expect(postSlice).toContain('scanRef?.slug');
+    const renIdx = srv.indexOf('renameCategory: async');
+    const renSlice = srv.slice(renIdx, renIdx + 2600);
+    expect(renSlice).toContain('category_id IS NULL');
+    expect(renSlice).toContain('category_id = $2');
+  });
 });
