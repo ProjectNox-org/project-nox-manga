@@ -96,6 +96,14 @@ export const POST = async ({ request, locals, platform }: any) => {
             winner.season_xp, getLevelFromXp(winner.season_xp || 0), titleObj.name
           ]
         );
+        // The Hall of Fame titles live only in levels.ts (no migration seeds them): register the item first,
+        // archived and unpurchasable like the achievement titles, or member_inventory's FK aborts the reset.
+        await client.query(
+          `INSERT INTO public.shop_items (id, name, description, kind, rarity, price_xp, is_active, status, style_data)
+           VALUES ($1, $2, $3, 'TITLE', $4, 0, false, 'ARCHIVED', jsonb_build_object('badge_color', $5::text, 'min_level', 1))
+           ON CONFLICT (id) DO NOTHING`,
+          [titleObj.id, titleObj.name, titleObj.description, String(titleObj.tier).toUpperCase(), titleObj.color]
+        );
         await client.query(
           `INSERT INTO public.member_inventory (user_id, item_id, origin, acquired_at)
            VALUES ($1, $2, 'EVENT', now())
