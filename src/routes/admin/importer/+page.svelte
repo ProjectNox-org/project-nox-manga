@@ -39,6 +39,7 @@
   } from '@lucide/svelte';
   import { relativeTime } from '$lib/types';
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
+  import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
 
   let { data, form } = $props();
 
@@ -2144,6 +2145,10 @@
       {/if}
 
       <!-- 1b. Área Dedicada: Erros & Retries -->
+      {#if currentTab === 'atividade'}
+        <!-- M13: task history with filters, details, auto refresh and CSV -->
+        <section class="panel-card" style="margin-top: 24px;"><ImporterActivityPanel /></section>
+      {/if}
       {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'erros'}
       <section class="panel-card" style="margin-top: 24px;" id="sec-retries">
         <div class="panel-header">
