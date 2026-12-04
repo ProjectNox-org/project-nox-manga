@@ -13,7 +13,7 @@
     Lock
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
-  import { invalidateAll } from '$app/navigation';
+  import { invalidateAll, goto } from '$app/navigation';
 
   let { data } = $props();
 
@@ -27,24 +27,139 @@
   let daysLeft = $derived(Math.max(0, Math.floor((seasonEndTime - Date.now()) / (1000 * 60 * 60 * 24))));
   let hoursLeft = $derived(Math.max(0, Math.floor(((seasonEndTime - Date.now()) % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60))));
 
-  function formatDate(isoStr: string) {
+  const STATUS_PT: Record<string, string> = { ativa: 'Ativa', agendada: 'Agendada', encerrada: 'Encerrada' };
+  const ACTION_PT: Record<string, string> = {
+    season_created: 'Temporada criada',
+    season_updated: 'Temporada alterada',
+    season_reset: 'Temporada encerrada',
+    ranking_export: 'Ranking exportado'
+  };
+
+  function fmtBr(isoStr: string) {
     if (!isoStr) return '-';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return isoStr;
+    return d.toLocaleString('pt-BR', { timeZone: data.timezone, dateStyle: 'short', timeStyle: 'short' });
+  }
+
+  // datetime-local value (YYYY-MM-DDTHH:mm) in Brasília time, for editing an existing season.
+  function toLocalInput(isoStr: string) {
+    if (!isoStr) return '';
+    const p: Record<string, string> = Object.fromEntries(
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: data.timezone,
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+      })
+        .formatToParts(new Date(isoStr))
+        .map((x) => [x.type, x.value])
+    );
+    return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+  }
+
+  let seasonForm = $state<{ mode: 'create' | 'edit'; id: string | null; name: string; starts_at: string; ends_at: string; rules_text: string } | null>(null);
+  let seasonError = $state('');
+  let seasonBusy = $state(false);
+
+  function openCreateSeason() {
+    seasonError = '';
+    seasonForm = { mode: 'create', id: null, name: '', starts_at: '', ends_at: '', rules_text: '' };
+  }
+
+  function openEditSeason(s: any) {
+    seasonError = '';
+    seasonForm = {
+      mode: 'edit',
+      id: s.id,
+      name: s.name,
+      starts_at: toLocalInput(s.starts_at),
+      ends_at: toLocalInput(s.ends_at),
+      rules_text: s.rules_text ?? ''
+    };
+  }
+
+  async function saveSeason(e: SubmitEvent) {
+    e.preventDefault();
+    if (!seasonForm || seasonBusy) return;
+    const f = seasonForm;
+    seasonError = '';
+    // Both values share the YYYY-MM-DDTHH:mm format, so string order is date order.
+    if (!(f.ends_at > f.starts_at)) {
+      seasonError = 'A data de fim precisa ser depois da data de início.';
+      return;
+    }
+    seasonBusy = true;
     try {
-      const d = new Date(isoStr);
-      return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
-    } catch {
-      return isoStr;
+      const creating = f.mode === 'create';
+      const res = await fetch(creating ? '/api/admin/rankings/temporadas' : `/api/admin/rankings/temporadas/${f.id}`, {
+        method: creating ? 'POST' : 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: f.name, starts_at: f.starts_at, ends_at: f.ends_at, rules_text: f.rules_text })
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        seasonError = j.error || j.message || 'Não foi possível salvar a temporada.';
+        return;
+      }
+      seasonForm = null;
+      statusNotice = { type: 'success', message: creating ? 'Temporada agendada.' : 'Temporada atualizada.' };
+      await invalidateAll();
+    } catch (err) {
+      seasonError = (err as Error).message || 'Erro de comunicação com o servidor.';
+    } finally {
+      seasonBusy = false;
     }
   }
 
-  function formatDateTime(isoStr: string) {
-    if (!isoStr) return '-';
+  function pickSeason(e: Event) {
+    goto(`?temporada=${encodeURIComponent((e.currentTarget as HTMLSelectElement).value)}`);
+  }
+
+  let xpOpen = $state(false);
+  let xpLoading = $state(false);
+  let xpError = $state('');
+  let xpData = $state<any>(null);
+  let xpQuery = $state('');
+  let xpResults = $state<any[]>([]);
+  let searchSeq = 0;
+
+  async function openXp(userId: string) {
+    xpOpen = true;
+    xpLoading = true;
+    xpError = '';
+    xpData = null;
     try {
-      const d = new Date(isoStr);
-      return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return isoStr;
+      const res = await fetch(`/api/admin/rankings/xp/${userId}`);
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) xpError = j.error || j.message || 'Não foi possível carregar a ficha de XP.';
+      else xpData = j;
+    } catch (err) {
+      xpError = (err as Error).message || 'Erro de comunicação com o servidor.';
+    } finally {
+      xpLoading = false;
     }
+  }
+
+  function closeXp() {
+    xpOpen = false;
+    xpData = null;
+  }
+
+  async function searchMembers() {
+    const q = xpQuery.trim();
+    const seq = ++searchSeq;
+    if (q.length < 2) {
+      xpResults = [];
+      return;
+    }
+    const res = await fetch(`/api/internal/users/search?q=${encodeURIComponent(q)}`);
+    const j = await res.json().catch(() => ({ users: [] }));
+    if (seq !== searchSeq) return; // a newer search already ran
+    xpResults = res.ok ? (j.users ?? []) : [];
+  }
+
+  function portalToBody(node: HTMLElement) {
+    document.body.appendChild(node);
+    return { destroy: () => node.remove() };
   }
 
   function formatNumber(num: number | null | undefined) {
@@ -61,7 +176,7 @@
       const res = await fetch('/api/admin/rankings/reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmation: confirmationInput })
+        body: JSON.stringify({ confirmation: confirmationInput, season_id: data.season?.id })
       });
 
       const result = await res.json();
@@ -69,7 +184,7 @@
       if (!res.ok || !result.ok) {
         statusNotice = {
           type: 'error',
-          message: result.error || 'Erro ao redefinir temporada.'
+          message: result.error || result.message || 'Erro ao redefinir temporada.'
         };
       } else {
         statusNotice = {
@@ -90,6 +205,8 @@
     }
   }
 </script>
+
+<svelte:window onkeydown={(e) => { if (e.key !== 'Escape') return; if (xpOpen) closeXp(); else if (seasonForm) seasonForm = null; }} />
 
 <svelte:head>
   <title>Rankings & Temporadas | Project Nox Admin</title>
@@ -144,7 +261,7 @@
       <div class="season-timeline">
         <div class="timeline-item">
           <Calendar size={14} />
-          <span>{formatDate(data.season.starts_at)} — {formatDate(data.season.ends_at)}</span>
+          <span>{fmtBr(data.season.starts_at)} — {fmtBr(data.season.ends_at)}</span>
         </div>
         <div class="timeline-item time-remaining">
           <Clock size={14} />
@@ -179,45 +296,176 @@
     </div>
   </div>
 
-  <!-- Top 3 Contenders on Current Podium -->
-  <section class="admin-section-card">
+  <!-- Temporadas: seletor, cronograma, agendar/editar (Líder) -->
+  <section class="admin-section-card" data-testid="temporadas">
     <div class="section-card-header">
       <div class="header-left">
-        <Sparkles size={18} class="sparkle-gold" />
-        <h3>Líderes do Pódio (Candidatos ao Hall da Fama)</h3>
+        <Calendar size={18} />
+        <h3>Temporadas</h3>
       </div>
-      <span class="section-tag">Temporada {data.season?.number ?? '—'}</span>
+      <div class="season-header-actions">
+        {#if data.role === 'ADMIN'}
+          <button type="button" class="btn-secondary-action" data-testid="temporada-nova" onclick={openCreateSeason}>Agendar temporada</button>
+        {/if}
+        <a class="btn-secondary-action" href="/api/admin/rankings/exportar?temporada={data.selected?.id ?? ''}" download>Exportar CSV</a>
+      </div>
     </div>
 
-    {#if data.metrics.topContenders && data.metrics.topContenders.length > 0}
-      <div class="top-contenders-row">
-        {#each data.metrics.topContenders as contender, idx (contender.id || idx)}
-          <div class="contender-box place-{idx + 1}">
-            <div class="contender-rank-pill">
-              {#if idx === 0}👑 1º Lugar{:else if idx === 1}🥈 2º Lugar{:else if idx === 2}🥉 3º Lugar{:else}#{idx + 1}{/if}
-            </div>
-            <UserAvatar
-              avatarId={contender.avatar_id}
-              crop={contender.avatar_crop}
-              displayName={contender.display_name}
-              frameId={contender.avatar_frame_id}
-              size={54}
-            />
-            <strong
-              class="contender-name"
-              style={contender.name_color ? `color: ${contender.name_color};` : ''}
-            >
-              {contender.display_name}
-            </strong>
-            <span class="contender-handle">@{contender.username}</span>
-            <span class="contender-xp">{formatNumber(contender.season_xp)} XP</span>
-          </div>
-        {/each}
+    {#if data.seasons && data.seasons.length > 0}
+      <div class="season-picker">
+        <label for="temporada-select">Temporada exibida</label>
+        <select id="temporada-select" data-testid="temporada-select" value={data.selected?.id ?? ''} onchange={pickSeason}>
+          {#each data.seasons as s (s.id)}
+            <option value={s.id}>{s.name} ({STATUS_PT[s.status] ?? s.status})</option>
+          {/each}
+        </select>
+      </div>
+
+      <p class="metric-subtext">Todas as datas estão no horário de Brasília.</p>
+      <div class="table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Nº</th>
+              <th>Nome</th>
+              <th>Início</th>
+              <th>Fim</th>
+              <th>Status</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each data.seasons as s (s.id)}
+              <tr>
+                <td>{s.number}</td>
+                <td>
+                  {s.name}
+                  <details>
+                    <summary>Regras</summary>
+                    <p class="rules-text">{s.rules_text || 'Sem regras cadastradas.'}</p>
+                  </details>
+                </td>
+                <td>{fmtBr(s.starts_at)}</td>
+                <td>{fmtBr(s.ends_at)}</td>
+                <td data-testid="temporada-status">{STATUS_PT[s.status] ?? s.status}</td>
+                <td>
+                  {#if s.status === 'agendada' && data.role === 'ADMIN'}
+                    <button type="button" class="btn-secondary-action" data-testid="temporada-editar" onclick={() => openEditSeason(s)}>Editar</button>
+                  {:else if s.status === 'encerrada'}
+                    <span class="metric-subtext">Encerrada — não pode ser reaberta</span>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
       </div>
     {:else}
-      <p class="empty-text">Nenhum leitor pontuou nesta temporada ainda.</p>
+      <p class="empty-text">Nenhuma temporada cadastrada ainda.</p>
+    {/if}
+
+    {#if seasonForm}
+      <form class="season-form" data-testid="temporada-form" onsubmit={saveSeason}>
+        <h4>{seasonForm.mode === 'create' ? 'Agendar temporada' : 'Editar temporada agendada'}</h4>
+        <label>
+          Nome
+          <input type="text" required bind:value={seasonForm.name} />
+        </label>
+        <label>
+          Início (Brasília)
+          <input type="datetime-local" required bind:value={seasonForm.starts_at} />
+        </label>
+        <label>
+          Fim (Brasília)
+          <input type="datetime-local" required bind:value={seasonForm.ends_at} />
+        </label>
+        <label>
+          Regras
+          <textarea rows="4" bind:value={seasonForm.rules_text}></textarea>
+        </label>
+        {#if seasonError}
+          <p class="modal-error-alert" data-testid="temporada-erro" role="alert">{seasonError}</p>
+        {/if}
+        <div class="season-form-actions">
+          <button type="button" class="btn-cancel" onclick={() => (seasonForm = null)} disabled={seasonBusy}>Cancelar</button>
+          <button type="submit" class="btn-secondary-action" disabled={seasonBusy}>{seasonBusy ? 'Salvando…' : 'Salvar'}</button>
+        </div>
+      </form>
     {/if}
   </section>
+
+  <!-- Pódio (temporada encerrada/agendada) ou ranking (temporada ativa) -->
+  {#if !data.selected || data.selected.is_active}
+    <section class="admin-section-card" data-testid="ranking">
+      <div class="section-card-header">
+        <div class="header-left">
+          <Sparkles size={18} class="sparkle-gold" />
+          <h3>Ranking da temporada ativa (top 50)</h3>
+        </div>
+      </div>
+
+      {#if data.metrics.leaderboard && data.metrics.leaderboard.length > 0}
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Posição</th>
+                <th>Membro</th>
+                <th style="text-align: right">XP da temporada</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each data.metrics.leaderboard as r (r.id)}
+                <tr>
+                  <td>{r.position}º</td>
+                  <td>
+                    <strong>{r.display_name}</strong>
+                    <span class="contender-handle">@{r.username}</span>
+                    {#if r.suspended}<span class="suspended-badge" data-testid="ranking-suspenso">Suspenso</span>{/if}
+                  </td>
+                  <td style="text-align: right" class="xp-val">{formatNumber(r.season_xp)} XP</td>
+                  <td>
+                    <button type="button" class="btn-secondary-action" data-testid="ranking-xp" onclick={() => openXp(r.id)}>XP</button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else}
+        <p class="empty-text">Nenhum leitor pontuou nesta temporada ainda.</p>
+      {/if}
+      <p class="metric-subtext">Empate: fica à frente a conta mais antiga.</p>
+    </section>
+  {:else}
+    <section class="admin-section-card" data-testid="podio">
+      <div class="section-card-header">
+        <div class="header-left">
+          <Sparkles size={18} class="sparkle-gold" />
+          <h3>Pódio — {data.selected.name}</h3>
+        </div>
+        <span class="section-tag">{STATUS_PT[data.selected.status] ?? data.selected.status}</span>
+      </div>
+
+      {#if data.winners && data.winners.length > 0}
+        <div class="top-contenders-row">
+          {#each data.winners as w (w.place)}
+            <div class="contender-box place-{w.place}">
+              <div class="contender-rank-pill">{w.place}º lugar</div>
+              <strong class="contender-name">{w.display_name}</strong>
+              <span class="contender-handle">@{w.username}</span>
+              <span class="contender-xp">{formatNumber(w.season_xp)} XP · nível {w.final_level ?? '—'}</span>
+              {#if w.suspended}<span class="suspended-badge">Suspenso</span>{/if}
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <p class="empty-text">Sem pódio registrado.</p>
+      {/if}
+      <p class="metric-subtext">Temporadas encerradas guardam só o pódio (top 3).</p>
+    </section>
+  {/if}
 
   <!-- Impact Preview Card -->
   <section class="admin-section-card impact-preview-card">
@@ -268,6 +516,7 @@
       Por segurança máxima, a confirmação exige digitação explícita.
     </p>
 
+    {#if data.role === 'ADMIN'}
     <div class="danger-actions">
       <button
         type="button"
@@ -280,6 +529,34 @@
         <span>Iniciar Reset da Temporada</span>
       </button>
     </div>
+    {/if}
+  </section>
+
+  <!-- Histórico de temporadas (audit_log) -->
+  <section class="admin-section-card" data-testid="temporadas-historico">
+    <div class="section-card-header">
+      <div class="header-left">
+        <Clock size={18} />
+        <h3>Histórico de temporadas</h3>
+      </div>
+    </div>
+
+    {#if data.history && data.history.length > 0}
+      <ul class="history-list">
+        {#each data.history as h, i (i)}
+          <li>
+            <span>{fmtBr(h.created_at)}</span>
+            <strong>{ACTION_PT[h.action] ?? h.action}</strong>
+            por {h.actor_display_name || h.actor_username || 'Sistema'}
+            {#if h.action === 'season_updated' && h.metadata?.before && h.metadata?.after}
+              <br /><small>Início: {fmtBr(h.metadata.before.starts_at)} → {fmtBr(h.metadata.after.starts_at)} · Fim: {fmtBr(h.metadata.before.ends_at)} → {fmtBr(h.metadata.after.ends_at)}</small>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="empty-text">Nenhuma alteração de temporada registrada.</p>
+    {/if}
   </section>
 
   <!-- Audit Log Table -->
@@ -308,7 +585,7 @@
           <tbody>
             {#each data.resets as reset (reset.id)}
               <tr>
-                <td>{formatDateTime(reset.executed_at)}</td>
+                <td>{fmtBr(reset.executed_at)}</td>
                 <td><span class="season-id-pill">{reset.season_id}</span></td>
                 <td>{reset.admin_email || 'Admin'}</td>
                 <td style="text-align: center">{formatNumber(reset.total_members_reset)}</td>
@@ -324,6 +601,82 @@
     {/if}
   </section>
 </div>
+
+<!-- Ficha de XP -->
+{#if xpOpen}
+  <div class="modal-backdrop" use:portalToBody onclick={closeXp}>
+    <div class="xp-card" data-testid="xp-ficha" role="dialog" aria-modal="true" aria-label="Ficha de XP" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+      <div class="modal-header">
+        <div class="modal-header-title"><h2>Ficha de XP</h2></div>
+        <button type="button" class="btn-close-modal" aria-label="Fechar" onclick={closeXp}><X size={18} /></button>
+      </div>
+
+      <label class="xp-search" for="xp-busca">
+        Buscar membro
+        <input id="xp-busca" data-testid="xp-busca" type="search" autocomplete="off" placeholder="@usuario ou nome (mín. 2 letras)" bind:value={xpQuery} oninput={searchMembers} />
+      </label>
+      {#if xpResults.length > 0}
+        <div class="xp-results">
+          {#each xpResults as u (u.id)}
+            <button type="button" class="xp-result" onclick={() => openXp(u.id)}>
+              {u.display_name} <span class="contender-handle">@{u.username}</span>
+              {#if u.suspended}<span class="suspended-badge">Suspenso</span>{/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if xpLoading}
+        <p>Carregando…</p>
+      {:else if xpError}
+        <p class="modal-error-alert" role="alert">{xpError}</p>
+      {:else if xpData}
+        <h3>{xpData.member.display_name} <span class="contender-handle">@{xpData.member.username}</span></h3>
+        {#if xpData.member.suspended}<span class="suspended-badge">Suspenso</span>{/if}
+        <div class="xp-balances">
+          <div><span>XP</span><strong>{formatNumber(xpData.member.xp)}</strong></div>
+          <div><span>XP da temporada</span><strong>{formatNumber(xpData.member.season_xp)}</strong></div>
+          <div><span>XP total</span><strong>{formatNumber(xpData.member.lifetime_xp)}</strong></div>
+        </div>
+
+        <h4>Por fonte</h4>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Fonte</th><th style="text-align: right">Quantidade</th><th style="text-align: right">Total</th></tr></thead>
+            <tbody>
+              {#each xpData.sources as src (src.source)}
+                <tr><td>{src.source}</td><td style="text-align: right">{formatNumber(src.count)}</td><td style="text-align: right">{formatNumber(src.total)} XP</td></tr>
+              {:else}
+                <tr><td colspan="3">Nenhum ganho registrado.</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <p class="metric-subtext">
+          Registrado no livro-razão: <strong>{formatNumber(xpData.ledger_total)} XP</strong>
+          {#if Number(xpData.ledger_total) !== Number(xpData.member.lifetime_xp)}
+            (diferente do XP total de {formatNumber(xpData.member.lifetime_xp)}: XP anterior ao livro-razão ou conquistas sem registro)
+          {/if}
+        </p>
+
+        <h4>Últimos ganhos</h4>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Fonte</th><th style="text-align: right">XP</th><th>Obra</th><th>Data</th></tr></thead>
+            <tbody>
+              {#each xpData.awards as a, i (i)}
+                <tr><td>{a.source}</td><td style="text-align: right">{formatNumber(a.amount)}</td><td>{a.work_title || '-'}</td><td>{fmtBr(a.created_at)}</td></tr>
+              {:else}
+                <tr><td colspan="4">Nenhum ganho recente.</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
 
 <!-- Confirmation Modal -->
 {#if showResetModal}
@@ -972,4 +1325,38 @@
   }
   .season-missing { margin: 6px 0 0; font-size: 0.8rem; color: #fbbf24; }
   .btn-trigger-reset:disabled { opacity: 0.5; cursor: not-allowed; }
+  .season-header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-secondary-action {
+    display: inline-flex; align-items: center; min-height: 40px; padding: 8px 14px; border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2); background: transparent; color: inherit; font: inherit; cursor: pointer; text-decoration: none;
+  }
+  .btn-secondary-action:disabled { opacity: 0.5; cursor: not-allowed; }
+  .season-picker { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+  .season-picker select, .season-form input, .season-form textarea, .xp-search input {
+    width: 100%; box-sizing: border-box; min-height: 40px; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.15); background: #0f0f17; color: inherit; font: inherit;
+  }
+  .season-form { display: grid; gap: 10px; margin-top: 16px; padding: 16px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 12px; }
+  .season-form label, .xp-search { display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; }
+  .season-form-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+  .rules-text { white-space: pre-wrap; font-size: 0.85rem; margin: 6px 0 0; }
+  .suspended-badge { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; background: rgba(239, 68, 68, 0.15); color: #f87171; }
+  .history-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; font-size: 0.9rem; }
+  .xp-card {
+    width: 100%; max-width: 640px; max-height: 90vh; overflow: auto; box-sizing: border-box; padding: 20px;
+    background: #15151f; color: inherit; border-radius: 14px;
+  }
+  .xp-balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 12px 0; }
+  .xp-balances div { display: flex; flex-direction: column; gap: 4px; padding: 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); }
+  .xp-results { display: grid; gap: 6px; margin-top: 8px; }
+  .xp-result {
+    min-height: 40px; text-align: left; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.12);
+    background: transparent; color: inherit; font: inherit; cursor: pointer;
+  }
+  @media (max-width: 640px) {
+    .admin-page-container { padding: 16px 12px 60px; }
+    .btn-secondary-action, .xp-result, .btn-close-modal, .btn-cancel { min-height: 40px; min-width: 40px; }
+    .admin-table { font-size: 0.8rem; }
+    .xp-card { padding: 14px; }
+  }
 </style>
