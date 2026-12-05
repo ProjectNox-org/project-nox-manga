@@ -46,7 +46,7 @@ export async function listMembers(q: string, page: number, env?: any) {
   ]);
   const rows = list.rows || [];
   return {
-    members: rows.map(({ total, ...m }: any) => m),
+    members: rows.map(({ total: _total, ...m }: any) => m),
     total: rows.length ? Number(rows[0].total) : 0,
     counts: counts.rows?.[0] || { members: 0, admin: 0, moderator: 0, staff: 0, suspended: 0 }
   };

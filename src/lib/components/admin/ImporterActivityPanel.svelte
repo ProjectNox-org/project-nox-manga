@@ -25,6 +25,7 @@
   let details = $state<Record<string, any>>({});
 
   const query = $derived.by(() => {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporário local, não é estado reativo
     const p = new URLSearchParams({ janela });
     if (status) p.set('status', status);
     if (obra.trim()) p.set('obra', obra.trim());
@@ -78,6 +79,7 @@
   async function refresh() {
     const body = await fetchPage(null);
     if (!body) return;
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporário local, não é estado reativo
     const byId = new Map(items.map((i) => [i.id, i]));
     for (const i of body.items) byId.set(i.id, i);
     const sign = ordem === 'asc' ? 1 : -1;
@@ -89,7 +91,7 @@
 
   let debounce: ReturnType<typeof setTimeout>;
   $effect(() => {
-    query;
+    void query;
     clearTimeout(debounce);
     debounce = setTimeout(reload, 350);
     return () => clearTimeout(debounce);

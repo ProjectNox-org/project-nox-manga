@@ -6,10 +6,8 @@
     User,
     BookOpen,
     MessageSquare,
-    AlertTriangle,
     XCircle,
     ArrowUpRight,
-    Search,
     Shield,
     ChevronDown,
     ChevronUp,
@@ -249,7 +247,7 @@
             <div class="cluster-reasons-wrap">
               <span class="cluster-reasons-label">Motivos apontados:</span>
               <div class="cluster-reasons-list">
-                {#each cluster.reasons as r}
+                {#each cluster.reasons as r (r)}
                   <span class="cluster-reason-pill">{r}</span>
                 {/each}
               </div>

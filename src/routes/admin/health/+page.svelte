@@ -1,4 +1,5 @@
 <script lang="ts">
+  /* global __APP_COMMIT__, __APP_BUILT_AT__ */
   import {
     Activity,
     Database,

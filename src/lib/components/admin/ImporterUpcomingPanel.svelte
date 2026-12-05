@@ -39,6 +39,7 @@
     const mine = ++seq;
     loading = true;
     try {
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporário local, não é estado reativo
       const p = new URLSearchParams({ vista });
       if (aplicado.prioridade) p.set('prioridade', aplicado.prioridade);
       if (aplicado.obra.trim()) p.set('obra', aplicado.obra.trim());

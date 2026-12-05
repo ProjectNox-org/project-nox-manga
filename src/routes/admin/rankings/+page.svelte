@@ -12,7 +12,6 @@
     CheckCircle2,
     Lock
   } from '@lucide/svelte';
-  import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { invalidateAll, goto } from '$app/navigation';
 
   let { data } = $props();

@@ -424,6 +424,7 @@ export type OwnerAction = (typeof OWNER_ACTIONS)[number];
 // only the public site keys may be edited from the panel.
 export const PUBLIC_SETTING_KEYS = ['site_name', 'description', 'contact'] as const;
 
+// eslint-disable-next-line no-control-regex -- remove caracteres de controle de propósito
 const SETTING_CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F]/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -450,7 +451,7 @@ export function validateSettingValue(key: string, raw: unknown): { ok: true; val
 
 export async function runOwnerAction(action: OwnerAction, data: Data, actorId: string, platformEnv?: any) {
   const out = await withYugabyteTransaction(platformEnv, async (client: Client) => {
-    let target: string | null = uuidOrNull(data.id);
+    const target: string | null = uuidOrNull(data.id);
     let res: { rowCount?: number | null };
     if (action === 'setting') {
       const key = text(data.key);

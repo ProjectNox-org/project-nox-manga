@@ -2,12 +2,10 @@
   import { action } from '$lib/actions';
   import { invalidateAll } from '$app/navigation';
   import {
-    Settings,
     Database,
     Cloud,
     Shield,
     CheckCircle2,
-    AlertCircle,
     Server,
     HardDrive,
     Globe,
@@ -417,7 +415,7 @@
                 </tr>
               </thead>
               <tbody>
-                {#each data.storageShards as shard}
+                {#each data.storageShards as shard (shard.id)}
                   <tr>
                     <td>
                       <div class="shard-name-cell">

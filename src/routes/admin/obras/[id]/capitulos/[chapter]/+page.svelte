@@ -67,6 +67,7 @@
   let dirty = $derived(JSON.stringify({ number, title, chapterKind, edition, language, pages: pages.map((p) => p.id) }) !== savedVersion);
   // B-084: pages uploaded in this visit and not saved in the chapter yet. If the staff member gives them up
   // (removes the page or leaves without saving) the media is discarded instead of staying orphaned in STAFF_STORAGE.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporário local, não é estado reativo
   const unsavedUploads = new Set<string>();
   function discardUnsaved(ids: string[], beacon = false) {
     const gone = ids.filter((id) => unsavedUploads.delete(id));
