@@ -214,8 +214,8 @@ export const POST = async ({ locals, params, request, platform }: any) => {
   const parts = params.path.split('/');
   if (parts[0] === 'events' && parts[1] === 'read') {
     const body = await request.json().catch(() => ({}));
-    const chapterId = String(body.chapter_id || '').trim();
-    if (!chapterId) error(400, 'chapter_id é obrigatório');
+    const chapterId = String(body.chapter_id || body.chapterId || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(chapterId)) error(400, 'chapter_id é obrigatório');
 
     const userId = locals.user?.id || null;
     const platformEnv = platform?.env;
@@ -232,15 +232,11 @@ export const POST = async ({ locals, params, request, platform }: any) => {
       ).catch(() => {});
     }
 
-    await executeYugabyteSql(
-      `UPDATE public.chapters SET views_total = views_total + 1 WHERE id = $1;`,
-      [chapterId],
-      platformEnv
-    ).catch(() => {});
+    // Views are counted (deduplicated) by /api/chapters/[id]/view; an unauthenticated raw increment here let anyone inflate trending.
 
     return json({
       ok: true,
-      view: { counted: true },
+      view: { counted: false },
       xp: null
     }, { headers: { 'Access-Control-Allow-Origin': '*' } });
   }
