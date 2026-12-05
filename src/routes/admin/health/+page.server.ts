@@ -383,7 +383,9 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
       let first: string | null = null;
       try {
         first = JSON.parse(pagesRes.text || '{}').pages?.[0]?.url || null;
-      } catch {}
+      } catch {
+        // not JSON: treated below as a chapter with no pages
+      }
       const img = first ? await probe(new URL(first, site).toString(), UA_DESKTOP) : null;
       if (!img) setStatus(reader, 'CRITICO', 'Capítulo mais recente respondeu sem nenhuma página.');
       else rateProbe(reader, img, 'Primeira página do capítulo mais recente', 1500, 4000);
