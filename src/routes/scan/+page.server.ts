@@ -16,6 +16,16 @@ import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
 import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
+import { checkScanInvitesBlocked, checkScanUploadsBlocked } from '$lib/server/scan-maintenance';
+import { parseScanBannerCropInput } from '$lib/scan-banner-crop';
+import {
+  isScanSettingsRole,
+  isValidMediaUuid,
+  normalizeDisplayPreposition,
+  validateSafeFluxerInput,
+  validateSafeHttpUrl,
+  validateScanWebhookUrl
+} from '$lib/scan-settings-validation';
 import { buildScanWorkspaceUrl, isUuidString, normalizeScanSlug, RESERVED_SCAN_SLUGS } from '$lib/scan-url';
 import { findCanonicalPositionForInviteCode, SCAN_INVITE_ROLE_OPTIONS } from '$lib/scan-roles';
 import {
@@ -1485,132 +1495,282 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
 export const actions: Actions = {
   updateProfile: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'updateProfile', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
+    const scanId = String(formData.get('scan_id') || '').trim();
     const description = (formData.get('description') as string)?.trim() || '';
     const discord = (formData.get('discord') as string)?.trim() || '';
     const website = (formData.get('website') as string)?.trim() || '';
-    const rawPrep = (formData.get('display_preposition') as string)?.trim() || 'de';
-    const displayPreposition = ['de', 'da', 'do'].includes(rawPrep) ? rawPrep : 'de';
+    const displayPreposition = normalizeDisplayPreposition(formData.get('display_preposition'));
+
+    if (!isValidMediaUuid(scanId)) {
+      return fail(400, { action: 'updateProfile', message: 'Scan inválida.' });
+    }
+    const discordCheck = validateSafeHttpUrl(discord, 'Link do Discord');
+    if (!discordCheck.ok) return fail(400, { action: 'updateProfile', message: discordCheck.message });
+    const webCheck = validateSafeHttpUrl(website, 'Website oficial');
+    if (!webCheck.ok) return fail(400, { action: 'updateProfile', message: webCheck.message });
 
     const memberResult = await executeYugabyteSql<{ role: string }>(
-      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
+      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
     const memberRow = memberResult.rows[0] || null;
 
-    if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      return fail(403, { message: 'Permissão negada. Apenas o Dono ou Gerentes podem editar as informações da scan.' });
+    if (!isScanSettingsRole(memberRow?.role, locals.role)) {
+      return fail(403, { action: 'updateProfile', message: 'Permissão negada. Apenas o Dono ou Gerentes podem editar as informações da scan.' });
     }
 
     const result = await executeYugabyteSql(
       `UPDATE public.scans SET description = $2, discord = $3, website = $4,
          display_preposition = $5, updated_at = now()
-       WHERE id = $1 AND ($6::text = 'ADMIN' OR EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7 AND role IN ('OWNER', 'ADMIN')
-       ))`,
-      [scanId, description.slice(0, 2000), discord.slice(0, 255), website.slice(0, 255), displayPreposition, locals.role, locals.user.id], platform?.env
+       WHERE id = $1`,
+      [scanId, description.slice(0, 2000), discordCheck.value, webCheck.value, displayPreposition], platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Permissão negada ou scan inexistente.' });
-    return { success: true, profileUpdated: true };
+    if (result.rowCount === 0) return fail(404, { action: 'updateProfile', message: 'Scan inexistente.' });
+    invalidateScansDirectoryCache();
+    return { success: true, action: 'updateProfile', profileUpdated: true };
   },
 
   updateScanBranding: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'updateScanBranding', message: 'Não autenticado. Faça login novamente.' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
-    const name = (formData.get('name') as string)?.trim();
-    const description = (formData.get('description') as string)?.trim() || '';
-    const bio = (formData.get('bio') as string)?.trim() || '';
-    const discord = (formData.get('discord') as string)?.trim() || '';
-    const fluxer = (formData.get('fluxer') as string)?.trim() || '';
-    const website = (formData.get('website') as string)?.trim() || '';
-    const rawPrep = (formData.get('display_preposition') as string)?.trim() || 'de';
-    const displayPreposition = ['de', 'da', 'do'].includes(rawPrep) ? rawPrep : 'de';
-    const logoId = formData.get('logo_id') as string | null;
-    const bannerId = formData.get('banner_id') as string | null;
+    const scanId = String(formData.get('scan_id') || '').trim();
+    if (!isValidMediaUuid(scanId)) {
+      return fail(400, { action: 'updateScanBranding', message: 'Identificador da Scan inválido.' });
+    }
 
     const memberResult = await executeYugabyteSql<{ role: string }>(
-      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
+      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
     const memberRow = memberResult.rows[0] || null;
 
-    if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      if (locals.role !== 'ADMIN') {
-        return fail(403, { message: 'Apenas o Dono ou Gerentes da scan podem editar o perfil e identidade visual.' });
+    if (!isScanSettingsRole(memberRow?.role, locals.role)) {
+      return fail(403, { action: 'updateScanBranding', message: 'Apenas o Dono ou Gerentes da Scan podem editar o perfil e identidade visual.' });
+    }
+
+    const hasNameField = formData.has('name');
+    const name = hasNameField ? (formData.get('name') as string)?.trim() || '' : '';
+    if (hasNameField && (name.length < 2 || name.length > 100)) {
+      return fail(400, { action: 'updateScanBranding', message: 'O nome da Scan deve ter entre 2 e 100 caracteres.' });
+    }
+
+    const bio = (formData.get('bio') as string)?.trim() || '';
+    if (bio.length > 500) {
+      return fail(400, { action: 'updateScanBranding', message: 'A bio curta deve ter no máximo 500 caracteres.' });
+    }
+
+    const description = (formData.get('description') as string)?.trim() || '';
+    if (description.length > 2000) {
+      return fail(400, { action: 'updateScanBranding', message: 'A descrição institucional deve ter no máximo 2000 caracteres.' });
+    }
+
+    const webCheck = validateSafeHttpUrl(formData.get('website') as string, 'Website oficial');
+    if (!webCheck.ok) return fail(400, { action: 'updateScanBranding', message: webCheck.message });
+
+    const discordCheck = validateSafeHttpUrl(formData.get('discord') as string, 'Link do Discord');
+    if (!discordCheck.ok) return fail(400, { action: 'updateScanBranding', message: discordCheck.message });
+
+    const fluxerCheck = validateSafeFluxerInput(formData.get('fluxer') as string);
+    if (!fluxerCheck.ok) return fail(400, { action: 'updateScanBranding', message: fluxerCheck.message });
+
+    const displayPreposition = normalizeDisplayPreposition(formData.get('display_preposition'));
+
+    const rawLogoId = formData.get('logo_id');
+    const hasLogoField = rawLogoId !== null && rawLogoId !== undefined;
+    const cleanLogoId = typeof rawLogoId === 'string' ? rawLogoId.trim() : '';
+    if (hasLogoField && cleanLogoId !== '') {
+      if (!isValidMediaUuid(cleanLogoId)) {
+        return fail(400, { action: 'updateScanBranding', message: 'Identificador de logo inválido.' });
+      }
+      const mediaCheck = await executeYugabyteSql<{ id: string }>(
+        `SELECT id FROM public.media WHERE id = $1 AND status = 'ACTIVE' AND storage_ready = true LIMIT 1`,
+        [cleanLogoId], platform?.env
+      );
+      if (mediaCheck.rowCount === 0) {
+        return fail(400, { action: 'updateScanBranding', message: 'O arquivo de logo enviado não está disponível no armazenamento.' });
       }
     }
 
-    const result = await executeYugabyteSql(
-      `UPDATE public.scans SET name = COALESCE(NULLIF($2, ''), name),
-         description = $3, bio = $4, discord = $5, fluxer = $6, website = $7,
-         display_preposition = $8,
-         logo_id = CASE WHEN $9::boolean THEN NULLIF($10, '')::uuid ELSE logo_id END,
-         banner_id = CASE WHEN $11::boolean THEN NULLIF($12, '')::uuid ELSE banner_id END,
-         updated_at = now()
-       WHERE id = $1 AND ($13::text = 'ADMIN' OR EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $14 AND role IN ('OWNER', 'ADMIN')
-       ))`,
-      [scanId, name?.slice(0, 100) || '', description.slice(0, 2000), bio.slice(0, 500), discord.slice(0, 255), fluxer.slice(0, 255), website.slice(0, 255), displayPreposition,
-        logoId !== null && logoId !== undefined, logoId?.trim() || '', bannerId !== null && bannerId !== undefined, bannerId?.trim() || '', locals.role, locals.user.id], platform?.env
-    );
-    if (result.rowCount === 0) return fail(403, { message: 'Permissão negada ou scan inexistente.' });
+    const rawBannerId = formData.get('banner_id');
+    const hasBannerField = rawBannerId !== null && rawBannerId !== undefined;
+    const cleanBannerId = typeof rawBannerId === 'string' ? rawBannerId.trim() : '';
+    if (hasBannerField && cleanBannerId !== '') {
+      if (!isValidMediaUuid(cleanBannerId)) {
+        return fail(400, { action: 'updateScanBranding', message: 'Identificador de banner inválido.' });
+      }
+      const mediaCheck = await executeYugabyteSql<{ id: string }>(
+        `SELECT id FROM public.media WHERE id = $1 AND status = 'ACTIVE' AND storage_ready = true LIMIT 1`,
+        [cleanBannerId], platform?.env
+      );
+      if (mediaCheck.rowCount === 0) {
+        return fail(400, { action: 'updateScanBranding', message: 'O arquivo de banner enviado não está disponível no armazenamento.' });
+      }
+    }
+
+    const hasCropField = formData.has('banner_crop');
+    const rawCrop = formData.get('banner_crop');
+    let shouldUpdateCrop = false;
+    let serializedCrop: string | null = null;
+    let parsedCropObj: ReturnType<typeof parseScanBannerCropInput> = null;
+
+    if (hasBannerField && cleanBannerId === '') {
+      shouldUpdateCrop = true;
+      serializedCrop = null;
+    } else if (hasCropField && typeof rawCrop === 'string' && rawCrop.trim() !== '') {
+      parsedCropObj = parseScanBannerCropInput(rawCrop);
+      if (!parsedCropObj) {
+        return fail(400, { action: 'updateScanBranding', message: 'Metadados de enquadramento do banner inválidos.' });
+      }
+      shouldUpdateCrop = true;
+      serializedCrop = JSON.stringify(parsedCropObj);
+    }
+
+    let updatedScanRow: any;
+    try {
+      const result = await executeYugabyteSql(
+        `UPDATE public.scans SET name = COALESCE(NULLIF($2, ''), name),
+           description = $3, bio = $4, discord = $5, fluxer = $6, website = $7,
+           display_preposition = $8,
+           logo_id = CASE WHEN $9::boolean THEN NULLIF($10, '')::uuid ELSE logo_id END,
+           banner_id = CASE WHEN $11::boolean THEN NULLIF($12, '')::uuid ELSE banner_id END,
+           banner_crop = CASE WHEN $13::boolean THEN $14::jsonb ELSE banner_crop END,
+           updated_at = now()
+         WHERE id = $1
+         RETURNING id, name, slug, description, bio, website, discord, fluxer,
+                   display_preposition, logo_id, banner_id,
+                   to_jsonb(scans)->'banner_crop' AS banner_crop, updated_at`,
+        [
+          scanId,
+          name,
+          description,
+          bio,
+          discordCheck.value,
+          fluxerCheck.value,
+          webCheck.value,
+          displayPreposition,
+          hasLogoField,
+          cleanLogoId,
+          hasBannerField,
+          cleanBannerId,
+          shouldUpdateCrop,
+          serializedCrop
+        ],
+        platform?.env
+      );
+      if (result.rowCount === 0) return fail(404, { action: 'updateScanBranding', message: 'Scan inexistente.' });
+      updatedScanRow = result.rows[0] || null;
+    } catch (err: any) {
+      if (err?.code === '42703') {
+        const requestsCustomCrop = Boolean(
+          parsedCropObj && (parsedCropObj.cropMode === 'custom_crop' || parsedCropObj.viewMode === 'contain')
+        );
+        if (requestsCustomCrop) {
+          return fail(503, {
+            action: 'updateScanBranding',
+            message: 'A coluna banner_crop ainda não foi aplicada no banco de dados. Execute a migração 20261205_scan_banner_crop.sql antes de salvar recorte/enquadramento.'
+          });
+        }
+        const fallbackRes = await executeYugabyteSql(
+          `UPDATE public.scans SET name = COALESCE(NULLIF($2, ''), name),
+             description = $3, bio = $4, discord = $5, fluxer = $6, website = $7,
+             display_preposition = $8,
+             logo_id = CASE WHEN $9::boolean THEN NULLIF($10, '')::uuid ELSE logo_id END,
+             banner_id = CASE WHEN $11::boolean THEN NULLIF($12, '')::uuid ELSE banner_id END,
+             updated_at = now()
+           WHERE id = $1
+           RETURNING id, name, slug, description, bio, website, discord, fluxer,
+                     display_preposition, logo_id, banner_id, updated_at`,
+          [
+            scanId,
+            name,
+            description,
+            bio,
+            discordCheck.value,
+            fluxerCheck.value,
+            webCheck.value,
+            displayPreposition,
+            hasLogoField,
+            cleanLogoId,
+            hasBannerField,
+            cleanBannerId
+          ],
+          platform?.env
+        );
+        if (fallbackRes.rowCount === 0) return fail(404, { action: 'updateScanBranding', message: 'Scan inexistente.' });
+        updatedScanRow = fallbackRes.rows[0] || null;
+      } else {
+        throw err;
+      }
+    }
+
     invalidateScansDirectoryCache();
-    return { success: true, brandingUpdated: true };
+    return { success: true, action: 'updateScanBranding', brandingUpdated: true, scan: updatedScanRow };
   },
 
   removeScanLogo: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'removeScanLogo', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
+    const scanId = String(formData.get('scan_id') || '').trim();
+    if (!isValidMediaUuid(scanId)) return fail(400, { action: 'removeScanLogo', message: 'Scan inválida.' });
 
     const memberResult = await executeYugabyteSql<{ role: string }>(
-      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
+      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
     const memberRow = memberResult.rows[0] || null;
 
-    if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      if (locals.role !== 'ADMIN') return fail(403, { message: 'Permissão negada.' });
+    if (!isScanSettingsRole(memberRow?.role, locals.role)) {
+      return fail(403, { action: 'removeScanLogo', message: 'Permissão negada para remover logo.' });
     }
 
     const result = await executeYugabyteSql(
-      `UPDATE public.scans SET logo_id = NULL, updated_at = now()
-       WHERE id = $1 AND ($2::text = 'ADMIN' OR EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $3 AND role IN ('OWNER', 'ADMIN')
-       ))`,
-      [scanId, locals.role, locals.user.id], platform?.env
+      `UPDATE public.scans SET logo_id = NULL, updated_at = now() WHERE id = $1`,
+      [scanId], platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Permissão negada ou scan inexistente.' });
-    return { success: true, logoRemoved: true };
+    if (result.rowCount === 0) return fail(404, { action: 'removeScanLogo', message: 'Scan inexistente.' });
+    invalidateScansDirectoryCache();
+    return { success: true, action: 'removeScanLogo', logoRemoved: true };
   },
 
   removeScanBanner: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'removeScanBanner', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
+    const scanId = String(formData.get('scan_id') || '').trim();
+    if (!isValidMediaUuid(scanId)) return fail(400, { action: 'removeScanBanner', message: 'Scan inválida.' });
 
     const memberResult = await executeYugabyteSql<{ role: string }>(
-      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
+      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
     const memberRow = memberResult.rows[0] || null;
 
-    if (!memberRow || !['OWNER', 'ADMIN'].includes(memberRow.role)) {
-      if (locals.role !== 'ADMIN') return fail(403, { message: 'Permissão negada.' });
+    if (!isScanSettingsRole(memberRow?.role, locals.role)) {
+      return fail(403, { action: 'removeScanBanner', message: 'Permissão negada para remover banner.' });
     }
 
-    const result = await executeYugabyteSql(
-      `UPDATE public.scans SET banner_id = NULL, updated_at = now()
-       WHERE id = $1 AND ($2::text = 'ADMIN' OR EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $3 AND role IN ('OWNER', 'ADMIN')
-       ))`,
-      [scanId, locals.role, locals.user.id], platform?.env
-    );
-    if (result.rowCount === 0) return fail(403, { message: 'Permissão negada ou scan inexistente.' });
-    return { success: true, bannerRemoved: true };
+    let rowCount: number;
+    try {
+      const result = await executeYugabyteSql(
+        `UPDATE public.scans SET banner_id = NULL, banner_crop = NULL, updated_at = now() WHERE id = $1`,
+        [scanId], platform?.env
+      );
+      rowCount = result.rowCount ?? 0;
+    } catch (err: any) {
+      if (err?.code === '42703') {
+        const result = await executeYugabyteSql(
+          `UPDATE public.scans SET banner_id = NULL, updated_at = now() WHERE id = $1`,
+          [scanId], platform?.env
+        );
+        rowCount = result.rowCount ?? 0;
+      } else {
+        throw err;
+      }
+    }
+    if (rowCount === 0) return fail(404, { action: 'removeScanBanner', message: 'Scan inexistente.' });
+    invalidateScansDirectoryCache();
+    return { success: true, action: 'removeScanBanner', bannerRemoved: true };
   },
 
   claimTask: async ({ request, locals, platform }) => {
@@ -1748,6 +1908,11 @@ export const actions: Actions = {
 
     if (!plan.ok) {
       return fail(plan.status, { message: plan.message });
+    }
+
+    const inviteBlock = await checkScanInvitesBlocked(scanId, platform?.env);
+    if (inviteBlock.blocked) {
+      return fail(inviteBlock.status, { message: inviteBlock.message, code: inviteBlock.code });
     }
 
     let finalPositionIds = [...plan.positionIds];
@@ -3069,37 +3234,93 @@ export const actions: Actions = {
   },
 
   setMaintenance: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'setMaintenance', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
+    const scanId = String(formData.get('scan_id') || '').trim();
+    if (!isValidMediaUuid(scanId)) {
+      return fail(400, { action: 'setMaintenance', message: 'Scan inválida.' });
+    }
+
     const pauseUploads = formData.get('pause_uploads') === 'on';
     const pauseRecruitment = formData.get('pause_recruitment') === 'on';
     const emergencyMode = formData.get('emergency_mode') === 'on';
     const emergencyReason = (formData.get('emergency_reason') as string)?.trim() || null;
 
+    if (emergencyReason && emergencyReason.length > 500) {
+      return fail(400, { action: 'setMaintenance', message: 'O motivo do modo de emergência deve ter no máximo 500 caracteres.' });
+    }
+
+    const memberRes = await executeYugabyteSql<{ role: string }>(
+      `SELECT role FROM public.scan_members
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+       LIMIT 1`,
+      [scanId, locals.user.id], platform?.env
+    );
+    if (!isScanSettingsRole(memberRes.rows[0]?.role, locals.role)) {
+      return fail(403, { action: 'setMaintenance', message: 'Permissão negada. Apenas Dono ou Gerentes podem alterar modos de manutenção.' });
+    }
+
     const result = await executeYugabyteSql(
       `UPDATE public.scans SET pause_uploads = $2, pause_recruitment = $3,
          emergency_mode = $4, emergency_reason = $5, updated_at = now()
-       WHERE id = $1 AND ($6::text = 'ADMIN' OR EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7 AND role IN ('OWNER','ADMIN')
-       ))`,
-      [scanId, pauseUploads, pauseRecruitment, emergencyMode, emergencyReason, locals.role, locals.user.id], platform?.env
+       WHERE id = $1`,
+      [scanId, pauseUploads, pauseRecruitment, emergencyMode, emergencyMode ? emergencyReason : null], platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Permissão negada ou scan inexistente.' });
-    return { success: true, maintenanceUpdated: true };
+    if (result.rowCount === 0) return fail(404, { action: 'setMaintenance', message: 'Scan inexistente.' });
+    invalidateScansDirectoryCache();
+    return {
+      success: true,
+      action: 'setMaintenance',
+      maintenanceUpdated: true,
+      maintenance: {
+        pause_uploads: pauseUploads,
+        pause_recruitment: pauseRecruitment,
+        emergency_mode: emergencyMode,
+        emergency_reason: emergencyMode ? emergencyReason : null
+      }
+    };
   },
 
   changeSlug: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'changeSlug', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
-    const rawSlug = (formData.get('new_slug') as string)?.trim();
+    const scanId = String(formData.get('scan_id') || '').trim();
+    const rawSlug = (formData.get('new_slug') as string)?.trim() || '';
 
-    if (!scanId || !rawSlug) return fail(400, { message: 'Novo slug obrigatório.' });
+    if (!isValidMediaUuid(scanId) || !rawSlug) {
+      return fail(400, { action: 'changeSlug', message: 'Novo slug obrigatório.' });
+    }
+
+    const rawCleaned = rawSlug
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    if (RESERVED_SCAN_SLUGS.has(rawCleaned)) {
+      return fail(400, { action: 'changeSlug', message: 'Este slug é reservado pelo sistema.' });
+    }
 
     const normalized = normalizeScanSlug(rawSlug);
+    if (normalized.length < 2 || normalized.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(normalized)) {
+      return fail(400, {
+        action: 'changeSlug',
+        message: 'O slug deve ter entre 2 e 64 caracteres usando apenas letras minúsculas, números e hífens.'
+      });
+    }
     if (RESERVED_SCAN_SLUGS.has(normalized)) {
-      return fail(400, { message: 'Este slug é reservado pelo sistema.' });
+      return fail(400, { action: 'changeSlug', message: 'Este slug é reservado pelo sistema.' });
+    }
+
+    if (locals.role !== 'ADMIN') {
+      const ownerRes = await executeYugabyteSql<{ role: string }>(
+        `SELECT role FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
+        [scanId, locals.user.id], platform?.env
+      );
+      if (ownerRes.rows[0]?.role !== 'OWNER') {
+        return fail(403, { action: 'changeSlug', message: 'Apenas o Dono da Scan pode alterar o slug.' });
+      }
     }
 
     const currentRes = await executeYugabyteSql<{ slug: string }>(
@@ -3107,79 +3328,120 @@ export const actions: Actions = {
       [scanId], platform?.env
     );
     const oldSlug = currentRes.rows[0]?.slug || null;
-    if (!oldSlug) return fail(404, { message: 'Scan não encontrada.' });
-    if (oldSlug === normalized) return { success: true, slugChanged: false, slug: normalized };
+    if (!oldSlug) return fail(404, { action: 'changeSlug', message: 'Scan não encontrada.' });
+    if (oldSlug === normalized) return { success: true, action: 'changeSlug', slugChanged: false, slug: normalized };
 
     const uniqueSlug = await resolveUniqueScanSlug(normalized, scanId, platform?.env);
     if (uniqueSlug !== normalized) {
-      return fail(409, { message: `Este slug já está em uso. Sugestão disponível: ${uniqueSlug}` });
+      return fail(409, { action: 'changeSlug', message: `Este slug já está em uso. Sugestão disponível: ${uniqueSlug}` });
     }
 
     const result = await executeYugabyteSql(
-      `UPDATE public.scans SET slug = $2, updated_at = now()
-       WHERE id = $1 AND ($3::text = 'ADMIN' OR EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $4 AND role = 'OWNER'
-       ))`,
-      [scanId, uniqueSlug, locals.role, locals.user.id], platform?.env
+      `UPDATE public.scans SET slug = $2, updated_at = now() WHERE id = $1`,
+      [scanId, uniqueSlug], platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Apenas o Dono ou ADMIN pode alterar o slug.' });
+    if (result.rowCount === 0) return fail(404, { action: 'changeSlug', message: 'Scan não encontrada.' });
     await recordScanSlugHistory(scanId, oldSlug, platform?.env);
     invalidateScansDirectoryCache();
-    return { success: true, slugChanged: true, slug: uniqueSlug };
+    return { success: true, action: 'changeSlug', slugChanged: true, slug: uniqueSlug };
   },
 
   saveIntegration: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'saveIntegration', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
-    const integrationPlatform = formData.get('platform') as string;
-    const name = (formData.get('name') as string)?.trim();
-    const webhookUrl = (formData.get('webhook_url') as string)?.trim();
+    const scanId = String(formData.get('scan_id') || '').trim();
+    const integrationPlatform = String(formData.get('platform') || '').trim().toUpperCase();
+    const name = (formData.get('name') as string)?.trim() || '';
+    const webhookUrl = (formData.get('webhook_url') as string)?.trim() || '';
 
-    if (!scanId || !integrationPlatform || !name || !webhookUrl) {
-      return fail(400, { message: 'Campos obrigatórios ausentes.' });
+    if (!isValidMediaUuid(scanId) || !integrationPlatform || !name || !webhookUrl) {
+      return fail(400, { action: 'saveIntegration', message: 'Preencha todos os campos obrigatórios do webhook.' });
+    }
+    if (name.length < 2 || name.length > 100) {
+      return fail(400, { action: 'saveIntegration', message: 'O nome identificador deve ter entre 2 e 100 caracteres.' });
+    }
+    const urlCheck = validateScanWebhookUrl(webhookUrl, integrationPlatform);
+    if (!urlCheck.ok) {
+      return fail(400, { action: 'saveIntegration', message: urlCheck.message });
+    }
+
+    if (locals.role !== 'ADMIN') {
+      const memberRes = await executeYugabyteSql<{ role: string }>(
+        `SELECT role FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
+        [scanId, locals.user.id], platform?.env
+      );
+      if (!isScanSettingsRole(memberRes.rows[0]?.role, locals.role)) {
+        return fail(403, { action: 'saveIntegration', message: 'Você não tem permissão para configurar integrações nesta Scan.' });
+      }
     }
 
     const result = await executeYugabyteSql(
       `INSERT INTO public.scan_integrations (scan_id, platform, name, webhook_url)
-       SELECT $1,$2,$3,$4
-       WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $5 AND role IN ('OWNER','ADMIN'))
+       VALUES ($1, $2, $3, $4)
        RETURNING id`,
-      [scanId, integrationPlatform, name, webhookUrl, locals.user.id], platform?.env
+      [scanId, integrationPlatform, name, urlCheck.value], platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Você não pode configurar integrações nesta Scan.' });
-    return { success: true, integrationSaved: true };
+    if (result.rowCount === 0) return fail(500, { action: 'saveIntegration', message: 'Não foi possível salvar o webhook.' });
+    return { success: true, action: 'saveIntegration', integrationSaved: true };
   },
 
   deleteIntegration: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'deleteIntegration', message: 'Não autenticado' });
     const formData = await request.formData();
-    const integrationId = formData.get('integration_id') as string;
-    if (!integrationId) return fail(400, { message: 'ID ausente.' });
+    const integrationId = String(formData.get('integration_id') || '').trim();
+    if (!isValidMediaUuid(integrationId)) return fail(400, { action: 'deleteIntegration', message: 'Identificador de webhook inválido.' });
+
+    const existing = await executeYugabyteSql<{ scan_id: string }>(
+      `SELECT scan_id FROM public.scan_integrations WHERE id = $1 LIMIT 1`,
+      [integrationId], platform?.env
+    );
+    const scanId = existing.rows[0]?.scan_id;
+    if (!scanId) return fail(404, { action: 'deleteIntegration', message: 'Integração não encontrada.' });
+
+    if (locals.role !== 'ADMIN') {
+      const memberRes = await executeYugabyteSql<{ role: string }>(
+        `SELECT role FROM public.scan_members
+         WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
+        [scanId, locals.user.id], platform?.env
+      );
+      if (!isScanSettingsRole(memberRes.rows[0]?.role, locals.role)) {
+        return fail(403, { action: 'deleteIntegration', message: 'Você não tem permissão para remover esta integração.' });
+      }
+    }
 
     const result = await executeYugabyteSql(
-      `DELETE FROM public.scan_integrations integration
-       WHERE integration.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = integration.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
-       )`,
-      [integrationId, locals.user.id], platform?.env
+      `DELETE FROM public.scan_integrations WHERE id = $1`,
+      [integrationId], platform?.env
     );
-    if (result.rowCount === 0) return fail(404, { message: 'Integração inexistente ou sem permissão.' });
-    return { success: true, integrationDeleted: true };
+    if (result.rowCount === 0) return fail(404, { action: 'deleteIntegration', message: 'Integração inexistente.' });
+    return { success: true, action: 'deleteIntegration', integrationDeleted: true };
   },
 
   leaveScan: async ({ request, locals, platform }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    if (!locals.user) return fail(401, { action: 'leaveScan', message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
-    if (!scanId) return fail(400, { message: 'Scan ausente.' });
+    const scanId = String(formData.get('scan_id') || '').trim();
+    if (!isValidMediaUuid(scanId)) return fail(400, { action: 'leaveScan', message: 'Scan inválida.' });
+
+    const memberRes = await executeYugabyteSql<{ role: string }>(
+      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1`,
+      [scanId, locals.user.id], platform?.env
+    );
+    const currentRole = memberRes.rows[0]?.role;
+    if (!currentRole) {
+      return fail(404, { action: 'leaveScan', message: 'Você não faz parte desta Scan.' });
+    }
+    if (currentRole === 'OWNER') {
+      return fail(403, { action: 'leaveScan', message: 'O Dono da Scan não pode sair sem transferir a titularidade.' });
+    }
 
     const result = await executeYugabyteSql(
       `DELETE FROM public.scan_members member
        WHERE member.scan_id = $1 AND member.user_id = $2 AND member.role <> 'OWNER'`,
       [scanId, locals.user.id], platform?.env
     );
-    if (result.rowCount === 0) return fail(403, { message: 'Você não pode sair desta Scan.' });
+    if (result.rowCount === 0) return fail(403, { action: 'leaveScan', message: 'Não foi possível sair desta Scan.' });
     await executeYugabyteSql(
       `UPDATE public.members SET equipped_scan_title_id = NULL WHERE id = $1 AND equipped_scan_title_id = $2`,
       [locals.user.id, `scan:${scanId}`], platform?.env
@@ -5175,6 +5437,11 @@ export const actions: Actions = {
       return fail(403, { message: 'Acesso não autorizado a esta Scan.' });
     }
 
+    const uploadBlock = await checkScanUploadsBlocked(scanId, platform?.env);
+    if (uploadBlock.blocked) {
+      return fail(uploadBlock.status, { message: uploadBlock.message, code: uploadBlock.code });
+    }
+
     const isLeadership = ['OWNER', 'ADMIN'].includes(memberRow.role);
     if (!isLeadership) {
       const { rows: memberPositions } = await executeYugabyteSql<{ name: string }>(
@@ -5689,6 +5956,11 @@ export const actions: Actions = {
     const isOwnerOrAdmin = ['OWNER', 'ADMIN'].includes(memberRole || '') || locals.role === 'ADMIN';
     if (!isOwnerOrAdmin) {
       return fail(403, { message: 'Apenas Dono e Gerente têm permissão para publicar capítulos a partir do Pré-aprovado.' });
+    }
+
+    const uploadBlock = await checkScanUploadsBlocked(prodCh.scan_id, platform?.env);
+    if (uploadBlock.blocked) {
+      return fail(uploadBlock.status, { message: uploadBlock.message, code: uploadBlock.code });
     }
 
     // 2. Validate work association with this scan

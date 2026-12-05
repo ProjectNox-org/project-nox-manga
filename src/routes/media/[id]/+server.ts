@@ -1,4 +1,6 @@
 import { error } from '@sveltejs/kit';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
 import { matchesETag } from '$lib/server/mihon';
 import {
   resolveBotDownloadClient,
@@ -613,7 +615,31 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
 
   let body: BodyInit;
   let downloadBotRef: string | undefined;
-  if (media.provider === 'supabase') {
+  if (media.provider === 'local_lab') {
+    const localDir = platform?.env?.NOX_LOCAL_MEDIA_DIR || process.env.NOX_LOCAL_MEDIA_DIR;
+    const providerKey = String(media.provider_key || '');
+    if (!localDir || !/^[0-9a-f-]{36}$/i.test(providerKey)) {
+      return new Response(JSON.stringify({ error: 'Mídia local indisponível' }), {
+        status: 404,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+        }
+      });
+    }
+    const localPath = path.join(path.resolve(String(localDir)), path.basename(providerKey));
+    const localBytes = await fsp.readFile(localPath).catch(() => null);
+    if (!localBytes) {
+      return new Response(JSON.stringify({ error: 'Mídia local não encontrada' }), {
+        status: 404,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+        }
+      });
+    }
+    body = new Uint8Array(localBytes);
+  } else if (media.provider === 'supabase') {
     return new Response(JSON.stringify({ error: 'Mídia legada descontinuada' }), {
       status: 502,
       headers: {
