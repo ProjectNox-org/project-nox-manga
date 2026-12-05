@@ -68,6 +68,17 @@ describe('editor/owner action port (B-044)', () => {
     expect(queries.some((q) => q.includes('FOR UPDATE'))).toBe(false);
   });
 
+  it('replaces pages of an existing chapter only with explicit confirmation, auditing before/after (M08-ZIP)', async () => {
+    const d = { id: '00000000-0000-4000-8000-000000000001', work_id: '00000000-0000-4000-8000-000000000002', pages: ['00000000-0000-4000-8000-0000000000aa'] };
+    await expect(runEditorAction('replace_pages', d, 'a')).rejects.toThrow('Confirme a substituição');
+    calls.length = 0;
+    await expect(runEditorAction('replace_pages', { ...d, confirmed_replace: true }, 'a')).resolves.toMatchObject({ ok: true });
+    expect(calls.some((c) => c.sql.includes('DELETE FROM public.pages'))).toBe(true);
+    expect(calls.some((c) => c.sql.includes('INSERT INTO public.chapters'))).toBe(false);
+    const audit = calls.find((c) => c.sql.includes('INSERT INTO public.audit_log'))!;
+    expect(JSON.parse(audit.params[3]).changes.pages.after).toEqual(d.pages);
+  });
+
   it('rejects a slug the public URL cannot carry (B04-005)', async () => {
     const base = { title: 'T', kind: 'MANHWA', status: 'ONGOING' };
     for (const slug of ['Torre de Deus', 'torre_de_deus', 'ação', 'a--b', '-a', 'a/b']) {

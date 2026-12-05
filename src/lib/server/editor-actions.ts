@@ -8,7 +8,7 @@ import { invalidateSiteSettings } from '$lib/server/site-settings-cache';
 // dropped the RPC dispatch, and PG18 production never had the function, so saving works, tags and shop items,
 // publishing and archiving answered 400 (B-044). Role checks stay in /api/action, before this is called.
 // 'scan' is not ported: the admin Scans screen belongs to the Scans rework.
-export const EDITOR_ACTIONS = ['work', 'tag', 'chapter', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item', 'shop_order'] as const;
+export const EDITOR_ACTIONS = ['work', 'tag', 'chapter', 'replace_pages', 'publish', 'unpublish', 'archive', 'shop_item', 'delete_shop_item', 'shop_order'] as const;
 export type EditorAction = (typeof EDITOR_ACTIONS)[number];
 
 export class EditorActionError extends Error {}
@@ -197,6 +197,38 @@ async function saveTag(client: Client, d: Data) {
   return { id: res.rows[0].id as string };
 }
 
+async function writePages(client: Client, chapterId: string, raw: unknown) {
+  const pages = Array.isArray(raw) ? raw.map(String) : [];
+  if (pages.length < 1 || pages.length > 500) throw new EditorActionError('Selecione de 1 a 500 páginas');
+  if (pages.some((p) => !uuidOrNull(p))) throw new EditorActionError('Upload incompleto');
+  await client.query(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId]);
+  const ins = await client.query(
+    `INSERT INTO public.pages (chapter_id, position, media_id, width, height)
+     SELECT $1, p.ord::integer, m.id, m.width, m.height
+     FROM unnest($2::uuid[]) WITH ORDINALITY p(media_id, ord) JOIN public.media m ON m.id = p.media_id`,
+    [chapterId, pages]
+  );
+  if (ins.rowCount !== pages.length) throw new EditorActionError('Upload incompleto');
+  return pages;
+}
+
+// M08-ZIP: explicit replacement of an existing (even published) chapter's pages from the batch uploader.
+// Keeps the chapter row (id, comments, history); the audit carries the page lists before/after.
+async function replaceChapterPages(client: Client, d: Data) {
+  const id = uuidOrNull(d.id);
+  const workId = uuidOrNull(d.work_id);
+  if (!id || !workId) throw new EditorActionError('Capítulo não informado');
+  if (d.confirmed_replace !== true) throw new EditorActionError('Confirme a substituição das páginas deste capítulo');
+  const cur = await client.query(
+    `SELECT ARRAY(SELECT media_id::text FROM public.pages WHERE chapter_id = c.id ORDER BY position) AS pages
+     FROM public.chapters c WHERE c.id = $1 AND c.work_id = $2 FOR UPDATE`,
+    [id, workId]
+  );
+  if (!cur.rows[0]) throw new EditorActionError('Capítulo não encontrado nesta obra');
+  const after = await writePages(client, id, d.pages);
+  return { id, changes: { pages: { before: cur.rows[0].pages, after } } };
+}
+
 // B-072: port of public.editor_chapter_identity_action(), which authorized with is_editor()/auth.uid(); production
 // (PG18) has neither, so every chapter save from the panel failed. Same rules; the route checks the role.
 async function saveChapter(client: Client, d: Data) {
@@ -233,19 +265,7 @@ async function saveChapter(client: Client, d: Data) {
        chapter_kind = EXCLUDED.chapter_kind, edition = EXCLUDED.edition, language = EXCLUDED.language, title = EXCLUDED.title`,
     [id, workId, num, displayNumber, canonicalKey, orderKey, kind, t('edition') || 'default', t('language') || 'und', d.title == null ? '' : String(d.title)]
   );
-  if ('pages' in d) {
-    const pages = Array.isArray(d.pages) ? d.pages.map(String) : [];
-    if (pages.length < 1 || pages.length > 500) throw new EditorActionError('Selecione de 1 a 500 páginas');
-    if (pages.some((p) => !uuidOrNull(p))) throw new EditorActionError('Upload incompleto');
-    await client.query(`DELETE FROM public.pages WHERE chapter_id = $1`, [id]);
-    const ins = await client.query(
-      `INSERT INTO public.pages (chapter_id, position, media_id, width, height)
-       SELECT $1, p.ord::integer, m.id, m.width, m.height
-       FROM unnest($2::uuid[]) WITH ORDINALITY p(media_id, ord) JOIN public.media m ON m.id = p.media_id`,
-      [id, pages]
-    );
-    if (ins.rowCount !== pages.length) throw new EditorActionError('Upload incompleto');
-  }
+  if ('pages' in d) await writePages(client, id, d.pages);
   if ('scans' in d) {
     await client.query(`DELETE FROM public.chapter_scans WHERE chapter_id = $1`, [id]);
     const scans = (Array.isArray(d.scans) ? d.scans : []).map((x) => uuidOrNull(x)).filter(Boolean);
@@ -372,6 +392,7 @@ export async function runEditorAction(action: EditorAction, data: Data, actorId:
     if (action === 'work') result = await saveWork(client, data);
     else if (action === 'tag') result = await saveTag(client, data);
     else if (action === 'chapter') result = await saveChapter(client, data);
+    else if (action === 'replace_pages') result = await replaceChapterPages(client, data);
     else if (action === 'publish') result = await publishChapter(client, data);
     else if (action === 'unpublish') {
       await client.query(`UPDATE public.chapters SET published_at = NULL WHERE id = $1`, [uuidOrNull(data.id)]);
