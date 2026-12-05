@@ -37,3 +37,18 @@ CREATE INDEX IF NOT EXISTS report_attachments_report_idx ON public.report_attach
 -- Staff-only data: read and written by the server connection; no PostgREST policy on purpose.
 ALTER TABLE public.report_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.report_attachments ENABLE ROW LEVEL SECURITY;
+
+-- Production has no default privileges: the app role needs explicit grants and an RLS policy (same pattern as account_email_outbox).
+DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nox_app') THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.report_messages, public.report_attachments TO nox_app';
+    EXECUTE 'DROP POLICY IF EXISTS nox_app_all ON public.report_messages';
+    EXECUTE 'CREATE POLICY nox_app_all ON public.report_messages FOR ALL TO nox_app USING (true) WITH CHECK (true)';
+    EXECUTE 'DROP POLICY IF EXISTS nox_app_all ON public.report_attachments';
+    EXECUTE 'CREATE POLICY nox_app_all ON public.report_attachments FOR ALL TO nox_app USING (true) WITH CHECK (true)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nox_readonly') THEN
+    EXECUTE 'GRANT SELECT ON TABLE public.report_messages, public.report_attachments TO nox_readonly';
+  END IF;
+END $do$;

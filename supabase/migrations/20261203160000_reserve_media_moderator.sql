@@ -1,7 +1,7 @@
 -- B-070: the Moderador (MODERATOR) edits works like the rest of the site leadership (OBS-007) but reserve_media
 -- refused its uploads ('Upload não autorizado'): no cover or page upload from the panel. Body = the repo's last
 -- definition (20261028163000); only the role list changes. Production drifted from the repo (no storage cap/lock):
--- its own minimal patch lives outside the repo. Idempotent (CREATE OR REPLACE), no data touched.
+-- its own minimal patch lives outside the repo. Scan MANAGER kept as production already allows it (2026-12-05). Idempotent (CREATE OR REPLACE), no data touched.
 CREATE OR REPLACE FUNCTION public.reserve_media(
   p_id uuid,
   p_user uuid,
@@ -36,7 +36,7 @@ BEGIN
           AND EXISTS (
             SELECT 1 FROM public.scan_members sm
             WHERE sm.user_id = p_user
-              AND sm.role IN ('OWNER', 'ADMIN', 'UPLOADER')
+              AND sm.role IN ('OWNER', 'ADMIN', 'MANAGER', 'UPLOADER')
           )
         )
       )
