@@ -68,6 +68,8 @@ export function sanitizeComments(rawComments: any[]): any[] {
       result.push({
         ...c,
         parent_id: effectiveParentId,
+        // pg returns timestamptz as Date; the UI sorts with localeCompare (B-039)
+        created_at: c.created_at instanceof Date ? c.created_at.toISOString() : c.created_at,
         is_tombstone: false
       });
     }
@@ -93,7 +95,7 @@ export function stripSpoilers(text: string): string {
   if (!text) return '';
   return text
     .replace(/(?:\|\|[\s\S]*?\|\||\[spoiler\][\s\S]*?\[\/spoiler\])/gi, '[spoiler oculto]')
-    .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s\)]+|\/media\/[a-f0-9-]+)\)/gi, '[mídia]');
+    .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/media\/[a-f0-9-]+)\)/gi, '[mídia]');
 }
 
 /**
@@ -128,7 +130,7 @@ export function parseCommentBody(text: string): CommentTextChunk[] {
   }
 
   // Next, for each raw chunk, extract media: ![alt](url) or standalone image URLs
-  const mediaRegex = /!\[([^\]]*)\]\((https?:\/\/[^\s\)]+|\/media\/[a-f0-9-]+)\)/gi;
+  const mediaRegex = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+|\/media\/[a-f0-9-]+)\)/gi;
   const standaloneUrlRegex = /(^|[\s])(https?:\/\/[^\s]+\.(?:gif|png|jpe?g|webp|avif)(?:\?[^\s)]*)?|https?:\/\/(?:images\.unsplash\.com\/[^\s)]+|media\d*\.giphy\.com\/media\/[^\s)]+|c\.tenor\.com\/[^\s)]+|media\.tenor\.com\/[^\s)]+|i\.imgur\.com\/[^\s)]+|giphy\.com\/gifs\/[a-zA-Z0-9_-]+))(?=[\s]|$)/gi;
 
   const intermediateChunks: Array<{
@@ -186,7 +188,7 @@ export function parseCommentBody(text: string): CommentTextChunk[] {
         const subStr = t.text || '';
         while ((sMatch = standaloneUrlRegex.exec(subStr)) !== null) {
           const prefix = sMatch[1] || '';
-          let rawUrl = sMatch[2];
+          const rawUrl = sMatch[2];
           const start = sMatch.index + prefix.length;
           const end = start + rawUrl.length;
           if (start > sIdx) {
