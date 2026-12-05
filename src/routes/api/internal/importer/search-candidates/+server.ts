@@ -47,14 +47,9 @@ async function byLink(q: string, ownHost: string, env: any) {
     if (!rows.length) return { isUrl: true, candidates: [], error: `Nenhuma obra do Project Nox com o endereço /obra/${link.slug}.` };
     return { isUrl: true, candidates: rows.map((w: any) => toCandidate(w, { matchedBy: 'link do Project Nox' })) };
   }
-  const { rows: [src] } = await executeYugabyteSql(
-    `SELECT enabled FROM public.importer_sources WHERE id = $1`,
-    [link.provider],
-    env
-  );
+  const src = known.find((s) => s.id === link.provider);
   if (!src?.enabled) {
-    const name = known.find((s) => s.id === link.provider)?.name || link.provider;
-    return { isUrl: true, candidates: [], error: `A fonte ${name} está desativada no Importer; links dela não podem ser priorizados. Busque a obra pelo título ou use o link de outra fonte.` };
+    return { isUrl: true, candidates: [], error: `A fonte ${src?.name || link.provider} está desativada no Importer; links dela não podem ser priorizados. Busque a obra pelo título ou use o link de outra fonte.` };
   }
   // first path segment (from the end) that a mapping knows; a chapter link resolves through its work part
   const { rows } = await executeYugabyteSql(
