@@ -9,6 +9,9 @@
  * - After a sustained healthy window (4 successful uploads), concurrency and pacing restore to baseline.
  */
 
+/** Anything uploadable page by page: a File, or a ZIP page inflated on demand (B-121). */
+export type UploadItem = { name: string; size: number };
+
 export interface ProgressStats {
   completed: number;
   total: number;
@@ -35,10 +38,13 @@ export interface FlushOptions {
   /** Base pace between uploads in ms (default: 250). */
   basePaceMs?: number;
   /** Called when a retry is about to happen, with the wait time in seconds and whether it is a 429 rate limit. */
-  onRetry?: (file: File, attempt: number, waitSeconds: number, isRateLimit?: boolean) => void;
+  onRetry?: (file: UploadItem, attempt: number, waitSeconds: number, isRateLimit?: boolean) => void;
   /** Real-time progress update callback */
   onProgress?: (stats: ProgressStats) => void;
 }
+
+/** B-077: a file that will never upload (unreadable image, 4xx validation): fail at once instead of 6 network retries. */
+export class UploadPermanentError extends Error {}
 
 export class UploadRateLimitError extends Error {
   constructor(
@@ -142,8 +148,8 @@ export function isInRecovery(): boolean {
 
 /** Check if currently under rate limit cooldown and countdown until expired */
 async function waitForCooldown(
-  onRetry?: (file: File, attempt: number, waitSeconds: number, isRateLimit?: boolean) => void,
-  currentFile?: File,
+  onRetry?: (file: UploadItem, attempt: number, waitSeconds: number, isRateLimit?: boolean) => void,
+  currentFile?: UploadItem,
   emitTicker?: (stats: Partial<ProgressStats>) => void,
   paused?: () => boolean
 ): Promise<void> {
@@ -187,10 +193,10 @@ async function waitForCooldown(
 /** Sleep with second-by-second countdown for transient non-429 error retries */
 async function waitTransientBackoff(
   backoffMs: number,
-  file: File,
+  file: UploadItem,
   attempt: number,
   maxRetries: number,
-  onRetry?: (file: File, attempt: number, waitSeconds: number, isRateLimit?: boolean) => void,
+  onRetry?: (file: UploadItem, attempt: number, waitSeconds: number, isRateLimit?: boolean) => void,
   emitTicker?: (stats: Partial<ProgressStats>) => void,
   paused?: () => boolean
 ): Promise<void> {
@@ -225,10 +231,10 @@ async function waitTransientBackoff(
 }
 
 /** Remove only acknowledged uploads, so retries never resend completed pages. */
-export async function flushUploads<T>(
-  pending: File[],
-  send: (file: File) => Promise<T>,
-  accepted: (result: T, file: File) => void,
+export async function flushUploads<T, F extends UploadItem = File>(
+  pending: F[],
+  send: (file: F) => Promise<T>,
+  accepted: (result: T, file: F) => void,
   paused: () => boolean = () => false,
   options: FlushOptions = {}
 ) {
@@ -287,7 +293,7 @@ export async function flushUploads<T>(
           break;
         } catch (err) {
           attempt++;
-          if (attempt > maxRetries) {
+          if (attempt > maxRetries || err instanceof UploadPermanentError) {
             throw err;
           }
 
@@ -310,7 +316,7 @@ export async function flushUploads<T>(
   let nextQueueIdx = 0;
   let nextDeliverIdx = 0;
   const initialFiles = [...pending];
-  const completedResults = new Map<number, { result: T; file: File }>();
+  const completedResults = new Map<number, { result: T; file: F }>();
   let abortError: any = null;
   let inFlight = 0;
 
@@ -361,7 +367,7 @@ export async function flushUploads<T>(
             break;
           } catch (err) {
             attempt++;
-            if (attempt > maxRetries) {
+            if (attempt > maxRetries || err instanceof UploadPermanentError) {
               abortError = err;
               throw err;
             }

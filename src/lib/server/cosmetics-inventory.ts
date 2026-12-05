@@ -1,6 +1,6 @@
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
-import { NOX_TITLES } from '$lib/levels';
+import { NOX_TITLES, hallOfFameTitle } from '$lib/levels';
 import { getDefaultSiteTitleForRole, normalizeSiteRole, resolveActiveSiteTitle } from '$lib/role-labels';
 import { formatScanBadgeText, formatScanRoleTitle, getScanPreposition } from '$lib/scans';
 import { getOriginBadgeLabel, type EquippedTitlePill, type TitleCategory } from '$lib/cosmetics-profile';
@@ -207,8 +207,9 @@ export async function loadUnifiedCosmeticsAndTitles(
       platformEnv
     ).catch(() => ({ rows: [] as any[] })),
 
-    executeYugabyteSql<{ rank: number; season_id: string }>(
-      `SELECT rank, season_id FROM public.hall_of_fame WHERE user_id = $1 AND rank IN (1, 2, 3) LIMIT 3;`,
+    executeYugabyteSql<{ place: number; number: number; name: string }>(
+      `SELECT w.place, s.number, s.name FROM public.season_winners w JOIN public.seasons s ON s.id = w.season_id
+       WHERE w.user_id = $1 AND w.place IN (1, 2, 3);`,
       [userId],
       platformEnv
     ).catch(() => ({ rows: [] as any[] }))
@@ -332,11 +333,11 @@ export async function loadUnifiedCosmeticsAndTitles(
     }
   }
 
-  // 4. Hall of Fame titles if awarded in hall_of_fame or legacy equipped
-  const hofRanks = new Set((hofRes.rows || []).map((r: any) => Number(r.rank)));
-  for (const hofTitle of HOF_TITLES) {
-    const rankNum = hofTitle.id.endsWith('campeao') ? 1 : hofTitle.id.endsWith('vice') ? 2 : 3;
-    if ((hofRanks.has(rankNum) || memberRow.equipped_title_id === hofTitle.id) && !itemsMap.has(hofTitle.id)) {
+  // 4. Hall of Fame titles of every podium the member reached (one title per season, B-118)
+  for (const win of hofRes.rows || []) {
+    const rankNum = Number(win.place) as 1 | 2 | 3;
+    const hofTitle = hallOfFameTitle(Number(win.number), rankNum, win.name);
+    if (!itemsMap.has(hofTitle.id)) {
       itemsMap.set(hofTitle.id, {
         id: hofTitle.id,
         name: hofTitle.name,

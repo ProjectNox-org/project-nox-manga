@@ -159,13 +159,14 @@ export async function setMemberSiteRoleAndAudit(params: {
          FROM public.members m
          LEFT JOIN public.access_roles ar ON ar.user_id = m.id
          WHERE m.id = $1::uuid
-         LIMIT 1;`,
+         LIMIT 1
+         FOR UPDATE OF m;`, // serializes concurrent role changes: the role checked is the role changed
         [targetUserId]
       );
 
       const targetRow = targetCheck.rows?.[0];
       if (!targetRow) {
-        return { ok: false as const, status: 404, error: 'Usuário não encontrado.' };
+        return { ok: false, status: 404, error: 'Usuário não encontrado.' };
       }
 
       const currentRole = String(targetRow.current_role || 'USER');
@@ -178,7 +179,7 @@ export async function setMemberSiteRoleAndAudit(params: {
       });
 
       if (!verdict.allowed) {
-        return { ok: false as const, status: verdict.status, error: verdict.message };
+        return { ok: false, status: verdict.status, error: verdict.message };
       }
 
       const nextRole = verdict.normalizedNextRole;
@@ -257,72 +258,9 @@ export async function setMemberSuspensionAndAudit(params: {
   reason?: string | null;
   platformEnv?: any;
 }): Promise<{ ok: true; suspended: boolean } | { ok: false; status: number; error: string }> {
-  const { actorId, actorRole, targetUserId, suspended, reason, platformEnv } = params;
-
   try {
-    const result = await withYugabyteTransaction(platformEnv, async (client) => {
-      const targetCheck = await client.query(
-        `SELECT m.id, ar.role AS current_role
-         FROM public.members m
-         LEFT JOIN public.access_roles ar ON ar.user_id = m.id
-         WHERE m.id = $1::uuid
-         LIMIT 1;`,
-        [targetUserId]
-      );
-
-      const targetRow = targetCheck.rows?.[0];
-      if (!targetRow) {
-        return { ok: false as const, status: 404, error: 'Usuário não encontrado.' };
-      }
-
-      const currentRole = String(targetRow.current_role || 'USER');
-      const verdict = evaluateSuspensionPermission({
-        actorRole,
-        actorId,
-        targetId: targetUserId,
-        currentTargetRole: currentRole
-      });
-
-      if (!verdict.allowed) {
-        return { ok: false as const, status: verdict.status, error: verdict.message };
-      }
-
-      await client.query(
-        `INSERT INTO public.access_roles (user_id, role, suspended)
-         VALUES ($1::uuid, $2::text, $3::boolean)
-         ON CONFLICT (user_id) DO UPDATE SET suspended = EXCLUDED.suspended;`,
-        [targetUserId, currentRole, suspended]
-      );
-
-      if (suspended) {
-        await client.query(`UPDATE public.members SET equipped_site_title_id = NULL WHERE id = $1::uuid;`, [
-          targetUserId
-        ]);
-      }
-
-      await client.query(
-        `INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
-         VALUES ($1::uuid, $2::text, $3::uuid, $4::jsonb);`,
-        [
-          actorId,
-          suspended ? 'member_suspended' : 'member_reactivated',
-          targetUserId,
-          JSON.stringify({
-            target_role: currentRole,
-            suspended,
-            actor_role: normalizeSiteRole(actorRole),
-            reason: reason ? String(reason).slice(0, 300) : null
-          })
-        ]
-      );
-
-      return { ok: true as const, suspended };
-    });
-
-    if (result.ok) {
-      invalidateUserSession(targetUserId);
-      invalidateAdminStaffCache();
-    }
+    const result = await withYugabyteTransaction(params.platformEnv, (client) => applyMemberSuspension(client, params));
+    if (result.ok) invalidateMemberSuspension(params.targetUserId);
     return result;
   } catch (err: any) {
     return {
@@ -333,7 +271,77 @@ export async function setMemberSuspensionAndAudit(params: {
   }
 }
 
-export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any) {
+export function invalidateMemberSuspension(targetUserId: string) {
+  invalidateUserSession(targetUserId);
+  invalidateAdminStaffCache();
+}
+
+/** Suspension inside a caller's transaction (moderation closes the report in the same commit). Caller invalidates caches after COMMIT. */
+export async function applyMemberSuspension(
+  client: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+  params: { actorId: string; actorRole?: string | null; targetUserId: string; suspended: boolean; reason?: string | null }
+): Promise<{ ok: true; suspended: boolean } | { ok: false; status: number; error: string }> {
+  const { actorId, actorRole, targetUserId, suspended, reason } = params;
+  const targetCheck = await client.query(
+    `SELECT m.id, ar.role AS current_role
+     FROM public.members m
+     LEFT JOIN public.access_roles ar ON ar.user_id = m.id
+     WHERE m.id = $1::uuid
+     LIMIT 1
+     FOR UPDATE OF m;`, // same lock as role changes, so suspension and role edits serialize
+    [targetUserId]
+  );
+
+  const targetRow = targetCheck.rows?.[0];
+  if (!targetRow) {
+    return { ok: false, status: 404, error: 'Usuário não encontrado.' };
+  }
+
+  const currentRole = String(targetRow.current_role || 'USER');
+  const verdict = evaluateSuspensionPermission({
+    actorRole,
+    actorId,
+    targetId: targetUserId,
+    currentTargetRole: currentRole
+  });
+
+  if (!verdict.allowed) {
+    return { ok: false, status: verdict.status, error: verdict.message };
+  }
+
+  await client.query(
+    `INSERT INTO public.access_roles (user_id, role, suspended)
+     VALUES ($1::uuid, $2::text, $3::boolean)
+     ON CONFLICT (user_id) DO UPDATE SET suspended = EXCLUDED.suspended;`,
+    [targetUserId, currentRole, suspended]
+  );
+
+  if (suspended) {
+    await client.query(`UPDATE public.members SET equipped_site_title_id = NULL WHERE id = $1::uuid;`, [
+      targetUserId
+    ]);
+  }
+
+  await client.query(
+    `INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
+     VALUES ($1::uuid, $2::text, $3::uuid, $4::jsonb);`,
+    [
+      actorId,
+      suspended ? 'member_suspended' : 'member_reactivated',
+      targetUserId,
+      JSON.stringify({
+        target_role: currentRole,
+        suspended,
+        actor_role: normalizeSiteRole(actorRole),
+        reason: reason ? String(reason).slice(0, 300) : null
+      })
+    ]
+  );
+
+  return { ok: true, suspended };
+}
+
+export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any, memberId?: string) {
   try {
     const res = await executeYugabyteSql(
       `SELECT al.id, al.action, al.created_at, al.metadata,
@@ -342,10 +350,11 @@ export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any) {
        FROM public.audit_log al
        LEFT JOIN public.members actor ON actor.id = al.actor_id
        LEFT JOIN public.members target ON target.id = al.target_id
-       WHERE al.action IN ('staff_role_assigned', 'staff_role_revoked', 'member_suspended', 'member_reactivated', 'role', 'suspend')
+       WHERE al.action IN ('staff_role_assigned', 'staff_role_revoked', 'member_suspended', 'member_reactivated', 'role', 'suspend', 'member_sessions_revoked')
+         AND ($2::uuid IS NULL OR al.target_id = $2::uuid OR al.actor_id = $2::uuid)
        ORDER BY al.created_at DESC
        LIMIT $1;`,
-      [limit],
+      [limit, memberId ?? null],
       platformEnv
     );
 

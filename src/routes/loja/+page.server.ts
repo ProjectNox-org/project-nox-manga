@@ -1,14 +1,14 @@
 import { CURATED_COSMETIC_ITEMS, LEGACY_UNREFURBISHED_IDS } from '$lib/cosmetics-catalog';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { publicShopCache } from '$lib/server/admin-cache';
 
-let cachedShopItems: { timestamp: number; data: any[] } | null = null;
 const SHOP_CACHE_TTL_MS = 300_000;
 
 export const load = async ({ locals, setHeaders, platform }: any) => {
   let items: any[];
-  if (cachedShopItems && Date.now() - cachedShopItems.timestamp < SHOP_CACHE_TTL_MS) {
-    items = cachedShopItems.data;
+  if (publicShopCache.entry && Date.now() - publicShopCache.entry.timestamp < SHOP_CACHE_TTL_MS) {
+    items = publicShopCache.entry.data;
   } else {
     let dbItems: any[];
     try {
@@ -34,7 +34,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
       const dbItem = dbMap.get(curated.id);
       if (dbItem) {
         // If explicitly deactivated or archived by admin, exclude from store
-        if (dbItem.is_active === false || dbItem.status === 'ARCHIVED') {
+        if (dbItem.is_active === false || (dbItem.status && dbItem.status !== 'ACTIVE')) {
           continue;
         }
         // Merge database-managed metadata over catalog visual templates
@@ -60,7 +60,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
     // 2. Include genuine custom items added directly via admin panel (excluding unrefurbished legacy placeholders)
     for (const dbItem of dbItems) {
       if (!curatedMap.has(dbItem.id) && !LEGACY_UNREFURBISHED_IDS.has(dbItem.id)) {
-        if (dbItem.is_active !== false && dbItem.status !== 'ARCHIVED') {
+        if (dbItem.is_active !== false && (!dbItem.status || dbItem.status === 'ACTIVE')) {
           activeItems.push({
             id: dbItem.id,
             name: dbItem.name,
@@ -82,7 +82,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
     activeItems.sort((a, b) => (a.order_index ?? 999) - (b.order_index ?? 999));
     items = activeItems;
 
-    cachedShopItems = { timestamp: Date.now(), data: items };
+    publicShopCache.entry = { timestamp: Date.now(), data: items };
   }
 
   let userInventory: string[] = [];

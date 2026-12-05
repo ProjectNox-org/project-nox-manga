@@ -3,6 +3,7 @@
   import { invalidateAll } from '$app/navigation';
   import { slugify } from '$lib/types';
   import { Search, Plus, X, Pencil, Trash2, AlertTriangle, ShieldCheck } from '@lucide/svelte';
+  import { isSiteAdminRole } from '$lib/role-labels';
 
   let { data } = $props();
 
@@ -25,18 +26,37 @@
     searchQuery = $state('');
 
   let generatedSlug = $derived(slugify(name));
-  let canDelete = $derived(data.role === 'ADMIN');
+  let canDelete = $derived(isSiteAdminRole(data.role)); // same rule as DELETE /api/admin/tags/[id]
   let selectedTerm = $derived(
     (data.tags || []).find((tag: TaxonomyTerm) => tag.id === id) as TaxonomyTerm | undefined
   );
 
-  let filteredTags = $derived(
-    (data.tags || []).filter(
-      (t: TaxonomyTerm) =>
-        t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.slug.toLowerCase().includes(searchQuery.toLowerCase())
-    )
-  );
+  // ~9k terms in production (5.8k genres used by a single work): filter by usage and render in pages (B-016, 02-008).
+  const PAGE = 200;
+  let usage = $state<'ALL' | 'USED' | 'SINGLE' | 'UNUSED'>('ALL');
+  let genreLimit = $state(PAGE);
+  let tagLimit = $state(PAGE);
+  const fold = (v: string) => (v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const usageOk = (n: number) =>
+    usage === 'ALL' || (usage === 'USED' ? n >= 2 : usage === 'SINGLE' ? n === 1 : n === 0);
+  let filteredTags = $derived.by(() => {
+    const q = fold(searchQuery);
+    return (data.tags || [])
+      .filter((t: TaxonomyTerm) => usageOk(t.workCount) && (fold(t.name).includes(q) || t.slug.includes(q)))
+      .sort((a: TaxonomyTerm, b: TaxonomyTerm) => b.workCount - a.workCount || a.name.localeCompare(b.name, 'pt-BR'));
+  });
+  let audit = $derived.by(() => {
+    const all = data.tags || [];
+    return {
+      unused: all.filter((t: TaxonomyTerm) => t.workCount === 0).length,
+      single: all.filter((t: TaxonomyTerm) => t.workCount === 1).length,
+    };
+  });
+  $effect(() => {
+    void [searchQuery, usage]; // a new filter starts from the first page
+    genreLimit = PAGE;
+    tagLimit = PAGE;
+  });
 
   let genres = $derived(filteredTags.filter((t: TaxonomyTerm) => t.kind === 'GENRE'));
   let thematicTags = $derived(filteredTags.filter((t: TaxonomyTerm) => t.kind !== 'GENRE'));
@@ -307,6 +327,15 @@
           </button>
         {/if}
       </div>
+      <div class="usage-row">
+        <select class="usage-select" bind:value={usage} aria-label="Filtrar por uso">
+          <option value="ALL">Todos os termos</option>
+          <option value="USED">Em uso (2+ obras)</option>
+          <option value="SINGLE">Uso único (1 obra) — {audit.single}</option>
+          <option value="UNUSED">Sem uso — {audit.unused}</option>
+        </select>
+        <p class="usage-note">Ordenado por obras associadas. {audit.single} termos aparecem em uma única obra; {audit.unused} em nenhuma.</p>
+      </div>
 
       <!-- Genres Section -->
       <section class="panel taxonomy-section">
@@ -325,7 +354,7 @@
           <p class="empty-text">Nenhum gênero encontrado{searchQuery ? ' para esta busca' : ''}.</p>
         {:else}
           <div class="chips-cloud">
-            {#each genres as tag (tag.id)}
+            {#each genres.slice(0, genreLimit) as tag (tag.id)}
               <button
                 type="button"
                 class="tax-chip genre-chip"
@@ -340,6 +369,11 @@
               </button>
             {/each}
           </div>
+          {#if genres.length > genreLimit}
+            <button type="button" class="show-more" onclick={() => (genreLimit += PAGE)}>
+              Mostrar mais ({genres.length - genreLimit} restantes)
+            </button>
+          {/if}
         {/if}
       </section>
 
@@ -360,7 +394,7 @@
           <p class="empty-text">Nenhuma tag temática encontrada{searchQuery ? ' para esta busca' : ''}.</p>
         {:else}
           <div class="chips-cloud">
-            {#each thematicTags as tag (tag.id)}
+            {#each thematicTags.slice(0, tagLimit) as tag (tag.id)}
               <button
                 type="button"
                 class="tax-chip tag-chip"
@@ -375,6 +409,11 @@
               </button>
             {/each}
           </div>
+          {#if thematicTags.length > tagLimit}
+            <button type="button" class="show-more" onclick={() => (tagLimit += PAGE)}>
+              Mostrar mais ({thematicTags.length - tagLimit} restantes)
+            </button>
+          {/if}
         {/if}
       </section>
     </div>
@@ -887,4 +926,8 @@
       flex: 1;
     }
   }
+  .usage-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .usage-select { min-height: 44px; padding: 0 12px; border-radius: 10px; background: rgba(255,255,255,.04); color: inherit; border: 1px solid rgba(255,255,255,.12); }
+  .usage-note { margin: 0; font-size: .8rem; color: var(--text-muted, #9aa0b4); }
+  .show-more { margin-top: 12px; min-height: 44px; width: 100%; border-radius: 10px; border: 1px dashed rgba(255,255,255,.18); background: transparent; color: inherit; cursor: pointer; }
 </style>

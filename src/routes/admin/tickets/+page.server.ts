@@ -1,5 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { decidePartnerRequest } from '$lib/server/scan-partner-review';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { parsePartnerRequestMeta } from '$lib/scans';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
@@ -11,17 +12,38 @@ import {
   withSingleFlightCache
 } from '$lib/server/admin-cache';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { canModerateCommunity, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+import { applyMemberSuspension, canModerateCommunity, invalidateMemberSuspension } from '$lib/server/admin-rbac';
 import type { PageServerLoad, Actions } from './$types';
+import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
+import {
+  REPORT_PRIORITIES,
+  REPORT_MESSAGE_MAX,
+  CLOSED_REPORT_STATUSES,
+  UUID_RE,
+  auditReport,
+  canEditReportMessage,
+  reportFilterSql
+} from '$lib/server/report-tickets';
+
+const REPORTS_PAGE = 100;
+const MODERATION_TARGETS = ['COMMENT', 'USER'];
 
 export const load: PageServerLoad = async ({ locals, url, platform }) => {
   if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin/tickets');
   }
 
-  const isAdmin = locals.role === 'ADMIN';
+  // Failed queries used to become empty lists, so a schema mismatch showed every counter as 0 (B-032).
+  const sqlFailures: string[] = [];
+  const failed = (err: any) => {
+    sqlFailures.push(String(err?.message || err));
+    console.error('[TICKETS_SQL_FAIL]', err?.message || err);
+    return { rows: [] as any[] };
+  };
+
+  const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
   const canModerate = canModerateCommunity(locals.role);
-  const isSiteManager = locals.role === 'ADMIN' || locals.role === 'GERENTE';
+  const isSiteManager = isSiteAdminRole(locals.role) || locals.role === 'GERENTE';
   const requestedTab = url.searchParams.get('tab') || 'relatorios';
 
   // Strict permission guard: non-admin users cannot access 'scans',
@@ -50,7 +72,12 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
   const typeFilter = url.searchParams.get('type') || 'ALL';
   const searchQuery = (url.searchParams.get('q') || '').trim().toLowerCase();
 
-  const cacheKey = `${locals.role}:${activeTab}:${statusFilter}:${typeFilter}:${searchQuery}`;
+  // Keyset cursor for Relatórios: "<created_at ISO µs>|<id>" of the last row of the previous page.
+  const cursorRaw = url.searchParams.get('antes') || '';
+  const [cursorAt, cursorId] = cursorRaw.split('|');
+  const cursor = cursorAt && UUID_RE.test(cursorId || '') && !Number.isNaN(Date.parse(cursorAt)) ? { at: cursorAt, id: cursorId } : null;
+
+  const cacheKey = `${locals.role}:${activeTab}:${statusFilter}:${typeFilter}:${searchQuery}:${cursor ? cursorRaw : ''}`;
   return withSingleFlightCache(
     adminTicketsCache,
     adminTicketsFlights,
@@ -59,12 +86,14 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
     async () => {
       // 1. Content Reports Query (Work & Chapter issues — only fetched when tab === 'relatorios')
       let rawReports: any[] = [];
+      let reportsNextCursor: string | null = null;
       if (activeTab === 'relatorios') {
         let query = `
           SELECT 
             r.id, r.target_type, r.work_id, r.chapter_id, r.reason, r.details, r.status,
             r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
-            r.created_at, r.updated_at,
+            r.created_at, r.updated_at, COALESCE(to_jsonb(r)->>'priority', 'NORMAL') AS priority,
+            to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
             CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
             CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
             CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
@@ -77,20 +106,20 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           LEFT JOIN public.works w ON w.id = r.work_id
           LEFT JOIN public.chapters ch ON ch.id = r.chapter_id
           LEFT JOIN public.works w2 ON w2.id = ch.work_id
-          WHERE r.deleted_at IS NULL AND r.target_type NOT IN ('COMMENT', 'USER')
+          WHERE true
         `;
         const params: any[] = [];
-        if (statusFilter !== 'ALL') {
-          params.push(statusFilter);
-          query += ` AND r.status = $${params.length}`;
+        query += reportFilterSql(params, statusFilter, typeFilter, searchQuery);
+        if (cursor) {
+          params.push(cursor.at, cursor.id);
+          query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
         }
-        if (typeFilter !== 'ALL') {
-          params.push(typeFilter);
-          query += ` AND r.target_type = $${params.length}`;
-        }
-        query += ` ORDER BY r.created_at DESC LIMIT 120;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
-        rawReports = res.rows;
+        params.push(REPORTS_PAGE + 1);
+        query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
+        rawReports = res.rows.slice(0, REPORTS_PAGE);
+        const last = rawReports[rawReports.length - 1];
+        reportsNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
       }
 
       // 2. Scan Partner Requests Query (ADMIN ONLY — only fetched when tab === 'scans')
@@ -120,18 +149,20 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           }
         }
         query += ` ORDER BY p.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawScans = res.rows;
       }
 
       // 3. Moderation Reports Query (Comment & User issues, ADMIN/MODERATOR — only fetched when tab === 'moderacao')
       let rawModeration: any[] = [];
+      let moderationNextCursor: string | null = null;
       if (canModerate && activeTab === 'moderacao') {
         let query = `
           SELECT 
             r.id, r.target_type, r.work_id, r.chapter_id, r.comment_id, r.reason, r.details, r.status,
             r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
             r.created_at, r.updated_at,
+            to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
             CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
             CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
             CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
@@ -159,13 +190,35 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           params.push(statusFilter);
           query += ` AND r.status = $${params.length}`;
         }
-        query += ` ORDER BY r.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
-        rawModeration = res.rows;
+        if (MODERATION_TARGETS.includes(typeFilter)) {
+          params.push(typeFilter);
+          query += ` AND r.target_type = $${params.length}`;
+        }
+        if (searchQuery && UUID_RE.test(searchQuery)) {
+          params.push(searchQuery);
+          query += ` AND (r.id = $${params.length}::uuid OR r.comment_id = $${params.length}::uuid OR r.target_user_id = $${params.length}::uuid)`;
+        } else if (searchQuery) {
+          // Reason, comment text and the reported person's name; never the reporter's.
+          params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+          const n = params.length;
+          query += ` AND (r.reason ILIKE $${n} OR r.details ILIKE $${n} OR c.body ILIKE $${n} OR tu.username ILIKE $${n} OR ca.username ILIKE $${n})`;
+        }
+        if (cursor) {
+          params.push(cursor.at, cursor.id);
+          query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+        }
+        params.push(REPORTS_PAGE + 1);
+        query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
+        rawModeration = res.rows.slice(0, REPORTS_PAGE);
+        const last = rawModeration[rawModeration.length - 1];
+        moderationNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
       }
 
       // 4. Scan Work Requests Query (SITE MANAGERS: ADMIN OR GERENTE — only fetched when tab === 'obras')
       let rawWorkRequests: any[] = [];
+      let workLinks: any[] = [];
+      let workLinkHistory: any[] = [];
       if (isSiteManager && activeTab === 'obras') {
         let query = `
           SELECT 
@@ -226,24 +279,54 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           WHERE 1=1
         `;
         const params: any[] = [];
-        if (statusFilter !== 'ALL') {
+        if (statusFilter === 'FINALIZADOS') {
+          query += ` AND r.status IN ('APPROVED', 'REJECTED', 'CANCELLED')`;
+        } else if (statusFilter !== 'ALL') {
           params.push(statusFilter);
           query += ` AND r.status = $${params.length}`;
         }
         if (searchQuery) {
-          params.push(`%${searchQuery}%`);
+          params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
           query += ` AND (s.name ILIKE $${params.length} OR w.title ILIKE $${params.length} OR m.username ILIKE $${params.length} OR m.display_name ILIKE $${params.length})`;
         }
         query += ` ORDER BY r.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(() => ({ rows: [] }));
+        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
         rawWorkRequests = res.rows || [];
+
+        // Current links (what revoke / set responsible act on) and the latest link decisions as history.
+        const linkParams: any[] = [];
+        let linkWhere = '';
+        if (searchQuery) {
+          linkParams.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+          linkWhere = ` WHERE s.name ILIKE $1 OR w.title ILIKE $1`;
+        }
+        const [linksRes, histRes] = await Promise.all([
+          executeYugabyteSql(
+            `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, ws.created_at, w.title AS work_title, w.slug AS work_slug, s.name AS scan_name, s.slug AS scan_slug
+               FROM public.work_scans ws JOIN public.works w ON w.id = ws.work_id JOIN public.scans s ON s.id = ws.scan_id${linkWhere}
+              ORDER BY w.title, ws.is_primary DESC, s.name LIMIT 200`,
+            linkParams, platform?.env
+          ).catch(failed),
+          executeYugabyteSql(
+            `SELECT a.id, a.action, a.created_at, a.metadata, w.title AS work_title, s.name AS scan_name, m.username AS actor_username
+               FROM public.audit_log a
+               LEFT JOIN public.works w ON w.id::text = a.metadata->>'work_id'
+               LEFT JOIN public.scans s ON s.id::text = a.metadata->>'scan_id'
+               LEFT JOIN public.members m ON m.id = a.actor_id
+              WHERE a.action IN ('scan_project_request_approve', 'scan_project_request_reject', 'work_scan_revoke', 'work_scan_set_primary')
+              ORDER BY a.created_at DESC LIMIT 50`,
+            [], platform?.env
+          ).catch(failed)
+        ]);
+        workLinks = linksRes.rows || [];
+        workLinkHistory = histRes.rows || [];
       }
 
       // 5. Overall counts for badges and stats
       const [allReportsRes, allScansRes, allWorkRequestsRes] = await Promise.all([
-        executeYugabyteSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(() => ({ rows: [] })),
-        isAdmin ? executeYugabyteSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] }),
-        isSiteManager ? executeYugabyteSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(() => ({ rows: [] })) : Promise.resolve({ rows: [] })
+        executeYugabyteSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed),
+        isAdmin ? executeYugabyteSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] }),
+        isSiteManager ? executeYugabyteSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] })
       ]);
 
       const allReportsMeta = allReportsRes.rows || [];
@@ -397,14 +480,8 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         }
       }
 
-      let clusters = Array.from(clustersMap.values());
-      if (searchQuery) {
-        clusters = clusters.filter(c =>
-          c.targetTitle.toLowerCase().includes(searchQuery) ||
-          c.workTitle.toLowerCase().includes(searchQuery) ||
-          c.reasons.some((r: string) => r.toLowerCase().includes(searchQuery))
-        );
-      }
+      // Search runs in SQL (reportFilterSql), so a ticket-ID search is not dropped here.
+      const clusters = Array.from(clustersMap.values());
 
       // Parse partner scan metadata
       const partnerRequests = rawScans.map((r: any) => ({
@@ -428,7 +505,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
            WHERE c.id = ANY($1::uuid[]);`,
           [parentCommentIds],
           platform?.env
-        ).catch(() => ({ rows: [] }));
+        ).catch(failed);
         for (const p of parentRes.rows) {
           parentCommentsMap.set(p.id, p);
         }
@@ -445,7 +522,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           `SELECT user_id, suspended FROM public.access_roles WHERE user_id = ANY($1::uuid[]);`,
           [userIdsToCheck],
           platform?.env
-        ).catch(() => ({ rows: [] }));
+        ).catch(failed);
         for (const role of roleRes.rows) {
           suspendedMap.set(role.user_id, Boolean(role.suspended));
         }
@@ -517,6 +594,8 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
       const totalTicketsCount = pendingReportsCount + (isAdmin ? pendingScansCount : 0) + (canModerate ? pendingModerationCount : 0) + (isSiteManager ? pendingWorkRequestsCount : 0);
 
       return {
+        ticketsQueryFailed: sqlFailures.length > 0,
+        fetchedAt: new Date().toISOString(),
         isAdmin,
         canModerate,
         isSiteManager,
@@ -524,6 +603,8 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         statusFilter,
         typeFilter,
         searchQuery,
+        reportsNextCursor,
+        reportsPaged: Boolean(cursor),
         contentReports: enrichedReports,
         clusters,
         contentStatusCounts,
@@ -531,7 +612,10 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         partnerStatusCounts,
         moderationReports: enrichedModeration,
         moderationStatusCounts,
+        moderationNextCursor,
         workRequests: rawWorkRequests,
+        workLinks,
+        workLinkHistory,
         workRequestStatusCounts,
         ticketStats: {
           totalTicketsCount,
@@ -547,7 +631,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
 export const actions: Actions = {
   updateReportStatus: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !isSiteStaffRole(locals.role)) {
       return fail(403, { error: 'Não autorizado.' });
     }
 
@@ -561,7 +645,8 @@ export const actions: Actions = {
     }
 
     const repRes = await executeYugabyteSql(
-      `SELECT id, reporter_id, target_type, assigned_to FROM public.reports WHERE id = $1 LIMIT 1;`,
+      `SELECT id, reporter_id, target_type, assigned_to, status, resolved_by, resolved_at, resolution_notes
+         FROM public.reports WHERE id = $1 AND deleted_at IS NULL LIMIT 1;`,
       [reportId],
       platform?.env
     ).catch(() => ({ rows: [] }));
@@ -570,13 +655,16 @@ export const actions: Actions = {
     if (!rep) {
       return fail(404, { error: 'Relatório não encontrado.' });
     }
+    if (MODERATION_TARGETS.includes(rep.target_type) && !canModerateCommunity(locals.role)) {
+      return fail(403, { error: 'Denúncias de comentário/usuário são decididas só por Líder ou Moderador.' });
+    }
 
     // MANDATORY WORKFLOW GUARD: Must assume ticket before issuing a verdict (resolving/rejecting)
     if (newStatus === 'RESOLVIDO' || newStatus === 'REJEITADO') {
       if (!rep.assigned_to) {
         return fail(400, { error: 'Você precisa assumir este ticket antes de emitir um veredito (Resolver ou Rejeitar).' });
       }
-      if (rep.assigned_to !== locals.user.id && locals.role !== 'ADMIN') {
+      if (rep.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
         return fail(403, { error: 'Apenas o operador responsável pode resolver ou rejeitar este ticket.' });
       }
     }
@@ -594,21 +682,33 @@ export const actions: Actions = {
       assignedAt = new Date().toISOString();
     }
 
-    await executeYugabyteSql(
+    // Reopening (closed → open) clears the verdict on the row; the previous verdict stays in the audit event.
+    const reopening = CLOSED_REPORT_STATUSES.includes(rep.status) && !CLOSED_REPORT_STATUSES.includes(newStatus);
+    const updated = await executeYugabyteSql(
       `UPDATE public.reports
        SET status = $1,
            resolution_notes = COALESCE($2, resolution_notes),
-           resolved_by = COALESCE($3, resolved_by),
-           resolved_at = COALESCE($4::timestamptz, resolved_at),
+           resolved_by = CASE WHEN $8::boolean THEN NULL ELSE COALESCE($3, resolved_by) END,
+           resolved_at = CASE WHEN $8::boolean THEN NULL ELSE COALESCE($4::timestamptz, resolved_at) END,
            assigned_to = COALESCE($5, assigned_to),
            assigned_at = COALESCE($6::timestamptz, assigned_at),
            updated_at = now()
-       WHERE id = $7;`,
-      [newStatus, notes || null, resolvedBy, resolvedAt, assignedTo, assignedAt, reportId],
+       WHERE id = $7 AND status = $9 RETURNING id;`,
+      [newStatus, notes || null, resolvedBy, resolvedAt, assignedTo, assignedAt, reportId, reopening, rep.status],
       platform?.env
     );
+    // Optimistic check: someone else changed the status between our read and this write.
+    if (!updated.rows[0]) return fail(409, { error: 'Este ticket acabou de ser alterado por outra pessoa. Recarregue a página.' });
+    await auditReport(platform?.env, locals.user.id, reopening ? 'report_reopen' : 'report_status', reportId, {
+      from: rep.status,
+      to: newStatus,
+      ...(notes ? { notes } : {}),
+      ...(reopening
+        ? { previous_resolved_by: rep.resolved_by, previous_resolved_at: rep.resolved_at, previous_resolution_notes: rep.resolution_notes }
+        : {})
+    });
 
-    if (rep?.reporter_id) {
+    if (rep?.reporter_id && rep.status !== newStatus) {
       try {
         const statusLabel = newStatus === 'RESOLVIDO' ? 'resolvido' : newStatus === 'EM_ANALISE' ? 'em análise' : newStatus === 'REJEITADO' ? 'encerrado' : 'atualizado';
         await executeYugabyteSql(
@@ -626,7 +726,7 @@ export const actions: Actions = {
   },
 
   resolveBatchReports: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !isSiteStaffRole(locals.role)) {
       return fail(403, { error: 'Não autorizado.' });
     }
 
@@ -657,7 +757,7 @@ export const actions: Actions = {
         return fail(400, { error: 'Todos os tickets do lote precisam ser assumidos antes de emitir um veredito.' });
       }
       const otherAssigned = reps.find((r: any) => r.assigned_to !== locals.user.id);
-      if (otherAssigned && locals.role !== 'ADMIN') {
+      if (otherAssigned && !isSiteAdminRole(locals.role)) {
         return fail(403, { error: 'Você só pode resolver relatórios atribuídos a você.' });
       }
     }
@@ -688,6 +788,9 @@ export const actions: Actions = {
       [newStatus, notes || null, resolvedBy, resolvedAt, assignedTo, assignedAt, reportIds],
       platform?.env
     );
+    for (const r of reps) {
+      await auditReport(platform?.env, locals.user.id, 'report_status', r.id, { to: newStatus, batch: reportIds.length, ...(notes ? { notes } : {}) });
+    }
 
     if (reps && reps.length > 0) {
       try {
@@ -710,9 +813,175 @@ export const actions: Actions = {
     return { success: true, count: reportIds.length };
   },
 
+  // ── M20: priority, assignment and conversation on content reports ─────────────────────────────
+  setReportPriority: async ({ request, locals, platform }) => {
+    if (!locals.user || !isSiteStaffRole(locals.role)) return fail(403, { error: 'Seu cargo não pode alterar tickets.' });
+    const form = await request.formData();
+    const reportId = String(form.get('reportId') || '');
+    const priority = String(form.get('priority') || '');
+    if (!UUID_RE.test(reportId) || !(REPORT_PRIORITIES as readonly string[]).includes(priority)) {
+      return fail(400, { error: 'Prioridade ou ticket inválidos.' });
+    }
+    try {
+      const { rows } = await executeYugabyteSql(
+        `UPDATE public.reports r SET priority = $1, updated_at = now()
+           FROM (SELECT id, priority AS old FROM public.reports WHERE id = $2 AND deleted_at IS NULL FOR UPDATE) o
+          WHERE r.id = o.id AND o.old IS DISTINCT FROM $1
+        RETURNING o.old;`,
+        [priority, reportId],
+        platform?.env
+      );
+      if (rows[0]) {
+        await auditReport(platform?.env, locals.user.id, 'report_priority', reportId, { from: rows[0].old, to: priority });
+        invalidateAdminTicketsCache();
+      }
+      return { success: true, priorityChanged: Boolean(rows[0]) };
+    } catch (e: any) {
+      console.error('[REPORT_PRIORITY_FAIL]', e?.message || e);
+      return fail(503, { error: 'Prioridade indisponível: o banco ainda não recebeu a atualização dos tickets.' });
+    }
+  },
+
+  assignReport: async ({ request, locals, platform }) => {
+    // Assigning to someone else is a ticket override: Líder/Moderador only (Staff use "Assumir").
+    if (!locals.user || !isSiteAdminRole(locals.role)) {
+      return fail(403, { error: 'Só Líder ou Moderador podem atribuir tickets a outra pessoa.' });
+    }
+    const form = await request.formData();
+    const reportId = String(form.get('reportId') || '');
+    const assigneeId = String(form.get('assigneeId') || '');
+    if (!UUID_RE.test(reportId) || !UUID_RE.test(assigneeId)) return fail(400, { error: 'Ticket ou responsável inválidos.' });
+
+    const staff = await executeYugabyteSql(
+      `SELECT 1 FROM public.access_roles WHERE user_id = $1 AND role = ANY($2::text[]) AND NOT COALESCE(suspended, false)`,
+      [assigneeId, ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR']],
+      platform?.env
+    );
+    if (!staff.rows[0]) return fail(400, { error: 'Essa pessoa não é Staff ativa do site.' });
+
+    const { rows } = await executeYugabyteSql(
+      `UPDATE public.reports r
+          SET assigned_to = $1, assigned_at = now(), updated_at = now(),
+              status = CASE WHEN r.status = 'NOVO' THEN 'EM_ANALISE' ELSE r.status END
+         FROM (SELECT id, assigned_to AS old FROM public.reports WHERE id = $2 AND deleted_at IS NULL FOR UPDATE) o
+        WHERE r.id = o.id AND r.status NOT IN ('RESOLVIDO', 'REJEITADO')
+      RETURNING o.old;`,
+      [assigneeId, reportId],
+      platform?.env
+    );
+    if (!rows[0]) return fail(409, { error: 'Ticket não encontrado ou já encerrado. Reabra antes de atribuir.' });
+    await auditReport(platform?.env, locals.user.id, 'report_assign', reportId, { from: rows[0].old, to: assigneeId });
+    invalidateAdminTicketsCache();
+    return { success: true };
+  },
+
+  replyReport: async ({ request, locals, platform }) => {
+    if (!locals.user || !isSiteStaffRole(locals.role)) return fail(403, { error: 'Seu cargo não pode responder tickets.' });
+    const form = await request.formData();
+    const reportId = String(form.get('reportId') || '');
+    const visibility = String(form.get('visibility') || '');
+    const body = String(form.get('body') || '').trim();
+    if (!UUID_RE.test(reportId) || !['PUBLIC', 'INTERNAL'].includes(visibility)) return fail(400, { error: 'Dados inválidos.' });
+    if (!body || body.length > REPORT_MESSAGE_MAX) {
+      return fail(400, { error: `Escreva entre 1 e ${REPORT_MESSAGE_MAX} caracteres.` });
+    }
+    const rep = await executeYugabyteSql(
+      `SELECT reporter_id, target_type FROM public.reports WHERE id = $1 AND deleted_at IS NULL`,
+      [reportId],
+      platform?.env
+    );
+    if (!rep.rows[0]) return fail(404, { error: 'Ticket não encontrado.' });
+    if (MODERATION_TARGETS.includes(rep.rows[0].target_type) && !canModerateCommunity(locals.role)) {
+      return fail(403, { error: 'Denúncias de comentário/usuário são tratadas só por Líder ou Moderador.' });
+    }
+    let messageId: string;
+    try {
+      const ins = await executeYugabyteSql(
+        `INSERT INTO public.report_messages (report_id, author_id, visibility, body) VALUES ($1, $2, $3, $4) RETURNING id;`,
+        [reportId, locals.user.id, visibility, body],
+        platform?.env
+      );
+      messageId = ins.rows[0].id;
+    } catch (e: any) {
+      console.error('[REPORT_REPLY_FAIL]', e?.message || e);
+      return fail(503, { error: 'Conversa indisponível: o banco ainda não recebeu a atualização dos tickets.' });
+    }
+    await auditReport(platform?.env, locals.user.id, 'report_message_add', reportId, { message_id: messageId, visibility });
+    // Only public replies reach the reporter (in-app; this kind has no e-mail). Internal notes never leave the panel.
+    if (visibility === 'PUBLIC' && rep.rows[0].reporter_id) {
+      const preview = body.length > 200 ? body.slice(0, 199) + '…' : body;
+      await executeYugabyteSql(
+        `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key) VALUES ($1, 'report', $2, '/notificacoes', $3)
+         ON CONFLICT DO NOTHING;`,
+        [rep.rows[0].reporter_id, `A equipe respondeu ao seu relatório: ${preview}`, `report:${reportId}:msg:${messageId}`],
+        platform?.env
+      ).catch((e: any) => console.error('[REPORT_REPLY_NOTIFY_FAIL]', e?.message || e));
+    }
+    invalidateAdminTicketsCache();
+    return { success: true, messageId };
+  },
+
+  editReportMessage: async ({ request, locals, platform }) => {
+    if (!locals.user || !isSiteStaffRole(locals.role)) return fail(403, { error: 'Seu cargo não pode editar mensagens.' });
+    const form = await request.formData();
+    const messageId = String(form.get('messageId') || '');
+    const body = String(form.get('body') || '').trim();
+    if (!UUID_RE.test(messageId)) return fail(400, { error: 'Mensagem inválida.' });
+    if (!body || body.length > REPORT_MESSAGE_MAX) return fail(400, { error: `Escreva entre 1 e ${REPORT_MESSAGE_MAX} caracteres.` });
+    const cur = await executeYugabyteSql(
+      `SELECT m.report_id, m.author_id, m.body, m.created_at, m.deleted_at, r.status
+         FROM public.report_messages m JOIN public.reports r ON r.id = m.report_id WHERE m.id = $1`,
+      [messageId],
+      platform?.env
+    ).catch(() => ({ rows: [] as any[] }));
+    const msg = cur.rows[0];
+    if (!msg) return fail(404, { error: 'Mensagem não encontrada.' });
+    if (!canEditReportMessage(msg, locals.user.id, msg.status)) {
+      return fail(403, { error: 'Só quem escreveu pode editar, até 15 minutos depois e com o ticket aberto.' });
+    }
+    // The window is re-checked in the UPDATE so a request that crosses the deadline cannot slip through.
+    const upd = await executeYugabyteSql(
+      `UPDATE public.report_messages SET body = $1, edited_at = now()
+        WHERE id = $2 AND author_id = $3 AND deleted_at IS NULL AND created_at > now() - interval '15 minutes' RETURNING id;`,
+      [body, messageId, locals.user.id],
+      platform?.env
+    );
+    if (!upd.rows[0]) return fail(409, { error: 'O prazo de edição acabou.' });
+    if (msg.body !== body) {
+      await auditReport(platform?.env, locals.user.id, 'report_message_edit', msg.report_id, { message_id: messageId, previous_body: msg.body });
+    }
+    invalidateAdminTicketsCache();
+    return { success: true };
+  },
+
+  deleteReportMessage: async ({ request, locals, platform }) => {
+    if (!locals.user || !isSiteStaffRole(locals.role)) return fail(403, { error: 'Seu cargo não pode remover mensagens.' });
+    const form = await request.formData();
+    const messageId = String(form.get('messageId') || '');
+    if (!UUID_RE.test(messageId)) return fail(400, { error: 'Mensagem inválida.' });
+    const isAdmin = isSiteAdminRole(locals.role);
+    // Soft delete: authors remove their own messages, Líder/Moderador any; the text is kept in the audit event.
+    const { rows } = await executeYugabyteSql(
+      `UPDATE public.report_messages m SET deleted_at = now(), deleted_by = $2
+         FROM (SELECT id, body AS old_body FROM public.report_messages WHERE id = $1 FOR UPDATE) o
+        WHERE m.id = o.id AND m.deleted_at IS NULL AND (m.author_id = $2 OR $3::boolean)
+      RETURNING m.report_id, m.visibility, o.old_body;`,
+      [messageId, locals.user.id, isAdmin],
+      platform?.env
+    ).catch(() => ({ rows: [] as any[] }));
+    if (!rows[0]) return fail(409, { error: 'Mensagem já removida ou você não pode removê-la.' });
+    await auditReport(platform?.env, locals.user.id, 'report_message_delete', rows[0].report_id, {
+      message_id: messageId,
+      visibility: rows[0].visibility,
+      previous_body: rows[0].old_body
+    });
+    invalidateAdminTicketsCache();
+    return { success: true };
+  },
+
   reviewScanPartner: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only global ADMIN can review Scan Partner applications
-    if (locals.role !== 'ADMIN') {
+    if (!isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Acesso negado. Apenas Administradores Globais podem avaliar solicitações de scan.' });
     }
 
@@ -741,232 +1010,237 @@ export const actions: Actions = {
     if (!partnerReq.assigned_to) {
       return fail(400, { message: 'Você precisa assumir esta candidatura antes de emitir um veredito (Aprovar ou Recusar).' });
     }
-    if (partnerReq.assigned_to !== locals.user.id && locals.role !== 'ADMIN') {
+    if (partnerReq.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Apenas o operador responsável pode avaliar esta candidatura.' });
     }
 
     const meta = parsePartnerRequestMeta(partnerReq.sample_links);
-    let createdScanId: string | null = null;
-
+    let decision;
     try {
-      if (actionType === 'APPROVE') {
-        const slug = partnerReq.scan_name
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/(^-|-$)+/g, '') || `scan-${Date.now().toString(36)}`;
-
-        const scanInsert = await executeYugabyteSql(
-          `INSERT INTO public.scans (name, slug, description, website, discord, status, logo_id, banner_id)
-           VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7)
-           ON CONFLICT (slug) DO UPDATE SET status = 'ACTIVE'
-           RETURNING id;`,
-          [
-            partnerReq.scan_name,
-            slug,
-            partnerReq.description || '',
-            partnerReq.website || null,
-            partnerReq.discord || null,
-            meta.logo_id || null,
-            meta.banner_id || null
-          ],
-          platform?.env
-        );
-
-        createdScanId = scanInsert.rows[0]?.id;
-
-        if (createdScanId && partnerReq.user_id) {
-          await executeYugabyteSql(
-            `INSERT INTO public.scan_members (scan_id, user_id, role)
-             VALUES ($1, $2, 'OWNER')
-             ON CONFLICT (scan_id, user_id) DO UPDATE SET role = 'OWNER';`,
-            [createdScanId, partnerReq.user_id],
-            platform?.env
-          );
-        }
-
-        await executeYugabyteSql(
-          `UPDATE public.scan_partner_requests
-           SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now()
-           WHERE id = $1;`,
-          [requestId, locals.user!.id],
-          platform?.env
-        );
-
-        invalidateScansDirectoryCache();
-        invalidateAdminScansCache();
-        if (partnerReq.user_id) {
-          invalidateUserSession(partnerReq.user_id);
-        }
-
-        try {
-          await createNotification({
-            recipientUserId: partnerReq.user_id,
-            type: 'SYSTEM_ANNOUNCEMENT',
-            title: 'Parceria de Scan Aprovada! 🎉',
-            body: `Parabéns! Sua solicitação para a scan "${partnerReq.scan_name}" foi aprovada pela administração do Project Nox. Seu painel de gestão (/scan) já está liberado!`,
-            deepLink: '/scan',
-            scanId: createdScanId
-          }, platform);
-        } catch { /* best effort */ }
-      } else {
-        await executeYugabyteSql(
-          `UPDATE public.scan_partner_requests
-           SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
-           WHERE id = $1;`,
-          [requestId, locals.user!.id, reason],
-          platform?.env
-        );
-
-        try {
-          await createNotification({
-            recipientUserId: partnerReq.user_id,
-            type: 'SYSTEM_ANNOUNCEMENT',
-            title: 'Solicitação de Parceria de Scan',
-            body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
-            deepLink: '/scans/cadastrar'
-          }, platform);
-        } catch { /* best effort */ }
-      }
+      decision = await decidePartnerRequest(platform?.env, {
+        requestId,
+        reviewerId: locals.user!.id,
+        action: actionType as 'APPROVE' | 'REJECT',
+        reason,
+        meta
+      });
     } catch (e: any) {
-      return fail(500, { message: 'Erro ao avaliar parceria: ' + (e?.message || e) });
+      console.error('[TICKETS_PARTNER_REVIEW_FAIL]', e?.message || e);
+      return fail(500, { message: 'Erro ao avaliar parceria. Nada foi alterado; tente novamente.' });
+    }
+    if (!decision.ok) return fail(decision.status, { message: decision.message });
+    const createdScanId = decision.scanId;
+
+    if (actionType === 'APPROVE') {
+      invalidateScansDirectoryCache();
+      invalidateAdminScansCache();
+      if (partnerReq.user_id) invalidateUserSession(partnerReq.user_id);
+      try {
+        await createNotification({
+          recipientUserId: partnerReq.user_id,
+          type: 'SYSTEM_ANNOUNCEMENT',
+          title: 'Parceria de Scan Aprovada! 🎉',
+          body: `Parabéns! Sua solicitação para a scan "${partnerReq.scan_name}" foi aprovada pela administração do Project Nox. Seu painel de gestão (/scan) já está liberado!`,
+          deepLink: '/scan',
+          scanId: createdScanId || undefined
+        }, platform);
+      } catch { /* best effort */ }
+    } else {
+      try {
+        await createNotification({
+          recipientUserId: partnerReq.user_id,
+          type: 'SYSTEM_ANNOUNCEMENT',
+          title: 'Solicitação de Parceria de Scan',
+          body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
+          deepLink: '/scans/cadastrar'
+        }, platform);
+      } catch { /* best effort */ }
     }
 
     invalidateAdminTicketsCache();
     return { success: true, reviewedPartner: { scan_id: createdScanId } };
   },
 
+  deleteReportAttachment: async ({ request, locals, platform }) => {
+    // Evidence removal is a Líder/Moderador decision; the file stays in the vault and the row is soft-deleted.
+    if (!locals.user || !isSiteAdminRole(locals.role)) return fail(403, { error: 'Só Líder ou Moderador podem excluir evidências.' });
+    const form = await request.formData();
+    const attachmentId = String(form.get('attachmentId') || '');
+    const reason = String(form.get('reason') || '').trim();
+    if (!UUID_RE.test(attachmentId)) return fail(400, { error: 'Anexo inválido.' });
+    if (form.get('confirm') !== 'EXCLUIR') return fail(400, { error: 'Confirme a exclusão digitando EXCLUIR.' });
+    if (reason.length < 3 || reason.length > 500) return fail(400, { error: 'Explique o motivo (3 a 500 caracteres).' });
+    const { rows } = await executeYugabyteSql(
+      `UPDATE public.report_attachments SET deleted_at = now(), deleted_by = $2
+        WHERE id = $1 AND deleted_at IS NULL
+      RETURNING report_id, original_filename, checksum, size;`,
+      [attachmentId, locals.user.id],
+      platform?.env
+    );
+    if (!rows[0]) return fail(409, { error: 'Anexo já excluído ou inexistente.' });
+    await auditReport(platform?.env, locals.user.id, 'report_attachment_delete', rows[0].report_id, {
+      attachment_id: attachmentId,
+      file: rows[0].original_filename,
+      checksum: rows[0].checksum,
+      size: rows[0].size,
+      reason
+    });
+    invalidateAdminTicketsCache();
+    return { success: true };
+  },
+
   moderateComment: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only Lider (ADMIN) and Moderador (MODERATOR) can execute community moderation
-    if (!canModerateCommunity(locals.role)) {
+    if (!locals.user || !canModerateCommunity(locals.role)) {
       return fail(403, { message: 'Acesso negado. Apenas Líderes e Moderadores podem moderar a comunidade.' });
     }
+    const user = locals.user;
 
     const formData = await request.formData();
-    const reportId = formData.get('report_id') as string;
-    const commentId = formData.get('comment_id') as string;
-    const actionType = formData.get('action') as string;
-    const notes = (formData.get('notes') as string || '').trim();
+    const reportId = String(formData.get('report_id') || '');
+    const commentId = String(formData.get('comment_id') || '');
+    const targetUserId = String(formData.get('target_user_id') || '');
+    const actionType = String(formData.get('action') || '');
+    const notes = String(formData.get('notes') || '').trim().slice(0, 1000);
 
-    // MANDATORY WORKFLOW GUARD: If operating on a report, must assume it before taking verdict actions
-    if (reportId) {
-      const repRes = await executeYugabyteSql(
-        `SELECT id, assigned_to, status FROM public.reports WHERE id = $1 LIMIT 1;`,
-        [reportId],
-        platform?.env
-      ).catch(() => ({ rows: [] }));
-      const rep = repRes.rows[0];
-
-      if (rep && !rep.assigned_to) {
-        return fail(400, { message: 'Você precisa assumir esta denúncia antes de executar ações de moderação ou emitir um veredito.' });
-      }
-      if (rep && rep.assigned_to !== locals.user.id && locals.role !== 'ADMIN') {
-        return fail(403, { message: 'Apenas o moderador responsável pode executar decisões nesta denúncia.' });
-      }
+    const COMMENT_ACTIONS = ['hide', 'unhide', 'delete'];
+    const USER_ACTIONS = ['suspend_user', 'reactivate_user'];
+    const VERDICT: Record<string, string | null> = {
+      hide: 'RESOLVIDO', delete: 'RESOLVIDO', suspend_user: 'RESOLVIDO', resolve_report: 'RESOLVIDO',
+      dismiss_report: 'REJEITADO', unhide: null, reactivate_user: null
+    };
+    if (!(actionType in VERDICT)) return fail(400, { message: 'Ação de moderação desconhecida.' });
+    if (reportId && !UUID_RE.test(reportId)) return fail(400, { message: 'Denúncia inválida.' });
+    if (!reportId && !COMMENT_ACTIONS.includes(actionType) && !USER_ACTIONS.includes(actionType)) {
+      return fail(400, { message: 'Denúncia inválida.' });
     }
+    if (COMMENT_ACTIONS.includes(actionType) && !UUID_RE.test(commentId)) return fail(400, { message: 'Comentário inválido.' });
+    if (USER_ACTIONS.includes(actionType) && !UUID_RE.test(targetUserId)) return fail(400, { message: 'Usuário alvo inválido.' });
 
-    if (actionType === 'hide') {
-      if (!commentId) return fail(400, { message: 'Comentário inválido.' });
-      await executeYugabyteSql(`UPDATE public.comments SET removed = true WHERE id = $1;`, [commentId], platform?.env);
-      if (reportId) {
-        await executeYugabyteSql(
-          `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-          [notes || 'Comentário ocultado pela moderação.', locals.user!.id, reportId],
-          platform?.env
+    type Outcome = { ok: true; suspensionTarget?: string } | { ok: false; status: number; message: string };
+    const no = (status: number, message: string): Outcome => ({ ok: false, status, message });
+    let outcome: Outcome;
+    try {
+      // One transaction with row locks: two moderators deciding the same report serialize, and the
+      // second sees the closed status (409) instead of overwriting the first verdict.
+      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+        let rep: any = null;
+        if (reportId) {
+          rep = (await client.query(
+            `SELECT id, assigned_to, status, comment_id, target_user_id, reporter_id
+               FROM public.reports WHERE id = $1::uuid AND deleted_at IS NULL FOR UPDATE`,
+            [reportId]
+          )).rows[0];
+          if (!rep) return no(404, 'Denúncia não encontrada.');
+          if (!rep.assigned_to) return no(400, 'Você precisa assumir esta denúncia antes de executar ações de moderação ou emitir um veredito.');
+          if (rep.assigned_to !== user.id && !isSiteAdminRole(locals.role)) {
+            return no(403, 'Apenas o moderador responsável pode executar decisões nesta denúncia.');
+          }
+          if (VERDICT[actionType] && CLOSED_REPORT_STATUSES.includes(rep.status)) {
+            return no(409, 'Esta denúncia já foi decidida (talvez por outro moderador). Recarregue a página.');
+          }
+          if (commentId && rep.comment_id && rep.comment_id !== commentId) return no(400, 'O comentário não pertence a esta denúncia.');
+        }
+
+        const meta: Record<string, unknown> = { report_id: rep?.id ?? null, notes: notes || null };
+        let notifyAuthor: { userId: string; body: string } | null = null;
+
+        if (COMMENT_ACTIONS.includes(actionType)) {
+          const c = (await client.query(
+            `SELECT id, user_id, removed, COALESCE(deleted, false) AS deleted FROM public.comments WHERE id = $1::uuid FOR UPDATE`,
+            [commentId]
+          )).rows[0];
+          if (!c) return no(404, 'Comentário não encontrado.');
+          meta.comment_id = c.id;
+          meta.comment_author_id = c.user_id;
+          if (c.deleted) return no(409, 'Este comentário foi excluído e não pode mais ser alterado.');
+          if (actionType === 'hide') {
+            // A second report on an already hidden comment can still be closed; a bare repeat is a no-op conflict.
+            if (c.removed && !rep) return no(409, 'O comentário já está oculto.');
+            await client.query(`UPDATE public.comments SET removed = true, updated_at = now() WHERE id = $1::uuid`, [commentId]);
+            notifyAuthor = { userId: c.user_id, body: 'Um comentário seu foi ocultado pela moderação por violar as regras da comunidade.' };
+          } else if (actionType === 'unhide') {
+            if (!c.removed) return no(409, 'O comentário já está visível.');
+            await client.query(`UPDATE public.comments SET removed = false, updated_at = now() WHERE id = $1::uuid`, [commentId]);
+          } else {
+            await client.query(
+              `UPDATE public.comments SET removed = true, deleted = true, deleted_at = now(), updated_at = now() WHERE id = $1::uuid`,
+              [commentId]
+            );
+            // Other open reports on the same comment have nothing left to decide.
+            const closed = await client.query(
+              `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, resolved_by = $2, resolved_at = now(), updated_at = now()
+                WHERE comment_id = $3::uuid AND deleted_at IS NULL AND status NOT IN ('RESOLVIDO', 'REJEITADO') AND id IS DISTINCT FROM $4::uuid
+              RETURNING id`,
+              ['Comentário excluído pela moderação (denúncia relacionada).', user.id, commentId, rep?.id ?? null]
+            );
+            meta.closed_related_reports = closed.rows.map((r: any) => r.id);
+            notifyAuthor = { userId: c.user_id, body: 'Um comentário seu foi excluído pela moderação por violar as regras da comunidade.' };
+          }
+        }
+
+        if (USER_ACTIONS.includes(actionType)) {
+          if (rep?.target_user_id && rep.target_user_id !== targetUserId && !rep.comment_id) {
+            return no(400, 'O usuário não corresponde à denúncia.');
+          }
+          const susp = await applyMemberSuspension(client, {
+            actorId: user.id,
+            actorRole: locals.role,
+            targetUserId,
+            suspended: actionType === 'suspend_user',
+            reason: notes || (actionType === 'suspend_user' ? 'Usuário suspenso via fila de moderação.' : 'Conta reativada via fila de moderação.')
+          });
+          if (!susp.ok) return no(susp.status, susp.error);
+          meta.target_user_id = targetUserId;
+          if (actionType === 'reactivate_user') {
+            notifyAuthor = { userId: targetUserId, body: 'Sua conta foi reativada pela moderação.' };
+          }
+        }
+
+        const toStatus = rep ? VERDICT[actionType] : null;
+        if (toStatus) {
+          await client.query(
+            `UPDATE public.reports SET status = $1, resolution_notes = $2, resolved_by = $3, resolved_at = now(), updated_at = now() WHERE id = $4::uuid`,
+            [toStatus, notes || (toStatus === 'REJEITADO' ? 'Denúncia dispensada pela moderação.' : 'Ocorrência resolvida pela moderação.'), user.id, rep.id]
+          );
+          meta.from = rep.status;
+          meta.to = toStatus;
+          if (rep.reporter_id) {
+            await client.query(
+              `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key) VALUES ($1, 'report', $2, '/notificacoes', $3)
+               ON CONFLICT DO NOTHING`,
+              [
+                rep.reporter_id,
+                `Sua denúncia foi ${toStatus === 'RESOLVIDO' ? 'resolvida' : 'encerrada sem ação'} pela moderação.`,
+                `report:${rep.id}:${toStatus}`
+              ]
+            );
+          }
+        }
+        if (notifyAuthor) {
+          await client.query(
+            `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key) VALUES ($1, 'moderation', $2, '/notificacoes', $3)
+             ON CONFLICT DO NOTHING`,
+            [notifyAuthor.userId, notifyAuthor.body, `moderation:${actionType}:${commentId || targetUserId}:${Date.now()}`]
+          );
+        }
+
+        // History is read by report id; without a report the event is keyed by the moderated comment/user.
+        await client.query(
+          `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)`,
+          [user.id, `moderation_${actionType}`, rep?.id || commentId || targetUserId, JSON.stringify(meta)]
         );
-      }
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'hide' };
-    }
-
-    if (actionType === 'unhide') {
-      if (!commentId) return fail(400, { message: 'Comentário inválido.' });
-      await executeYugabyteSql(
-        `UPDATE public.comments SET removed = false, deleted = false, deleted_at = NULL WHERE id = $1;`,
-        [commentId],
-        platform?.env
-      );
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'unhide' };
-    }
-
-    if (actionType === 'delete') {
-      if (!commentId) return fail(400, { message: 'Comentário inválido.' });
-
-      await executeYugabyteSql(
-        `UPDATE public.comments SET removed = true, deleted = true, deleted_at = now() WHERE id = $1;`,
-        [commentId],
-        platform?.env
-      );
-
-      const resolutionNotes = notes || 'Comentário excluído definitivamente pela moderação.';
-      await executeYugabyteSql(
-        `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE comment_id = $3 AND status IN ('NOVO', 'EM_ANALISE');`,
-        [resolutionNotes, locals.user!.id, commentId],
-        platform?.env
-      );
-
-      if (reportId) {
-        await executeYugabyteSql(
-          `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-          [resolutionNotes, locals.user!.id, reportId],
-          platform?.env
-        );
-      }
-
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'delete' };
-    }
-
-    if (actionType === 'suspend_user') {
-      const targetUserId = formData.get('target_user_id') as string;
-      if (!targetUserId) return fail(400, { message: 'Usuário alvo inválido.' });
-      const suspRes = await setMemberSuspensionAndAudit({
-        actorId: locals.user.id,
-        actorRole: locals.role,
-        targetUserId,
-        suspended: true,
-        reason: notes || 'Usuário suspenso via fila de moderação.',
-        platformEnv: platform?.env
+        return { ok: true, suspensionTarget: USER_ACTIONS.includes(actionType) ? targetUserId : undefined };
       });
-      if (!suspRes.ok) {
-        return fail(suspRes.status, { message: suspRes.error });
-      }
-      if (reportId) {
-        await executeYugabyteSql(
-          `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-          [notes || 'Usuário suspenso pela moderação.', locals.user!.id, reportId],
-          platform?.env
-        );
-      }
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'suspend_user' };
+    } catch (e: any) {
+      console.error('[MODERATION_FAIL]', actionType, e?.message || e);
+      return fail(503, { message: 'Não foi possível aplicar a moderação agora. Nada foi alterado; tente de novo.' });
     }
 
-    if (actionType === 'dismiss_report') {
-      if (!reportId) return fail(400, { message: 'Denúncia inválida.' });
-      await executeYugabyteSql(
-        `UPDATE public.reports SET status = 'REJEITADO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-        [notes || 'Denúncia dispensada pela moderação.', locals.user!.id, reportId],
-        platform?.env
-      );
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'dismiss_report' };
-    }
-
-    if (actionType === 'resolve_report') {
-      if (!reportId) return fail(400, { message: 'Denúncia inválida.' });
-      await executeYugabyteSql(
-        `UPDATE public.reports SET status = 'RESOLVIDO', resolution_notes = $1, assigned_to = $2, updated_at = now() WHERE id = $3;`,
-        [notes || 'Ocorrência resolvida pela moderação.', locals.user!.id, reportId],
-        platform?.env
-      );
-      invalidateAdminTicketsCache();
-      return { success: true, action: 'resolve_report' };
-    }
-
-    return fail(400, { message: 'Ação de moderação desconhecida.' });
+    if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
+    if (outcome.suspensionTarget) invalidateMemberSuspension(outcome.suspensionTarget);
+    invalidateAdminTicketsCache();
+    return { success: true, action: actionType };
   },
 
   claimTicket: async ({ request, locals, platform }) => {
@@ -982,7 +1256,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Dados incompletos para assumir ticket.' });
     }
 
-    const isAdmin = locals.role === 'ADMIN';
+    const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
     const canMod = canModerateCommunity(locals.role);
 
     if (ticketType === 'scan' && !isAdmin) {
@@ -1005,11 +1279,17 @@ export const actions: Actions = {
         return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
       }
 
-      await executeYugabyteSql(
-        `UPDATE public.scan_partner_requests SET assigned_to = $1, assigned_at = now() WHERE id = $2;`,
-        [locals.user.id, ticketId],
+      // The owner check is repeated inside the UPDATE: Postgres re-checks it on the locked row, so of two
+      // operators claiming at once only one wins (B-037). ADMIN may take over a claimed ticket.
+      const claimed = await executeYugabyteSql(
+        `UPDATE public.scan_partner_requests SET assigned_to = $1, assigned_at = now()
+         WHERE id = $2 AND (assigned_to IS NULL OR assigned_to = $1 OR $3::boolean);`,
+        [locals.user.id, ticketId, isAdmin],
         platform?.env
       );
+      if (!claimed.rowCount) {
+        return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
+      }
 
       try {
         await executeYugabyteSql(
@@ -1039,16 +1319,19 @@ export const actions: Actions = {
         return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
       }
 
-      await executeYugabyteSql(
+      const claimed = await executeYugabyteSql(
         `UPDATE public.reports
          SET assigned_to = $1,
              assigned_at = now(),
              updated_at = now(),
              status = CASE WHEN status = 'NOVO' THEN 'EM_ANALISE' ELSE status END
-         WHERE id = ANY($2::uuid[]);`,
-        [locals.user.id, ids],
+         WHERE id = ANY($2::uuid[]) AND (assigned_to IS NULL OR assigned_to = $1 OR $3::boolean);`,
+        [locals.user.id, ids, isAdmin],
         platform?.env
       );
+      if (!claimed.rowCount) {
+        return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
+      }
 
       try {
         await executeYugabyteSql(
@@ -1076,7 +1359,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Dados incompletos para liberar ticket.' });
     }
 
-    const isAdmin = locals.role === 'ADMIN';
+    const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
 
     if (ticketType === 'scan') {
       const scanRes = await executeYugabyteSql(
@@ -1151,7 +1434,7 @@ export const actions: Actions = {
 
   deleteTicket: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only Global ADMIN can delete tickets
-    if (locals.role !== 'ADMIN') {
+    if (!isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Apenas Administradores Globais podem excluir tickets.' });
     }
 
@@ -1213,184 +1496,203 @@ export const actions: Actions = {
     }
   },
 
+  // M23 rule: a work may have several linked Scans but at most one responsible (is_primary).
+  // Every link change runs in one transaction under a per-work advisory lock, so concurrent
+  // approvals/revocations/swaps on the same work serialize and cannot leave two responsibles.
   reviewWorkRequest: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'GERENTE'].includes(locals.role || '')) {
+    if (!locals.user || !(isSiteAdminRole(locals.role) || locals.role === 'GERENTE')) {
       return fail(403, { message: 'Acesso negado. Apenas administradores e gerentes do site possuem autorização para avaliar adesão de obras.' });
     }
-
+    const user = locals.user;
     const formData = await request.formData();
     const requestId = (formData.get('request_id') as string)?.trim();
     const actionType = (formData.get('action') as string)?.trim();
     const reason = (formData.get('reason') as string)?.trim() || null;
-    const isPrimary = formData.get('is_primary') === 'true';
+    const wantsPrimary = formData.get('is_primary') === 'true';
 
-    if (!requestId || !['APPROVE', 'REJECT'].includes(actionType)) {
+    if (!requestId || !UUID_RE.test(requestId) || !['APPROVE', 'REJECT'].includes(actionType)) {
       return fail(400, { message: 'Dados de avaliação da solicitação inválidos.' });
     }
-
     if (actionType === 'REJECT' && !reason) {
       return fail(400, { message: 'A justificativa administrativa é obrigatória para rejeitar a solicitação.' });
     }
 
-    // 1. Fetch current request state
-    const reqRes = await executeYugabyteSql<any>(
-      `SELECT r.*, w.title as work_title, s.name as scan_name
-       FROM public.scan_project_requests r
-       JOIN public.works w ON w.id = r.work_id
-       JOIN public.scans s ON s.id = r.scan_id
-       WHERE r.id = $1`,
-      [requestId],
-      platform?.env
-    ).catch(() => ({ rows: [] }));
-
-    const targetReq = reqRes.rows[0];
-    if (!targetReq) {
-      return fail(404, { message: 'Solicitação de obra não encontrada.' });
-    }
-
-    if (targetReq.status !== 'PENDING') {
-      return fail(400, {
-        message: `Esta solicitação já foi finalizada anteriormente (Status atual: ${targetReq.status}).`
-      });
-    }
-
+    type Outcome = { ok: true; req: any; isPrimary: boolean } | { ok: false; status: number; message: string };
+    let outcome: Outcome;
     try {
-      if (actionType === 'APPROVE') {
-        // Atomic approval: update request status checking status = 'PENDING'
-        const updateRes = await executeYugabyteSql(
-          `UPDATE public.scan_project_requests
-           SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now()
-           WHERE id = $1 AND status = 'PENDING'
-           RETURNING id;`,
-          [requestId, locals.user.id],
-          platform?.env
-        );
-
-        if (!updateRes.rows || updateRes.rows.length === 0) {
-          return fail(409, { message: 'Esta solicitação já foi respondida ou alterada por outro administrador.' });
+      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+        const head = (await client.query(`SELECT work_id FROM public.scan_project_requests WHERE id = $1::uuid`, [requestId])).rows[0];
+        if (!head) return { ok: false, status: 404, message: 'Solicitação de obra não encontrada.' };
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('work_scans:' || $1::text))`, [head.work_id]);
+        const req = (await client.query(
+          `SELECT r.*, w.title AS work_title, s.name AS scan_name
+             FROM public.scan_project_requests r
+             JOIN public.works w ON w.id = r.work_id
+             JOIN public.scans s ON s.id = r.scan_id
+            WHERE r.id = $1::uuid FOR UPDATE OF r`,
+          [requestId]
+        )).rows[0];
+        if (!req) return { ok: false, status: 404, message: 'Solicitação de obra não encontrada.' };
+        if (req.status !== 'PENDING') {
+          return { ok: false, status: 409, message: `Esta solicitação já foi finalizada (status atual: ${req.status}). Recarregue a página.` };
         }
 
-        // If marked as primary, ensure other scans for this work are not primary
-        if (isPrimary) {
-          await executeYugabyteSql(
-            `UPDATE public.work_scans SET is_primary = false WHERE work_id = $1;`,
-            [targetReq.work_id],
-            platform?.env
-          ).catch(() => {});
-        }
-
-        // Insert or update link in work_scans
-        await executeYugabyteSql(
-          `INSERT INTO public.work_scans (work_id, scan_id, is_primary, status)
-           VALUES ($1, $2, $3, 'ACTIVE')
-           ON CONFLICT (work_id, scan_id) DO UPDATE
-           SET status = 'ACTIVE', is_primary = EXCLUDED.is_primary;`,
-          [targetReq.work_id, targetReq.scan_id, isPrimary],
-          platform?.env
-        );
-
-        // Audit log
-        try {
-          await executeYugabyteSql(
-            `INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
-             VALUES ($1, 'scan_project_request_approve', $2, $3::jsonb);`,
-            [
-              locals.user.id,
-              requestId,
-              JSON.stringify({
-                work_id: targetReq.work_id,
-                scan_id: targetReq.scan_id,
-                is_primary: isPrimary
-              })
-            ],
-            platform?.env
+        let isPrimary = false;
+        if (actionType === 'APPROVE') {
+          const other = (await client.query(
+            `SELECT 1 FROM public.work_scans WHERE work_id = $1 AND scan_id <> $2 AND is_primary LIMIT 1`,
+            [req.work_id, req.scan_id]
+          )).rows[0];
+          // Without a current responsible the approved Scan becomes it; otherwise only on explicit request.
+          isPrimary = wantsPrimary || !other;
+          if (isPrimary) {
+            await client.query(`UPDATE public.work_scans SET is_primary = false WHERE work_id = $1 AND scan_id <> $2 AND is_primary`, [req.work_id, req.scan_id]);
+          }
+          await client.query(
+            `INSERT INTO public.work_scans (work_id, scan_id, is_primary, status)
+             VALUES ($1, $2, $3, 'ACTIVE')
+             ON CONFLICT (work_id, scan_id) DO UPDATE SET status = 'ACTIVE', is_primary = EXCLUDED.is_primary`,
+            [req.work_id, req.scan_id, isPrimary]
           );
-        } catch { /* best effort */ }
-
-        // Send approval notification
-        try {
-          await createNotification({
-            recipientUserId: targetReq.user_id,
-            type: 'SYSTEM',
-            title: 'Obra vinculada com sucesso!',
-            body: `Sua solicitação para vincular a obra "${targetReq.work_title}" à scan "${targetReq.scan_name}" foi aprovada pela administração.`,
-            deepLink: '/scan?tab=obras'
-          }, platform);
-        } catch (e: any) {
-          console.warn('Failed to send work approval notification:', e?.message);
-        }
-
-        invalidateAdminTicketsCache();
-        invalidateAdminScansCache();
-        invalidateScansDirectoryCache();
-
-        return {
-          success: true,
-          action: 'APPROVE',
-          requestId,
-          workTitle: targetReq.work_title,
-          scanName: targetReq.scan_name
-        };
-      } else {
-        // Atomic rejection: update request status with reason checking status = 'PENDING'
-        const updateRes = await executeYugabyteSql(
-          `UPDATE public.scan_project_requests
-           SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
-           WHERE id = $1 AND status = 'PENDING'
-           RETURNING id;`,
-          [requestId, locals.user.id, reason],
-          platform?.env
-        );
-
-        if (!updateRes.rows || updateRes.rows.length === 0) {
-          return fail(409, { message: 'Esta solicitação já foi respondida ou alterada por outro administrador.' });
-        }
-
-        // Audit log
-        try {
-          await executeYugabyteSql(
-            `INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
-             VALUES ($1, 'scan_project_request_reject', $2, $3::jsonb);`,
-            [
-              locals.user.id,
-              requestId,
-              JSON.stringify({
-                work_id: targetReq.work_id,
-                scan_id: targetReq.scan_id,
-                reason
-              })
-            ],
-            platform?.env
+          await client.query(
+            `UPDATE public.scan_project_requests SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now() WHERE id = $1::uuid`,
+            [requestId, user.id]
           );
-        } catch { /* best effort */ }
-
-        // Send rejection notification with reason
-        try {
-          await createNotification({
-            recipientUserId: targetReq.user_id,
-            type: 'SYSTEM',
-            title: 'Solicitação de obra recusada',
-            body: `Sua solicitação para vincular a obra "${targetReq.work_title}" à scan "${targetReq.scan_name}" foi recusada pela administração. Motivo: ${reason}`,
-            deepLink: '/scan?tab=obras'
-          }, platform);
-        } catch (e: any) {
-          console.warn('Failed to send work rejection notification:', e?.message);
+        } else {
+          await client.query(
+            `UPDATE public.scan_project_requests SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3 WHERE id = $1::uuid`,
+            [requestId, user.id, reason]
+          );
         }
-
-        invalidateAdminTicketsCache();
-        invalidateAdminScansCache();
-
-        return {
-          success: true,
-          action: 'REJECT',
-          requestId,
-          workTitle: targetReq.work_title,
-          scanName: targetReq.scan_name
-        };
-      }
+        await client.query(
+          `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)`,
+          [
+            user.id,
+            actionType === 'APPROVE' ? 'scan_project_request_approve' : 'scan_project_request_reject',
+            requestId,
+            JSON.stringify({ work_id: req.work_id, scan_id: req.scan_id, ...(actionType === 'APPROVE' ? { is_primary: isPrimary } : { reason }) })
+          ]
+        );
+        return { ok: true, req, isPrimary };
+      });
     } catch (err: any) {
-      console.error('Error reviewing work request:', err);
-      return fail(500, { message: err?.message || 'Falha ao processar avaliação do pedido de obra.' });
+      console.error('[TICKETS_WORK_REQUEST_FAIL]', err?.message || err);
+      return fail(500, { message: 'Falha ao processar avaliação do pedido de obra. Nada foi alterado; tente novamente.' });
     }
+    if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
+
+    const req = outcome.req;
+    const approved = actionType === 'APPROVE';
+    try {
+      // dedupeKey: one notification per decision even if the action is replayed.
+      await createNotification({
+        recipientUserId: req.user_id,
+        actorUserId: user.id,
+        type: 'SYSTEM',
+        title: approved ? 'Obra vinculada com sucesso!' : 'Solicitação de obra recusada',
+        body: approved
+          ? `Sua solicitação para vincular a obra "${req.work_title}" à scan "${req.scan_name}" foi aprovada pela administração.`
+          : `Sua solicitação para vincular a obra "${req.work_title}" à scan "${req.scan_name}" foi recusada pela administração. Motivo: ${reason}`,
+        deepLink: '/scan?tab=obras',
+        dedupeKey: `scan_project_request:${requestId}:${approved ? 'APPROVED' : 'REJECTED'}`
+      }, platform);
+    } catch (e: any) {
+      console.warn('Failed to send work request notification:', e?.message);
+    }
+
+    invalidateAdminTicketsCache();
+    invalidateAdminScansCache();
+    invalidateScansDirectoryCache();
+    return { success: true, action: actionType, requestId, workTitle: req.work_title, scanName: req.scan_name, isPrimary: outcome.isPrimary };
+  },
+
+  // Revoke removes only the work_scans link (no FK/trigger depends on it): chapters, credits and
+  // the original request stay; the audit row keeps the removed link for history.
+  // Set responsible moves is_primary between already linked Scans; member roles are untouched.
+  manageWorkLink: async ({ request, locals, platform }) => {
+    if (!locals.user || !(isSiteAdminRole(locals.role) || locals.role === 'GERENTE')) {
+      return fail(403, { message: 'Acesso negado. Apenas administradores e gerentes do site podem alterar vínculos de obras.' });
+    }
+    const user = locals.user;
+    const fd = await request.formData();
+    const op = String(fd.get('op') || '');
+    const workId = String(fd.get('work_id') || '').trim();
+    const scanId = String(fd.get('scan_id') || '').trim();
+    const reason = String(fd.get('reason') || '').trim();
+    if (!['revoke', 'set_primary'].includes(op) || !UUID_RE.test(workId) || !UUID_RE.test(scanId)) {
+      return fail(400, { message: 'Dados do vínculo inválidos.' });
+    }
+    if (op === 'revoke' && reason.length < 5) {
+      return fail(400, { message: 'Informe o motivo da revogação (mínimo 5 caracteres).' });
+    }
+    if (reason.length > 1000) return fail(400, { message: 'Motivo muito longo (máximo 1000 caracteres).' });
+
+    type Outcome = { ok: true; notify: { userId: string; body: string }[]; title: string; scanName: string } | { ok: false; status: number; message: string };
+    let outcome: Outcome;
+    try {
+      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('work_scans:' || $1::text))`, [workId]);
+        const link = (await client.query(
+          `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, w.title, s.name AS scan_name
+             FROM public.work_scans ws
+             JOIN public.works w ON w.id = ws.work_id
+             JOIN public.scans s ON s.id = ws.scan_id
+            WHERE ws.work_id = $1::uuid AND ws.scan_id = $2::uuid FOR UPDATE OF ws`,
+          [workId, scanId]
+        )).rows[0];
+        if (!link) return { ok: false, status: 404, message: 'Vínculo não encontrado (talvez já revogado). Recarregue a página.' };
+        const previousPrimary = (await client.query(
+          `SELECT scan_id FROM public.work_scans WHERE work_id = $1::uuid AND is_primary AND scan_id <> $2::uuid`,
+          [workId, scanId]
+        )).rows.map((r: any) => r.scan_id);
+        let meta: Record<string, unknown>;
+        if (op === 'revoke') {
+          await client.query(`DELETE FROM public.work_scans WHERE work_id = $1::uuid AND scan_id = $2::uuid`, [workId, scanId]);
+          meta = { work_id: workId, scan_id: scanId, reason, removed: { is_primary: link.is_primary, status: link.status } };
+        } else {
+          if (link.is_primary) return { ok: false, status: 409, message: 'Esta Scan já é a responsável pela obra.' };
+          await client.query(`UPDATE public.work_scans SET is_primary = false WHERE work_id = $1::uuid AND is_primary`, [workId]);
+          await client.query(`UPDATE public.work_scans SET is_primary = true WHERE work_id = $1::uuid AND scan_id = $2::uuid`, [workId, scanId]);
+          meta = { work_id: workId, scan_id: scanId, previous_primary: previousPrimary, reason: reason || null };
+        }
+        await client.query(
+          `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, $2, $3::uuid, $4::jsonb)`,
+          [user.id, op === 'revoke' ? 'work_scan_revoke' : 'work_scan_set_primary', workId, JSON.stringify(meta)]
+        );
+        const leaders = (await client.query(
+          `SELECT user_id FROM public.scan_members WHERE scan_id = $1::uuid AND role IN ('OWNER', 'ADMIN')`,
+          [scanId]
+        )).rows.map((r: any) => r.user_id);
+        const body = op === 'revoke'
+          ? `O vínculo da obra "${link.title}" com a scan "${link.scan_name}" foi revogado pela administração. Motivo: ${reason}`
+          : `A scan "${link.scan_name}" agora é a responsável pela obra "${link.title}".`;
+        return { ok: true, notify: leaders.map((id: string) => ({ userId: id, body })), title: link.title, scanName: link.scan_name };
+      });
+    } catch (err: any) {
+      console.error('[TICKETS_WORK_LINK_FAIL]', err?.message || err);
+      return fail(500, { message: 'Falha ao alterar o vínculo. Nada foi alterado; tente novamente.' });
+    }
+    if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
+
+    const stamp = Date.now();
+    for (const n of outcome.notify) {
+      try {
+        await createNotification({
+          recipientUserId: n.userId,
+          actorUserId: user.id,
+          type: 'SYSTEM',
+          title: op === 'revoke' ? 'Vínculo de obra revogado' : 'Scan responsável atualizada',
+          body: n.body,
+          deepLink: '/scan?tab=obras',
+          dedupeKey: `work_scan:${op}:${workId}:${scanId}:${stamp}`
+        }, platform);
+      } catch (e: any) {
+        console.warn('Failed to send work link notification:', e?.message);
+      }
+    }
+    invalidateAdminTicketsCache();
+    invalidateAdminScansCache();
+    invalidateScansDirectoryCache();
+    return { success: true, op, workId, scanId, workTitle: outcome.title, scanName: outcome.scanName };
   }
 };

@@ -16,6 +16,7 @@ import {
   normalizeChapterUuid,
   resolveChapterRequestId
 } from '$lib/chapter-identity';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 function firstPagePreloadHeader(pages: Array<{ media_id?: string | null }>, mediaBaseUrl = ''): string | undefined {
   const prefix = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
@@ -54,7 +55,7 @@ export async function _loadReaderByChapterId(
   isFriendlyRoute = false
 ) {
 
-  const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+  const isStaff = isSiteStaffRole(locals.role);
   const isPreviewRequested = url.searchParams.get('preview') === '1' || url.searchParams.get('preview') === 'true';
   const canAccessUnpublished = isStaff && isPreviewRequested;
 

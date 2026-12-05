@@ -87,7 +87,9 @@
     }, delayMs);
   }
 
-  afterNavigate(() => {
+  afterNavigate(({ from, to }) => {
+    // same-page goto (auto-refresh, query change) is not a new visit: no recheck
+    if (from && to && from.url.pathname === to.url.pathname) return;
     scheduleCheck(150);
   });
 

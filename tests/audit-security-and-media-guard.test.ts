@@ -8,7 +8,7 @@ import {
 } from '../src/lib/server/session-cache';
 import { signSessionJwt, getAuthSecret } from '../src/lib/server/yugabyte-auth';
 
-const auditSession = vi.hoisted(() => ({ active: true }));
+const auditSession = vi.hoisted(() => ({ active: true, roleFp: 'USER|false' }));
 vi.mock('$lib/server/yugabyte', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
   return {
@@ -21,7 +21,8 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
         scans: [],
         unread_count: 0,
         session_active: auditSession.active,
-        active: auditSession.active
+        active: auditSession.active,
+        role_fp: auditSession.roleFp
       }]
     }))
   };
@@ -171,6 +172,14 @@ describe('Project Nox Final Security Audit — Priority 1: JWT & Session Securit
     // Second resolution uses cache
     const session2 = await resolveSessionData(mockDb as any, jwt!, accessToken);
     expect(session2).toBe(session1);
+
+    // M26: a role/suspension change on another instance drops the cached identity on the next request
+    auditSession.roleFp = 'USER|true';
+    const changed = await resolveSessionData(mockDb as any, jwt!, accessToken);
+    auditSession.roleFp = 'USER|false';
+    expect(changed).not.toBe(session2);
+    const session2b = await resolveSessionData(mockDb as any, jwt!, accessToken);
+    expect(session2b).toBe(changed);
 
     // Invalidate session
     invalidateUserSession(validUserId);

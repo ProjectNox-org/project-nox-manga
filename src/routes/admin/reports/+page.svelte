@@ -6,10 +6,8 @@
     User,
     BookOpen,
     MessageSquare,
-    AlertTriangle,
     XCircle,
     ArrowUpRight,
-    Search,
     Shield,
     ChevronDown,
     ChevronUp,
@@ -236,7 +234,7 @@
             <!-- Target Title and Link -->
             <div class="cluster-target-title-block">
               {#if cluster.targetLink}
-                <a href={cluster.targetLink} class="cluster-target-link" target="_blank">
+                <a href={cluster.targetLink} class="cluster-target-link" target="_blank" rel="noopener noreferrer">
                   <h3 class="cluster-target-heading">{cluster.targetTitle}</h3>
                   <ArrowUpRight size={14} />
                 </a>
@@ -249,7 +247,7 @@
             <div class="cluster-reasons-wrap">
               <span class="cluster-reasons-label">Motivos apontados:</span>
               <div class="cluster-reasons-list">
-                {#each cluster.reasons as r}
+                {#each cluster.reasons as r (r)}
                   <span class="cluster-reason-pill">{r}</span>
                 {/each}
               </div>
@@ -453,7 +451,7 @@
               {#if report.target_type === 'WORK' && report.work}
                 <div class="target-item">
                   <span class="target-label">Obra:</span>
-                  <a href="/admin/obras/{report.work.id}" class="target-link" target="_blank">
+                  <a href="/admin/obras/{report.work.id}" class="target-link" target="_blank" rel="noopener noreferrer">
                     <strong>{report.work.title}</strong>
                     <ArrowUpRight size={12} />
                   </a>

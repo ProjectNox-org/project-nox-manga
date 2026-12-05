@@ -155,7 +155,9 @@ export function classifyMediaAccess(media: any): MediaAccessClassification {
     purpose === 'internal_test' ||
     purpose === 'temp';
 
-  if (isInternalPurpose) {
+  // B-067: covers sent from the admin editor are stored as staff_manual (STAFF_STORAGE). Once one is the cover of a
+  // published work it is a reader-facing cover; unpublished and +18 works were already refused above.
+  if (isInternalPurpose && !(purpose === 'staff_manual' && media.is_published_cover === true)) {
     return { isPublic: false, isExplicitlyPrivate: true, reason: `INTERNAL_PURPOSE_${purpose}`, category: 'INTERNAL' };
   }
 

@@ -1,12 +1,11 @@
 <script lang="ts">
   import { action } from '$lib/actions';
+  import { invalidateAll } from '$app/navigation';
   import {
-    Settings,
     Database,
     Cloud,
     Shield,
     CheckCircle2,
-    AlertCircle,
     Server,
     HardDrive,
     Globe,
@@ -20,23 +19,83 @@
 
   let notice = $state('');
   let savingKey = $state('');
+  // Valor salvo por chave, e o rascunho de cada campo; o servidor continua sendo a fonte da verdade.
+  const saved = $state<Record<string, string>>(
+    Object.fromEntries(data.settings.map((s: { key: string; value: string }) => [s.key, s.value]))
+  );
+  const drafts = $state<Record<string, string>>({ ...saved });
+  let fieldError = $state<Record<string, string>>({});
+  let pending = $state<{ key: string; value: string; revertedAuditId?: number } | null>(null);
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    const f = new FormData(event.currentTarget as HTMLFormElement);
-    const key = String(f.get('key'));
+  type HistoryRow = { id: number | string; created_at: string; metadata: Record<string, any> | null; username: string | null };
+
+  const isChanged = (key: string) => (drafts[key] ?? '').trim() !== saved[key];
+  const formatWhen = (iso: string) =>
+    new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+  const truncate = (s: string) => (s.length > 80 ? `${s.slice(0, 79)}…` : s);
+
+  // site_name pede confirmação antes de ir ao servidor (aparece em todas as páginas).
+  function requestSave(key: string, value: string, revertedAuditId?: number) {
+    if (key === 'site_name' && value !== saved[key]) {
+      pending = { key, value, revertedAuditId };
+      return;
+    }
+    send(key, value, revertedAuditId);
+  }
+
+  async function send(key: string, value: string, revertedAuditId?: number) {
     savingKey = key;
+    fieldError[key] = '';
     try {
-      await action('owner', 'setting', { key, value: f.get('value') });
-      notice = 'Configuração salva com sucesso.';
-      setTimeout(() => {
-        if (notice === 'Configuração salva com sucesso.') notice = '';
-      }, 3500);
+      const res = await action('owner', 'setting', {
+        key,
+        value,
+        ...(revertedAuditId === undefined ? {} : { reverted_audit_id: revertedAuditId })
+      });
+      if (res.unchanged) {
+        notice = 'Nada mudou.';
+      } else {
+        saved[key] = value;
+        drafts[key] = value;
+        notice = 'Configuração salva com sucesso.';
+        setTimeout(() => {
+          if (notice === 'Configuração salva com sucesso.') notice = '';
+        }, 3500);
+        await invalidateAll();
+      }
     } catch (e) {
-      notice = (e as Error).message;
+      fieldError[key] = (e as Error).message;
     } finally {
       savingKey = '';
     }
+  }
+
+  function onSubmit(event: SubmitEvent, key: string) {
+    event.preventDefault();
+    requestSave(key, (drafts[key] ?? '').trim());
+  }
+
+  function undo(key: string) {
+    drafts[key] = saved[key];
+    fieldError[key] = '';
+  }
+
+  function cancelPending(key: string) {
+    pending = null;
+    drafts[key] = saved[key];
+  }
+
+  function confirmPending() {
+    if (!pending) return;
+    const p = pending;
+    pending = null;
+    send(p.key, p.value, p.revertedAuditId);
+  }
+
+  function reverter(h: HistoryRow) {
+    const key = String(h.metadata?.key);
+    fieldError[key] = '';
+    requestSave(key, String(h.metadata?.before ?? ''), Number(h.id));
   }
 
   function getSettingLabel(key: string): { title: string; desc: string; placeholder: string } {
@@ -53,7 +112,7 @@
           desc: 'Texto de apresentação para buscadores e compartilhamentos OpenGraph.',
           placeholder: 'A leitura cósmica de mangás e manhwas do Project Nox.'
         };
-      case 'contact_email':
+      case 'contact':
         return {
           title: 'E-mail Oficial de Contato',
           desc: 'Canal de suporte ao leitor e contato institucional da equipe.',
@@ -105,9 +164,7 @@
         <div class="settings-forms-stack">
           {#each data.settings as setting (setting.key)}
             {@const meta = getSettingLabel(setting.key)}
-            <form onsubmit={save} class="setting-item-form">
-              <input type="hidden" name="key" value={setting.key} />
-              
+            <form onsubmit={(e) => onSubmit(e, setting.key)} class="setting-item-form">
               <div class="setting-info">
                 <label for={`setting-${setting.key}`} class="setting-title">
                   {meta.title}
@@ -121,25 +178,26 @@
                     id={`setting-${setting.key}`}
                     name="value"
                     rows="3"
-                    maxlength="2000"
+                    maxlength="500"
                     class="control textarea-control"
                     placeholder={meta.placeholder}
-                  >{setting.value}</textarea>
+                    bind:value={drafts[setting.key]}
+                  ></textarea>
                 {:else}
                   <input
                     id={`setting-${setting.key}`}
                     name="value"
-                    value={setting.value}
-                    maxlength="2000"
+                    maxlength={setting.key === 'site_name' ? 80 : 254}
                     class="control"
                     placeholder={meta.placeholder}
+                    bind:value={drafts[setting.key]}
                   />
                 {/if}
 
                 <button
                   type="submit"
                   class="button secondary compact save-btn"
-                  disabled={savingKey === setting.key}
+                  disabled={savingKey === setting.key || !isChanged(setting.key)}
                 >
                   {#if savingKey === setting.key}
                     <Loader2 size={13} class="spin" />
@@ -150,9 +208,71 @@
                   {/if}
                 </button>
               </div>
+
+              {#if fieldError[setting.key]}
+                <p class="setting-error" role="alert" data-testid="setting-erro">{fieldError[setting.key]}</p>
+              {/if}
+
+              {#if pending?.key === setting.key}
+                <div class="setting-confirm" data-testid="setting-confirmar">
+                  <p>O nome aparece no título e no cabeçalho de todas as páginas. Você pode reverter pelo histórico abaixo.</p>
+                  <div class="setting-actions">
+                    <button type="button" class="button compact" data-testid="setting-confirmar-sim" onclick={confirmPending}>Confirmar</button>
+                    <button type="button" class="button secondary compact" data-testid="setting-confirmar-nao" onclick={() => cancelPending(setting.key)}>Cancelar</button>
+                  </div>
+                </div>
+              {/if}
+
+              <div class="setting-actions">
+                {#if isChanged(setting.key)}
+                  <button type="button" class="button secondary compact" data-testid="setting-desfazer" onclick={() => undo(setting.key)}>Desfazer</button>
+                {/if}
+                {#if setting.key === 'site_name'}
+                  <button type="button" class="button secondary compact" data-testid="setting-padrao" onclick={() => (drafts[setting.key] = data.defaults.site_name)}>Restaurar padrão</button>
+                {/if}
+              </div>
             </form>
           {/each}
         </div>
+      </section>
+
+      <section class="panel" data-testid="settings-historico">
+        <div class="panel-header">
+          <h2>Histórico de alterações</h2>
+        </div>
+
+        {#if data.history.length === 0}
+          <p class="setting-desc">Nenhuma alteração registrada.</p>
+        {:else}
+          <div class="history-scroll">
+            <table class="history-table">
+              <thead>
+                <tr>
+                  <th scope="col">Data</th>
+                  <th scope="col">Quem</th>
+                  <th scope="col">Configuração</th>
+                  <th scope="col">Antes → depois</th>
+                  <th scope="col"><span class="visually-hidden">Ação</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each data.history as h (h.id)}
+                  {@const before = String(h.metadata?.before ?? '')}
+                  {@const after = String(h.metadata?.after ?? '')}
+                  <tr>
+                    <td>{formatWhen(h.created_at)}</td>
+                    <td>{h.username ?? '—'}</td>
+                    <td>{getSettingLabel(String(h.metadata?.key)).title}</td>
+                    <td><span title={`${before} → ${after}`}>{truncate(before)} → {truncate(after)}</span></td>
+                    <td>
+                      <button type="button" class="button secondary compact" data-testid="setting-reverter" onclick={() => reverter(h)}>Reverter</button>
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
       </section>
     </div>
 
@@ -295,7 +415,7 @@
                 </tr>
               </thead>
               <tbody>
-                {#each data.storageShards as shard}
+                {#each data.storageShards as shard (shard.id)}
                   <tr>
                     <td>
                       <div class="shard-name-cell">
@@ -390,14 +510,15 @@
 
   .config-grid {
     display: grid;
-    grid-template-columns: 1.15fr 1fr;
+    /* minmax(0, …): plain fr lets the wide shards table stretch the column past the viewport. */
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
     gap: 24px;
     align-items: start;
   }
 
   @media (max-width: 900px) {
     .config-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -465,8 +586,69 @@
 
   .setting-input-row {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     align-items: flex-start;
+  }
+
+  .setting-error {
+    font-size: 12px;
+    color: #f87171;
+    margin: 0;
+  }
+
+  .setting-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid #9333ea;
+    border-radius: 8px;
+    font-size: 12px;
+    color: #e2e8f0;
+  }
+
+  .setting-confirm p {
+    margin: 0;
+  }
+
+  .setting-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .history-scroll {
+    overflow-x: auto;
+  }
+
+  .history-table {
+    width: 100%;
+    min-width: 520px;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+
+  .history-table th,
+  .history-table td {
+    text-align: left;
+    vertical-align: top;
+    padding: 8px;
+    border-bottom: 1px solid #1e152d;
+  }
+
+  .history-table th {
+    color: #cbd5e1;
+    font-weight: 600;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
 
   .control {

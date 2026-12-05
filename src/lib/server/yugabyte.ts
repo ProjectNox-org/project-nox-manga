@@ -1281,7 +1281,7 @@ export async function fetchFullWorkPageFromYugabyte(
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slugOrId);
   const baseOpKey = `work_full_base_${slugOrId}_${preview}`;
 
-  // 1. Fetch base bundle (cached for 30 seconds across all readers)
+  // 1. Fetch base bundle (cached for 180 s per isolate since d2f6537; editor changes reach the public page within that window)
   const base = await withYugabyteLkg<FullWorkPageBundle | null>(
     baseOpKey,
     async () => {
@@ -1369,7 +1369,9 @@ export async function fetchFullWorkPageFromYugabyte(
       };
     },
     null,
-    180_000
+    // B-065: readers keep the 180 s window (heavy single round trip, per isolate); the team's preview
+    // (?preview=1, staff only, tiny traffic) always reads fresh so an editor sees what was just saved.
+    preview ? 0 : 180_000
   );
 
   if (!base || !base.work) return null;
@@ -1916,7 +1918,8 @@ const MEDIA_METADATA_SELECT_FIELDS = `
     WHEN m.purpose IN ('cover', 'work_cover') THEN
       COALESCE(cover_info.cover_has_published, false)
     ELSE true END
-  ) AS has_published_chapter
+  ) AS has_published_chapter,
+  COALESCE(cover_info.cover_has_published, false) AS is_published_cover
 `;
 
 const MEDIA_METADATA_JOINS = `

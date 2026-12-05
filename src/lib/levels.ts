@@ -218,39 +218,41 @@ export function getNextAchievementTitle(level: number): NoxTitle | null {
   return null;
 }
 
+const HOF_PLACES = {
+  1: { suffix: 'campeao', label: 'Campeão', place: '1º Lugar Supremo', tier: 'mitica', color: '#fbbf24' },
+  2: { suffix: 'vice', label: 'Vice-Campeão', place: '2º Lugar no Pódio', tier: 'lendaria', color: '#94a3b8' },
+  3: { suffix: 'terceiro', label: 'Terceiro Colocado', place: '3º Lugar no Pódio', tier: 'epica', color: '#d97706' }
+} as const;
+
 /**
- * Top 3 Permanent Hall of Fame Prestigious Titles
- * Awarded exclusively at season closing, survive all resets forever.
+ * Permanent Hall of Fame title of one season's podium place. The id carries the season number
+ * (hof-s<N>-campeao|vice|terceiro), so each season awards its own title (B-118).
  */
-export const NOX_HALL_OF_FAME_TITLES: readonly NoxTitle[] = [
-  {
-    id: 'hof-s1-campeao',
-    name: 'Campeão da 1ª Temporada — Despertar Cósmico',
+export function hallOfFameTitle(seasonNumber: number, place: 1 | 2 | 3, seasonName: string): NoxTitle {
+  const p = HOF_PLACES[place];
+  seasonName = seasonName.replace(/^Temporada\s+\d+\s*[—–-]\s*/i, ''); // seasons.name may repeat "Temporada N — "
+  return {
+    id: `hof-s${seasonNumber}-${p.suffix}`,
+    name: `${p.label} da ${seasonNumber}ª Temporada — ${seasonName}`,
     minLevel: 0,
-    description: '1º Lugar Supremo na Temporada 1: Despertar Cósmico. Título permanente imortalizado no Hall da Fama.',
+    description: `${p.place} na Temporada ${seasonNumber}: ${seasonName}. Título permanente imortalizado no Hall da Fama.`,
     isExclusiveWinner: true,
-    tier: 'mitica',
-    color: '#fbbf24'
-  },
-  {
-    id: 'hof-s1-vice',
-    name: 'Vice-Campeão da 1ª Temporada — Despertar Cósmico',
-    minLevel: 0,
-    description: '2º Lugar no Pódio na Temporada 1: Despertar Cósmico. Título permanente imortalizado no Hall da Fama.',
-    isExclusiveWinner: true,
-    tier: 'lendaria',
-    color: '#94a3b8'
-  },
-  {
-    id: 'hof-s1-terceiro',
-    name: 'Terceiro Colocado da 1ª Temporada — Despertar Cósmico',
-    minLevel: 0,
-    description: '3º Lugar no Pódio na Temporada 1: Despertar Cósmico. Título permanente imortalizado no Hall da Fama.',
-    isExclusiveWinner: true,
-    tier: 'epica',
-    color: '#d97706'
-  }
-];
+    tier: p.tier,
+    color: p.color
+  };
+}
+
+/** Season number and podium place of a Hall of Fame title id, or null. */
+export function parseHallOfFameTitleId(id: string): { season: number; place: 1 | 2 | 3 } | null {
+  const m = /^hof-s(\d+)-(campeao|vice|terceiro)$/.exec(id);
+  if (!m) return null;
+  return { season: Number(m[1]), place: m[2] === 'campeao' ? 1 : m[2] === 'vice' ? 2 : 3 };
+}
+
+/** Season 1 titles (display examples on /ranking and the Hall da Fama page). */
+export const NOX_HALL_OF_FAME_TITLES: readonly NoxTitle[] = ([1, 2, 3] as const).map((place) =>
+  hallOfFameTitle(1, place, 'Despertar Cósmico')
+);
 
 export const NOX_TITLES: readonly NoxTitle[] = [
   ...NOX_SEASON_ACHIEVEMENT_TITLES,

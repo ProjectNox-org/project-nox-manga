@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { notifyAdminsForModeration, notifyStaffForReport } from '$lib/server/notifications';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request, locals, platform }: any) => {
@@ -38,35 +38,6 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
     throw error(429, 'Limite de denúncias atingido. Aguarde alguns minutos antes de enviar outro reporte.');
   }
 
-  // Anti-spam check: check if a pending report already exists from this user for this target
-  const existingRes = await executeYugabyteSql<{ id: string }>(`
-    SELECT id
-    FROM reports
-    WHERE reporter_id = $1
-      AND target_type = $2
-      AND status IN ('NOVO', 'EM_ANALISE')
-      AND ($3::uuid IS NULL OR work_id = $3)
-      AND ($4::uuid IS NULL OR chapter_id = $4)
-      AND ($5::uuid IS NULL OR comment_id = $5)
-      AND ($6::uuid IS NULL OR target_user_id = $6)
-    LIMIT 1;
-  `, [
-    locals.user.id,
-    targetType,
-    workId || null,
-    chapterId || null,
-    commentId || null,
-    targetUserId || null
-  ], platform?.env).catch(() => ({ rows: [] }));
-
-  if (existingRes.rows.length > 0) {
-    return json({
-      ok: true,
-      alreadyReported: true,
-      message: 'Você já possui uma denúncia em análise para este item.'
-    });
-  }
-
   // Context auto-resolution: guarantee work_id and chapter_id are populated
   let resolvedWorkId = workId || null;
   let resolvedChapterId = chapterId || null;
@@ -86,26 +57,42 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
     }
   }
 
-  const insertRes = await executeYugabyteSql<{ id: string }>(`
-    INSERT INTO reports (
-      reporter_id, target_type, work_id, chapter_id, comment_id, target_user_id,
-      reason, details, status
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'NOVO')
-    RETURNING id;
-  `, [
-    locals.user.id,
-    targetType,
-    resolvedWorkId,
-    resolvedChapterId,
-    commentId || null,
-    targetUserId || null,
-    cleanReason,
-    cleanDetails || null
-  ], platform?.env).catch((err: any) => {
-    throw error(500, 'Erro ao registrar denúncia: ' + (err?.message || 'Falha no banco de dados'));
-  });
+  // Anti-spam dedupe (one open report per user+target). Check and insert run in one transaction under an advisory
+  // lock on that pair, so a double click can no longer slip two inserts between the check and the write (M20-021).
+  const targetKey = [targetType, workId || '', chapterId || '', commentId || '', targetUserId || ''].join(':');
+  let outcome: { duplicate: true } | { id: string };
+  try {
+    outcome = await withYugabyteTransaction(platform?.env, async (db) => {
+      await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`report:${locals.user.id}:${targetKey}`]);
+      const existing = await db.query(
+        `SELECT id FROM reports
+          WHERE reporter_id = $1 AND target_type = $2 AND status IN ('NOVO', 'EM_ANALISE') AND deleted_at IS NULL
+            AND ($3::uuid IS NULL OR work_id = $3) AND ($4::uuid IS NULL OR chapter_id = $4)
+            AND ($5::uuid IS NULL OR comment_id = $5) AND ($6::uuid IS NULL OR target_user_id = $6)
+          LIMIT 1`,
+        [locals.user.id, targetType, workId || null, chapterId || null, commentId || null, targetUserId || null]
+      );
+      if (existing.rows.length > 0) return { duplicate: true as const };
+      const ins = await db.query(
+        `INSERT INTO reports (reporter_id, target_type, work_id, chapter_id, comment_id, target_user_id, reason, details, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'NOVO') RETURNING id`,
+        [locals.user.id, targetType, resolvedWorkId, resolvedChapterId, commentId || null, targetUserId || null, cleanReason, cleanDetails || null]
+      );
+      return { id: ins.rows[0].id as string };
+    });
+  } catch (err: any) {
+    console.error('[REPORT_CREATE_FAIL]', err?.message || err);
+    throw error(500, 'Não foi possível registrar a denúncia agora. Tente de novo em instantes.');
+  }
 
-  const inserted = insertRes.rows[0];
+  if ('duplicate' in outcome) {
+    return json({
+      ok: true,
+      alreadyReported: true,
+      message: 'Você já possui uma denúncia em análise para este item.'
+    });
+  }
+  const inserted = outcome;
 
   // Real-time notification dispatch
   try {

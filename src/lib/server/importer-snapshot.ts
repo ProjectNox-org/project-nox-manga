@@ -1,4 +1,5 @@
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { classifyEnabledSource } from '$lib/importer-sources';
 
 export interface PublicationRateTelemetry {
   rate1m: number;
@@ -24,6 +25,22 @@ export interface CanonicalPublicationSnapshot {
   bucketRows: Array<Record<string, any>>;
   latestPublishedAt: string | null;
   source: 'YSQL_CANONICAL' | 'UNAVAILABLE';
+  exact?: { n1: number; n5: number; n10: number; n30: number } | null;
+}
+
+export function exactRates(exact: CanonicalPublicationSnapshot['exact']) {
+  if (!exact) return {};
+  const n = (v: unknown) => Number(v) || 0;
+  return {
+    rate1m: n(exact.n1),
+    rate5m: Math.round((n(exact.n5) / 5) * 10) / 10,
+    rate10m: Math.round((n(exact.n10) / 10) * 10) / 10,
+    rate30m: Math.round((n(exact.n30) / 30) * 10) / 10,
+    visible1m: n(exact.n1),
+    visible5m: n(exact.n5),
+    visible10m: n(exact.n10),
+    visible30m: n(exact.n30),
+  };
 }
 
 /** Calculate all rate windows from canonical visible publication counts only. */
@@ -104,7 +121,7 @@ export function calculatePublicationRateTelemetry(
 export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Date.now()): Promise<CanonicalPublicationSnapshot> {
   const since = new Date(nowMs - 65 * 60_000).toISOString();
   try {
-    const [publishedResult, pipelineResult] = await Promise.allSettled([
+    const [publishedResult, pipelineResult, exactResult] = await Promise.allSettled([
       executeYugabyteSql(
         `SELECT date_trunc('minute', published_at) AS bucket_minute,
                 MAX(published_at) AS latest_published_at,
@@ -112,6 +129,8 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
                 COUNT(*) FILTER (WHERE COALESCE(is_fresh_release, false))::int AS fresh_visible
          FROM public.chapters
          WHERE published_at >= $1::timestamptz
+           -- B-087: Importer throughput only; panel/Scans chapters default to origin MANUAL (both casings exist)
+           AND lower(origin) = 'importer'
          GROUP BY date_trunc('minute', published_at)
          ORDER BY bucket_minute DESC`,
         [since],
@@ -123,6 +142,18 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
          WHERE bucket_minute >= $1::timestamptz
          ORDER BY bucket_minute DESC`,
         [since],
+        platform?.env,
+      ),
+      // Exact windows: minute buckets only count a minute that started inside the window, so a chapter published 30 s ago
+      // in the previous minute made "agora" read 0 (M11 harness, 2026-12-04).
+      executeYugabyteSql(
+        `SELECT count(*) FILTER (WHERE published_at >= now() - interval '1 minute')::int AS n1,
+                count(*) FILTER (WHERE published_at >= now() - interval '5 minutes')::int AS n5,
+                count(*) FILTER (WHERE published_at >= now() - interval '10 minutes')::int AS n10,
+                count(*)::int AS n30
+         FROM public.chapters
+         WHERE published_at >= now() - interval '30 minutes' AND published_at <= now() AND lower(origin) = 'importer'`,
+        [],
         platform?.env,
       ),
     ]);
@@ -169,6 +200,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
         ? new Date(publishedRes.rows[0].latest_published_at).toISOString()
         : null,
       source: 'YSQL_CANONICAL',
+      exact: exactResult.status === 'fulfilled' ? (exactResult.value?.rows?.[0] as any) ?? null : null,
     };
   } catch (error: any) {
     console.warn('[CANONICAL_PUBLICATION_TELEMETRY_UNAVAILABLE]', error?.message || error);
@@ -356,6 +388,7 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
     } catch (err: any) {
       console.warn('[IMPORTER_AUX_YSQL_WARN]', err?.message || err);
       return {
+        failed: true,
         staffRequests: [],
         workHealthRaw: [],
         staffAudit: [],
@@ -372,6 +405,32 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
 
   inFlightAuxMetadataPromise = promise;
   return promise;
+}
+
+
+export function summarizeSourceHealth(rows: any[], nowMs = Date.now()) {
+  const summary = {
+    enabled: 0,
+    healthy: 0,
+    degraded: 0,
+    rateLimited: 0,
+    broken: 0,
+    cooldown: 0,
+    blocked: 0,
+    unmeasured: 0,
+    operational: 0,
+    notEnabled: 0,
+  };
+  for (const row of rows) {
+    if (row.enabled !== true) {
+      summary.notEnabled += 1;
+      continue;
+    }
+    summary.enabled += 1;
+    summary[classifyEnabledSource(row, nowMs) as keyof typeof summary] += 1;
+  }
+  summary.operational = summary.healthy + summary.degraded;
+  return summary;
 }
 
 export async function loadSnapshot(
@@ -435,11 +494,13 @@ async function buildSnapshot(
         platform?.env,
         async (sessionEnv) => {
           const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
+          const sqlFailures = new Set<string>();
           const safeSql = async (name: string, sql: string, params: unknown[] = []) => {
             try {
               const res = await timed(name, () => executeYugabyteSql(sql, params, sessionEnv));
               return res.rows || [];
             } catch (err: any) {
+              sqlFailures.add(name);
               console.warn(`[IMPORTER_SNAPSHOT_SQL_WARN:${name}]`, err?.message || err);
               return [];
             }
@@ -454,7 +515,10 @@ async function buildSnapshot(
             blockedRows,
             sourcesRows,
             catalogWorksRows,
+            pendingNewWorksRows,
+            pendingNewWorksTotalRows,
             reltuplesRows,
+            taskCountRows,
           ] = await Promise.all([
             timed('canonical_publications', () => loadCanonicalPublicationSnapshot(sessionPlatform)),
             timed('ysql_heartbeat', () => loadYsqlImporterHeartbeat(sessionPlatform)),
@@ -473,7 +537,7 @@ async function buildSnapshot(
               `SELECT id, task_type, work_id, work_key, chapter_key, priority, state, attempts,
                       next_run_at, lease_owner, lease_until, reason, payload, checkpoint, created_at, updated_at
                FROM public.importer_lite_tasks
-               WHERE state = 'RETRY_WAIT'
+               WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0) -- B-093: not the monitoring schedule
                ORDER BY lease_until ASC NULLS LAST, next_run_at ASC NULLS LAST
                LIMIT 20`,
             ),
@@ -484,7 +548,10 @@ async function buildSnapshot(
                       next_run_at, lease_owner, lease_until, reason, payload, checkpoint, created_at, updated_at
                FROM public.importer_lite_tasks
                WHERE task_type IN ('IMPORT_CHAPTER', 'PUBLISH') AND state = 'READY'
-               ORDER BY work_key ASC, NULLIF((payload->>'orderKey'), '') ASC, id ASC
+               -- Same order the Importer claims in (repository.ts: priority ASC, next_run_at ASC). It used to be
+               -- work_key ASC, which listed alphabetically first works, not the next to run. ~140 ms on PG18
+               -- (top-12 sort over ~310k READY rows, index-only scan), behind the 20 s snapshot cache.
+               ORDER BY priority ASC, next_run_at ASC, work_key ASC, id ASC
                LIMIT 12`,
             ),
             // Uses importer_lite_tasks_blocked_work_idx (WHERE state = 'BLOCKED')
@@ -500,10 +567,15 @@ async function buildSnapshot(
             safeSql(
               'ysql_sources',
               `SELECT s.*,
+                      s.cooldown_until AS source_cooldown_until,
                       h.consecutive_failures,
                       h.cooldown_until,
+                      h.health AS health_state,
                       h.last_error AS health_last_error,
-                      h.last_success_at AS health_last_success_at
+                      -- The lite table has no last_success_at (that column made this query fail on PG18 since 9a544dc);
+                      -- recordSourceSuccess refreshes updated_at, so it is the last success only while HEALTHY.
+                      CASE WHEN h.health = 'HEALTHY' THEN h.updated_at END AS health_last_success_at,
+                      h.updated_at AS health_updated_at
                FROM public.importer_sources s
                LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
                ORDER BY s.name ASC`,
@@ -516,11 +588,38 @@ async function buildSnapshot(
                ORDER BY updated_at DESC NULLS LAST
                LIMIT 32`,
             ),
+            // Works discovered upstream and not yet admitted (CATALOG READY, no work_id), oldest first: the
+            // order of importer_lite_new_work_catalog_ready_idx. Both queries are index-only (<1 ms on PG18).
+            safeSql(
+              'pending_new_works',
+              `SELECT id, work_key, priority, created_at, payload->>'source' AS source, payload->>'sourceWorkId' AS source_work_id
+               FROM public.importer_lite_tasks
+               WHERE state = 'READY' AND task_type = 'CATALOG' AND work_id IS NULL AND monitoring = false
+               ORDER BY created_at ASC, id ASC
+               LIMIT 32`,
+            ),
+            safeSql(
+              'pending_new_works_total',
+              `SELECT count(*)::int AS total FROM public.importer_lite_tasks
+               WHERE state = 'READY' AND task_type = 'CATALOG' AND work_id IS NULL AND monitoring = false`,
+            ),
             safeSql(
               'reltuples_estimates',
               `SELECT relname, GREATEST(0, reltuples::bigint)::int AS est
                FROM pg_class
                WHERE relname IN ('importer_lite_tasks', 'chapters')`,
+            ),
+            // B-092: retry = tasks that failed (monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule:
+            // 65,113 of the 67,956 in production). B-089: the counters used to be lengths of the LIMITed lists above (retries ≤ 20, failures from 36 rows
+            // ordered by work): production had 67,956 RETRY_WAIT and 279 BLOCKED in 24 h. ~110 ms on PG18 (2026-12-04).
+            safeSql(
+              'task_counts',
+              `SELECT count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry,
+                      count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked,
+                      count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '1 hour')::int AS blocked_1h,
+                      count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '24 hours')::int AS blocked_24h
+               FROM public.importer_lite_tasks
+               WHERE state IN ('RETRY_WAIT', 'BLOCKED')`,
             ),
           ]);
 
@@ -552,8 +651,12 @@ async function buildSnapshot(
             blockedRows,
             sourcesRows,
             catalogWorksRows,
+            pendingNewWorksRows,
+            pendingNewWorksTotalRows,
             reltuplesRows,
+            taskCountRows,
             jobWorksRows,
+            sqlFailures,
           };
         },
         1,
@@ -570,9 +673,15 @@ async function buildSnapshot(
       blockedRows,
       sourcesRows,
       catalogWorksRows,
+      pendingNewWorksRows,
+      pendingNewWorksTotalRows,
       reltuplesRows,
+      taskCountRows,
       jobWorksRows,
+      sqlFailures,
     } = ysqlBundle;
+    // null when the count query failed: the page then shows "indisponível" and unavailableParts names it
+    const taskCounts = (taskCountRows as any[])?.[0] ?? null;
 
     const sourcesList = sourcesRows || [];
     const catalogWorks = catalogWorksRows || [];
@@ -580,6 +689,7 @@ async function buildSnapshot(
     const bucketRows = canonicalPublication.bucketRows;
     const rateTelemetry = {
       ...calculatePublicationRateTelemetry(bucketRows),
+      ...exactRates(canonicalPublication.exact),
       source: canonicalPublication.source,
     };
 
@@ -614,57 +724,35 @@ async function buildSnapshot(
           ? heartbeatData.workers.filter((w: any) => Boolean(w?.taskId)).length
           : importingJobs.length),
     );
-    const configuredConcurrency = Number(
+    // B-086: a field the heartbeat does not report stays null (shown as "não reportado"), never a made-up 0/20/GREEN
+    const reported = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+    const configuredConcurrency = reported(
       heartbeatData?.chapterAdmission?.capacity ??
+        heartbeatData?.adaptiveAdmission?.effectiveCap ??
         heartbeatData?.capacity?.concurrency ??
-        heartbeatData?.chapterWorkers ??
-        20,
+        heartbeatData?.chapterWorkers,
     );
     const manualStopActive = Boolean(heartbeatData?.manualProtectiveStop?.active);
 
     const telemetry = heartbeatData
       ? {
           worker_id: heartbeatData.runtimeInstanceId || 'importer-r842',
-          rss_mb: Math.round(
-            Number(
-              heartbeatData.memoryPressure?.rssMiB ??
-                heartbeatData.liveness?.memoryMiB?.rss ??
-                0,
-            ),
-          ),
-          heap_used_mb: Math.round(
-            Number(
-              heartbeatData.memoryPressure?.heapUsedMiB ??
-                heartbeatData.liveness?.memoryMiB?.heapUsed ??
-                0,
-            ),
-          ),
-          heap_total_mb: Math.round(
-            Number(
-              heartbeatData.memoryPressure?.heapTotalMiB ??
-                heartbeatData.liveness?.memoryMiB?.heapTotal ??
-                0,
-            ),
-          ),
-          array_buffers_mb: Math.round(
-            Number(heartbeatData.liveness?.memoryMiB?.arrayBuffers ?? 0),
-          ),
-          event_loop_lag_ms: Math.round(
-            Number(heartbeatData.liveness?.eventLoopLagMs ?? heartbeatData.eventLoopLagMs ?? 0),
-          ),
+          rss_mb: reported(heartbeatData.memoryPressure?.rssMiB ?? heartbeatData.liveness?.memoryMiB?.rss),
+          heap_used_mb: reported(heartbeatData.memoryPressure?.heapUsedMiB ?? heartbeatData.liveness?.memoryMiB?.heapUsed),
+          heap_total_mb: reported(heartbeatData.memoryPressure?.heapTotalMiB ?? heartbeatData.liveness?.memoryMiB?.heapTotal),
+          array_buffers_mb: reported(heartbeatData.memoryPressure?.arrayBuffersMiB ?? heartbeatData.liveness?.memoryMiB?.arrayBuffers),
+          event_loop_lag_ms: reported(heartbeatData.liveness?.eventLoopLagMs ?? heartbeatData.eventLoopLagMs),
           concurrency: configuredConcurrency,
           active_jobs: activeWorkersCount,
           cycle_action:
             heartbeatData.adaptiveAdmission?.action ??
             heartbeatData.adaptiveAdmission?.mode ??
             (manualStopActive ? 'MANUAL_STOP' : 'ALWAYS_ON'),
-          cycle_reason:
-            heartbeatData.adaptiveAdmission?.reason ??
-            heartbeatData.capacity?.pressureReason ??
-            'Operação contínua Always-On',
+          cycle_reason: heartbeatData.adaptiveAdmission?.reason ?? heartbeatData.capacity?.pressureReason ?? null,
           protective_stop: manualStopActive,
           protective_stop_reason: heartbeatData.manualProtectiveStop?.reason ?? null,
-          created_at: heartbeatData.observedAt || new Date().toISOString(),
+          // B-086: a heartbeat without observedAt used to get "now", so a dead worker always looked Online
+          created_at: heartbeatData.observedAt || null,
         }
       : null;
 
@@ -677,23 +765,14 @@ async function buildSnapshot(
       state:
         heartbeatData?.capacity?.state ??
         heartbeatData?.adaptiveAdmission?.state ??
-        (manualStopActive ? 'MANUAL_STOP' : 'RUNNING_STABLE'),
-      pressureScore: Number(
-        heartbeatData?.capacity?.pressureScore ??
-          heartbeatData?.adaptiveAdmission?.pressureScore ??
-          0,
-      ),
-      siteHealth:
-        heartbeatData?.capacity?.siteHealth ??
-        heartbeatData?.site?.status ??
-        'GREEN',
-      reason:
-        heartbeatData?.capacity?.pressureReason ??
-        heartbeatData?.adaptiveAdmission?.reason ??
-        telemetry?.cycle_reason ??
-        'Operação contínua Always-On',
+        (manualStopActive ? 'MANUAL_STOP' : null),
+      pressureScore: reported(heartbeatData?.capacity?.pressureScore ?? heartbeatData?.adaptiveAdmission?.pressureScore),
+      siteHealth: heartbeatData?.capacity?.siteHealth ?? heartbeatData?.site?.status ?? null,
+      reason: heartbeatData?.capacity?.pressureReason ?? heartbeatData?.adaptiveAdmission?.reason ?? telemetry?.cycle_reason ?? null,
       noProgressReason: heartbeatData?.noProgressReason ?? null,
       manualStopActive,
+      // B-087: the production heartbeat has no 'capacity'; then these are the Importer's code defaults (core/concurrency.js)
+      thresholdsReported: heartbeatData?.capacity?.targetFloor != null,
       targetFloor: heartbeatData?.capacity?.targetFloor ?? 5,
       optimalLow: heartbeatData?.capacity?.optimalLow ?? 7,
       optimalHigh: heartbeatData?.capacity?.optimalHigh ?? 9,
@@ -731,6 +810,7 @@ async function buildSnapshot(
     let activeFocusStats: {
       totalDiscovered: number;
       completed: number;
+      completedEstimated?: boolean;
       staged: number;
       pending: number;
       published: number;
@@ -795,7 +875,8 @@ async function buildSnapshot(
       }
     }
 
-    const sourcesWithBlockedCounts = sourcesList.map((s: any) => ({
+    // config is Importer-internal (API/CDN endpoints, audit notes): never sent to the browser
+    const sourcesWithBlockedCounts = sourcesList.map(({ config: _config, ...s }: any) => ({
       ...s,
       last_sync_at: s.health_last_success_at || s.last_sync_at || null,
       blockedJobsCount: blockedCountBySource[s.id] || 0,
@@ -824,12 +905,9 @@ async function buildSnapshot(
     }));
 
     const nowMs = Date.now();
-    const failed1hCount = blockedMapped.filter(
-      (r) => r.updated_at && nowMs - new Date(r.updated_at).getTime() <= 3_600_000,
-    ).length;
-    const failed24hCount = blockedMapped.filter(
-      (r) => r.updated_at && nowMs - new Date(r.updated_at).getTime() <= 86_400_000,
-    ).length;
+    const cooldownSources = sourcesWithBlockedCounts.filter(
+      (s: any) => s.enabled === true && classifyEnabledSource(s, nowMs) === 'cooldown',
+    );
     const completedTotal = Number(
       heartbeatData?.ysqlTelemetry?.completedChapters ??
         reltuplesMap.chapters ??
@@ -865,15 +943,17 @@ async function buildSnapshot(
       counts: {
         queued: eligibleBacklog,
         importing: Math.max(activeWorkersCount, importingJobs.length),
-        retry: retryJobs.length,
+        retry: taskCounts ? Number(taskCounts.retry) : null,
         paused: pausedJobs.length,
         cancelled: 0,
         blockedByUpstream: blockedMapped.length,
         staged: auxMeta.stagedCount || 0,
         completed: completedTotal,
-        failed: blockedMapped.length,
-        failed1h: failed1hCount,
-        failed24h: failed24hCount,
+        // B-087: total since ever (not the active window); pg_class reltuples is an estimate, the heartbeat count is exact
+        completedEstimated: heartbeatData?.ysqlTelemetry?.completedChapters == null,
+        failed: taskCounts ? Number(taskCounts.blocked) : null,
+        failed1h: taskCounts ? Number(taskCounts.blocked_1h) : null,
+        failed24h: taskCounts ? Number(taskCounts.blocked_24h) : null,
       },
       providerBlockers,
       blockedCountBySource,
@@ -886,6 +966,16 @@ async function buildSnapshot(
       upstreamBlockedSourcesCount: upstreamBlockedSources.length,
       excludedByPolicySourcesCount: excludedByPolicySources.length,
       totalSourcesCount: sourcesList.length,
+      sourcesQueryFailed: sqlFailures.has('ysql_sources'),
+      // B-005: every part that could not be read, so the page never presents a failure as a real zero.
+      unavailableParts: [
+        ...sqlFailures,
+        ...(canonicalPublication?.source === 'UNAVAILABLE' ? ['cap_min'] : []),
+        ...(heartbeatData ? [] : ['heartbeat']),
+        ...((auxMeta as any)?.failed ? ['staff_aux'] : []),
+      ],
+      sourceHealthSummary: summarizeSourceHealth(sourcesList, nowMs),
+      cooldownSources,
       recentFailures: blockedMapped.slice(0, 6),
       recentAudit: auxMeta.staffAudit || [],
       importingJobs: importingJobs.map((j: any) => ({
@@ -908,6 +998,8 @@ async function buildSnapshot(
       })),
       stagedChapters: auxMeta.stagedChapters || [],
       catalogWorks,
+      pendingNewWorks: pendingNewWorksRows || [],
+      pendingNewWorksTotal: pendingNewWorksTotalRows?.[0]?.total ?? null,
       workHealth: workHealthRaw.map((h: any) => ({
         ...h,
         work: h.works,

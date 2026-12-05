@@ -256,6 +256,8 @@
       { key: 'description', value: 'Plataforma oficial de leitura cósmica de mangás e manhwas do Project Nox.' },
       { key: 'contact_email', value: 'staff@project-nox.com' }
     ],
+    history: [],
+    defaults: { site_name: 'Project Nox' },
     telegram: true,
     staff: true,
     storagePools: storageData.pools,

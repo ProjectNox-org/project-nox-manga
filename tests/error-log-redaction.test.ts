@@ -143,3 +143,25 @@ describe('handleError logging', () => {
     expect(result.message).toBe('Erro interno no servidor');
   });
 });
+
+describe('handleError for a missing route', () => {
+  it('says "not found" and does not raise the unhandled-error alarm', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const body = handleError({
+      error: Object.assign(new Error('Not found: /admin/comunidade'), { status: 404 }),
+      event: { url: new URL('https://nox.invalid/admin/comunidade'), route: { id: null } },
+      status: 404,
+      message: 'Not Found'
+    });
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    expect(body).toEqual({ message: 'Página não encontrada' });
+  });
+
+  it('keeps the fixed generic text for real server failures', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const body = handleError({ error: new Error(SECRET), event: {}, status: 500, message: 'Internal Error' });
+    spy.mockRestore();
+    expect(body).toEqual({ message: 'Erro interno no servidor' });
+  });
+});

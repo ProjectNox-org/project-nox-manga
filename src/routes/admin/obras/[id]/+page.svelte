@@ -1,7 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { goto, invalidateAll } from '$app/navigation';
+  import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
+  import { coverFallback } from '$lib/cover-fallback';
   import { kindLabels, statusLabels, slugify } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
@@ -31,6 +32,16 @@
   let title = $state(initial.work?.title || '');
   let slug = $state(initial.work?.slug || '');
   let cover = $state(initial.work?.cover_id || '');
+  // M31: copy with a faithful message; when the clipboard is refused the value stays on screen to copy by hand.
+  let copyMsg = $state('');
+  async function copyText(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copyMsg = `${label} copiado: ${value}`;
+    } catch {
+      copyMsg = `Não foi possível copiar automaticamente. ${label}: ${value}`;
+    }
+  }
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
@@ -38,6 +49,43 @@
   let showBatchModal = $state(false);
   let saveState = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
   let selected = $state<string[]>(initial.selected);
+  // ~9k tags in production: show selected chips plus a bounded search instead of every checkbox (B-014).
+  const TAG_RESULTS_LIMIT = 40;
+  // B-076: works reach 3.8k chapters in production; search by number/title and render 100 rows at a time.
+  const CHAPTER_PAGE = 100;
+  let chapterQuery = $state('');
+  let chapterLimit = $state(CHAPTER_PAGE);
+  let filteredChapters = $derived.by(() => {
+    const q = foldTag(chapterQuery.trim());
+    if (!q) return data.chapters;
+    const label = (ch: any) => foldTag(chapterIdentityLabel(ch));
+    const hits = data.chapters.filter((ch: any) => label(ch).includes(q) || foldTag(ch.title || '').includes(q));
+    // exact number first ('10' before '10.5' and '100'), list order otherwise
+    return [...hits.filter((ch: any) => label(ch) === q), ...hits.filter((ch: any) => label(ch) !== q)];
+  });
+  let shownChapters = $derived(filteredChapters.slice(0, chapterLimit));
+  // B-073: set by the age rating field, never picked by hand.
+  const RATING_TAG_SLUGS = ['adulto-18', 'pornhwa'];
+  let tagQuery = $state('');
+  let tagKind = $state<'ALL' | 'GENRE' | 'TAG'>('ALL');
+  const foldTag = (v: string) => (v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  let tagsById = $derived(new Map((data.tags || []).map((t: any) => [t.id, t])));
+  let selectedTags = $derived(selected.map((id) => tagsById.get(id)).filter(Boolean) as any[]);
+  let tagMatches = $derived.by(() => {
+    const q = foldTag(tagQuery.trim());
+    if (!q) return [];
+    // B-068: exact name first, then prefix, then substring; cutting at the first 40 alphabetical hid exact matches.
+    const rank = (name: string) => (name === q ? 0 : name.startsWith(q) ? 1 : 2);
+    return (data.tags || [])
+      .filter((t: any) => !RATING_TAG_SLUGS.includes(t.slug) && (tagKind === 'ALL' || t.kind === tagKind) && !selected.includes(t.id) && foldTag(t.name).includes(q))
+      .map((t: any) => ({ t, r: rank(foldTag(t.name)) }))
+      .sort((a: any, b: any) => a.r - b.r)
+      .map((x: any) => x.t);
+  });
+  const toggleTag = (id: string) => {
+    selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+    dirty = true; // B-068: tag changes are lost on leave unless they count as unsaved
+  };
   let prioritizing = $state(false);
 
   let selectedScanIds = $state<string[]>((initial.workScans || []).map((ws: any) => ws.scan_id));
@@ -115,7 +163,9 @@
   }
 
   async function upload(event: Event) {
-    const file = (event.currentTarget as HTMLInputElement).files?.[0];
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ''; // B-066: picking the same file again must fire onchange
     if (!file) return;
     uploading = true;
     notice = '';
@@ -131,7 +181,8 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || 'Erro ao enviar capa.');
       cover = result.id;
-      notice = 'Capa atualizada com sucesso.';
+      dirty = true; // B-066: the new cover only sticks after "Salvar"; leaving must warn
+      notice = 'Capa enviada. Salve a obra para aplicá-la.';
       noticeType = 'success';
     } catch (e) {
       notice = (e as Error).message;
@@ -140,6 +191,15 @@
       uploading = false;
     }
   }
+
+  // B-063: leaving with unsaved edits asked nothing and dropped them.
+  let dirty = $state(false);
+  beforeNavigate(({ cancel, type }) => {
+    if (!dirty) return;
+    if (type === 'leave') cancel(); // reload/close: the browser shows its own "leave site?" prompt
+    else if (!confirm('Há alterações não salvas nesta obra. Sair e descartá-las?')) cancel();
+    else dirty = false;
+  });
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -151,6 +211,7 @@
       const result = await action('editor', 'work', {
         ...fields,
         id: data.work?.id,
+        expected_updated_at: data.work?.updated_at ?? null,
         aliases: String(fields.aliases)
           .split('\n')
           .map((s) => s.trim())
@@ -164,10 +225,15 @@
         apply_to_chapters: applyToExistingChapters
       });
 
+      dirty = false;
       if (!data.work) {
         goto(`/admin/obras/${result.id}`);
       } else {
-        notice = 'Obra salva com sucesso.';
+        notice = result.aliases_dropped
+          ? `Obra salva. ${result.aliases_dropped} título(s) alternativo(s) repetido(s) ou igual(is) ao título foram ignorados.`
+          : result.previous_slug
+            ? `Obra salva. O endereço antigo /obra/${result.previous_slug} continua levando a esta obra.`
+            : 'Obra salva. Leitores do site veem a mudança em até 3 minutos; “Ver no site público” mostra a versão atual.';
         noticeType = 'success';
         saveState = 'saved';
         await invalidateAll();
@@ -224,11 +290,17 @@
       <h1 class="page-title">{data.work ? data.work.title : 'Cadastrar Nova Obra'}</h1>
       {#if data.work}
         <span class="slug-preview">/obra/{data.work.slug}</span>
+        <button type="button" class="btn-copy" data-testid="copiar-link-obra" onclick={() => copyText(`${location.origin}/obra/${data.work.slug}`, 'Link')}>Copiar link</button>
+        {#if copyMsg}<span class="copy-msg" role="status">{copyMsg}</span>{/if}
       {/if}
     </div>
 
     {#if data.work}
       <div class="header-actions">
+        <!-- Chapters live below the long metadata form; reach them directly (B-015). -->
+        <a href="#capitulos" class="btn-view-public">
+          <span>Capítulos ({data.chapters.length})</span>
+        </a>
         <button
           type="button"
           class="btn-prioritize-importer"
@@ -242,7 +314,8 @@
 
         {#if data.work.published}
           <a
-            href="/obra/{data.work.slug}"
+            href="/obra/{data.work.slug}?preview=1"
+            title="Abre a versão atual (prévia da equipe). Leitores veem as mudanças em até 3 minutos."
             target="_blank"
             rel="noopener noreferrer"
             class="btn-view-public"
@@ -270,6 +343,28 @@
       {/if}
       <span>{notice}</span>
     </div>
+  {/if}
+
+  {#if data.work}
+    <!-- B-062: who saved what and when, from audit_log -->
+    <details class="provenance-panel history-panel">
+      <summary><h2 class="history-title">Histórico de edição</h2></summary>
+      {#if data.history === null}
+        <p class="history-empty" role="alert">Histórico indisponível agora (falha ao consultar). Isso não significa que a obra não tenha edições.</p>
+      {:else if !data.history.length}
+        <p class="history-empty">Nenhuma edição pelo painel registrada (obras do Importer só aparecem aqui após a primeira edição manual).</p>
+      {:else}
+        <ol class="history-list">
+          {#each data.history as h (h.at)}
+            <li>
+              <time datetime={h.at}>{new Date(h.at).toLocaleString('pt-BR')}</time>
+              <strong>{h.actor}</strong>
+              <span>{h.fields.length ? h.fields.join(', ') : 'Salvou sem alterar campos'}</span>
+            </li>
+          {/each}
+        </ol>
+      {/if}
+    </details>
   {/if}
 
   {#if data.work && data.provenance}
@@ -349,12 +444,12 @@
   {/if}
 
   <!-- Main Work Form -->
-  <form class="editor-panel-form" onsubmit={save}>
+  <form class="editor-panel-form" onsubmit={save} oninput={() => (dirty = true)} onchange={() => (dirty = true)}>
     <!-- Cover Section Studio -->
     <div class="cover-studio-row">
       <div class="cover-preview-box">
         {#if cover}
-          <img src="/media/{cover}" alt="Prévia da capa" width="140" height="198" class="cover-image" />
+          <img onerror={coverFallback} src="/media/{cover}" alt="Prévia da capa" width="140" height="198" class="cover-image" />
         {:else}
           <div class="cover-empty-box">
             <BookOpen size={28} />
@@ -429,13 +524,13 @@
 
       <!-- Synopsis -->
       <label class="field-wrap col-full">
-        <span class="field-label">Sinopse da Obra <strong class="req">*</strong></span>
+        <!-- B-064: optional; 3.8k production works have none, and requiring it blocked fixing any other field. -->
+        <span class="field-label">Sinopse da Obra <span class="field-optional">(opcional)</span></span>
         <textarea
           name="synopsis"
           class="field-textarea"
           rows="4"
           maxlength="5000"
-          required
           placeholder="Apresentação inicial para os leitores..."
         >{data.work?.synopsis || ''}</textarea>
       </label>
@@ -480,6 +575,8 @@
       <label class="field-wrap">
         <span class="field-label">Formato Editorial</span>
         <select name="kind" class="field-select" value={data.work?.kind || 'MANHWA'}>
+          <!-- Imported works can be UNKNOWN; without this option the browser picked the first one and Salvar reclassified them silently. -->
+          {#if data.work?.kind === 'UNKNOWN'}<option value="UNKNOWN">Não classificado</option>{/if}
           {#each Object.entries(kindLabels) as [val, lbl] (val)}
             <option value={val}>{lbl}</option>
           {/each}
@@ -490,6 +587,7 @@
       <label class="field-wrap">
         <span class="field-label">Status da Publicação</span>
         <select name="status" class="field-select" value={data.work?.status || 'ONGOING'}>
+          {#if data.work?.status === 'UNKNOWN'}<option value="UNKNOWN">Não classificado</option>{/if}
           {#each ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'] as val (val)}
             <option value={val}>{statusLabels[val]}</option>
           {/each}
@@ -533,16 +631,49 @@
 
     <!-- Tags & Gêneros Selector -->
     <fieldset class="tags-fieldset">
-      <legend class="tags-legend">Gêneros e Categorias Associadas</legend>
-      <div class="tag-chips-wrap">
-        {#each data.tags as tag (tag?.id)}
-          <label class="tag-chip-label" class:active={selected.includes(tag.id)}>
-            <input type="checkbox" bind:group={selected} value={tag.id} class="tag-checkbox" />
-            <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
-            <span class="tag-name">{tag.name}</span>
-          </label>
-        {/each}
+      <legend class="tags-legend">Gêneros e Categorias Associadas ({selectedTags.length})</legend>
+      {#if selectedTags.length}
+        <ul class="tag-chips-wrap" aria-label="Selecionadas">
+          {#each selectedTags as tag (tag.id)}
+            <li>
+              <button type="button" class="tag-chip-label active" onclick={() => toggleTag(tag.id)} aria-label={`Remover ${tag.name}`}>
+                <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
+                <span class="tag-name">{tag.name}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="field-hint">Nenhuma tag selecionada.</p>
+      {/if}
+      <div class="tag-search-row">
+        <input type="search" class="field-input" placeholder="Buscar gênero ou tag para adicionar…" bind:value={tagQuery} aria-label="Buscar tag" />
+        <select class="field-select" bind:value={tagKind} aria-label="Tipo de tag">
+          <option value="ALL">Todos os tipos</option>
+          <option value="GENRE">Gêneros</option>
+          <option value="TAG">Tags</option>
+        </select>
       </div>
+      {#if tagQuery.trim()}
+        {#if tagMatches.length}
+          <ul class="tag-chips-wrap" aria-label="Resultados">
+            {#each tagMatches.slice(0, TAG_RESULTS_LIMIT) as tag (tag.id)}
+              <li>
+                <button type="button" class="tag-chip-label" onclick={() => toggleTag(tag.id)}>
+                  <span class="tag-prefix">{tag.kind === 'GENRE' ? '◈' : '#'}</span>
+                  <span class="tag-name">{tag.name}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+          {#if tagMatches.length > TAG_RESULTS_LIMIT}
+            <p class="field-hint">Mostrando {TAG_RESULTS_LIMIT} resultados — refine a busca.</p>
+          {/if}
+        {:else}
+          <p class="field-hint">Nenhuma tag encontrada para “{tagQuery}”.</p>
+        {/if}
+      {/if}
     </fieldset>
 
     <!-- Scans / Tradução Selector -->
@@ -660,7 +791,7 @@
 
   <!-- Chapters Section -->
   {#if data.work}
-    <section class="chapters-section">
+    <section class="chapters-section" id="capitulos">
       <div class="chapters-header">
         <div class="chapters-title-cluster">
           <div class="chapters-title-row">
@@ -690,6 +821,17 @@
       </div>
 
       {#if data.chapters.length > 0}
+        <div class="chapter-search-row">
+          <input
+            type="search"
+            class="field-input"
+            placeholder="Buscar por número ou título…"
+            aria-label="Buscar capítulo"
+            bind:value={chapterQuery}
+            oninput={() => (chapterLimit = CHAPTER_PAGE)}
+          />
+          <span class="field-hint">{filteredChapters.length} de {data.chapters.length}</span>
+        </div>
         <div class="chapters-table-card">
           <table class="chapters-table">
             <thead>
@@ -702,7 +844,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each data.chapters as ch (ch.id)}
+              {#each shownChapters as ch (ch.id)}
                 <tr class="chapter-row">
                   <td class="td-ch-title">
                     <strong class="ch-num">Capítulo {chapterIdentityLabel(ch)}</strong>
@@ -792,7 +934,15 @@
               {/each}
             </tbody>
           </table>
+          {#if !filteredChapters.length}
+            <p class="field-hint">Nenhum capítulo encontrado para “{chapterQuery}”.</p>
+          {/if}
         </div>
+        {#if filteredChapters.length > chapterLimit}
+          <button type="button" class="btn-add-chapter" onclick={() => (chapterLimit += CHAPTER_PAGE)}>
+            Mostrar mais capítulos ({filteredChapters.length - chapterLimit} restantes)
+          </button>
+        {/if}
       {:else}
         <div class="empty-chapters-card">
           <BookOpen size={30} class="empty-ch-icon" />
@@ -834,6 +984,22 @@
 </div>
 
 <style>
+  .btn-copy {
+    margin-left: 8px;
+    padding: 2px 10px;
+    font-size: 12px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .copy-msg {
+    margin-left: 8px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
   .work-editor-shell {
     display: flex;
     flex-direction: column;
@@ -1010,7 +1176,9 @@
 
   .cover-preview-box {
     width: 140px;
-    height: 198px;
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 140 / 198;
     border-radius: 10px;
     overflow: hidden;
     background: #121420;
@@ -1163,6 +1331,7 @@
 
   /* Tags Fieldset */
   .tags-fieldset {
+    min-inline-size: 0; /* fieldset defaults to min-content: overflowed at 200% zoom */
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 10px;
     padding: 14px 18px 18px;
@@ -1210,9 +1379,6 @@
     font-weight: 600;
   }
 
-  .tag-checkbox {
-    accent-color: #b59af5;
-  }
 
   .tag-prefix {
     color: #dfc28d;
@@ -1228,6 +1394,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+    min-inline-size: 0; /* fieldset defaults to min-content and overflowed narrow screens at 200% zoom */
   }
 
   .scans-fieldset-header {
@@ -1458,6 +1625,7 @@
 
   /* Chapters Section */
   .chapters-section {
+    scroll-margin-top: 96px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -1627,7 +1795,7 @@
     display: inline-flex;
     align-items: center;
     width: fit-content;
-    max-width: 160px;
+    max-width: min(160px, 100%);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2069,6 +2237,62 @@
       width: 100%;
       justify-content: center;
       box-sizing: border-box;
+    }
+  }
+  .tag-search-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin: 12px 0 8px; }
+  ul.tag-chips-wrap { list-style: none; margin: 0; padding: 0; }
+  .chapter-search-row { display: flex; gap: 10px; align-items: center; margin: 0 0 12px; }
+  .chapter-search-row .field-input { flex: 1; min-width: 0; }
+  button.tag-chip-label { font: inherit; min-height: 36px; cursor: pointer; }
+  @media (max-width: 480px) { .tag-search-row { grid-template-columns: 1fr; } }
+  .history-panel summary {
+    cursor: pointer;
+    list-style: revert;
+  }
+
+  .history-title {
+    display: inline;
+    font-size: 1rem;
+    margin: 0;
+  }
+
+  .history-empty {
+    color: #98a2b8;
+    font-size: 0.85rem;
+  }
+
+  .history-list {
+    margin: 12px 0 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 8px;
+    font-size: 0.85rem;
+  }
+
+  .history-list li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    overflow-wrap: anywhere;
+  }
+
+  .history-list time {
+    color: #98a2b8;
+  }
+  .field-optional {
+    font-weight: 400;
+    color: #98a2b8;
+  }
+  @media (max-width: 300px) {
+    .btn-apply-chapters,
+    .scan-chip-label {
+      max-width: 100%;
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+    .scan-name {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
   }
 </style>

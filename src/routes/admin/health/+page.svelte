@@ -1,4 +1,5 @@
 <script lang="ts">
+  /* global __APP_COMMIT__, __APP_BUILT_AT__ */
   import {
     Activity,
     Database,
@@ -22,7 +23,7 @@
     Info,
     Check
   } from '@lucide/svelte';
-  import { invalidateAll } from '$app/navigation';
+  import { goto } from '$app/navigation';
 
   let { data } = $props();
   let refreshing = $state(false);
@@ -66,13 +67,27 @@
   }
 
   async function handleRefresh() {
+    if (refreshing) return;
     refreshing = true;
     try {
-      await invalidateAll();
+      await goto(`?atualizar=${Date.now()}`, { replaceState: true, noScroll: true, keepFocus: true });
     } finally {
       refreshing = false;
     }
   }
+
+  // B-025: refresh while the tab is visible; the loader's own 2 min cache bounds DB load.
+  const AUTO_REFRESH_MS = 60_000;
+  const STALE_AFTER_MS = 180_000;
+  let now = $state(Date.now());
+  const dataAgeMs = $derived(now - new Date(data.fetchedAt).getTime());
+  $effect(() => {
+    const tick = setInterval(() => {
+      now = Date.now();
+      if (document.visibilityState === 'visible' && dataAgeMs >= AUTO_REFRESH_MS) void handleRefresh();
+    }, 15_000);
+    return () => clearInterval(tick);
+  });
 </script>
 
 <svelte:head>
@@ -100,10 +115,15 @@
           </span>
           <span class="trend-chip">24h: {data.overall.trend24h}</span>
           <span class="trend-chip">7d: {data.overall.trend7d}</span>
-          <span class="timestamp-label">Atualizado: {new Date(data.fetchedAt).toLocaleTimeString()}</span>
+          <span class="timestamp-label" class:stale={dataAgeMs > STALE_AFTER_MS}>
+            Atualizado: {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')}{dataAgeMs > STALE_AFTER_MS ? ` — desatualizado há ${Math.round(dataAgeMs / 60_000)} min` : ''}
+          </span>
         </div>
         <h1 class="health-title">Saúde do Sistema</h1>
         <p class="health-subtitle">{data.overall.message}</p>
+        <p class="health-version" data-testid="app-versao">
+          Versão em execução: {__APP_COMMIT__ || 'desconhecida'} · build {new Date(__APP_BUILT_AT__).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}
+        </p>
       </div>
     </div>
     <div class="header-actions">
@@ -115,14 +135,14 @@
   </header>
 
   <!-- Attention / Alert Banner -->
-  <div class="attention-box {data.overall.criticalIssues.length > 0 ? 'critical-box' : data.overall.attentionIssues.length > 0 ? 'warning-box' : 'healthy-box'}">
+  <div class="attention-box {data.overall.criticalIssues.length > 0 ? 'critical-box' : data.overall.attentionIssues.length > 0 || data.overall.unmeasuredCount > 0 ? 'warning-box' : 'healthy-box'}">
     {#if data.overall.criticalIssues.length > 0}
       <div class="attention-header">
         <AlertOctagon size={18} class="text-red" />
         <strong>Pontos Críticos Requerendo Atenção Imediata</strong>
       </div>
       <ul>
-        {#each data.overall.criticalIssues as issue}
+        {#each data.overall.criticalIssues as issue, i (i)}
           <li>{issue}</li>
         {/each}
       </ul>
@@ -132,10 +152,15 @@
         <strong>Pontos de Atenção Detectados</strong>
       </div>
       <ul>
-        {#each data.overall.attentionIssues as issue}
+        {#each data.overall.attentionIssues as issue, i (i)}
           <li>{issue}</li>
         {/each}
       </ul>
+    {:else if data.overall.unmeasuredCount > 0}
+      <div class="attention-header">
+        <AlertTriangle size={18} class="text-yellow" />
+        <strong>{data.overall.unmeasuredCount} de {data.overall.componentCount} componentes sem medição — a ausência de alertas não indica saúde.</strong>
+      </div>
     {:else}
       <div class="healthy-statement">
         <Check size={18} class="text-green" />
@@ -168,7 +193,7 @@
       {#if openCards['database']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.database.derivation}</p>
-          {#each Object.entries(data.components.database.details) as [k, v]}
+          {#each Object.entries(data.components.database.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -200,7 +225,7 @@
       {#if openCards['web']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.web.derivation}</p>
-          {#each Object.entries(data.components.web.details) as [k, v]}
+          {#each Object.entries(data.components.web.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -232,7 +257,7 @@
       {#if openCards['mobile']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.mobile.derivation}</p>
-          {#each Object.entries(data.components.mobile.details) as [k, v]}
+          {#each Object.entries(data.components.mobile.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -264,7 +289,7 @@
       {#if openCards['importer']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.importer.derivation}</p>
-          {#each Object.entries(data.components.importer.details) as [k, v]}
+          {#each Object.entries(data.components.importer.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -296,7 +321,7 @@
       {#if openCards['storage']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.storage.derivation}</p>
-          {#each Object.entries(data.components.storage.details) as [k, v]}
+          {#each Object.entries(data.components.storage.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -328,7 +353,7 @@
       {#if openCards['sources']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.sources.derivation}</p>
-          {#each Object.entries(data.components.sources.details) as [k, v]}
+          {#each Object.entries(data.components.sources.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -360,7 +385,7 @@
       {#if openCards['auth']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.auth.derivation}</p>
-          {#each Object.entries(data.components.auth.details) as [k, v]}
+          {#each Object.entries(data.components.auth.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -392,7 +417,7 @@
       {#if openCards['reader']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.reader.derivation}</p>
-          {#each Object.entries(data.components.reader.details) as [k, v]}
+          {#each Object.entries(data.components.reader.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -424,7 +449,7 @@
       {#if openCards['postgrest']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.postgrest.derivation}</p>
-          {#each Object.entries(data.components.postgrest.details) as [k, v]}
+          {#each Object.entries(data.components.postgrest.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -456,7 +481,7 @@
       {#if openCards['emails']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.emails.derivation}</p>
-          {#each Object.entries(data.components.emails.details) as [k, v]}
+          {#each Object.entries(data.components.emails.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -488,7 +513,7 @@
       {#if openCards['readiness']}
         <div class="card-details">
           <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.readiness.derivation}</p>
-          {#each Object.entries(data.components.readiness.details) as [k, v]}
+          {#each Object.entries(data.components.readiness.details) as [k, v] (k)}
             <div class="detail-row">
               <span>{k}</span>
               <strong>{v}</strong>
@@ -516,7 +541,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each data.slowQueries as q}
+          {#each data.slowQueries as q, i (i)}
             <tr>
               <td class="query-cell"><code>{q.query}</code></td>
               <td class="text-right font-mono">{q.calls.toLocaleString()}</td>
@@ -539,7 +564,7 @@
       <h2><History size={20} class="text-purple" /> Histórico de Incidentes e Resoluções</h2>
     </div>
     <div class="incident-list">
-      {#each data.incidents as inc}
+      {#each data.incidents as inc, i (i)}
         <div class="incident-card">
           <div class="incident-badge-col">
             <span class="incident-status resolved">{inc.status}</span>
@@ -557,6 +582,11 @@
 </div>
 
 <style>
+  .health-version {
+    margin: 4px 0 0;
+    font-size: 12px;
+    opacity: 0.8;
+  }
   .health-dashboard {
     max-width: 1300px;
     margin: 0 auto;
@@ -623,7 +653,7 @@
 
   .timestamp-label {
     font-size: 0.78rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .health-title {
@@ -710,7 +740,7 @@
   /* Subsystems Grid */
   .subsystems-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
     gap: 18px;
     margin-bottom: 28px;
   }
@@ -816,7 +846,7 @@
 
   .trend-text {
     font-size: 0.75rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .btn-details-toggle {
@@ -858,7 +888,7 @@
   .derivation-hint {
     margin: 0 0 6px 0;
     font-size: 0.74rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .detail-row {
@@ -888,6 +918,8 @@
 
   .section-title-row {
     display: flex;
+    flex-wrap: wrap;
+    row-gap: 8px;
     justify-content: space-between;
     align-items: center;
     margin-bottom: 14px;
@@ -984,7 +1016,7 @@
 
   .incident-time {
     font-size: 0.72rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .incident-content h4 {
@@ -1015,4 +1047,5 @@
       background: rgba(14, 17, 28, 0.95) !important;
     }
   }
+  .timestamp-label.stale { color: #fbbf24; }
 </style>

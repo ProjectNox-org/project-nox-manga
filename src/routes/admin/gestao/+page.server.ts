@@ -1,26 +1,23 @@
+import { error } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
-import {
-  adminAuxPanelCache,
-  adminAuxPanelFlights,
-  withSingleFlightCache
-} from '$lib/server/admin-cache';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
+import { listMembers, MEMBERS_PAGE_SIZE } from '$lib/server/members-admin';
+import { isSiteAdminRole } from '$lib/role-labels';
 
-export const load = async ({ platform }: any) => {
+export const load = async ({ platform, url, locals }: any) => {
+  // hooks already gate /admin/gestao; repeated here so the load never runs for other roles (M26 B26-010).
+  if (!locals.user || !isSiteAdminRole(locals.role)) throw error(403, 'Acesso restrito a Líder e Moderador.');
+  const isLeader = locals.role === 'ADMIN';
+  const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
+  const page = Math.max(1, Math.min(10_000, parseInt(url.searchParams.get('p') || '1', 10) || 1));
   return withSingleFlightCache(
     adminAuxPanelCache,
     adminAuxPanelFlights,
-    'admin:gestao',
+    `admin:gestao:${isLeader ? 'L' : 'M'}:${page}:${q}`,
     20_000,
     async () => {
       const [membersRes, commentsRes, invitesRes] = await Promise.all([
-        executeYugabyteSql(`
-          SELECT m.id, m.username, m.display_name,
-                 json_build_object('role', ar.role, 'suspended', COALESCE(ar.suspended, false)) AS access_roles
-          FROM members m
-          LEFT JOIN access_roles ar ON ar.user_id = m.id
-          ORDER BY m.created_at DESC
-          LIMIT 200;
-        `, [], platform?.env),
+        listMembers(q, page, platform?.env),
         executeYugabyteSql(`
           SELECT c.id, c.body, c.removed, c.created_at,
                  json_build_object('display_name', m.display_name) AS members,
@@ -31,16 +28,22 @@ export const load = async ({ platform }: any) => {
           ORDER BY c.created_at DESC
           LIMIT 100;
         `, [], platform?.env),
-        executeYugabyteSql(`
-          SELECT email, created_at
-          FROM editor_invites
-          ORDER BY created_at DESC
-          LIMIT 200;
-        `, [], platform?.env).catch(() => ({ rows: [] }))
+        // Invitations (e-mails) are Líder-only (OBS-007): never sent to a Moderador's browser.
+        isLeader
+          ? executeYugabyteSql(`
+              SELECT email, created_at
+              FROM editor_invites
+              ORDER BY created_at DESC
+              LIMIT 200;
+            `, [], platform?.env).catch(() => ({ rows: [] }))
+          : Promise.resolve({ rows: [] })
       ]);
 
       return {
-        members: membersRes.rows || [],
+        ...membersRes,
+        q,
+        page,
+        pageSize: MEMBERS_PAGE_SIZE,
         comments: commentsRes.rows || [],
         invites: invitesRes.rows || []
       };

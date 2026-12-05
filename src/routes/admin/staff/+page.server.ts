@@ -1,4 +1,4 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { adminStaffCache, adminStaffFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import {
   canManageTeamRoles,
@@ -9,9 +9,9 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = async ({ locals, platform }: any) => {
-  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
-    throw redirect(303, '/entrar?redirect=/admin/staff');
-  }
+  if (!locals.user) throw redirect(303, '/entrar?redirect=/admin/staff');
+  // team list (ids, roles, XP) is member management: Líder/Moderador only, same as the sidebar link
+  if (!canManageTeamRoles(locals.role)) throw error(403, 'Acesso restrito a Líder e Moderador.');
 
   const staffList = await withSingleFlightCache(adminStaffCache, adminStaffFlights, 'staff_list', 30_000, async () => {
     try {

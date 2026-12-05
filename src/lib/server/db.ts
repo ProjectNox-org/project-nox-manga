@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 export const WORK_FIELDS =
   'id,slug,title,aliases,synopsis,description,author,artist,kind,status,year,age_rating,published,featured,cover_id,updated_at,created_at,content_rating,views_total';
@@ -14,5 +15,5 @@ export function member(locals: App.Locals) {
 
 export function editor(locals: App.Locals) {
   member(locals);
-  if (!['STAFF_SITE', 'ADMIN', 'EDITOR'].includes(locals.role || '')) error(403, 'Acesso editorial negado');
+  if (!isSiteStaffRole(locals.role)) error(403, 'Acesso editorial negado');
 }

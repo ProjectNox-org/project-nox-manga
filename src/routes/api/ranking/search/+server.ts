@@ -30,7 +30,7 @@ export const GET = async ({ url, platform }: any) => {
                avatar_frame_id, name_color, equipped_badge_id, created_at,
                ROW_NUMBER() OVER (ORDER BY season_xp DESC, created_at ASC, id ASC) AS rank
         FROM members
-        WHERE is_test = false
+        WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       )
       SELECT * FROM ranked
       WHERE username ILIKE $1 OR display_name ILIKE $1

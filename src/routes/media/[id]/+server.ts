@@ -18,6 +18,7 @@ import {
   readCoverThumbnail
 } from '$lib/server/cover-thumbnail-cache';
 import { isMediaRevoked, purgeMediaVariants, classifyMediaAccess } from '$lib/server/media-revocation';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 function safeTokenCompare(provided: string, expected: string): boolean {
   if (!provided || !expected) return false;
@@ -68,7 +69,7 @@ async function isAuthorizedForMedia(
       }
     }
   }
-  const isStaff = ['STAFF_SITE', 'ADMIN', 'EDITOR'].includes(verifiedSession?.role || '');
+  const isStaff = isSiteStaffRole(verifiedSession?.role);
   const isOwner = Boolean(verifiedSession?.user?.id && mediaMeta.created_by === verifiedSession.user.id);
   const isAuthenticatedAllowed = mediaMeta.access_class === 'AUTHENTICATED' && Boolean(verifiedSession?.user?.id);
   const isAdultRestricted = classification.category === 'RESTRICTED' && classification.reason === 'CONTENT_RATING_ADULT_18';

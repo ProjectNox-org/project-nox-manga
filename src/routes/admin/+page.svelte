@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { invalidateAll } from '$app/navigation';
+  import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
+  import { coverFallback } from '$lib/cover-fallback';
   import {
     BookOpen,
     Sparkles,
@@ -59,6 +62,17 @@
     </div>
   </header>
 
+  <p class="dash-freshness">
+    Números de {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')} (atualizam a cada 3 min)
+  </p>
+  {#if data.metricsUnavailable}
+    <p class="dash-alert" role="alert">
+      Parte das métricas não pôde ser consultada agora. Os campos com “—” estão indisponíveis — não significam zero.
+      <!-- B-055: a failed snapshot is not cached, so refetching really retries the queries. -->
+      <button type="button" class="dash-retry" onclick={() => invalidateAll()}>Tentar novamente</button>
+    </p>
+  {/if}
+
   <!-- 1. Real Metrics Stat Cards (4 Columns) -->
   <section class="stat-grid" aria-label="Métricas do catálogo">
     <!-- Stat 1: Obras -->
@@ -68,8 +82,9 @@
       </div>
       <div class="stat-meta">
         <span class="stat-label">Obras Cadastradas</span>
-        <strong class="stat-value">{data.works ?? 0}</strong>
-        <span class="stat-hint">No catálogo público</span>
+        <strong class="stat-value">{data.works != null ? data.works.toLocaleString("pt-BR") : "—"}</strong>
+        <!-- B-048: the count includes unpublished works (33,414 total vs 25,393 public in production). -->
+        <span class="stat-hint">{data.worksPublished != null ? `${data.worksPublished.toLocaleString("pt-BR")} no catálogo público` : "Inclui não publicadas"}</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
     </a>
@@ -81,7 +96,7 @@
       </div>
       <div class="stat-meta">
         <span class="stat-label">Capítulos Publicados</span>
-        <strong class="stat-value">{data.chapters ?? 0}</strong>
+        <strong class="stat-value">{data.chapters != null ? data.chapters.toLocaleString("pt-BR") : "—"}</strong>
         <span class="stat-hint">Disponíveis para leitura</span>
       </div>
     </div>
@@ -94,12 +109,12 @@
       <div class="stat-meta">
         <span class="stat-label">Mesa de Edição</span>
         <div class="stat-value-row">
-          <strong class="stat-value">{data.draftsCount ?? 0}</strong>
+          <strong class="stat-value">{data.draftsCount != null ? data.draftsCount.toLocaleString("pt-BR") : "—"}</strong>
           {#if (data.draftsCount ?? 0) > 0}
             <span class="stat-badge-pulse">Pendente</span>
           {/if}
         </div>
-        <span class="stat-hint">{(data.draftsCount ?? 0) === 1 ? '1 rascunho em preparo' : `${data.draftsCount ?? 0} rascunhos em preparo`}</span>
+        <span class="stat-hint">{data.draftsCount == null ? 'Contagem indisponível' : data.draftsCount === 1 ? '1 rascunho em preparo' : `${data.draftsCount} rascunhos em preparo`}</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
     </a>
@@ -111,7 +126,7 @@
       </div>
       <div class="stat-meta">
         <span class="stat-label">Gêneros e Tags</span>
-        <strong class="stat-value">{data.tagsCount ?? 0}</strong>
+        <strong class="stat-value">{data.tagsCount != null ? data.tagsCount.toLocaleString("pt-BR") : "—"}</strong>
         <span class="stat-hint">Taxonomia ativa</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
@@ -152,7 +167,7 @@
         </div>
       </a>
 
-      {#if data.role === 'ADMIN'}
+      {#if isSiteAdminRole(data.role)}
         <a href="/admin/gestao" class="action-btn">
           <div class="action-btn-icon icon-users">
             <Users size={16} />
@@ -165,6 +180,8 @@
       {/if}
 
       <!-- Preserved Features: Central do Importer, Saúde do Sistema, Scan Workspaces -->
+      <!-- Same roles as the page guards (importer/+page.server.ts, health/+page.server.ts): no shortcut into a 403. -->
+      {#if isSiteStaffRole(data.role)}
       <a href="/admin/importer" class="action-btn">
         <div class="action-btn-icon icon-importer">
           <Activity size={16} />
@@ -174,7 +191,9 @@
           <span>Vazão & capacidade</span>
         </div>
       </a>
+      {/if}
 
+      {#if isSiteAdminRole(data.role)}
       <a href="/admin/health" class="action-btn">
         <div class="action-btn-icon icon-health">
           <HeartPulse size={16} />
@@ -184,6 +203,7 @@
           <span>Telemetria & status</span>
         </div>
       </a>
+      {/if}
 
       <a href="/scan" class="action-btn">
         <div class="action-btn-icon icon-scan">
@@ -240,6 +260,7 @@
               >
                 {#if draft.works?.cover_id}
                   <img
+                    onerror={coverFallback}
                     src="/media/{draft.works.cover_id}"
                     alt=""
                     width="44"
@@ -259,7 +280,8 @@
                   </a>
                   <span class="status-chip draft-chip">Rascunho</span>
                 </div>
-                <div class="draft-detail">
+                <!-- Ellipsis at 320px: the title attribute keeps the full chapter name reachable. -->
+                <div class="draft-detail" title={`Capítulo ${chapterIdentityLabel(draft)}${draft.title ? ` — ${draft.title}` : ''}`}>
                   <span class="draft-ch-number">Capítulo {chapterIdentityLabel(draft)}</span>
                   {#if draft.title}
                     <span class="draft-ch-title">— {draft.title}</span>
@@ -366,7 +388,7 @@
               <a href="/admin/obras/{work.id}" class="mini-work-card">
                 <div class="mini-work-thumb">
                   {#if work.cover_id}
-                    <img src="/media/{work.cover_id}?size=thumb&v=3" alt="" width="36" height="50" loading="lazy" decoding="async" class="mini-work-img" />
+                    <img onerror={coverFallback} src="/media/{work.cover_id}?size=thumb&v=3" alt="" width="36" height="50" loading="lazy" decoding="async" class="mini-work-img" />
                   {:else}
                     <div class="mini-work-placeholder">NOX</div>
                   {/if}
@@ -437,8 +459,22 @@
     font-weight: 500;
   }
 
+  .dash-retry {
+    margin-left: 8px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid currentColor;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
   .dash-title {
     margin: 0;
+    /* B-054: a single long first name (production has 20-char ones, no DB limit) overflowed at 320px. */
+    overflow-wrap: anywhere;
     font-family: var(--font-heading, 'Manrope', sans-serif);
     font-size: clamp(1.8rem, 3.2vw, 2.3rem);
     font-weight: 800;
@@ -595,7 +631,7 @@
 
   .stat-hint {
     font-size: 10.5px;
-    color: #555c6e;
+    color: #94a3b8;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -625,7 +661,7 @@
   .section-label {
     font-size: 10.5px;
     font-weight: 750;
-    color: #646b80;
+    color: #94a3b8;
     letter-spacing: 0.08em;
   }
 
@@ -941,7 +977,7 @@
     align-items: center;
     gap: 4px;
     font-size: 10.5px;
-    color: #646b80;
+    color: #94a3b8;
   }
 
   .btn-edit-draft {
@@ -1087,7 +1123,7 @@
     align-items: center;
     gap: 4px;
     font-size: 10px;
-    color: #646b80;
+    color: #94a3b8;
   }
 
   .pub-action-btn {
@@ -1214,7 +1250,7 @@
   .empty-simple-text {
     margin: 0;
     font-size: 12px;
-    color: #646b80;
+    color: #94a3b8;
     text-align: center;
     padding: 14px 0;
   }
@@ -1266,4 +1302,6 @@
       grid-template-columns: 1fr;
     }
   }
+  .dash-freshness { margin: 0 0 10px; font-size: 0.8rem; color: rgba(255, 255, 255, 0.5); }
+  .dash-alert { margin: 0 0 14px; padding: 12px 16px; border-radius: 12px; color: #fca5a5; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); font-size: 0.9rem; }
 </style>
