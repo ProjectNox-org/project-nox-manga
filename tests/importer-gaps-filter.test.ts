@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterGapWorks, gapState } from '../src/lib/importer-gaps';
+import { filterGapWorks, gapState, imageHeadKind } from '../src/lib/importer-gaps';
 
 const w = (id: string, title: string, gaps: number, reconciling = 0, blocked = 0) =>
   ({ work_id: id, title, slug: id, gaps, reconciling, blocked, specials: 0, first_missing: [] });
@@ -21,5 +21,23 @@ describe('gap filters (M19)', () => {
     expect(gapState('BLOCKED').key).toBe('irresolvivel');
     expect(gapState(null).label).toContain('sem tarefa');
     expect(gapState('DONE').label).toContain('leitor não tem');
+  });
+});
+
+describe('imageHeadKind (B-098)', () => {
+  const bytes = (...parts: (number[] | string)[]) =>
+    Uint8Array.from(parts.flatMap((p) => (typeof p === 'string' ? [...p].map((c) => c.charCodeAt(0)) : p)));
+  it('recognizes the image formats the reader serves', () => {
+    expect(imageHeadKind(bytes([0xff, 0xd8, 0xff, 0xe0]))).toBe('jpeg');
+    expect(imageHeadKind(bytes([0x89], 'PNG', [0x0d, 0x0a, 0x1a, 0x0a, 0]))).toBe('png');
+    expect(imageHeadKind(bytes('GIF89a'))).toBe('gif');
+    expect(imageHeadKind(bytes('RIFF', [1, 2, 3, 4], 'WEBPVP8 '))).toBe('webp');
+    expect(imageHeadKind(bytes([0, 0, 0, 0x1c], 'ftypavif'))).toBe('avif');
+  });
+  it('rejects text, empty and truncated bytes', () => {
+    expect(imageHeadKind(bytes('<!doctype html>'))).toBeNull();
+    expect(imageHeadKind(bytes('not found'))).toBeNull();
+    expect(imageHeadKind(new Uint8Array())).toBeNull();
+    expect(imageHeadKind(bytes([0x89], 'PNG'))).toBeNull();
   });
 });

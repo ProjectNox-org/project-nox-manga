@@ -23,6 +23,8 @@
   let detalheErro = $state('');
   let busy = $state('');
   let notice = $state<{ ok: boolean; text: string; href?: string } | null>(null);
+  // B-098: last image check of the open work (cleared when the work is reopened)
+  let imgs = $state<{ running: boolean; done: number; total: number; broken: any[]; error: string; finished: boolean } | null>(null);
 
   const n = (v: unknown) => Number(v || 0).toLocaleString('pt-BR');
   const when = (v: string | null) => (v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
@@ -66,6 +68,7 @@
     aberta = workId;
     detalhe = null;
     detalheErro = '';
+    imgs = null;
     try {
       const res = await fetch(`/api/internal/importer/gaps?work=${workId}`);
       const body = await res.json().catch(() => ({}));
@@ -74,6 +77,32 @@
       else detalhe = body;
     } catch {
       if (aberta === workId) detalheErro = 'Sem conexão com o servidor. Tente novamente.';
+    }
+  }
+
+  async function verificarImagens(workId: string) {
+    imgs = { running: true, done: 0, total: 0, broken: [] as any[], error: '', finished: false };
+    const st = imgs;
+    let desde: number | null = 0;
+    try {
+      while (desde !== null) {
+        const res: Response = await fetch(`/api/internal/importer/gaps?work=${workId}&imagens=1&desde=${desde}`);
+        const body: any = await res.json().catch(() => ({}));
+        if (imgs !== st || aberta !== workId) return;
+        if (!res.ok) {
+          st.error = body.error || `Falha ao verificar as imagens (HTTP ${res.status}).`;
+          break;
+        }
+        st.total = body.total;
+        st.done = body.desde + body.verificadas;
+        st.broken = [...st.broken, ...body.quebradas];
+        desde = body.proximo;
+      }
+      st.finished = !st.error;
+    } catch {
+      if (imgs === st) st.error = 'Sem conexão com o servidor. Tente novamente.';
+    } finally {
+      if (imgs === st) st.running = false;
     }
   }
 
@@ -218,8 +247,26 @@
                       </button>
                     </form>
                     <a class="gp-btn" href={`/admin/obras/${w.work_id}#capitulos`}>Enviar capítulo manualmente</a>
+                    <button type="button" class="gp-btn" disabled={imgs?.running} onclick={() => verificarImagens(w.work_id)}>
+                      {imgs?.running ? `Verificando imagens… ${imgs.done} de ${imgs.total || '?'}` : 'Verificar imagens'}
+                    </button>
                     <span class="gp-muted">Verificado agora: {when(detalhe.checkedAt)}</span>
                   </div>
+                  {#if imgs && !imgs.running}
+                    {#if imgs.broken.length}
+                      <div class="gp-alert" role="alert">
+                        <p>{imgs.broken.length} {imgs.broken.length === 1 ? 'página não abre' : 'páginas não abrem'} no leitor</p>
+                        <ul class="gp-recovered">
+                          {#each imgs.broken as b (b.chapter_id + ':' + b.position)}
+                            <li>Capítulo {b.display_number} · página {b.position}: {b.motivo} · <a href={`/admin/obras/${w.work_id}/capitulos/${b.chapter_id}`}>Editar capítulo</a></li>
+                          {/each}
+                        </ul>
+                      </div>
+                    {:else if imgs.finished}
+                      <p class="gp-ok">{imgs.total ? `${n(imgs.total)} páginas verificadas agora: todas abrem no leitor.` : 'Nenhum capítulo publicado com páginas.'}</p>
+                    {/if}
+                    {#if imgs.error}<p class="gp-alert" role="alert">{imgs.error} ({n(imgs.done)} de {n(imgs.total)} páginas verificadas)</p>{/if}
+                  {/if}
                   {#if detalhe.chapters.length === 0}
                     <p class="gp-ok">Nenhuma lacuna nesta obra agora: todo capítulo confirmado pelas fontes está no leitor com páginas.</p>
                   {:else}

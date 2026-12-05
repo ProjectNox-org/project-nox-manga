@@ -37,3 +37,14 @@ export function gapState(state: string | null): { key: 'reconciliando' | 'irreso
   if (state === 'BLOCKED') return { key: 'irresolvivel', label: 'Irresolvível agora (tarefa bloqueada)' };
   return { key: 'detectada', label: state === 'DONE' ? 'Detectada (tarefa concluída, mas o leitor não tem o capítulo)' : 'Detectada (sem tarefa no Importer)' };
 }
+
+// M19 B-098: format of an image from its first bytes (what /media/{id} actually serves), null if it is not one
+export function imageHeadKind(b: Uint8Array): 'jpeg' | 'png' | 'gif' | 'webp' | 'avif' | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to));
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
+  if (b.length >= 8 && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((x, i) => b[i] === x)) return 'png';
+  if (ascii(0, 4) === 'GIF8') return 'gif';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+  if (ascii(4, 8) === 'ftyp' && /^avi[fs]$/.test(ascii(8, 12))) return 'avif';
+  return null;
+}
