@@ -142,3 +142,17 @@ describe('health requires evidence', () => {
     expect(JSON.stringify(data)).not.toMatch(/bot_reference|channel_id|token|ip"/i);
   });
 });
+
+describe('health database saturation (B-045)', () => {
+  it('uses the server max_connections instead of a fixed pool size', async () => {
+    vi.resetModules();
+    mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
+    mocks.executeYugabyteSql.mockImplementation(async (sql: string) =>
+      /pg_stat_activity/.test(sql) ? { rows: [{ total_conn: 13, active_conn: 2, max_conn: 30 }] } : { rows: [] }
+    );
+    const { load } = await import('../src/routes/admin/health/+page.server');
+    const data = await load({ locals: { user: { id: 'admin' }, role: 'ADMIN' }, platform: { env: {} } } as any);
+    expect(data.components.database.details['Conexões']).toBe('13 / 30');
+    expect(data.components.database.status).toBe('BOM');
+  });
+});

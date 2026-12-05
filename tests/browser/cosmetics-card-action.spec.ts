@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 const harnessHtml = `<!doctype html><html lang="pt-BR"><head><meta name="viewport" content="width=device-width, initial-scale=1" /></head><body style="margin:0;background:#07040d"><script>globalThis.__sveltekit_dev={env:{}};</script><script type="module" src="/tests/fixtures/cosmetics-entry.ts"></script></body></html>`;
 
 const evidenceDir =
-  '/home/awerkori/.local/share/opencode/nox-workspace/relatorios/nox-perfil-evidencias/correcao-cosmetico';
+  'test-results/visual/cosmetics-card-action';
 
 // The card clips its own content (overflow:hidden), so viewport/document overflow
 // checks miss the bug: the action button was cut inside the card.

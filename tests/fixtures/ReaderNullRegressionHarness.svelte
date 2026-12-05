@@ -95,7 +95,8 @@
 
   function makeReaderData(chapterId: string, scenario: Scenario) {
     const chapters = scenario === 'single' ? [ch1] : [ch1, ch2];
-    const index = chapters.findIndex((c) => c.id === chapterId);
+    // Reader links are /ler/<obra>/<capitulo-N> since #208; accept both id and slug path.
+    const index = chapters.findIndex((c) => c.id === chapterId || chapterId.endsWith(`/capitulo-${c.number}`));
     const chapter = chapters[index >= 0 ? index : 0];
     return {
       chapter,

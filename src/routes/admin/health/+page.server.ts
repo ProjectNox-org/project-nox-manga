@@ -97,6 +97,7 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
           ).catch(() => ({ rows: [] })),
           executeYugabyteSql(
             `SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database())::int AS total_conn,
+                    (SELECT count(*) FILTER (WHERE state = 'active') FROM pg_stat_activity WHERE datname = current_database())::int AS active_conn,
                     current_setting('max_connections')::int
                       - current_setting('superuser_reserved_connections')::int AS max_conn,
                     (SELECT count(*) FROM pg_locks WHERE NOT granted)::int AS waiting_locks,
@@ -188,7 +189,8 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
       (ysqlStats?.connRow
         ? {
             current_connections: Number(ysqlStats.connRow.total_conn || 0),
-            max_connections: Number(ysqlStats.connRow.max_conn || 0),
+            max_connections: Number(ysqlStats.connRow.max_conn) || 30,
+            active_connections: Number(ysqlStats.connRow.active_conn || 0),
             waiting_locks: Number(ysqlStats.connRow.waiting_locks || 0),
             deadlocks: Number(ysqlStats.connRow.deadlocks || 0),
           }

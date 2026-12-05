@@ -3,7 +3,7 @@ import path from 'node:path';
 import { test, expect } from '@playwright/test';
 
 const OUT_DIR = process.env.SAVE_USERNAME_SCREENSHOTS === '1'
-  ? '/home/awerkori/Downloads/Project-Nox-Username-Fix'
+  ? 'test-results/visual/username-prefix-overlap'
   : null;
 
 for (const vp of [

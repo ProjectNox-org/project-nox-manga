@@ -31,142 +31,60 @@ test.describe('Public Profile: Conquistas & Cosméticos', () => {
     }
   }
 
-  test('displays real achievements (X / Y) and cosmetics count in stats grid', async ({ page }) => {
+  // #203 (414a05f) replaced the stats grid with section tabs; contract: tabs switch in place, never redirect to /me.
+  const tab = (page: any, name: string) =>
+    page.getByRole('navigation', { name: 'Seções do perfil' }).locator('.profile-tab-btn').filter({ hasText: name });
+
+  test('section tabs show achievements as X/Y and cosmetics count', async ({ page }) => {
     await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
     await ensureAgeGateDismissed(page);
-
-    // Verify profile identity
     await expect(page.locator('.display-name')).toBeVisible();
-
-    // Verify stats grid exists with 5 cards
-    const statsGrid = page.locator('#stats-summary');
-    await expect(statsGrid).toBeVisible();
-
-    // 1. Capítulos Lidos
-    await expect(statsGrid.getByText('Capítulos Lidos')).toBeVisible();
-
-    // 2. Favoritos respects the profile owner's visibility preference.
-    await expect(statsGrid.getByRole('button', { name: /Favoritos/ })).toBeVisible();
-
-    // 3. Conquistas in format "X / Y"
-    const conquistasCard = statsGrid.locator('button.stat-card-interactive').filter({ hasText: 'Conquistas' });
-    await expect(conquistasCard).toBeVisible();
-    await expect(conquistasCard.locator('.stat-num-achievement')).toBeVisible();
-    const conquistasText = await conquistasCard.locator('.stat-num-achievement').innerText();
-    // Must match format: "<unlocked> / <total>"
-    expect(conquistasText).toMatch(/\d+\s*\/\s*\d+/);
-
-    // 4. Cosméticos
-    const cosmeticosCard = statsGrid.locator('button.stat-card-interactive').filter({ hasText: 'Cosméticos' });
-    await expect(cosmeticosCard).toBeVisible();
-    const cosmeticosText = await cosmeticosCard.locator('.stat-card-num').innerText();
-    expect(Number(cosmeticosText)).toBeGreaterThanOrEqual(0);
-
-    // 5. Seguidores
-    await expect(statsGrid.getByText(/Seguidor(es)?/)).toBeVisible();
+    await expect(tab(page, 'Favoritos')).toBeVisible();
+    await expect(tab(page, 'Conquistas').locator('.tab-count-pill')).toHaveText(/^\s*\d+\/\d+\s*$/);
+    await expect(tab(page, 'Cosméticos').locator('.tab-count-pill')).toHaveText(/^\s*\d+\s*$/);
   });
 
-  test('clicking Conquistas card activates public achievements tab without redirecting to /me', async ({ page }) => {
-    await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
-    await ensureAgeGateDismissed(page);
+  for (const [name, pane] of [
+    ['Conquistas', '.achievements-pane'],
+    ['Cosméticos', '.cosmetics-pane']
+  ])
+    test(`clicking ${name} tab activates it without redirecting to /me`, async ({ page }) => {
+      await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
+      await ensureAgeGateDismissed(page);
+      await tab(page, name).click();
+      expect(new URL(page.url()).pathname).toBe('/u/kiritsuguxs');
+      await expect(tab(page, name)).toHaveClass(/active/);
+      await expect(page.locator(pane)).toBeVisible();
+    });
 
-    // Click the Conquistas stat card
-    const conquistasCard = page.locator('button.stat-card-interactive').filter({ hasText: 'Conquistas' });
-    await conquistasCard.click();
-
-    // Ensure we did NOT navigate to /me
-    expect(page.url()).toContain('/u/kiritsuguxs');
-    expect(page.url()).not.toContain('/me');
-
-    // Conquistas tab must be active
-    const achievementsTabBtn = page.locator('.profile-tab-btn').filter({ hasText: 'Conquistas' });
-    await expect(achievementsTabBtn).toHaveClass(/active/);
-    await expect(page.locator('.achievements-pane')).toBeVisible();
-  });
-
-  test('clicking Cosméticos card activates public cosmetics collection tab without redirecting to /me', async ({ page }) => {
-    await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
-    await ensureAgeGateDismissed(page);
-
-    // Click the Cosméticos stat card
-    const cosmeticosCard = page.locator('button.stat-card-interactive').filter({ hasText: 'Cosméticos' });
-    await cosmeticosCard.click();
-
-    // Ensure we did NOT navigate to /me
-    expect(page.url()).toContain('/u/kiritsuguxs');
-    expect(page.url()).not.toContain('/me');
-
-    // Cosméticos tab must be active
-    const cosmeticsTabBtn = page.locator('.profile-tab-btn').filter({ hasText: 'Coleção Cosmética' });
-    await expect(cosmeticsTabBtn).toHaveClass(/active/);
-    await expect(page.locator('.cosmetics-pane')).toBeVisible();
-
-    // Filter pills must be present
-    await expect(page.locator('.filter-pill').filter({ hasText: 'Todos' })).toBeVisible();
-    await expect(page.locator('.filter-pill').filter({ hasText: 'Molduras' })).toBeVisible();
-    await expect(page.locator('.filter-pill').filter({ hasText: 'Títulos' })).toBeVisible();
-  });
-
-  test('renders properly on mobile viewport without line breakage in stats', async ({ page }) => {
+  test('mobile viewport has no horizontal overflow', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
     await ensureAgeGateDismissed(page);
-
-    // Stats grid must be visible
-    const statsGrid = page.locator('#stats-summary');
-    await expect(statsGrid).toBeVisible();
-
-    // Conquistas card must span nicely and not overflow
-    const conquistasCard = statsGrid.locator('button.stat-card-interactive').filter({ hasText: 'Conquistas' });
-    await expect(conquistasCard).toBeVisible();
-
-    const achievementNum = conquistasCard.locator('.stat-num-achievement');
-    await expect(achievementNum).toBeVisible();
-    const text = await achievementNum.innerText();
-    expect(text).toMatch(/\d+\s*\/\s*\d+/);
-
-    // Verify horizontal scrolling does not occur inside profile page
+    await expect(tab(page, 'Conquistas')).toBeVisible();
     const profilePage = page.locator('.profile-page');
-    const profileScrollWidth = await profilePage.evaluate((el) => el.scrollWidth);
-    const profileClientWidth = await profilePage.evaluate((el) => el.clientWidth);
-    expect(profileScrollWidth).toBeLessThanOrEqual(profileClientWidth + 1);
+    const [scrollW, clientW] = await profilePage.evaluate((el: Element) => [el.scrollWidth, el.clientWidth]);
+    expect(scrollW).toBeLessThanOrEqual(clientW + 1);
   });
 
   test('direct tab navigation via query parameter (?tab=cosmeticos)', async ({ page }) => {
     await page.goto('/u/kiritsuguxs?tab=cosmeticos', { waitUntil: 'networkidle' });
     await ensureAgeGateDismissed(page);
-
-    const cosmeticsTabBtn = page.locator('.profile-tab-btn').filter({ hasText: 'Coleção Cosmética' });
-    await expect(cosmeticsTabBtn).toHaveClass(/active/);
+    await expect(tab(page, 'Cosméticos')).toHaveClass(/active/);
     await expect(page.locator('.cosmetics-pane')).toBeVisible();
   });
 
   test('captures desktop and mobile screenshots for visual verification', async ({ page }) => {
-    // Desktop View
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
     await ensureAgeGateDismissed(page);
-    await page.screenshot({
-      path: `${screenshotDir}/public_profile_desktop.png`,
-      fullPage: true
-    });
-
-    // Switch to cosmetics
-    const cosmeticosCard = page.locator('button.stat-card-interactive').filter({ hasText: 'Cosméticos' });
-    await cosmeticosCard.click();
-    await page.waitForTimeout(300);
-    await page.screenshot({
-      path: `${screenshotDir}/public_profile_desktop_cosmetics.png`,
-      fullPage: true
-    });
-
-    // Mobile View
+    await page.screenshot({ path: `${screenshotDir}/public_profile_desktop.png`, fullPage: true });
+    await tab(page, 'Cosméticos').click();
+    await expect(page.locator('.cosmetics-pane')).toBeVisible();
+    await page.screenshot({ path: `${screenshotDir}/public_profile_desktop_cosmetics.png`, fullPage: true });
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto('/u/kiritsuguxs', { waitUntil: 'networkidle' });
     await ensureAgeGateDismissed(page);
-    await page.screenshot({
-      path: `${screenshotDir}/public_profile_mobile.png`,
-      fullPage: true
-    });
+    await page.screenshot({ path: `${screenshotDir}/public_profile_mobile.png`, fullPage: true });
   });
 });

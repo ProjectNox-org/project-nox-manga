@@ -5,8 +5,6 @@ const PNG_1X1 = Buffer.from(
   'base64'
 );
 
-const CH1_ID = '22222222-2222-4222-8222-222222222222';
-const CH2_ID = '33333333-3333-4333-8333-333333333333';
 const MISSING_ID = '44444444-4444-4444-8444-444444444444';
 
 async function attachErrorCollectors(page: any) {
@@ -114,8 +112,8 @@ test.describe('Reader /ler/null and Svelte lifecycle regression', () => {
 
       // First chapter disables Previous and enables Next (desktop quick-btn + conclusion CTA)
       await expect(page.locator('.chapter-quick-btn.prev')).toHaveAttribute('aria-disabled', 'true');
-      await expect(page.locator('.chapter-quick-btn.next')).toHaveAttribute('href', `/ler/${CH2_ID}`);
-      await expect(page.locator('.btn-primary-next-hero')).toHaveAttribute('href', `/ler/${CH2_ID}`);
+      await expect(page.locator('.chapter-quick-btn.next')).toHaveAttribute('href', '/ler/obra-regressao/capitulo-2');
+      await expect(page.locator('.btn-primary-next-hero')).toHaveAttribute('href', '/ler/obra-regressao/capitulo-2');
 
       // 2. Navigate to Next chapter (use conclusion hero CTA on mobile where compact quick-nav is hidden)
       if (viewport.name === 'desktop') {
@@ -124,7 +122,7 @@ test.describe('Reader /ler/null and Svelte lifecycle regression', () => {
         await page.locator('.btn-primary-next-hero').click();
       }
       await expect(page.locator('.header-chapter-badge')).toContainText('Capítulo 2');
-      await expect(page.locator('.chapter-quick-btn.prev')).toHaveAttribute('href', `/ler/${CH1_ID}`);
+      await expect(page.locator('.chapter-quick-btn.prev')).toHaveAttribute('href', '/ler/obra-regressao/capitulo-1');
       await expect(page.locator('.chapter-quick-btn.next')).toHaveAttribute('aria-disabled', 'true');
       await assertNoBadReaderLinks(page);
 
@@ -156,12 +154,12 @@ test.describe('Reader /ler/null and Svelte lifecycle regression', () => {
 
     // Work with invalid/null progress falls back cleanly to valid chapter
     await mountRegressionHarness(page, 'null-progress');
-    await expect(page.locator('.btn-read-primary')).toHaveAttribute('href', `/ler/${CH1_ID}`);
+    await expect(page.locator('.btn-read-primary')).toHaveAttribute('href', '/ler/obra-regressao/capitulo-1');
     await assertNoBadReaderLinks(page);
 
     // Single-chapter work opens reader with both prev and next disabled
     await mountRegressionHarness(page, 'single');
-    await expect(page.locator('.btn-read-primary')).toHaveAttribute('href', `/ler/${CH1_ID}`);
+    await expect(page.locator('.btn-read-primary')).toHaveAttribute('href', '/ler/obra-regressao/capitulo-1');
     await page.locator('.btn-read-primary').click();
     await expect(page.locator('.reader-glass-header')).toBeVisible();
     await expect(page.locator('.chapter-quick-btn.prev')).toHaveAttribute('aria-disabled', 'true');

@@ -48,11 +48,11 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
-      # The Worker is published exclusively on these custom domains. The
-      # workers.dev hostname is not provisioned and returns 404 for every
-      # route, which turns this production smoke into a false failure.
+      # Produção é BR-only no Cloudflare (regra R1); runners GitHub são não-BR.
       TEST_BASE_URL: https://projectnox.org
       PUBLIC_SITE_URL: https://projectnox.org
+      # Specs live de tests/browser ficam para a rede BR; aqui o passo geo prova o 403 R1.
+      NOX_LIVE_GEO_BLOCKED: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -62,4 +62,24 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
-      - run: npm run test:e2e
+      # e2e live (npm run test:e2e com TEST_BASE_URL) roda de rede brasileira; evidência no relatório de segurança.
+      - name: Edge geo policy (runner fora do BR deve receber 403 R1)
+        run: |
+          set -euo pipefail
+          for url in https://projectnox.org/ https://projectnox.org/api/mihon/catalog; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$url")
+            if [ "$code" != "403" ]; then
+              echo "::error::$url retornou HTTP $code; esperado 403 (regra R1 BR-only)"
+              exit 1
+            fi
+            headers=$(curl -sSI --max-time 20 "$url")
+            if ! grep -qi '^server: cloudflare' <<< "$headers"; then
+              echo "::error::$url sem header 'server: cloudflare'"
+              exit 1
+            fi
+            if ! grep -qi '^cf-ray:' <<< "$headers"; then
+              echo "::error::$url sem header 'cf-ray'"
+              exit 1
+            fi
+            echo "OK $url -> 403 com cloudflare"
+          done
