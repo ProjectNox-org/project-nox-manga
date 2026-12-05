@@ -19,8 +19,9 @@ const WORK = '5e000000-0000-4000-8000-0000000000a1';
 const CHAPTER = '5e000000-0000-4000-8000-0000000000d1';
 const OWNER = '5e000000-0000-4000-8000-000000000002';
 const OUTSIDER = '5e000000-0000-4000-8000-000000000003';
+const POST = '5e000000-0000-4000-8000-0000000000e1';
 
-const call = (name: 'publishChapter' | 'saveWorkWorkflowOverride', userId: string, fields: Record<string, string>) => {
+const call = (name: 'publishChapter' | 'saveWorkWorkflowOverride' | 'reactMuralPost', userId: string, fields: Record<string, string>) => {
   const body = new FormData();
   for (const [k, v] of Object.entries(fields)) body.set(k, v);
   const request = new Request('https://x/scan', { method: 'POST', body });
@@ -37,6 +38,10 @@ beforeAll(async () => {
     CREATE TABLE scan_chapter_qc_issues (chapter_id uuid, status text);
     CREATE TABLE work_scans (scan_id uuid, work_id uuid);
     CREATE TABLE scan_work_workflow_overrides (scan_id uuid, work_id uuid, template text, custom_stages jsonb, updated_at timestamptz, UNIQUE (scan_id, work_id));
+    CREATE TABLE scan_mural_posts (id uuid PRIMARY KEY, scan_id uuid);
+    CREATE TABLE scan_mural_comments (id uuid PRIMARY KEY, scan_id uuid);
+    CREATE TABLE scan_mural_reactions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), scan_id uuid, post_id uuid, comment_id uuid, user_id uuid, emoji text);
+    INSERT INTO scan_mural_posts VALUES ('${POST}', '${SCAN}');
     INSERT INTO chapters VALUES ('${CHAPTER}', NULL);
     INSERT INTO scan_members VALUES ('${SCAN}', '${OWNER}', 'OWNER', false);
     INSERT INTO scan_production_chapters (scan_id, target_chapter_id, status) VALUES ('${SCAN}', '${CHAPTER}', 'QC');
@@ -58,5 +63,13 @@ describe('scan actions authorize the object before writing (B-056)', () => {
     expect((await db.query(`SELECT 1 FROM scan_work_workflow_overrides`)).rows).toHaveLength(0);
     expect(await call('saveWorkWorkflowOverride', OWNER, fields)).toMatchObject({ success: true });
     expect((await db.query(`SELECT 1 FROM scan_work_workflow_overrides`)).rows).toHaveLength(1);
+  });
+
+  it('reactMuralPost: a non-member cannot react to the scan mural; a member can', async () => {
+    const fields = { scan_id: SCAN, post_id: POST, emoji: '🔥' };
+    expect((await call('reactMuralPost', OUTSIDER, fields)).status).toBe(403);
+    expect((await db.query(`SELECT 1 FROM scan_mural_reactions`)).rows).toHaveLength(0);
+    expect(await call('reactMuralPost', OWNER, fields)).toMatchObject({ success: true });
+    expect((await db.query(`SELECT 1 FROM scan_mural_reactions`)).rows).toHaveLength(1);
   });
 });
