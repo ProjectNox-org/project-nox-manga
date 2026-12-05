@@ -51,7 +51,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
       executeYugabyteSql<{ count: number }>(`
         SELECT COUNT(*)::int AS count
         FROM members
-        WHERE is_test = false;
+        WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended);
       `, [], platform?.env).catch(() => ({ rows: [{ count: 0 }] }))
     ]);
 
@@ -71,7 +71,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
              COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
       FROM members
-      WHERE is_test = false
+      WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC
       LIMIT $1 OFFSET $2;
     `, [PAGE_SIZE, offset], platform?.env).catch(() => ({ rows: [] }));
@@ -103,7 +103,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
              COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
       FROM members
-      WHERE is_test = false
+      WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC
       LIMIT 3;
     `, [], platform?.env).catch(() => ({ rows: [] }));
@@ -137,7 +137,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
                avatar_frame_id, name_color, created_at, equipped_badge_id, equipped_title_id,
                ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC) AS rank
         FROM members
-        WHERE is_test = false
+        WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       )
       SELECT * FROM ranked WHERE id = $1 LIMIT 1;
     `, [locals.user.id], platform?.env).catch(() => ({ rows: [] }));
@@ -163,7 +163,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
                avatar_frame_id, name_color, created_at, equipped_badge_id,
                ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC) AS rank
         FROM members
-        WHERE is_test = false
+        WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       )
       SELECT * FROM ranked
       WHERE username ILIKE $1 OR display_name ILIKE $1

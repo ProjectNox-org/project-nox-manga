@@ -5,7 +5,7 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import {
   getLevelFromXp,
-  NOX_HALL_OF_FAME_TITLES,
+  parseHallOfFameTitleId,
   NOX_SEASON_ACHIEVEMENT_TITLES
 } from '$lib/levels';
 import { isSiteTitleEligible } from '$lib/role-labels';
@@ -172,12 +172,12 @@ export const POST = async ({ request, locals, platform }: any) => {
 
         // Check Hall of Fame winner titles
         if (!allowed && effectiveSlot === 'TITLE') {
-          const hofTitle = NOX_HALL_OF_FAME_TITLES.find((t) => t.id === baseItemId);
-          if (hofTitle) {
-            const rankNum = hofTitle.id.endsWith('campeao') ? 1 : hofTitle.id.endsWith('vice') ? 2 : 3;
+          const hof = parseHallOfFameTitleId(baseItemId);
+          if (hof) {
             const hofRes = await executeYugabyteSql(
-              `SELECT 1 FROM public.hall_of_fame WHERE user_id = $1 AND rank = $2 LIMIT 1;`,
-              [userId, rankNum],
+              `SELECT 1 FROM public.season_winners w JOIN public.seasons s ON s.id = w.season_id
+               WHERE w.user_id = $1 AND w.place = $2 AND s.number = $3 LIMIT 1;`,
+              [userId, hof.place, hof.season],
               platform?.env
             );
             allowed = hofRes.rows.length > 0;

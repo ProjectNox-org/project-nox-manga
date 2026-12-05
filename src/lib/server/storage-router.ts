@@ -4,6 +4,10 @@ import { telegramStorage, TelegramStorageError, type TelegramUploadReceipt } fro
 import { inspectImage } from '$lib/media-validation';
 import { RateLimitError } from '$lib/server/media';
 import { classifyData } from '$lib/server/data-sieve';
+import { devFakeTelegramEnabled, devTelegramTransport } from './dev-telegram';
+
+// Real Telegram in every build; the in-memory fake only on a dev server that opts in (B-018).
+const storageTransport = (): typeof fetch => (devFakeTelegramEnabled() ? devTelegramTransport : fetch);
 
 export type StoragePoolKey =
   | 'MANGA_STORAGE'
@@ -246,7 +250,7 @@ export function resolveBotClient(botRef: string, targetChannel?: string) {
       throw new Error('FAIL_CLOSED: Target channel for PRODUCTION_STORAGE is not configured.');
     }
     return {
-      client: telegramStorage(token, chat),
+      client: telegramStorage(token, chat, storageTransport()),
       token,
       chat,
       botRef: 'PRODUCTION_STORAGE'
@@ -262,7 +266,7 @@ export function resolveBotClient(botRef: string, targetChannel?: string) {
   }
 
   return {
-    client: telegramStorage(token, chat),
+    client: telegramStorage(token, chat, storageTransport()),
     token,
     chat,
     botRef: norm
@@ -280,7 +284,7 @@ export function resolveBotDownloadClient(botRef: string) {
     if (!token) {
       throw new Error('FAIL_CLOSED: TELEGRAM_BOT_PRODUCTION_STORAGE is required for downloading from PRODUCTION_STORAGE. Fallback to STAFF_STORAGE is strictly forbidden.');
     }
-    const client = telegramStorage(token, '');
+    const client = telegramStorage(token, '', storageTransport());
     return {
       ...client,
       botRef: 'PRODUCTION_STORAGE'
@@ -293,7 +297,7 @@ export function resolveBotDownloadClient(botRef: string) {
     throw new Error(`Credenciais de leitura Telegram não encontradas para [${botRef}].`);
   }
 
-  const client = telegramStorage(token, '');
+  const client = telegramStorage(token, '', storageTransport());
   return {
     ...client,
     botRef: norm

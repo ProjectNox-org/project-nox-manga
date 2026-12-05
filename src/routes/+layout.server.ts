@@ -1,5 +1,6 @@
 import { withTimeout } from '$lib/server/resilience';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { siteSettingsCache } from '$lib/server/site-settings-cache';
 
 const DEFAULT_CONFIG: Record<string, string> = {
   site_name: 'Project Nox',
@@ -7,10 +8,8 @@ const DEFAULT_CONFIG: Record<string, string> = {
   registration_open: 'true'
 };
 
-let cachedSettings: { timestamp: number; config: Record<string, string> } = {
-  timestamp: Date.now(),
-  config: DEFAULT_CONFIG
-};
+// Keeps the defaults as the fallback until the first successful read (the DB may be down).
+siteSettingsCache.config = DEFAULT_CONFIG;
 const SETTINGS_CACHE_TTL_MS = 300_000;
 
 // Uploaded (image/GIF) avatar frames need their asset + framing metadata on every
@@ -52,7 +51,7 @@ function observeFlight(flight: LayoutFlight, clear: () => void) {
 export const load = async ({ locals, url, cookies, platform }: any) => {
   const now = Date.now();
   const needFrames = now - cachedCustomFrames.timestamp > CUSTOM_FRAMES_TTL_MS;
-  const needSettings = !cachedSettings || now - cachedSettings.timestamp > SETTINGS_CACHE_TTL_MS;
+  const needSettings = !siteSettingsCache || now - siteSettingsCache.timestamp > SETTINGS_CACHE_TTL_MS;
   const needUserFallback = Boolean(locals.user && !locals.sessionCache);
 
   let framesFlight: LayoutFlight | null = null;
@@ -120,7 +119,8 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
             const nextConfig = Object.fromEntries(
               ybSettings.rows.map((s: { key: string; value: string }) => [s.key, s.value])
             );
-            cachedSettings = { timestamp: Date.now(), config: nextConfig };
+            siteSettingsCache.timestamp = Date.now();
+            siteSettingsCache.config = nextConfig;
           }
         } catch (err: any) {
           console.warn('[LAYOUT_SETTINGS_YUGABYTE_WARN]', err?.message || err);
@@ -205,7 +205,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
     }
   }
 
-  const config: Record<string, string> = cachedSettings?.config || {};
+  const config: Record<string, string> = siteSettingsCache?.config || {};
 
   const rawAgeCookie = cookies.get('nox-age-status');
   const ageStatus: 'UNKNOWN' | 'MINOR' | 'ADULT' =

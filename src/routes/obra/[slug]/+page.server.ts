@@ -4,6 +4,7 @@ import { fetchFullWorkPageFromYugabyte, fetchWorkChaptersFromYugabyte, fetchWork
 import { getWorkRating } from '$lib/server/ratings';
 import { getObraAuxCache, setObraAuxCache, getOrFetchObraAux } from '$lib/server/obra-cache';
 import { sanitizeComments } from '$lib/comments';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 const isUuid = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
@@ -25,7 +26,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     visitorId = cookies?.get?.('nox-vid');
   }
 
-  const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+  const isStaff = isSiteStaffRole(locals.role);
   const preview = isStaff && ['1', 'true'].includes(url.searchParams.get('preview') || '');
 
   // 1. Authoritative lookup of complete work bundle in YugabyteDB in a SINGLE round-trip
@@ -62,6 +63,19 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     } catch (err: any) {
       console.warn('[OBRA_YUGABYTE_WORK_LOOKUP_WARN]', err?.message || err);
     }
+  }
+
+  if (!work && !isTargetUuid) {
+    // B-060: a slug changed in the editor keeps working; the audit entry of that save holds the previous slug.
+    // shortcut: unindexed scan of audit_log (350 rows in production), only on this 404 path; index it if it grows past ~100k.
+    const moved = await executeYugabyteSql(
+      `SELECT w.slug FROM public.audit_log al JOIN public.works w ON w.id = al.target_id
+        WHERE al.action = 'work' AND al.metadata->>'previous_slug' = $1 AND w.published = true AND w.slug <> $1
+        ORDER BY al.created_at DESC LIMIT 1`,
+      [params.slug],
+      platform?.env
+    ).catch(() => ({ rows: [] as any[] }));
+    if (moved.rows[0]?.slug) redirect(301, `/obra/${moved.rows[0].slug}`);
   }
 
   if (!work) {

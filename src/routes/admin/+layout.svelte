@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
@@ -73,19 +74,22 @@
   let role = $derived((data.role || 'LEITOR').toUpperCase());
   let isAdmin = $derived(role === 'ADMIN');
   let isModerator = $derived(role === 'MODERATOR');
-  let isSiteManager = $derived(role === 'ADMIN' || role === 'GERENTE');
-  let isOwnerOrAdmin = $derived(role === 'ADMIN' || role === 'GERENTE');
+  // Líder or Moderador: global administration (OBS-007). GERENTE is a legacy id kept as it was.
+  let isSiteAdmin = $derived(isSiteAdminRole(role));
+  let isSiteManager = $derived(isSiteAdmin || role === 'GERENTE');
+  let isOwnerOrAdmin = $derived(isSiteAdmin || role === 'GERENTE');
   let canViewOverview = $derived(true);
   let canViewTickets = $derived(true);
   let canManageWorks = $derived(true);
   let canManageTags = $derived(true);
   let canManageShop = $derived(isOwnerOrAdmin);
-  let canViewImporter = $derived(true);
-  let canManageMembers = $derived(isAdmin);
+  // Same roles as the Importer page guard (site staff, Moderador included).
+  let canViewImporter = $derived(isSiteStaffRole(role));
+  let canManageMembers = $derived(isSiteAdmin);
   // Global Scan Management is an ADMIN-only route.
   let canManageScans = $derived(isAdmin);
   let canViewStaff = $derived(isOwnerOrAdmin || isModerator);
-  let canViewSystem = $derived(isAdmin);
+  let canViewSystem = $derived(isSiteAdmin);
   let canManageConfig = $derived(isAdmin);
 
   // Role metadata
@@ -317,7 +321,7 @@
             size={36}
             loading="eager"
           />
-          <span class="operator-status-dot"></span>
+          <span class="operator-status-dot" aria-hidden="true"></span>
         </div>
 
         <div class="operator-meta">
@@ -345,6 +349,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('geral')}
+            aria-expanded={isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
           >
             <span class="category-label">GERAL</span>
             {#if isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
@@ -360,6 +365,7 @@
                 href="/admin"
                 class="nav-link"
                 class:active={isActive('/admin', true)}
+                aria-current={isActive('/admin', true) ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <LayoutDashboard size={16} class="nav-icon" />
@@ -370,16 +376,19 @@
                   href={data.userScans[0].slug ? `/scan/${encodeURIComponent(data.userScans[0].slug)}` : `/scan?id=${data.userScans[0].id}`}
                   class="nav-link"
                   class:active={isActive('/scan')}
+                  aria-current={isActive('/scan') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
                   <span>Minha Scan</span>
                 </a>
-              {:else if isOwnerOrAdmin}
+              {:else if isAdmin || role === 'GERENTE'}
+                <!-- /admin/scans stays Líder-only (Scans area), so the Moderador does not get this fallback link. -->
                 <a
                   href="/admin/scans"
                   class="nav-link"
                   class:active={isActive('/admin/scans')}
+                  aria-current={isActive('/admin/scans') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
@@ -398,6 +407,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('tickets')}
+            aria-expanded={isCategoryOpen('tickets', ['/admin/tickets', '/admin/reports', '/admin/relatorios'])}
           >
             <div class="category-title-group">
               <span class="category-label">TICKETS</span>
@@ -418,6 +428,7 @@
                 href="/admin/tickets?tab=relatorios"
                 class="nav-link"
                 class:active={isActive('/admin/tickets', false, 'relatorios')}
+                aria-current={isActive('/admin/tickets', false, 'relatorios') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Flag size={16} class="nav-icon" />
@@ -427,11 +438,12 @@
                 {/if}
               </a>
 
-              {#if isAdmin}
+              {#if isSiteAdmin}
                 <a
                   href="/admin/tickets?tab=scans"
                   class="nav-link"
                   class:active={isActive('/admin/tickets', false, 'scans')}
+                  aria-current={isActive('/admin/tickets', false, 'scans') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <FileCheck size={16} class="nav-icon" />
@@ -447,6 +459,7 @@
                   href="/admin/tickets?tab=moderacao"
                   class="nav-link"
                   class:active={isActive('/admin/tickets', false, 'moderacao')}
+                  aria-current={isActive('/admin/tickets', false, 'moderacao') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <ShieldAlert size={16} class="nav-icon" />
@@ -462,6 +475,7 @@
                   href="/admin/tickets?tab=obras"
                   class="nav-link"
                   class:active={isActive('/admin/tickets', false, 'obras')}
+                  aria-current={isActive('/admin/tickets', false, 'obras') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <BookOpen size={16} class="nav-icon" />
@@ -483,6 +497,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('conteudo')}
+            aria-expanded={isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
           >
             <span class="category-label">CONTEÚDO</span>
             {#if isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
@@ -499,6 +514,7 @@
                   href="/admin/obras"
                   class="nav-link"
                   class:active={isActive('/admin/obras')}
+                  aria-current={isActive('/admin/obras') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <BookOpen size={16} class="nav-icon" />
@@ -510,6 +526,7 @@
                   href="/admin/tags"
                   class="nav-link"
                   class:active={isActive('/admin/tags')}
+                  aria-current={isActive('/admin/tags') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Tags size={16} class="nav-icon" />
@@ -528,6 +545,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('loja')}
+            aria-expanded={isCategoryOpen('loja', ['/admin/loja'])}
           >
             <span class="category-label">LOJA</span>
             {#if isCategoryOpen('loja', ['/admin/loja'])}
@@ -543,6 +561,7 @@
                 href="/admin/loja"
                 class="nav-link"
                 class:active={isActive('/admin/loja', true)}
+                aria-current={isActive('/admin/loja', true) ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <ShoppingBag size={16} class="nav-icon" />
@@ -552,6 +571,7 @@
                 href="/admin/loja?tab=cores"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'cores')}
+                aria-current={isActive('/admin/loja', false, 'cores') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Palette size={16} class="nav-icon" />
@@ -561,6 +581,7 @@
                 href="/admin/loja?tab=titulos"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'titulos')}
+                aria-current={isActive('/admin/loja', false, 'titulos') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Tag size={16} class="nav-icon" />
@@ -570,6 +591,7 @@
                 href="/admin/loja?tab=molduras"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'molduras')}
+                aria-current={isActive('/admin/loja', false, 'molduras') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <Crown size={16} class="nav-icon" />
@@ -579,6 +601,7 @@
                 href="/admin/loja?tab=banners"
                 class="nav-link"
                 class:active={isActive('/admin/loja', false, 'banners')}
+                aria-current={isActive('/admin/loja', false, 'banners') ? 'page' : undefined}
                 onclick={closeMobile}
               >
                 <ImageIcon size={16} class="nav-icon" />
@@ -596,6 +619,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('importer')}
+            aria-expanded={isCategoryOpen('importer', ['/admin/importer'])}
           >
             <span class="category-label">IMPORTER</span>
             {#if isCategoryOpen('importer', ['/admin/importer'])}
@@ -700,6 +724,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('administracao')}
+            aria-expanded={isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
           >
             <span class="category-label">ADMINISTRAÇÃO 🔒</span>
             {#if isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
@@ -716,17 +741,19 @@
                   href="/admin/gestao"
                   class="nav-link"
                   class:active={isActive('/admin/gestao')}
+                  aria-current={isActive('/admin/gestao') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Users size={16} class="nav-icon" />
                   <span>Membros</span>
                 </a>
               {/if}
-              {#if canManageConfig}
+              {#if canViewSystem}
                 <a
                   href="/admin/rankings"
                   class="nav-link"
                   class:active={isActive('/admin/rankings')}
+                  aria-current={isActive('/admin/rankings') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Trophy size={16} class="nav-icon" />
@@ -738,6 +765,7 @@
                   href="/admin/scans"
                   class="nav-link"
                   class:active={isActive('/admin/scans')}
+                  aria-current={isActive('/admin/scans') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
@@ -749,6 +777,7 @@
                   href="/admin/staff"
                   class="nav-link"
                   class:active={isActive('/admin/staff')}
+                  aria-current={isActive('/admin/staff') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <UserCheck size={16} class="nav-icon" />
@@ -760,6 +789,7 @@
                   href="/admin/health"
                   class="nav-link"
                   class:active={isActive('/admin/health') || isActive('/admin/sistema')}
+                  aria-current={isActive('/admin/health') || isActive('/admin/sistema') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Server size={16} class="nav-icon" />
@@ -771,6 +801,7 @@
                   href="/admin/gestao/configuracoes"
                   class="nav-link"
                   class:active={isActive('/admin/gestao/configuracoes') || isActive('/admin/configuracoes')}
+                  aria-current={isActive('/admin/gestao/configuracoes') || isActive('/admin/configuracoes') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
                   <Settings size={16} class="nav-icon" />
@@ -1061,7 +1092,7 @@
     padding: 6px 10px;
     border: none;
     background: transparent;
-    color: #64748b;
+    color: #94a3b8; /* ≥4.5:1 on the sidebar (was #64748b, 3.98) */
     font-size: 11px;
     font-weight: 750;
     letter-spacing: 0.06em;
@@ -1070,7 +1101,7 @@
     transition: all 0.15s ease;
   }
   .category-toggle:hover {
-    color: #94a3b8;
+    color: #cbd5e1;
     background: rgba(255, 255, 255, 0.03);
   }
 
@@ -1154,7 +1185,7 @@
   }
 
   .public-link {
-    color: #64748b;
+    color: #94a3b8;
   }
   .public-link:hover {
     color: #dfc28d;
@@ -1164,6 +1195,8 @@
   .admin-content {
     min-width: 0;
     padding: 14px 0 48px 0;
+    /* B-105: also a <main>, so app.css `main { z-index: 1 }` would trap fixed modals under the header. */
+    z-index: auto;
   }
 
   .admin-page-container {
@@ -1220,15 +1253,21 @@
     white-space: nowrap;
   }
 
+  /* Shrinkable so a long section chip ellipsizes instead of pushing the menu 3px off a 390px screen. */
   .mobile-header-actions {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .mobile-header-actions > :not(.mobile-section-badge) {
     flex-shrink: 0;
   }
 
   .mobile-section-badge {
     display: inline-block;
+    min-width: 0;
     max-width: 110px;
     padding: 3px 8px;
     border-radius: 6px;
@@ -1327,7 +1366,9 @@
       border: none;
       border-right: 1px solid rgba(255, 255, 255, 0.1);
       transform: translateX(-100%);
-      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+      /* hidden after the slide-out so the closed drawer's links leave the Tab order */
+      visibility: hidden;
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.24s;
       z-index: 1000;
       background: #0d1117;
       padding-top: env(safe-area-inset-top);
@@ -1336,6 +1377,8 @@
 
     .admin-sidebar.open {
       transform: translateX(0);
+      visibility: visible;
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
       box-shadow: 10px 0 40px rgba(0, 0, 0, 0.7);
     }
 
@@ -1364,6 +1407,14 @@
 
   @media (max-width: 370px) {
     .mobile-section-badge {
+      display: none;
+    }
+  }
+
+  /* 320–390px phones at 200% zoom: keep the tickets alert and the menu button inside the bar */
+  @media (max-width: 280px) {
+    .mobile-brand-titles,
+    .mobile-drawer-toggle-label {
       display: none;
     }
   }

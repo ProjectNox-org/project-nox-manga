@@ -1,0 +1,216 @@
+<script lang="ts">
+  import { enhance } from '$app/forms';
+  import { TASK_TYPE_LABELS } from '$lib/importer-activity';
+
+  const KIND_LABELS: Record<string, string> = {
+    transitorio: 'Transitório (o Importer tenta de novo)',
+    permanente: 'Bloqueado (exige ação)',
+    limite: 'Limite de requisições (429)'
+  };
+
+  let filters = $state({ estado: '', tipo: '', fonte: '', padrao: '' });
+  let data = $state<any>(null);
+  let items = $state<any[]>([]);
+  let next = $state<string | null>(null);
+  let error = $state('');
+  let loading = $state(false);
+  let notice = $state<{ ok: boolean; text: string } | null>(null);
+  let busyId = $state('');
+
+  const query = (cursor?: string | null) =>
+    [...Object.entries(filters), ['depois', cursor || '']]
+      .filter(([, v]) => v)
+      .map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`)
+      .join('&');
+
+  async function load(more = false) {
+    loading = true;
+    error = '';
+    try {
+      const res = await fetch(`/api/internal/importer/erros?${query(more ? next : null)}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        error = body.error || `Falha ao carregar os erros (HTTP ${res.status}).`;
+        return;
+      }
+      data = body;
+      items = more ? [...items, ...body.items] : body.items;
+      next = body.next;
+    } catch {
+      error = 'Sem conexão com o servidor. Nada foi alterado; tente novamente.';
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void [filters.estado, filters.tipo, filters.fonte, filters.padrao];
+    load();
+  });
+
+  const when = (v: string | null) =>
+    v ? new Date(v).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' }) : '—';
+  const n = (v: unknown) => Number(v || 0).toLocaleString('pt-BR');
+
+  // shared result handler for both retry forms: message, then a fresh list (the retried tasks leave it)
+  const after = (key: string) => () => {
+    busyId = key;
+    notice = null;
+    return async ({ result }: any) => {
+      busyId = '';
+      if (result.type === 'success') notice = { ok: true, text: result.data?.message || 'Feito.' };
+      else if (result.type === 'failure') notice = { ok: false, text: result.data?.error || 'Não foi possível reenviar.' };
+      else notice = { ok: false, text: 'Sem conexão com o servidor. Nada foi alterado; tente novamente.' };
+      await load();
+    };
+  };
+</script>
+
+<section class="err-panel" aria-label="Erros do Importer">
+  <div class="err-head">
+    <h3>Erros e novas tentativas</h3>
+    <button type="button" class="err-btn" onclick={() => load()} disabled={loading}>{loading ? 'Atualizando…' : 'Atualizar erros'}</button>
+  </div>
+
+  {#if notice}<p class={notice.ok ? 'err-ok' : 'err-alert'} role="status">{notice.text}</p>{/if}
+  {#if error}
+    <p class="err-alert" role="alert">{error}
+      <button type="button" class="err-link" onclick={() => load()}>Tentar novamente</button></p>
+  {/if}
+
+  {#if data}
+    <p class="err-summary">
+      <strong>{n(data.totals?.total)}</strong> erros no filtro ·
+      {n(data.totals?.blocked)} bloqueados · {n(data.totals?.retry)} aguardando nova tentativa ·
+      {n(data.totals?.limite)} por limite de requisições · {n(data.totals?.unsafe)} exigem correção manual ·
+      dados de {when(data.computedAt)}
+    </p>
+    {#if data.resolved}
+      <p class="err-muted">{n(data.resolved)} erros já resolvidos (o capítulo foi publicado por outra tarefa ou fonte) não aparecem na lista.</p>
+    {/if}
+
+    <div class="err-filters">
+      <label>Estado
+        <select bind:value={filters.estado}>
+          <option value="">Todos</option>
+          <option value="BLOCKED">Bloqueados</option>
+          <option value="RETRY_WAIT">Aguardando nova tentativa</option>
+        </select>
+      </label>
+      <label>Tipo
+        <select bind:value={filters.tipo}>
+          <option value="">Todos</option>
+          {#each Object.entries(KIND_LABELS) as [k, label] (k)}<option value={k}>{label}</option>{/each}
+        </select>
+      </label>
+      <label>Fonte
+        <select bind:value={filters.fonte}>
+          <option value="">Todas</option>
+          {#each data.sources as s (s.source)}
+            {#if s.source !== '(sem fonte fixa)'}<option value={s.source}>{s.source} ({n(s.n)})</option>{/if}
+          {/each}
+        </select>
+      </label>
+    </div>
+
+    <h4 class="err-sub">Padrões de erro {#if filters.padrao}<button type="button" class="err-link" onclick={() => (filters.padrao = '')}>mostrar todos os padrões</button>{/if}</h4>
+    <ul class="err-groups">
+      {#each data.groups as g (g.pattern + g.kind)}
+        <li>
+          <button type="button" class="err-group" class:active={filters.padrao === g.pattern} aria-pressed={filters.padrao === g.pattern}
+            onclick={() => (filters.padrao = filters.padrao === g.pattern ? '' : g.pattern)}>
+            <span class="err-count">{n(g.n)}</span>
+            <span class="err-pattern">{g.pattern}</span>
+            <span class="err-tag kind-{g.kind}">{KIND_LABELS[g.kind]}</span>
+            {#if g.sources}<span class="err-muted">{g.sources} fonte(s)</span>{/if}
+          </button>
+        </li>
+      {/each}
+    </ul>
+
+    <form method="POST" action="?/retryErrors" class="err-bulk"
+      use:enhance={({ cancel }) => {
+        if (!confirm(`Reenviar até 100 erros deste filtro (${n(data.totals?.total)} no total)? Os que não podem ser reenviados são ignorados.`)) return cancel();
+        return after('bulk')();
+      }}>
+      {#each Object.entries(filters) as [k, v] (k)}<input type="hidden" name={k} value={v} />{/each}
+      <button type="submit" class="err-btn" disabled={busyId !== '' || !data.totals?.total}>
+        {busyId === 'bulk' ? 'Reenviando…' : 'Reenviar todos do filtro (até 100 por vez)'}
+      </button>
+    </form>
+
+    {#if items.length === 0}<p class="err-muted">Nenhum erro com esses filtros.</p>{/if}
+    <ul class="err-list">
+      {#each items as t (t.id)}
+        <li class="err-card">
+          <details>
+            <summary>
+              <span class="err-title">{t.work_title || 'Obra não vinculada'}{t.chapter_number ? ` · cap. ${t.chapter_number}` : ''}</span>
+              <span class="err-tag kind-{t.kind}">{KIND_LABELS[t.kind]}</span>
+              <span class="err-muted">{t.source || 'sem fonte fixa'} · tentativa {t.attempts} de {t.max_attempts} · {when(t.updated_at)}</span>
+            </summary>
+            <dl class="err-dl">
+              <dt>Tarefa</dt><dd><code>{t.id}</code> · {TASK_TYPE_LABELS[t.task_type] || t.task_type}</dd>
+              <dt>Estado</dt><dd>{t.state === 'BLOCKED' ? 'Bloqueada' : 'Aguardando nova tentativa'}</dd>
+              <dt>Tentativas</dt><dd>{t.attempts} de {t.max_attempts}</dd>
+              <dt>Último erro</dt><dd class="err-reason">{t.reason || 'sem motivo registrado'}</dd>
+              <dt>Padrão</dt><dd>{t.pattern}</dd>
+              <dt>Próxima tentativa</dt><dd>{t.state === 'BLOCKED' ? 'nenhuma (bloqueada)' : when(t.next_run_at)}</dd>
+              {#if t.source_waiting_until}<dt>Fonte em espera até</dt><dd>{when(t.source_waiting_until)}</dd>{/if}
+              <dt>Criada em</dt><dd>{when(t.created_at)}</dd>
+            </dl>
+            {#if t.blocker}
+              <p class="err-muted" role="note">Não pode ser reenviada agora: {t.blocker}</p>
+            {:else}
+              <form method="POST" action="?/retryTask" use:enhance={after(t.id)}>
+                <input type="hidden" name="task_id" value={t.id} />
+                <button type="submit" class="err-btn" disabled={busyId !== ''}>
+                  {busyId === t.id ? 'Reenviando…' : t.state === 'BLOCKED' ? 'Desbloquear e tentar agora' : 'Tentar agora'}
+                </button>
+              </form>
+            {/if}
+          </details>
+        </li>
+      {/each}
+    </ul>
+    {#if next}
+      <button type="button" class="err-btn" onclick={() => load(true)} disabled={loading}>{loading ? 'Carregando…' : 'Carregar mais 50'}</button>
+    {/if}
+  {:else if loading}
+    <p class="err-muted">Carregando erros…</p>
+  {/if}
+</section>
+
+<style>
+  .err-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; }
+  .err-head h3 { margin: 0; font-size: 1rem; }
+  .err-sub { margin: 1rem 0 0.4rem; font-size: 0.9rem; }
+  .err-btn { min-height: 44px; padding: 0.5rem 0.9rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); color: inherit; cursor: pointer; }
+  .err-btn:disabled { opacity: 0.6; cursor: progress; }
+  .err-link { background: none; border: 0; color: #93c5fd; text-decoration: underline; cursor: pointer; min-height: 44px; padding: 0 0.3rem; }
+  .err-summary { margin: 0.6rem 0; line-height: 1.6; }
+  .err-muted { color: #a1a1aa; font-size: 0.85rem; }
+  .err-alert { color: #fca5a5; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; padding: 0.5rem 0.75rem; }
+  .err-ok { color: #86efac; background: rgba(34,197,94,0.08); border: 1px solid rgba(34,197,94,0.3); border-radius: 8px; padding: 0.5rem 0.75rem; }
+  .err-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 0.6rem; }
+  .err-filters label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; color: #a1a1aa; }
+  .err-filters select { min-height: 44px; padding: 0 0.6rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.18); background: #111; color: #f4f4f5; font-size: 1rem; }
+  .err-groups, .err-list { list-style: none; padding: 0; margin: 0.4rem 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .err-group { width: 100%; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; text-align: left; padding: 0.4rem 0.7rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08); background: none; color: inherit; cursor: pointer; }
+  .err-group.active { border-color: #d4af37; background: rgba(212,175,55,0.1); }
+  .err-count { font-weight: 700; min-width: 3.5rem; }
+  .err-pattern { font-family: monospace; font-size: 0.8rem; overflow-wrap: anywhere; flex: 1 1 12rem; }
+  .err-tag { font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; }
+  .kind-transitorio { background: rgba(245,158,11,0.15); color: #fcd34d; }
+  .kind-permanente { background: rgba(239,68,68,0.15); color: #fca5a5; }
+  .kind-limite { background: rgba(147,197,253,0.15); color: #93c5fd; }
+  .err-bulk { margin: 0.6rem 0; }
+  .err-card { border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; padding: 0.5rem 0.8rem; min-width: 0; }
+  .err-card summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; min-height: 44px; }
+  .err-title { font-weight: 600; overflow-wrap: anywhere; }
+  .err-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.8rem; margin: 0.6rem 0; font-size: 0.85rem; }
+  .err-dl dt { color: #a1a1aa; }
+  .err-dl dd { margin: 0; overflow-wrap: anywhere; }
+  .err-reason { font-family: monospace; font-size: 0.8rem; white-space: pre-wrap; }
+  @media (max-width: 480px) { .err-dl { grid-template-columns: 1fr; } }
+</style>

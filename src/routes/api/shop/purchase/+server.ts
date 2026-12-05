@@ -26,13 +26,14 @@ export const POST = async ({ request, locals, platform }: any) => {
     price_xp: number;
     min_level: number;
     is_active: boolean;
+    status?: string;
   }>(
-    `SELECT id, name, price_xp, min_level, is_active FROM shop_items WHERE id = $1 LIMIT 1;`,
+    `SELECT id, name, price_xp, min_level, is_active, status FROM shop_items WHERE id = $1 LIMIT 1;`,
     [itemId],
     platform?.env
   );
 
-  let item: { id: string; name: string; price_xp: number; min_level: number; is_active: boolean } | undefined =
+  let item: { id: string; name: string; price_xp: number; min_level: number; is_active: boolean; status?: string } | undefined =
     itemRes.rows[0];
   if (!item) {
     // Store shows curated catalog items that have no shop_items row yet; sell them at catalog price.
@@ -52,7 +53,8 @@ export const POST = async ({ request, locals, platform }: any) => {
     error(404, 'Item não encontrado no catálogo.');
   }
 
-  if (item.is_active === false) {
+  // A DRAFT or ARCHIVED item is not on sale even if is_active was left true (B24-006).
+  if (item.is_active === false || (item.status && item.status !== 'ACTIVE')) {
     error(400, 'Este item não está disponível no momento.');
   }
 

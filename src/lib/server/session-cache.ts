@@ -28,6 +28,8 @@ export interface CachedSession {
   cachedAt: number;
   tokenExp?: number;
   sessionId?: string;
+  /** access_roles snapshot (role|suspended) the cached identity was built from. */
+  roleFp?: string;
 }
 
 const SESSION_CACHE_TTL_MS = 60_000; // 60s window (invalidated immediately on mutations via invalidateUserSession)
@@ -186,14 +188,16 @@ export function decodeSessionJwt(rawCookie: string): { jwt: DecodedJwt | null; a
  * Authoritative persisted-session check. Cache hits still call this so a
  * revocation in another process takes effect on the next request.
  */
-async function assertSessionActive(userId: string, sessionId: string, platformEnv?: any): Promise<void> {
+async function assertSessionActive(userId: string, sessionId: string, platformEnv?: any): Promise<string> {
   // A malformed id is an invalid credential, not a database outage: casting it
   // to uuid in SQL would raise and surface as a persistent 503.
   if (!SESSION_ID_RE.test(sessionId)) throw new Error('SESSION_INVALID');
   let res: any;
   try {
     res = await executeYugabyteSql(
-      `SELECT revoked_at IS NULL AND expires_at > now() AS active
+      `SELECT revoked_at IS NULL AND expires_at > now() AS active,
+              (SELECT COALESCE(ar.role, '') || '|' || COALESCE(ar.suspended, false)::text
+                 FROM public.access_roles ar WHERE ar.user_id = $1 LIMIT 1) AS role_fp
        FROM public.member_sessions WHERE user_id=$1 AND id=$2::uuid LIMIT 1;`,
       [userId, sessionId],
       platformEnv
@@ -203,6 +207,7 @@ async function assertSessionActive(userId: string, sessionId: string, platformEn
     throw new Error('SESSION_DB_UNAVAILABLE', { cause: err });
   }
   if (!res.rows?.[0] || res.rows[0].active !== true) throw new Error('SESSION_REVOKED');
+  return res.rows[0].role_fp ?? '|false';
 }
 
 /**
@@ -224,8 +229,11 @@ export async function resolveSessionData(
 
   const cached = sessionCache.get(cacheKey);
   if (cached && decoded.session_id && now - cached.cachedAt < SESSION_CACHE_TTL_MS) {
-    await assertSessionActive(decoded.sub, decoded.session_id, platformEnv);
-    return cached;
+    // M26: the role is re-read with the revocation check, so a role change or suspension made on any
+    // instance is honoured on the next request instead of after the 60 s TTL.
+    const roleFp = await assertSessionActive(decoded.sub, decoded.session_id, platformEnv);
+    if (roleFp === cached.roleFp) return cached;
+    sessionCache.delete(cacheKey);
   }
 
   const existingFlight = activeFlights.get(cacheKey);
@@ -393,7 +401,8 @@ export async function resolveSessionData(
         unread: unreadCount,
         cachedAt: now,
         tokenExp: decoded.exp,
-        sessionId: decoded.session_id
+        sessionId: decoded.session_id,
+        roleFp: `${roleData?.role ?? ''}|${Boolean(roleData?.suspended)}`
       };
 
       sessionCache.set(cacheKey, result);

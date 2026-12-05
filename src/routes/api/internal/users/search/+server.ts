@@ -8,7 +8,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   }
 
   const rawQuery = (url.searchParams.get('q') || '').trim();
-  const cleanQ = rawQuery.replace(/^@/, '').trim().replace(/[%_]/g, '');
+  const cleanQ = rawQuery.replace(/^@/, '').trim().replace(/[%_\\]/g, '');
   if (cleanQ.length < 2) {
     return json({ users: [] });
   }

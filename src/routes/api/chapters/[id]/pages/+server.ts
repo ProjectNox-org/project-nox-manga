@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { readerChapter, readerContent } from '$lib/server/reader-editorial';
 import { withYugabyteReadSession, executeYugabyteSql } from '$lib/server/yugabyte';
 import { isInvalidUuidSqlError, resolveChapterRequestId } from '$lib/chapter-identity';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 // The public Reader already uses direct YSQL for canonical chapter identity.
 // Keep this API on the same authoritative path: PostgREST can otherwise hold
@@ -13,7 +14,7 @@ export const GET = async ({ params, locals, cookies, platform, request }: any) =
   }
   const rawPlatformEnv = (platform as any)?.env;
 
-  const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+  const isStaff = isSiteStaffRole(locals.role);
   return withYugabyteReadSession(rawPlatformEnv, async (platformEnv) => {
     let chapter: any;
     try {

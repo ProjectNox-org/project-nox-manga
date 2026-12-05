@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { editor } from '$lib/server/db';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { buildWorkHistory } from '$lib/server/work-history';
 import {
   buildChapterProvenance,
   buildWorkProvenance,
@@ -110,6 +111,20 @@ export const load = async ({ locals, params, platform }: any) => {
       )
     : null;
 
+  // A history failure must not block the editor; null tells the page it is unavailable.
+  const history = workData
+    ? await executeYugabyteSql(
+        `SELECT al.created_at, COALESCE(m.display_name, m.username) AS actor, al.metadata
+           FROM public.audit_log al LEFT JOIN public.members m ON m.id = al.actor_id
+          WHERE al.action = 'work' AND al.target_id = $1::uuid
+          ORDER BY al.created_at DESC LIMIT 11`,
+        [workData.id],
+        platform?.env
+      )
+        .then((r) => buildWorkHistory(r.rows))
+        .catch(() => null)
+    : [];
+
   return {
     work: workData,
     tags: tagsData,
@@ -118,6 +133,7 @@ export const load = async ({ locals, params, platform }: any) => {
     allScans: allScansData,
     workScans: workScansData,
     provenance,
+    history,
     metadataProvenanceAvailable: true,
     chapterProvenance: buildChapterProvenance(
       chapterIds,

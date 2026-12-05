@@ -1,6 +1,9 @@
 <script lang="ts">
+  import { coverFallback } from '$lib/cover-fallback';
   import { goto, invalidateAll } from '$app/navigation';
+  import { deserialize } from '$app/forms';
   import { page } from '$app/state';
+  import { SvelteURLSearchParams } from 'svelte/reactivity';
   import {
     Ticket,
     Flag,
@@ -25,6 +28,7 @@
     Sparkles,
     User,
     UserCheck,
+    RotateCcw,
     BookOpen,
     Layers,
     MapPin,
@@ -33,10 +37,61 @@
     ArrowRight
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import ReportTicketDetail from '$lib/components/admin/ReportTicketDetail.svelte';
 
   let { data } = $props();
 
+  // M20: ticket detail dialog (conversation, attachments, priority, assignment).
+  let detailReportId = $state<string | null>(null);
+  const PRIORITY_RANK: Record<string, number> = { BAIXA: 0, NORMAL: 1, ALTA: 2, URGENTE: 3 };
+  const PRIORITY_LABEL: Record<string, string> = { BAIXA: 'Baixa', ALTA: 'Alta', URGENTE: 'Urgente' };
+  function clusterPriority(cluster: any): string {
+    let best = 'NORMAL';
+    for (const r of cluster.reports) {
+      if ((PRIORITY_RANK[r.priority] ?? 1) > (PRIORITY_RANK[best] ?? 1)) best = r.priority;
+    }
+    return best;
+  }
+  function reportsPageHref(cursor: string | null): string {
+    const url = new URL(page.url);
+    if (cursor) url.searchParams.set('antes', cursor);
+    else url.searchParams.delete('antes');
+    return url.pathname + url.search;
+  }
+  let reportsExportHref = $derived.by(() => {
+    const params = new SvelteURLSearchParams({ status: currentStatus, type: currentType });
+    const q = page.url.searchParams.get('q');
+    if (q) params.set('q', q);
+    return `/api/internal/tickets/exportar?${params.toString()}`;
+  });
+
+  // B-025: no auto-reload here (open forms would lose context); show the data age and offer a refresh.
+  const TICKETS_STALE_MS = 300_000;
+  let ticketsNow = $state(Date.now());
+  let ticketsRefreshing = $state(false);
+  const ticketsAgeMs = $derived(ticketsNow - new Date(data.fetchedAt).getTime());
+  $effect(() => {
+    const tick = setInterval(() => (ticketsNow = Date.now()), 30_000);
+    return () => clearInterval(tick);
+  });
+  async function refreshTickets() {
+    ticketsRefreshing = true;
+    try {
+      await invalidateAll();
+    } finally {
+      ticketsRefreshing = false;
+      ticketsNow = Date.now();
+    }
+  }
+
   let activeTab = $derived(data.activeTab || 'relatorios');
+  // On phones the tab bar scrolls sideways; keep the active tab in view (it rendered half off-screen).
+  $effect(() => {
+    void activeTab;
+    requestAnimationFrame(() =>
+      document.querySelector('.tabs-nav-bar .tab-btn.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    );
+  });
   let currentStatus = $derived(data.statusFilter || (activeTab === 'scans' ? 'PENDING' : 'NOVO'));
   let currentType = $derived(data.typeFilter || 'ALL');
 
@@ -47,6 +102,7 @@
   // Resolution modal state
   let resolveModalOpen = $state(false);
   let resolveReportId = $state<string | null>(null);
+  let resolveReportIds = $state<string[]>([]);
   let resolveNewStatus = $state<'RESOLVIDO' | 'REJEITADO' | 'EM_ANALISE'>('RESOLVIDO');
   let resolveNotes = $state('');
 
@@ -105,7 +161,7 @@
       });
 
       const parsed = await parseActionResult(res);
-      if (parsed.success) {
+      if (parsed?.type === 'success') {
         showFeedback(
           'success',
           action === 'APPROVE'
@@ -124,6 +180,64 @@
       busy = false;
     }
   }
+
+  // Work link (Vínculos ativos) modal state: revoke or set primary
+  let workLinkModalOpen = $state(false);
+  let workLinkOp = $state<'revoke' | 'set_primary'>('revoke');
+  let workLinkTarget = $state<any>(null);
+  let workLinkReason = $state('');
+
+  function openWorkLinkModal(op: 'revoke' | 'set_primary', link: any) {
+    workLinkOp = op;
+    workLinkTarget = link;
+    workLinkReason = '';
+    workLinkModalOpen = true;
+  }
+
+  async function submitWorkLink(op: 'revoke' | 'set_primary', link: any, reason: string) {
+    if (!link) return;
+    const trimmed = reason.trim();
+    if (op === 'revoke' && trimmed.length < 5) {
+      showFeedback('error', 'Informe o motivo da revogação (mínimo 5 caracteres).');
+      return;
+    }
+
+    busy = true;
+    try {
+      const fd = new FormData();
+      fd.set('op', op);
+      fd.set('work_id', link.work_id);
+      fd.set('scan_id', link.scan_id);
+      fd.set('reason', trimmed);
+
+      const res = await fetch('?/manageWorkLink', {
+        method: 'POST',
+        body: fd
+      });
+
+      // parseActionResult throws on failure, so reaching here means the link change was applied
+      await parseActionResult(res);
+      showFeedback(
+        'success',
+        op === 'revoke'
+          ? `Vínculo da scan "${link.scan_name}" com a obra "${link.work_title}" revogado.`
+          : `"${link.scan_name}" agora é a responsável pela obra "${link.work_title}".`
+      );
+      workLinkModalOpen = false;
+      await invalidateAll();
+    } catch (e: any) {
+      showFeedback('error', e.message || 'Falha ao alterar o vínculo.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  const workLinkHistoryLabels: Record<string, string> = {
+    scan_project_request_approve: 'Aprovado',
+    scan_project_request_reject: 'Recusado',
+    work_scan_revoke: 'Revogado',
+    work_scan_set_primary: 'Responsável alterado'
+  };
 
   // Administrative Ticket Deletion Modal state (ADMIN ONLY)
   let deleteModalOpen = $state(false);
@@ -151,14 +265,15 @@
 
   async function parseActionResult(res: Response) {
     const text = await res.text();
+    // Action failures carry devalue-encoded data: decode with deserialize so data.error/data.message are readable.
     let data: any = null;
     try {
-      data = JSON.parse(text);
+      data = deserialize(text);
     } catch {
-      // not direct JSON
+      // not an action response
     }
     if (!res.ok) {
-      const msg = data?.message || data?.error || (data?.data && (data.data.message || data.data.error)) || `Erro HTTP ${res.status}`;
+      const msg = data?.data?.message || data?.data?.error || data?.message || data?.error || `Erro HTTP ${res.status}`;
       throw new Error(msg);
     }
     if (data && data.type === 'failure') {
@@ -302,8 +417,9 @@
     }
   }
 
-  function openResolveModal(reportId: string, status: 'RESOLVIDO' | 'REJEITADO') {
-    resolveReportId = reportId;
+  function openResolveModal(reportIds: string[], status: 'RESOLVIDO' | 'REJEITADO') {
+    resolveReportIds = reportIds;
+    resolveReportId = reportIds[0];
     resolveNewStatus = status;
     resolveNotes = '';
     resolveModalOpen = true;
@@ -312,7 +428,46 @@
   async function submitResolveModal(event: SubmitEvent) {
     event.preventDefault();
     if (!resolveReportId) return;
+    if (resolveReportIds.length > 1) {
+      busy = true;
+      try {
+        const fd = new FormData();
+        fd.append('reportIds', resolveReportIds.join(','));
+        fd.append('status', resolveNewStatus);
+        if (resolveNotes) fd.append('notes', resolveNotes);
+        const res = await fetch('?/resolveBatchReports', { method: 'POST', body: fd });
+        await parseActionResult(res);
+        showFeedback('success', `${resolveReportIds.length} denúncias atualizadas.`);
+        await invalidateAll();
+      } catch (e: any) {
+        showFeedback('error', e.message || 'Erro ao processar');
+      } finally {
+        busy = false;
+        resolveModalOpen = false;
+      }
+      return;
+    }
     await quickUpdateReportStatus(resolveReportId, resolveNewStatus, resolveNotes);
+  }
+
+  async function reopenClusterReports(reportIds: string[]) {
+    if (!confirm('Reabrir este ticket para nova análise?')) return;
+    busy = true;
+    try {
+      for (const id of reportIds) {
+        const fd = new FormData();
+        fd.append('reportId', id);
+        fd.append('status', 'EM_ANALISE');
+        const res = await fetch('?/updateReportStatus', { method: 'POST', body: fd });
+        await parseActionResult(res);
+      }
+      showFeedback('success', 'Ticket reaberto para análise.');
+      await invalidateAll();
+    } catch (e: any) {
+      showFeedback('error', e.message || 'Erro ao reabrir ticket');
+    } finally {
+      busy = false;
+    }
   }
 
   // --- SCAN ACTIONS ---
@@ -380,6 +535,9 @@
       return;
     }
     if (actionType === 'suspend_user' && !confirm('Confirmar suspensão deste usuário do Project Nox?')) {
+      return;
+    }
+    if (actionType === 'reactivate_user' && !confirm('Reativar a conta deste usuário?')) {
       return;
     }
 
@@ -467,6 +625,17 @@
   </header>
 
   <!-- In-page Navigation Tabs -->
+  <p class="tickets-freshness" class:stale={ticketsAgeMs > TICKETS_STALE_MS}>
+    Dados de {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')}{ticketsAgeMs > TICKETS_STALE_MS ? ` — desatualizados há ${Math.round(ticketsAgeMs / 60_000)} min` : ''}
+    <button type="button" class="tickets-refresh" onclick={refreshTickets} disabled={ticketsRefreshing}>
+      {ticketsRefreshing ? 'Atualizando…' : 'Atualizar'}
+    </button>
+  </p>
+  {#if data.ticketsQueryFailed}
+    <p class="tickets-sql-alert" role="alert">
+      Falha ao consultar os tickets no banco. Os números e listas abaixo podem estar incompletos ou zerados — não indicam ausência de pendências.
+    </p>
+  {/if}
   <nav class="tabs-nav-bar" aria-label="Categorias da Central de Tickets">
     <div class="tabs-cluster">
       <a
@@ -802,6 +971,29 @@
             <option value="CHAPTER">Capítulos</option>
             <option value="WORK">Obras</option>
           </select>
+          {#if data.isAdmin}
+            <a class="btn-secondary btn-touch" href={reportsExportHref} download>Exportar CSV</a>
+          {/if}
+        </div>
+
+        <div class="toolbar-search-wrap">
+          <input
+            type="search"
+            class="filter-search-input"
+            aria-label="Buscar tickets"
+            placeholder="Buscar por obra, motivo ou ID do ticket"
+            value={page.url.searchParams.get('q') || ''}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                const url = new URL(page.url);
+                const q = e.currentTarget.value.trim();
+                if (q) url.searchParams.set('q', q);
+                else url.searchParams.delete('q');
+                url.searchParams.delete('antes');
+                goto(url.toString(), { keepFocus: true, noScroll: true });
+              }
+            }}
+          />
         </div>
       </div>
 
@@ -828,6 +1020,7 @@
         <div class="reports-feed">
           {#each data.clusters as cluster (cluster.clusterKey)}
             {@const leadRep = cluster.reports[0]}
+            {@const topPriority = clusterPriority(cluster)}
             <article class="report-ticket-card" class:has-new={cluster.newCount > 0}>
               <!-- Header Strip: Target Work, Chapter & Page Badges -->
               <div class="ticket-top-row">
@@ -857,6 +1050,9 @@
                           <Layers size={11} />
                           Página {leadRep.pageNumber}
                         </span>
+                      {/if}
+                      {#if topPriority !== 'NORMAL'}
+                        <span class="priority-pill priority-{topPriority.toLowerCase()}">{PRIORITY_LABEL[topPriority]}</span>
                       {/if}
                     </div>
 
@@ -924,6 +1120,10 @@
                   <span>Reportado por: <strong>{leadRep?.reporter?.display_name || leadRep?.reporter?.username || 'Leitor anônimo'}</strong></span>
                 </div>
 
+                {#if leadRep}
+                  <button type="button" class="btn-touch btn-secondary" onclick={() => (detailReportId = leadRep.id)}>Detalhes</button>
+                {/if}
+
                 {#if cluster.count > 1}
                   <button
                     type="button"
@@ -962,6 +1162,7 @@
                           {#if subRep.pageNumber}
                             <span class="page-pill-mini">Página {subRep.pageNumber}</span>
                           {/if}
+                          <button type="button" class="btn-touch btn-secondary" onclick={() => (detailReportId = subRep.id)}>Detalhes</button>
                         </div>
                         <div class="subreport-content">
                           <span class="subreport-reason">{subRep.reason}</span>
@@ -1039,7 +1240,7 @@
                         type="button"
                         class="btn-verdict-success"
                         disabled={busy}
-                        onclick={() => openResolveModal(cluster.reportIds[0], 'RESOLVIDO')}
+                        onclick={() => openResolveModal(cluster.reportIds, 'RESOLVIDO')}
                         title="Marcar defeito como corrigido/resolvido"
                       >
                         <Check size={14} />
@@ -1049,7 +1250,7 @@
                         type="button"
                         class="btn-verdict-danger"
                         disabled={busy}
-                        onclick={() => openResolveModal(cluster.reportIds[0], 'REJEITADO')}
+                        onclick={() => openResolveModal(cluster.reportIds, 'REJEITADO')}
                         title="Dispensar relatório por não procedência"
                       >
                         <X size={14} />
@@ -1068,6 +1269,15 @@
                         <span>Rejeitado por <strong>@{cluster.resolver?.username || cluster.resolver?.display_name || 'Admin'}</strong> {cluster.resolved_at ? `em ${formatTicketDate(cluster.resolved_at)}` : ''}</span>
                       {/if}
                     </div>
+                    <button
+                      type="button"
+                      class="btn-touch btn-secondary"
+                      disabled={busy}
+                      onclick={() => reopenClusterReports(cluster.reportIds)}
+                      title="Voltar o ticket para análise"
+                    >
+                      Reabrir
+                    </button>
                   {/if}
                 </div>
 
@@ -1088,8 +1298,26 @@
             </article>
           {/each}
         </div>
+
+        <nav class="reports-pagination" aria-label="Paginação de tickets">
+          {#if data.reportsPaged}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(null)}>Voltar ao início</a>
+          {/if}
+          {#if data.reportsNextCursor}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(data.reportsNextCursor)}>Próxima página</a>
+          {/if}
+          <p class="reports-page-note">Mostrando até 100 tickets por página</p>
+        </nav>
       {/if}
     </section>
+    {#if detailReportId}
+      <ReportTicketDetail
+        reportId={detailReportId}
+        isAdmin={data.isAdmin}
+        onclose={() => (detailReportId = null)}
+        onchanged={() => invalidateAll()}
+      />
+    {/if}
   {/if}
 
   <!-- TAB 2: INSCRIÇÕES DE SCANS (ADMIN ONLY) -->
@@ -1436,6 +1664,34 @@
             Todas ({data.moderationStatusCounts.ALL})
           </button>
         </div>
+
+        <div class="toolbar-secondary">
+          <div class="filter-pills-row">
+            <button type="button" class="filter-pill" class:active={currentType === 'ALL'} onclick={() => setTypeFilter('ALL')}>Todos tipos</button>
+            <button type="button" class="filter-pill" class:active={currentType === 'COMMENT'} onclick={() => setTypeFilter('COMMENT')}>Comentário</button>
+            <button type="button" class="filter-pill" class:active={currentType === 'USER'} onclick={() => setTypeFilter('USER')}>Usuário</button>
+          </div>
+        </div>
+
+        <div class="toolbar-search-wrap">
+          <input
+            type="search"
+            class="filter-search-input"
+            aria-label="Buscar moderação"
+            placeholder="Buscar motivo, texto, @usuário ou ID"
+            value={page.url.searchParams.get('q') || ''}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                const url = new URL(page.url);
+                const q = e.currentTarget.value.trim();
+                if (q) url.searchParams.set('q', q);
+                else url.searchParams.delete('q');
+                url.searchParams.delete('antes');
+                goto(url.toString(), { keepFocus: true, noScroll: true });
+              }
+            }}
+          />
+        </div>
       </div>
 
       <!-- Moderation Items List -->
@@ -1605,6 +1861,8 @@
                     </span>
                   {/if}
 
+                  <button type="button" class="btn-secondary btn-touch" onclick={() => (detailReportId = rep.id)}>Detalhes e histórico</button>
+
                   <!-- STAGE 1: UNASSIGNED (NOVO / PENDENTE) -->
                   {#if rep.status === 'NOVO' || (!rep.assigned && rep.status !== 'RESOLVIDO' && rep.status !== 'REJEITADO')}
                     <button
@@ -1650,16 +1908,7 @@
                     <!-- Moderation Content Actions -->
                     <div class="mod-buttons-cluster">
                       {#if rep.visibilityStatus === 'DELETED'}
-                        <button
-                          type="button"
-                          class="btn-mod-action btn-restore"
-                          disabled={busy}
-                          onclick={() => moderate('unhide', { reportId: rep.id, commentId: rep.comment?.id })}
-                          title="Restaurar visibilidade do comentário"
-                        >
-                          <Eye size={13} />
-                          <span>Restaurar</span>
-                        </button>
+                        <span class="mod-location-text">Comentário excluído (não pode ser restaurado)</span>
                       {:else if rep.comment}
                         {#if rep.comment.removed}
                           <button
@@ -1707,6 +1956,17 @@
                             <UserX size={13} />
                             <span>Suspender</span>
                           </button>
+                        {:else if rep.comment.author?.id && rep.isAuthorSuspended}
+                          <button
+                            type="button"
+                            class="btn-mod-action btn-restore"
+                            disabled={busy}
+                            onclick={() => moderate('reactivate_user', { reportId: rep.id, targetUserId: rep.comment.author.id })}
+                            title="Reativar a conta deste usuário"
+                          >
+                            <UserCheck size={13} />
+                            <span>Reativar conta</span>
+                          </button>
                         {/if}
                       {/if}
 
@@ -1745,6 +2005,43 @@
                         <span>Dispensado por <strong>@{rep.resolver?.username || rep.resolver?.display_name || 'Admin'}</strong> {rep.resolved_at ? `em ${formatTicketDate(rep.resolved_at)}` : ''}</span>
                       {/if}
                     </div>
+
+                    <div class="mod-buttons-cluster">
+                      <button
+                        type="button"
+                        class="btn-mod-action"
+                        disabled={busy}
+                        onclick={() => reopenClusterReports([rep.id])}
+                        title="Reabrir esta denúncia para revisão (apelação)"
+                      >
+                        <RotateCcw size={13} />
+                        <span>Reabrir para revisão</span>
+                      </button>
+                      {#if rep.comment?.removed && !rep.comment?.deleted}
+                        <button
+                          type="button"
+                          class="btn-mod-action btn-restore"
+                          disabled={busy}
+                          onclick={() => moderate('unhide', { reportId: rep.id, commentId: rep.comment.id })}
+                          title="Restaurar comentário ocultado"
+                        >
+                          <Eye size={13} />
+                          <span>Restaurar comentário</span>
+                        </button>
+                      {/if}
+                      {#if rep.comment?.author?.id && rep.isAuthorSuspended}
+                        <button
+                          type="button"
+                          class="btn-mod-action btn-restore"
+                          disabled={busy}
+                          onclick={() => moderate('reactivate_user', { targetUserId: rep.comment.author.id })}
+                          title="Reativar a conta deste usuário"
+                        >
+                          <UserCheck size={13} />
+                          <span>Reativar conta</span>
+                        </button>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
 
@@ -1765,8 +2062,26 @@
             </article>
           {/each}
         </div>
+
+        <nav class="reports-pagination" aria-label="Paginação de moderação">
+          {#if data.reportsPaged}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(null)}>Voltar ao início</a>
+          {/if}
+          {#if data.moderationNextCursor}
+            <a class="btn-secondary btn-touch" href={reportsPageHref(data.moderationNextCursor)}>Próxima página</a>
+          {/if}
+          <p class="reports-page-note">Mostrando até 100 denúncias por página</p>
+        </nav>
       {/if}
     </section>
+    {#if detailReportId}
+      <ReportTicketDetail
+        reportId={detailReportId}
+        isAdmin={data.isAdmin}
+        onclose={() => (detailReportId = null)}
+        onchanged={() => invalidateAll()}
+      />
+    {/if}
   {/if}
 
   <!-- TAB 4: ADESÃO DE OBRAS (ADMIN OU GERENTE AUTORIZADO) -->
@@ -1802,6 +2117,14 @@
           <button
             type="button"
             class="filter-pill"
+            class:active={currentStatus === 'FINALIZADOS'}
+            onclick={() => setStatusFilter('FINALIZADOS')}
+          >
+            Finalizadas ({(data.workRequestStatusCounts?.APPROVED ?? 0) + (data.workRequestStatusCounts?.REJECTED ?? 0) + (data.workRequestStatusCounts?.CANCELLED ?? 0)})
+          </button>
+          <button
+            type="button"
+            class="filter-pill"
             class:active={currentStatus === 'ALL'}
             onclick={() => setStatusFilter('ALL')}
           >
@@ -1813,7 +2136,7 @@
           <input
             type="search"
             class="filter-search-input"
-            placeholder="Buscar por scan ou obra..."
+            placeholder="Buscar por scan, obra ou @usuário..."
             value={data.searchQuery || ''}
             onkeydown={(e) => {
               if (e.key === 'Enter') {
@@ -1892,7 +2215,7 @@
                 <div class="target-work-detail-card">
                   <div class="target-work-cover-wrap">
                     {#if req.work?.cover_id}
-                      <img src="/media/{req.work.cover_id}" alt="Capa de {req.work.title}" class="target-work-cover" />
+                      <img onerror={coverFallback} src="/media/{req.work.cover_id}" alt="Capa de {req.work.title}" class="target-work-cover" />
                     {:else}
                       <div class="target-work-cover-fallback">
                         <BookOpen size={24} />
@@ -2007,6 +2330,73 @@
           {/each}
         </div>
       {/if}
+
+      <section aria-label="Vínculos ativos" class="work-links-section">
+        <h3 class="work-links-title">Vínculos ativos ({data.workLinks?.length ?? 0})</h3>
+        {#if !data.workLinks || data.workLinks.length === 0}
+          <p class="work-links-empty">Nenhum vínculo ativo.</p>
+        {:else}
+          <ul class="work-links-list">
+            {#each data.workLinks as link (link.work_id + ':' + link.scan_id)}
+              <li class="work-link-row">
+                <div class="work-link-info">
+                  <strong class="work-link-work">{link.work_title}</strong>
+                  <span class="work-link-scan">{link.scan_name}</span>
+                  <span class="work-link-badge" class:is-primary={link.is_primary}>
+                    {link.is_primary ? 'Responsável' : 'Colaboradora'}
+                  </span>
+                  <span class="work-link-status">{link.status}</span>
+                </div>
+                <div class="work-link-actions">
+                  {#if !link.is_primary}
+                    <button
+                      type="button"
+                      class="btn-outline-sm btn-touch"
+                      disabled={busy}
+                      aria-label="Tornar responsável: {link.scan_name} na obra {link.work_title}"
+                      onclick={() => openWorkLinkModal('set_primary', link)}
+                    >
+                      Tornar responsável
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="btn-reject-work btn-touch"
+                    disabled={busy}
+                    aria-label="Revogar: {link.scan_name} da obra {link.work_title}"
+                    onclick={() => openWorkLinkModal('revoke', link)}
+                  >
+                    Revogar
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+
+      <details class="work-links-history">
+        <summary>Histórico de vínculos ({data.workLinkHistory?.length ?? 0})</summary>
+        {#if !data.workLinkHistory || data.workLinkHistory.length === 0}
+          <p class="work-links-empty">Nenhum registro no histórico.</p>
+        {:else}
+          <ul class="work-links-list">
+            {#each data.workLinkHistory as h (h.id)}
+              <li class="work-link-row">
+                <div class="work-link-info">
+                  <span class="work-link-status">{h.created_at ? new Date(h.created_at).toLocaleString('pt-BR') : ''}</span>
+                  <strong>{workLinkHistoryLabels[h.action] ?? h.action}</strong>
+                  <span>{h.work_title} · {h.scan_name}</span>
+                  <span class="work-link-status">@{h.actor_username}</span>
+                </div>
+                {#if h.metadata?.reason}
+                  <p class="work-link-reason">Motivo: "{h.metadata.reason}"</p>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </details>
     </section>
   {/if}
 </div>
@@ -2359,6 +2749,69 @@
           <X size={15} />
           <span>{busy ? 'Processando...' : 'Confirmar Recusa'}</span>
         </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if workLinkModalOpen && workLinkTarget}
+  <div class="modal-backdrop" onclick={() => (workLinkModalOpen = false)}></div>
+  <div class="modal-dialog" role="dialog" aria-modal="true">
+    <div class="modal-header" class:modal-header-danger={workLinkOp === 'revoke'}>
+      <h3>{workLinkOp === 'revoke' ? 'Revogar Vínculo' : 'Tornar Responsável'}</h3>
+      <button type="button" class="btn-close" onclick={() => (workLinkModalOpen = false)}><X size={18} /></button>
+    </div>
+    <div class="modal-form">
+      {#if workLinkOp === 'revoke'}
+        <p class="modal-prompt-text">
+          O vínculo será removido. Capítulos já publicados e créditos não são apagados.
+        </p>
+        <p class="modal-prompt-text">
+          Scan <strong>{workLinkTarget.scan_name}</strong> · Obra <strong>{workLinkTarget.work_title}</strong>
+        </p>
+      {:else}
+        <p class="modal-prompt-text">
+          A scan <strong>{workLinkTarget.scan_name}</strong> passa a ser a responsável pela obra <strong>{workLinkTarget.work_title}</strong>; a responsável atual vira colaboradora.
+        </p>
+      {/if}
+
+      <div class="form-field">
+        <label for="work-link-reason">
+          {workLinkOp === 'revoke' ? 'Motivo (obrigatório, mínimo 5 caracteres):' : 'Motivo (opcional):'}
+        </label>
+        <textarea
+          id="work-link-reason"
+          bind:value={workLinkReason}
+          rows={3}
+          class="form-textarea"
+        ></textarea>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn-secondary btn-touch" onclick={() => (workLinkModalOpen = false)} disabled={busy}>
+          Cancelar
+        </button>
+        {#if workLinkOp === 'revoke'}
+          <button
+            type="button"
+            class="btn-danger-solid btn-touch"
+            disabled={busy || workLinkReason.trim().length < 5}
+            onclick={() => submitWorkLink('revoke', workLinkTarget, workLinkReason)}
+          >
+            <X size={15} />
+            <span>{busy ? 'Processando...' : 'Revogar vínculo'}</span>
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="btn-approve-work btn-touch"
+            disabled={busy}
+            onclick={() => submitWorkLink('set_primary', workLinkTarget, workLinkReason)}
+          >
+            <Check size={15} />
+            <span>{busy ? 'Processando...' : 'Confirmar'}</span>
+          </button>
+        {/if}
       </div>
     </div>
   </div>
@@ -2783,6 +3236,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    flex: 1;
   }
   .stat-label {
     font-size: 11.5px;
@@ -2795,10 +3249,12 @@
     color: #f8fafc;
     line-height: 1.1;
   }
+  /* In flow (was absolute): long pills like "Triagem Pendente" covered the card label. */
   .stat-pill {
-    position: absolute;
-    top: 14px;
-    right: 14px;
+    align-self: flex-start;
+    margin-left: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
     font-size: 10px;
     font-weight: 750;
     padding: 2px 7px;
@@ -5096,4 +5552,29 @@
       width: 100%;
     }
   }
+  .tickets-sql-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fca5a5; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); font-size: 0.9rem; }
+  .tickets-freshness { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 0.8rem; color: rgba(255, 255, 255, 0.55); }
+  .tickets-freshness.stale { color: #fbbf24; }
+  .tickets-refresh { min-height: 32px; padding: 4px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.15); background: transparent; color: inherit; cursor: pointer; }
+  .tickets-refresh:disabled { opacity: 0.6; cursor: wait; }
+  /* M20: priority badge, touch-sized buttons, pagination */
+  .priority-pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); color: #e2e8f0; }
+  .priority-pill.priority-urgente { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .priority-pill.priority-alta { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+  .priority-pill.priority-baixa { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
+  .btn-touch { min-height: 40px; display: inline-flex; align-items: center; }
+  .reports-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; }
+  .reports-page-note { margin: 0; font-size: 0.8rem; color: rgba(255, 255, 255, 0.55); }
+  .work-links-section, .work-links-history { margin-top: 20px; min-width: 0; }
+  .work-links-title { margin: 0 0 10px; font-size: 1rem; }
+  .work-links-empty { margin: 0; font-size: 0.85rem; color: rgba(255, 255, 255, 0.55); }
+  .work-links-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .work-link-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 8px; min-width: 0; }
+  .work-link-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; overflow-wrap: anywhere; }
+  .work-link-badge { font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+  .work-link-badge.is-primary { background: rgba(34, 211, 238, 0.15); color: #67e8f9; }
+  .work-link-status, .work-link-reason { font-size: 0.8rem; color: rgba(255, 255, 255, 0.6); margin: 0; }
+  .work-link-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .work-link-actions button { min-height: 44px; }
+  .work-links-history summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; font-weight: 600; }
 </style>

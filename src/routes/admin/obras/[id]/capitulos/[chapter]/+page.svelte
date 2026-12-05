@@ -3,8 +3,8 @@
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey, chapterIdentityLabel } from '$lib/chapter-identity';
-  import { expandFiles, normalizePage } from '$lib/uploads';
-  import { flushUploads, UploadRateLimitError } from '$lib/upload-queue';
+  import { expandFiles, preparePage } from '$lib/uploads';
+  import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
   import {
     CheckCircle2,
@@ -43,6 +43,9 @@
     transientRetrySeconds = $state(0),
     transientAttempt = $state(0),
     lastProgressTime = $state(Date.now());
+  // B-085: counters are per batch; pages.length also counts pages the chapter already had, and uploads run 2 at a time
+  let batchFiles: File[] = [];
+  let batchDone = $state(0);
   let batchTotal = $state(0),
     savedNavigation = false;
 
@@ -62,10 +65,37 @@
     })
   );
   let dirty = $derived(JSON.stringify({ number, title, chapterKind, edition, language, pages: pages.map((p) => p.id) }) !== savedVersion);
+  // B-084: pages uploaded in this visit and not saved in the chapter yet. If the staff member gives them up
+  // (removes the page or leaves without saving) the media is discarded instead of staying orphaned in STAFF_STORAGE.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporário local, não é estado reativo
+  const unsavedUploads = new Set<string>();
+  function discardUnsaved(ids: string[], beacon = false) {
+    const gone = ids.filter((id) => unsavedUploads.delete(id));
+    if (!gone.length) return;
+    const body = JSON.stringify({ ids: gone });
+    if (beacon) navigator.sendBeacon('/api/upload/discard', new Blob([body], { type: 'text/plain' }));
+    else void fetch('/api/upload/discard', { method: 'POST', body, keepalive: true }).catch(() => {});
+  }
+  function removePage(index: number) {
+    const id = pages[index]?.id;
+    pages = pages.filter((_, i) => i !== index);
+    if (id && !pages.some((p) => p.id === id)) discardUnsaved([id]);
+  }
   beforeNavigate(({ cancel, willUnload }) => {
     if (savedNavigation || (!dirty && !pendingUploads.length && !uploading)) return;
-    if (willUnload || !window.confirm('Há páginas pendentes ou alterações não salvas. Sair desta página?'))
+    if (willUnload || !window.confirm('Há páginas pendentes ou alterações não salvas. Sair desta página?')) {
       cancel();
+      return;
+    }
+    discardUnsaved([...unsavedUploads]);
+  });
+  $effect(() => {
+    // real unload only: a page kept in the back/forward cache still shows these pages and may save them
+    const onHide = (e: PageTransitionEvent) => {
+      if (!e.persisted && !savedNavigation) discardUnsaved([...unsavedUploads], true);
+    };
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
   });
   async function loadFinals() {
     loadingFinals = true;
@@ -109,6 +139,17 @@
     element.value = '';
     await uploadFiles(selected);
   }
+  // B-083: repeated pages are legitimate (credit pages), but a file picked twice must not slip by unnoticed
+  let repeatNote = '';
+  // M09: manual-upload preference only (covers and Scans keep their own pipelines)
+  let optimizeWebp = $state(typeof localStorage === 'undefined' || localStorage.getItem('nox-optimize-webp') !== '0');
+  let sizeStats = { original: 0, final: 0, converted: 0, kept: 0, fallbacks: [] as string[] };
+  const mb = (n: number) => (n < 1_048_576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
+  const sizeSummary = () =>
+    sizeStats.converted + sizeStats.kept
+      ? ` ${mb(sizeStats.original)} → ${mb(sizeStats.final)} (${Math.round((1 - sizeStats.final / sizeStats.original) * 100)}% menor); ${sizeStats.converted} convertida(s) para WebP, ${sizeStats.kept} original(is) preservada(s).` +
+        (sizeStats.fallbacks.length ? ` Enviadas no original por ${sizeStats.fallbacks.slice(0, 3).join('; ')}${sizeStats.fallbacks.length > 3 ? ` e mais ${sizeStats.fallbacks.length - 3}` : ''}.` : '')
+      : '';
   async function uploadFiles(input: File[]) {
     if (pendingUploads.length) return;
     busy = true;
@@ -117,8 +158,15 @@
     try {
       const files = await expandFiles(input);
       if (pages.length + files.length > 500) throw new Error('Limite de 500 páginas por capítulo.');
+      const repeated = files
+        .filter((f, i) => files.findIndex((g) => g.name === f.name && g.size === f.size) !== i)
+        .map((f) => f.name);
+      repeatNote = repeated.length ? ` Atenção: ${repeated.length} página(s) repetida(s) na seleção: ${repeated.join(', ')}. Remova se não for intencional.` : '';
+      sizeStats = { original: 0, final: 0, converted: 0, kept: 0, fallbacks: [] };
       pendingUploads = files;
       batchTotal = files.length;
+      batchFiles = files;
+      batchDone = 0;
       await resumeUploads();
     } catch (e) {
       notice = (e as Error).message;
@@ -155,28 +203,49 @@
       await flushUploads(
         pendingUploads,
         async (file) => {
-          notice = `Enviando página ${pages.length + 1} de ${batchTotal}: ${file.name}`;
-          const image = await normalizePage(file);
-          const response = await fetch('/api/upload?purpose=staff_manual', {
-            method: 'POST',
-            headers: {
-              'Content-Type': image.type,
-              'x-media-purpose': 'staff_manual'
-            },
-            body: image
+          notice = `Página ${batchFiles.indexOf(file) + 1}/${batchTotal}: ${optimizeWebp ? 'otimizando' : 'preparando'} ${file.name}`;
+          // shortcut: a retry re-sends every slice of the page, leaving orphan media for slices already sent; fine while retries are rare.
+          const results = [];
+          const prepared = await preparePage(file, optimizeWebp).catch((e) => {
+            throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
           });
-          if (response.status === 429) {
-            const body = await response.json().catch(() => ({}));
-            const retryAfter = Number(response.headers.get('Retry-After') || body.retryAfter) || 15;
-            throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+          notice = `Página ${batchFiles.indexOf(file) + 1}/${batchTotal}: enviando ${file.name} — ${prepared.converted ? 'convertida para WebP' : 'original preservado'}, ${mb(prepared.originalBytes)} → ${mb(prepared.finalBytes)} (${Math.round((1 - prepared.finalBytes / prepared.originalBytes) * 100)}% menor)`;
+          for (const image of prepared.blobs) {
+            const response = await fetch('/api/upload?purpose=staff_chapter', {
+              method: 'POST',
+              headers: {
+                'Content-Type': image.type,
+                'x-media-purpose': 'staff_chapter'
+              },
+              body: image
+            });
+            if (response.status === 429) {
+              const body = await response.json().catch(() => ({}));
+              const retryAfter = Number(response.headers.get('Retry-After') || body.retryAfter) || 15;
+              throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+            }
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              const message = `${file.name}: ${result.message || `erro ${response.status}`}`;
+              // 4xx (except timeout) is a verdict on this file; only network/5xx errors are worth retrying.
+              if (response.status >= 400 && response.status < 500 && response.status !== 408) throw new UploadPermanentError(message);
+              throw new Error(message);
+            }
+            results.push(result);
           }
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.message);
-          return result;
+          sizeStats.original += prepared.originalBytes;
+          sizeStats.final += prepared.finalBytes;
+          sizeStats[prepared.converted ? 'converted' : 'kept']++;
+          if (prepared.fallback) sizeStats.fallbacks.push(`${prepared.fallback} (${file.name})`);
+          return results;
         },
-        (result, file) => {
-          pages.push({ id: result.id, name: file.name });
-          progress = Math.round((pages.length / batchTotal) * 100);
+        (results, file) => {
+          results.forEach((result: any, n: number) => {
+            unsavedUploads.add(result.id);
+            pages.push({ id: result.id, name: results.length > 1 ? `${file.name} (parte ${n + 1}/${results.length})` : file.name });
+          });
+          batchDone++;
+          progress = Math.round((batchDone / batchTotal) * 100);
           lastProgressTime = Date.now();
           isRateLimited = false;
           rateLimitSeconds = 0;
@@ -222,7 +291,7 @@
       );
       notice = pendingUploads.length
         ? 'Envio pausado. As páginas já enviadas foram preservadas.'
-        : 'Páginas enviadas. Confira a ordem e salve o rascunho.';
+        : `Páginas enviadas. Confira a ordem e salve o rascunho.${sizeSummary()}${repeatNote}`;
     } catch (e) {
       isRateLimited = false;
       isRetryingTransient = false;
@@ -269,6 +338,7 @@
         scans: selectedScanIds
       });
       savedVersion = JSON.stringify({ number, title, chapterKind, edition, language, pages: pages.map((p) => p.id) });
+      unsavedUploads.clear(); // now linked to the chapter
       confirmed = false;
       if (!data.chapter) {
         savedNavigation = true;
@@ -320,6 +390,17 @@
       busy = false;
     }
   }
+
+  // M31: copy with a faithful message; when the clipboard is refused the value stays on screen to copy by hand.
+  let copyMsg = $state('');
+  async function copyText(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copyMsg = `${label} copiado: ${value}`;
+    } catch {
+      copyMsg = `Não foi possível copiar automaticamente. ${label}: ${value}`;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -333,6 +414,10 @@
       <a href="/admin/obras/{data.work.id}">{data.work.title}</a>
       <span>/</span>
       <span>{data.chapter ? `Capítulo ${number || 'Especial'}` : 'Adicionar capítulo'}</span>
+      {#if data.chapter}
+        <button type="button" class="btn-copy" data-testid="copiar-id-capitulo" onclick={() => copyText(data.chapter.id, 'ID do capítulo')}>Copiar ID</button>
+        {#if copyMsg}<span class="copy-msg" role="status">{copyMsg}</span>{/if}
+      {/if}
     </div>
 
     <div class="header-title-bar">
@@ -549,6 +634,15 @@
               disabled={busy || !!pendingUploads.length}
             />
           </label>
+          <label class="optimize-toggle">
+            <input
+              type="checkbox"
+              bind:checked={optimizeWebp}
+              onchange={() => localStorage.setItem('nox-optimize-webp', optimizeWebp ? '1' : '0')}
+              disabled={busy || !!pendingUploads.length}
+            />
+            Otimizar para WebP (sem perda de qualidade; mantém o original se a economia for menor que 5%)
+          </label>
         </div>
       {/if}
 
@@ -556,7 +650,7 @@
         <div class="upload-live-metrics-card">
           <div class="metrics-header-row">
             <span class="metrics-title">
-              Enviando página <strong>{Math.min(batchTotal, pages.length + 1)}</strong> de <strong>{batchTotal}</strong>
+              Enviando página <strong>{Math.min(batchTotal, batchDone + 1)}</strong> de <strong>{batchTotal}</strong>
             </span>
             <div class="metrics-chips">
               {#if uploadSpeedMBs > 0}
@@ -642,7 +736,7 @@
         </div>
       {:else}
         <div class="page-grid">
-          {#each pages as page, index (page.id)}
+          {#each pages as page, index (`${index}:${page.id}`)}<!-- B-078: position in the key; the same media can repeat in a chapter (4k cases in production) -->
             <div class="page-tile">
               <img
                 src="/media/{page.id}"
@@ -674,7 +768,7 @@
                   <button
                     aria-label="Remover página {index + 1}"
                     disabled={busy}
-                    onclick={() => (pages = pages.filter((_, i) => i !== index))}
+                    onclick={() => removePage(index)}
                   >
                     Remover
                   </button>
@@ -777,6 +871,22 @@
 </div>
 
 <style>
+  .btn-copy {
+    margin-left: 8px;
+    padding: 2px 10px;
+    font-size: 12px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .copy-msg {
+    margin-left: 8px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
   .chapter-editor-view {
     display: flex;
     flex-direction: column;
@@ -1426,4 +1536,6 @@
     border: 1px solid rgba(59, 130, 246, 0.3);
     color: #60a5fa;
   }
+.optimize-toggle { display: flex; gap: 0.5rem; align-items: flex-start; margin-top: 0.75rem; font-size: 0.85rem; cursor: pointer; }
+  .optimize-toggle input { margin-top: 0.2rem; }
 </style>

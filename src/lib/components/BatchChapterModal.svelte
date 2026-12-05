@@ -1,7 +1,9 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { extractChaptersFromZip, normalizePage, type DetectedChapter } from '$lib/uploads';
-  import { flushUploads, UploadRateLimitError } from '$lib/upload-queue';
+  import { extractChaptersFromZip, preparePage, type ZipPage } from '$lib/uploads';
+  import { planBatch, type ExistingChapter, type PlanItem } from '$lib/batch-chapters';
+  import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
+  import { canonicalChapterKey, chapterKindForInput, chapterOrderKey } from '$lib/chapter-identity';
   import {
     FolderArchive,
     UploadCloud,
@@ -15,11 +17,11 @@
     Check
   } from '@lucide/svelte';
 
-  interface ChapterRow extends DetectedChapter {
+  interface ChapterRow extends PlanItem<ZipPage> {
     id?: string;
+    /** novo: publish it; existente: replace its pages (off by default, needs confirmation). */
     selected: boolean;
-    alreadyExists: boolean;
-    status: 'idle' | 'uploading' | 'saving' | 'done' | 'error';
+    run: 'idle' | 'uploading' | 'saving' | 'done' | 'error';
     error?: string;
     uploadedCount: number;
   }
@@ -31,30 +33,35 @@
     onSuccess
   }: {
     work: { id: string; title: string };
-    existingChapters: { id: string; number: number; title: string | null }[];
+    existingChapters: ExistingChapter[];
     onClose: () => void;
     onSuccess: () => void;
   } = $props();
 
-  let step = $state<'select' | 'parsing' | 'preview' | 'importing' | 'completed'>('select');
+  let step = $state<'select' | 'parsing' | 'preview' | 'confirm' | 'importing' | 'completed'>('select');
   let chapters = $state<ChapterRow[]>([]);
   let parseError = $state('');
   let isPaused = $state(false);
   let cancelRequested = $state(false);
 
   // Overall import state
-  let currentIdx = $state(0);
   let currentProgressText = $state('');
   let currentRetryNotice = $state('');
   let currentChapterPageTotal = $state(0);
   let currentChapterPageDone = $state(0);
 
-  let selectedChapters = $derived(chapters.filter((c) => c.selected));
-  let completedCount = $derived(chapters.filter((c) => c.status === 'done').length);
+  const label = (c: PlanItem<ZipPage>) => (c.special ? `Especial ${c.display ?? '?'}` : `Capítulo ${c.display ?? '?'}`);
+  let selectedChapters = $derived(chapters.filter((c) => c.selected && c.status !== 'conflito'));
+  let toReplace = $derived(selectedChapters.filter((c) => c.status === 'existente'));
+  let counts = $derived({
+    novo: chapters.filter((c) => c.status === 'novo').length,
+    existente: chapters.filter((c) => c.status === 'existente').length,
+    conflito: chapters.filter((c) => c.status === 'conflito').length
+  });
+  let completedCount = $derived(selectedChapters.filter((c) => c.run === 'done').length);
+  let failedCount = $derived(selectedChapters.filter((c) => c.run === 'error').length);
   let overallPercent = $derived(
-    selectedChapters.length > 0
-      ? Math.round((completedCount / selectedChapters.length) * 100)
-      : 0
+    selectedChapters.length > 0 ? Math.round(((completedCount + failedCount) / selectedChapters.length) * 100) : 0
   );
 
   async function handleFileSelect(e: Event) {
@@ -67,26 +74,78 @@
     parseError = '';
 
     try {
-      const detected = await extractChaptersFromZip(file);
-      const existingMap = new Map(existingChapters.map((c) => [c.number, c.id]));
-
-      chapters = detected.map((item) => {
-        const existingId = existingMap.get(item.number);
-        return {
-          ...item,
-          id: existingId,
-          selected: true,
-          alreadyExists: !!existingId,
-          status: 'idle',
-          uploadedCount: 0
-        };
-      });
-
+      const { groups, emptyFolders, rootFiles } = await extractChaptersFromZip(file);
+      // B08-027/028: only missing chapters are selected; existing ones are skipped unless explicitly marked.
+      chapters = planBatch(groups, existingChapters, { emptyFolders, rootFiles }).map((item) => ({
+        ...item,
+        id: item.existingId,
+        selected: item.status === 'novo',
+        run: 'idle' as const,
+        uploadedCount: 0
+      }));
       step = 'preview';
     } catch (err) {
       parseError = (err as Error).message || 'Falha ao processar arquivo ZIP.';
       step = 'select';
     }
+  }
+
+  function requestStart() {
+    if (!selectedChapters.length) return;
+    // B08-029: replacing existing chapters needs a second, explicit confirmation listing exactly which ones.
+    if (toReplace.length) step = 'confirm';
+    else startImport();
+  }
+
+  async function uploadPages(ch: ChapterRow): Promise<string[]> {
+    const uploadedMediaIds: string[] = [];
+    await flushUploads(
+      [...ch.files],
+      async (file) => {
+        currentProgressText = `${label(ch)}: enviando ${file.name} (${uploadedMediaIds.length + 1}/${ch.files.length})…`;
+        const results = [];
+        // same preference as the chapter editor's "Otimizar para WebP" (M09)
+        const optimize = localStorage.getItem('nox-optimize-webp') !== '0';
+        const { blobs: slices } = await file.load().then((f) => preparePage(f, optimize)).catch((e) => {
+          throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
+        });
+        for (const blob of slices) {
+          const res = await fetch('/api/upload?purpose=staff_chapter', {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type, 'x-media-purpose': 'staff_chapter' },
+            body: blob
+          });
+          if (res.status === 429) {
+            const retryAfter = Number(res.headers.get('Retry-After') || 5);
+            const body = await res.json().catch(() => ({}));
+            throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
+          }
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const message = `${file.name}: ${data.message || `erro ${res.status}`}`;
+            if (res.status >= 400 && res.status < 500 && res.status !== 408) throw new UploadPermanentError(message);
+            throw new Error(message);
+          }
+          results.push(data);
+        }
+        return results;
+      },
+      (results) => {
+        for (const result of results) uploadedMediaIds.push(result.id);
+        currentChapterPageDone = uploadedMediaIds.length;
+        ch.uploadedCount = uploadedMediaIds.length;
+      },
+      () => isPaused,
+      {
+        maxRetries: 6,
+        concurrency: 2,
+        basePaceMs: 250,
+        onRetry: (_file, attempt, waitSeconds) => {
+          currentRetryNotice = `Aguardando ${waitSeconds}s (tentativa ${attempt}) antes de prosseguir…`;
+        }
+      }
+    );
+    return uploadedMediaIds;
   }
 
   async function startImport() {
@@ -95,105 +154,49 @@
     isPaused = false;
     cancelRequested = false;
 
-    for (let i = 0; i < chapters.length; i++) {
+    // B08-033: one chapter at a time, each in its own server transaction; a failure is reported and the batch goes on.
+    for (const ch of selectedChapters) {
       if (cancelRequested) break;
-      const ch = chapters[i];
-      if (!ch.selected || ch.status === 'done') continue;
-
-      currentIdx = i;
-      ch.status = 'uploading';
+      if (ch.run === 'done') continue;
+      ch.run = 'uploading';
+      ch.error = undefined;
       currentChapterPageTotal = ch.files.length;
       currentChapterPageDone = 0;
-      currentProgressText = `Capítulo ${ch.number}: preparando páginas…`;
-
+      currentProgressText = `${label(ch)}: preparando páginas…`;
       try {
-        // 1. Get or create chapter record
-        let chapterId = ch.id;
-        if (!chapterId) {
-          const createRes = (await action('editor', 'chapter', {
-            work_id: work.id,
-            number: ch.number,
-            title: ch.title || '',
-            pages: []
-          })) as { id: string };
-          chapterId = createRes.id;
-          ch.id = chapterId;
-        }
-
-        // 2. Upload pages
-        const pendingFiles = [...ch.files];
-        const uploadedMediaIds: string[] = [];
-
-        await flushUploads(
-          pendingFiles,
-          async (file) => {
-            currentProgressText = `Capítulo ${ch.number}: enviando ${file.name} (${uploadedMediaIds.length + 1}/${ch.files.length})…`;
-            const blob = await normalizePage(file);
-            const res = await fetch('/api/upload?purpose=staff_manual', {
-              method: 'POST',
-              headers: {
-                'Content-Type': blob.type,
-                'x-media-purpose': 'staff_manual'
-              },
-              body: blob
-            });
-            if (res.status === 429) {
-              const retryAfter = Number(res.headers.get('Retry-After') || 5);
-              const body = await res.json().catch(() => ({}));
-              throw new UploadRateLimitError(retryAfter, body.error || 'Rate limit temporário');
-            }
-
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.message || 'Falha no upload da página');
-            return data;
-          },
-          (result) => {
-            uploadedMediaIds.push(result.id);
-            currentChapterPageDone = uploadedMediaIds.length;
-            ch.uploadedCount = uploadedMediaIds.length;
-          },
-          () => isPaused,
-          {
-            maxRetries: 6,
-            concurrency: 2,
-            basePaceMs: 250,
-            onRetry: (_file, attempt, waitSeconds) => {
-              currentRetryNotice = `Aguardando ${waitSeconds}s (tentativa ${attempt}) antes de prosseguir…`;
-            }
-          }
-        );
-
+        const pages = await uploadPages(ch);
         currentRetryNotice = '';
-        ch.status = 'saving';
-        currentProgressText = `Capítulo ${ch.number}: salvando e publicando…`;
-
-        // 3. Save chapter pages
-        await action('editor', 'chapter', {
-          id: chapterId,
-          work_id: work.id,
-          number: ch.number,
-          title: ch.title || '',
-          pages: uploadedMediaIds
-        });
-
-        // 4. Publish chapter
-        await action('editor', 'publish', {
-          id: chapterId,
-          confirmed_final: true
-        });
-
-        ch.status = 'done';
+        ch.run = 'saving';
+        if (ch.status === 'existente') {
+          currentProgressText = `${label(ch)}: substituindo páginas…`;
+          await action('editor', 'replace_pages', { id: ch.id, work_id: work.id, pages, confirmed_replace: true });
+        } else {
+          currentProgressText = `${label(ch)}: salvando e publicando…`;
+          const display = ch.display!;
+          const identity = { displayNumber: display, title: ch.special ? ch.folder : '', kind: ch.special ? 'special' : 'chapter', edition: 'default', language: 'pt-BR' };
+          const saved = (await action('editor', 'chapter', {
+            work_id: work.id,
+            number: ch.special ? null : display,
+            display_number: display,
+            canonical_chapter_key: canonicalChapterKey(identity),
+            chapter_order_key: chapterOrderKey(identity),
+            chapter_kind: chapterKindForInput(identity),
+            edition: identity.edition,
+            language: identity.language,
+            title: identity.title,
+            pages
+          })) as { id: string };
+          ch.id = saved.id;
+          await action('editor', 'publish', { id: saved.id, confirmed_final: true });
+        }
+        ch.run = 'done';
       } catch (err) {
-        ch.status = 'error';
+        ch.run = 'error';
         ch.error = (err as Error).message || 'Erro durante o envio.';
-        // Stop batch if user didn't request pause, let user inspect error
-        break;
       }
     }
-
-    if (chapters.filter((c) => c.selected).every((c) => c.status === 'done')) {
-      step = 'completed';
-    }
+    currentProgressText = '';
+    if (!cancelRequested) step = 'completed';
   }
 </script>
 
@@ -258,73 +261,51 @@
 
       {:else if step === 'preview'}
         <div class="preview-view">
-          <div class="preview-header">
-            <span><strong>{chapters.length}</strong> capítulos identificados:</span>
-            <button
-              type="button"
-              class="btn-toggle-all"
-              onclick={() => {
-                const allSelected = chapters.every((c) => c.selected);
-                chapters = chapters.map((c) => ({ ...c, selected: !allSelected }));
-              }}
-            >
-              {chapters.every((c) => c.selected) ? 'Desmarcar todos' : 'Selecionar todos'}
-            </button>
+          <!-- B08-030: full preview before anything is written -->
+          <div class="preview-header" data-testid="lote-resumo">
+            <span>
+              <strong>{chapters.length}</strong> pastas: <strong>{counts.novo}</strong> novos ·
+              <strong>{counts.existente}</strong> já publicados (ignorados) · <strong>{counts.conflito}</strong> com conflito
+              {#if toReplace.length} · <strong>{toReplace.length}</strong> marcados para substituir{/if}
+            </span>
           </div>
 
           <div class="chapters-preview-table-wrap">
             <table class="preview-table">
               <thead>
                 <tr>
-                  <th style="width: 40px"></th>
+                  <th style="width: 40px"><span class="sr-only">Incluir</span></th>
                   <th>Pasta no ZIP</th>
                   <th style="width: 110px">Capítulo</th>
-                  <th>Título Opcional</th>
                   <th style="width: 90px">Páginas</th>
-                  <th>Status</th>
+                  <th>Situação</th>
                 </tr>
               </thead>
               <tbody>
                 {#each chapters as ch, idx (ch.folder + idx)}
-                  <tr class="preview-row" class:is-disabled={!ch.selected}>
+                  <tr class="preview-row" class:is-disabled={!ch.selected} data-status={ch.status}>
                     <td>
-                      <input type="checkbox" bind:checked={ch.selected} />
+                      {#if ch.status !== 'conflito'}
+                        <input
+                          type="checkbox"
+                          bind:checked={ch.selected}
+                          aria-label={ch.status === 'existente' ? `Substituir ${label(ch)}` : `Publicar ${label(ch)}`}
+                        />
+                      {/if}
                     </td>
-                    <td class="folder-cell">
-                      <code>{ch.folder}</code>
-                    </td>
+                    <td class="folder-cell"><code>{ch.folder}</code></td>
+                    <td>{ch.display ? label(ch) : '—'}</td>
+                    <td class="pages-cell">{ch.files.length} págs</td>
                     <td>
-                      <input
-                        type="number"
-                        step="any"
-                        bind:value={ch.number}
-                        class="input-table-num"
-                        disabled={!ch.selected}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        bind:value={ch.title}
-                        placeholder="Sem título"
-                        class="input-table-title"
-                        disabled={!ch.selected}
-                      />
-                    </td>
-                    <td class="pages-cell">
-                      {ch.files.length} págs
-                    </td>
-                    <td>
-                      {#if ch.alreadyExists}
-                        <span class="tag-warn" title="O capítulo já existe no site. As páginas serão substituídas.">
+                      {#if ch.status === 'novo'}
+                        <span class="tag-new"><Check size={12} /><span>Novo — será publicado</span></span>
+                      {:else if ch.status === 'existente'}
+                        <span class="tag-warn">
                           <AlertTriangle size={12} />
-                          <span>Já existe</span>
+                          <span>{ch.selected ? 'Já publicado — SUBSTITUIR páginas' : 'Já publicado — ignorado'}</span>
                         </span>
                       {:else}
-                        <span class="tag-new">
-                          <Check size={12} />
-                          <span>Novo</span>
-                        </span>
+                        <span class="tag-err"><AlertCircle size={12} /><span>Conflito: {ch.reason}</span></span>
                       {/if}
                     </td>
                   </tr>
@@ -334,6 +315,22 @@
           </div>
         </div>
 
+      {:else if step === 'confirm'}
+        <div class="preview-view" data-testid="lote-confirmar">
+          <p class="confirm-text">
+            As páginas destes {toReplace.length} capítulos já publicados serão trocadas pelas do ZIP (o capítulo, seus
+            comentários e o histórico são mantidos; a troca fica registrada na auditoria):
+          </p>
+          <ul class="confirm-list">
+            {#each toReplace as ch (ch.folder)}
+              <li>{label(ch)} — pasta <code>{ch.folder}</code>, {ch.files.length} páginas</li>
+            {/each}
+          </ul>
+          {#if selectedChapters.length > toReplace.length}
+            <p class="confirm-text">Também serão publicados {selectedChapters.length - toReplace.length} capítulos novos.</p>
+          {/if}
+        </div>
+
       {:else if step === 'importing'}
         <div class="importing-view">
           <div class="overall-progress-card">
@@ -341,7 +338,7 @@
               <div class="progress-bar-fill" style="width: {overallPercent}%"></div>
             </div>
             <div class="progress-text-row">
-              <span class="prog-label">Progresso Geral: {completedCount} de {selectedChapters.length} capítulos ({overallPercent}%)</span>
+              <span class="prog-label">Progresso geral: {completedCount + failedCount} de {selectedChapters.length} capítulos ({overallPercent}%)</span>
             </div>
           </div>
 
@@ -358,60 +355,72 @@
             {/if}
             {#if currentChapterPageTotal > 0}
               <div class="sub-progress-bar-wrap">
-                <div
-                  class="sub-progress-bar-fill"
-                  style="width: {Math.round((currentChapterPageDone / currentChapterPageTotal) * 100)}%"
-                ></div>
+                <div class="sub-progress-bar-fill" style="width: {Math.round((currentChapterPageDone / currentChapterPageTotal) * 100)}%"></div>
               </div>
               <span class="sub-progress-text">{currentChapterPageDone} / {currentChapterPageTotal} páginas enviadas</span>
             {/if}
           </div>
 
-          <div class="chapters-status-list">
-            {#each chapters.filter((c) => c.selected) as ch (ch.folder)}
-              <div class="status-item" class:is-done={ch.status === 'done'} class:is-err={ch.status === 'error'}>
-                {#if ch.status === 'done'}
-                  <CheckCircle2 size={16} class="icon-done" />
-                {:else if ch.status === 'error'}
-                  <AlertCircle size={16} class="icon-err" />
-                {:else if ch.status === 'uploading' || ch.status === 'saving'}
-                  <Loader2 size={16} class="spinner icon-active" />
-                {:else}
-                  <span class="icon-pending">○</span>
-                {/if}
-                <span class="status-ch-name">Capítulo {ch.number} ({ch.files.length} págs)</span>
-                {#if ch.error}
-                  <span class="status-ch-err">— {ch.error}</span>
-                {/if}
-              </div>
-            {/each}
-          </div>
+          {@render statusList()}
         </div>
 
       {:else if step === 'completed'}
-        <div class="completed-view">
-          <CheckCircle2 size={52} class="icon-success-large" />
-          <h3 class="completed-heading">Lote Concluído com Sucesso!</h3>
+        <div class="completed-view" data-testid="lote-resultado">
+          {#if failedCount}
+            <AlertTriangle size={52} class="icon-err" />
+            <h3 class="completed-heading">Lote concluído com falhas</h3>
+          {:else}
+            <CheckCircle2 size={52} class="icon-success-large" />
+            <h3 class="completed-heading">Lote concluído</h3>
+          {/if}
           <p class="completed-sub">
-            Todos os {completedCount} capítulos selecionados foram enviados e publicados na obra.
+            {selectedChapters.filter((c) => c.run === 'done' && c.status === 'novo').length} publicados ·
+            {selectedChapters.filter((c) => c.run === 'done' && c.status === 'existente').length} substituídos ·
+            {counts.existente - toReplace.length} ignorados (já publicados) · {counts.conflito} com conflito · {failedCount} falharam
           </p>
+          {@render statusList()}
+          {#if failedCount}
+            <p class="completed-sub">Reenviar o mesmo ZIP publica só o que ainda falta, sem duplicar.</p>
+          {/if}
         </div>
       {/if}
     </div>
 
+    {#snippet statusList()}
+      <div class="chapters-status-list">
+        {#each selectedChapters as ch (ch.folder)}
+          <div class="status-item" class:is-done={ch.run === 'done'} class:is-err={ch.run === 'error'}>
+            {#if ch.run === 'done'}
+              <CheckCircle2 size={16} class="icon-done" />
+            {:else if ch.run === 'error'}
+              <AlertCircle size={16} class="icon-err" />
+            {:else if ch.run === 'uploading' || ch.run === 'saving'}
+              <Loader2 size={16} class="spinner icon-active" />
+            {:else}
+              <span class="icon-pending">○</span>
+            {/if}
+            <span class="status-ch-name">
+              {label(ch)} ({ch.files.length} págs){ch.run === 'done' ? (ch.status === 'existente' ? ' — substituído' : ' — publicado') : ''}
+            </span>
+            {#if ch.error}
+              <span class="status-ch-err">— falhou: {ch.error}</span>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/snippet}
+
     <div class="modal-footer">
       {#if step === 'preview'}
-        <button type="button" class="btn-modal-cancel" onclick={() => (step = 'select')}>
-          Voltar
-        </button>
-        <button
-          type="button"
-          class="btn-modal-primary"
-          onclick={startImport}
-          disabled={!selectedChapters.length}
-        >
+        <button type="button" class="btn-modal-cancel" onclick={() => (step = 'select')}>Voltar</button>
+        <button type="button" class="btn-modal-primary" onclick={requestStart} disabled={!selectedChapters.length}>
           <Play size={15} />
-          <span>Iniciar Importação ({selectedChapters.length})</span>
+          <span>Importar ({selectedChapters.length})</span>
+        </button>
+      {:else if step === 'confirm'}
+        <button type="button" class="btn-modal-cancel" onclick={() => (step = 'preview')}>Cancelar</button>
+        <button type="button" class="btn-modal-primary" data-testid="lote-confirmar-sim" onclick={startImport}>
+          <span>Substituir {toReplace.length} e importar</span>
         </button>
       {:else if step === 'importing'}
         <button
@@ -424,11 +433,7 @@
         >
           Parar e Fechar
         </button>
-        <button
-          type="button"
-          class="btn-modal-secondary"
-          onclick={() => (isPaused = !isPaused)}
-        >
+        <button type="button" class="btn-modal-secondary" onclick={() => (isPaused = !isPaused)}>
           {#if isPaused}
             <Play size={15} />
             <span>Continuar</span>
@@ -438,19 +443,40 @@
           {/if}
         </button>
       {:else if step === 'completed'}
-        <button type="button" class="btn-modal-primary" onclick={onSuccess}>
-          Concluir e Atualizar Obra
-        </button>
+        <button type="button" class="btn-modal-primary" onclick={onSuccess}>Concluir e Atualizar Obra</button>
       {:else}
-        <button type="button" class="btn-modal-cancel" onclick={onClose}>
-          Fechar
-        </button>
+        <button type="button" class="btn-modal-cancel" onclick={onClose}>Fechar</button>
       {/if}
     </div>
   </div>
 </div>
 
 <style>
+  .tag-err {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: #f87171;
+    overflow-wrap: anywhere;
+  }
+  .confirm-text {
+    margin: 0 0 8px;
+    font-size: 14px;
+  }
+  .confirm-list {
+    margin: 0 0 12px;
+    padding-left: 20px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
   .modal-backdrop {
     position: fixed;
     inset: 0;

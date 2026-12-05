@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { coverFallback } from '$lib/cover-fallback';
   /* eslint-disable */
   import { onMount } from 'svelte';
   import { page } from '$app/state';
@@ -18,6 +19,7 @@
     Link2,
     Search,
     ExternalLink,
+    RefreshCw,
     GitCompare,
     Layers,
     FileText,
@@ -36,6 +38,13 @@
     ListOrdered
   } from '@lucide/svelte';
   import { relativeTime } from '$lib/types';
+  import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
+  import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
+  import ImporterUpcomingPanel from '$lib/components/admin/ImporterUpcomingPanel.svelte';
+  import ImporterErrorsPanel from '$lib/components/admin/ImporterErrorsPanel.svelte';
+  import ImporterGapsPanel from '$lib/components/admin/ImporterGapsPanel.svelte';
+  import ImporterPriorityPanel from '$lib/components/admin/ImporterPriorityPanel.svelte';
+  import ImporterThroughputPanel from '$lib/components/admin/ImporterThroughputPanel.svelte';
 
   let { data, form } = $props();
 
@@ -53,12 +62,89 @@
   const normalizeTab = (tab: string | null) => importerTabs.has(tab || '') ? tab! : 'resumo';
   let currentTab = $state(normalizeTab(page.url.searchParams.get('tab')));
   let snapshotRefreshing = $state(false);
+  // Real gaps come from Importer V3 lite tasks; loaded only when the tab is opened (heavy query).
+  let liteGaps = $state<any>(null);
+  let liteGapsError = $state('');
+  let liteGapsLoading = $state(false);
+  async function loadLiteGaps() {
+    liteGapsLoading = true;
+    liteGapsError = '';
+    try {
+      const res = await fetch('/api/internal/importer/gaps');
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) liteGapsError = body.error || `Falha ao calcular lacunas (HTTP ${res.status}).`;
+      else liteGaps = body;
+    } catch {
+      liteGapsError = 'Sem conexão com o servidor. Tente novamente.';
+    } finally {
+      liteGapsLoading = false;
+    }
+  }
+  $effect(() => {
+    // B-088: the summary shows the same gap totals as the gaps tab (same endpoint, cached 5 min on the server)
+    if (currentTab === 'resumo' && !liteGaps && !liteGapsLoading && !liteGapsError) loadLiteGaps();
+  });
+  // M11: period filter — one window drives the series and the numbers beside it
+  let periodo = $state<'1h' | '24h' | '7d'>('24h');
+  let periodData = $state<any>(null);
+  let periodError = $state('');
+  let periodLoading = $state(false);
+  async function loadPeriod(janela: '1h' | '24h' | '7d') {
+    periodLoading = true;
+    periodError = '';
+    try {
+      const res = await fetch(`/api/internal/importer/periodo?janela=${janela}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) periodError = body.error || `Falha ao carregar o período (HTTP ${res.status}).`;
+      else if (janela === periodo) periodData = body;
+    } catch {
+      periodError = 'Sem conexão com o servidor. Tente novamente.';
+    } finally {
+      periodLoading = false;
+    }
+  }
+  $effect(() => {
+    if (currentTab === 'resumo') loadPeriod(periodo);
+  });
+  const periodMax = $derived(Math.max(1, ...((periodData?.series ?? []) as any[]).map((b) => b.n)));
   let snapshotUpdatedAt = $state(Date.now());
+  let snapshotError = $state('');
+  // B-087: throughput bands come from the snapshot (heartbeat or the Importer's code defaults), not from literals here
+  const bands = $derived({
+    floor: data.adaptiveCapacity?.targetFloor ?? 5,
+    low: data.adaptiveCapacity?.optimalLow ?? 7,
+    high: data.adaptiveCapacity?.optimalHigh ?? 9,
+    preferred: data.adaptiveCapacity?.preferredHigh ?? 10,
+    ceiling: data.adaptiveCapacity?.ceiling ?? 12,
+    source: data.adaptiveCapacity?.thresholdsReported ? 'informadas pelo heartbeat' : 'padrão do Importer (heartbeat não informa a configuração em uso)'
+  });
+  // B-043: these job controls write to importer_queue/importer_work_health, tables of the retired engine that the
+  // Importer V3 (importer_lite_tasks) never reads, so they could only fail. Hidden until V3 controls exist.
+  const LEGACY_QUEUE_CONTROLS = false;
+  const UNAVAILABLE_PART_LABELS: Record<string, string> = {
+    cap_min: 'Cap/min (telemetria de publicação)',
+    heartbeat: 'heartbeat do worker',
+    staff_aux: 'pedidos da Staff e saúde das obras',
+    ysql_sources: 'fontes',
+    running_tasks: 'jobs em execução',
+    retry_tasks: 'jobs em retry',
+    ready_tasks: 'fila de prontos',
+    blocked_tasks: 'jobs bloqueados',
+    catalog_works: 'catálogo de obras',
+    job_works: 'obras dos jobs',
+    reltuples_estimates: 'estimativas de tamanho',
+  };
 
   /**
    * A tab is presentation state over one secured snapshot. Shallow history keeps
    * deep links/back-forward working without rerunning the page server load.
    */
+  function revealActiveTab() {
+    requestAnimationFrame(() =>
+      document.querySelector('.importer-tab-link.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    );
+  }
+
   function selectTab(tab: string) {
     const nextTab = normalizeTab(tab);
     if (nextTab === currentTab) return;
@@ -68,6 +154,7 @@
     else url.searchParams.set('tab', nextTab);
     pushState(`${url.pathname}${url.search}`, page.state);
     window.dispatchEvent(new CustomEvent('nox:importer-tab', { detail: nextTab }));
+    revealActiveTab();
   }
 
   async function refreshSnapshot(force = false) {
@@ -78,55 +165,19 @@
         ? '/api/internal/importer/snapshot?refresh=1'
         : '/api/internal/importer/snapshot';
       const res = await fetch(endpoint);
-      if (!res.ok) return;
-      const body = await res.json();
-      if (body.success && body.data) {
+      const body = res.ok ? await res.json().catch(() => null) : null;
+      if (body?.success && body.data) {
         data = body.data;
         snapshotUpdatedAt = Date.now();
-      }
+        snapshotError = '';
+      } else snapshotError = `Falha ao atualizar (HTTP ${res.status}); exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
     } catch (error) {
       console.warn('Não foi possível atualizar o painel do Importer', error);
+      snapshotError = `Sem conexão; exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
     } finally {
       snapshotRefreshing = false;
     }
   }
-
-  // Chart computation for Cap/min view
-  const chartBuckets = $derived.by(() => {
-    const bucketsMap = new Map<string, { visible: number; completed: number }>();
-    for (const b of (data.rateBuckets || [])) {
-      if (b.bucket_minute) {
-        const minKey = new Date(b.bucket_minute).toISOString().slice(0, 16);
-        bucketsMap.set(minKey, {
-          // Cap/min is canonical visibility, not fresh-only releases nor
-          // pipeline completion. The latter remains a diagnostic overlay.
-          visible: Number(b.visible_published || 0),
-          completed: Number(b.completed_jobs || 0)
-        });
-      }
-    }
-
-    const result = [];
-    const now = Date.now();
-    for (let i = 59; i >= 0; i--) {
-      const t = new Date(now - i * 60 * 1000);
-      const key = t.toISOString().slice(0, 16);
-      const timeLabel = t.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      const val = bucketsMap.get(key) || { visible: 0, completed: 0 };
-      result.push({
-        time: timeLabel,
-        visible: val.visible,
-        completed: val.completed
-      });
-    }
-    // Keep the displayed peak truthful: a floor of 1 is only for bar scaling,
-    // never for the telemetry value shown to operators.
-    const maxVal = Math.max(0, ...result.map((r) => Math.max(r.visible, r.completed)));
-    const scaleMax = Math.max(1, maxVal);
-    const totalVisible60m = result.reduce((acc, r) => acc + r.visible, 0);
-    const totalCompleted60m = result.reduce((acc, r) => acc + r.completed, 0);
-    return { buckets: result, maxVal, scaleMax, totalVisible60m, totalCompleted60m };
-  });
 
   function formatPublishedAt(value: string | null | undefined): string {
     if (!value) return 'nenhuma na janela';
@@ -188,78 +239,8 @@
       : filteredWorkHealth.slice(0, currentTab === 'capitulos-faltando' ? 20 : 8)
   );
 
-  let showPrioritizeModal = $state(false);
-  let selectedWorkId = $state('');
-  let reasonText = $state('');
-  let showConflictModal = $state(false);
   let showCancelConfirmModal = $state(false);
   let submitting = $state(false);
-
-  // Search & Candidate state
-  let searchQuery = $state('');
-  let candidateResults = $state<any[]>([]);
-  let searchLoading = $state(false);
-  let searchDone = $state(false);
-  let isUrlQuery = $state(false);
-  let detectedProvider = $state<string | null>(null);
-  let searchDebounceTimeout: any = null;
-
-  function detectProvider(val: string): string | null {
-    const lower = val.toLowerCase();
-    if (lower.includes('kuro')) return 'kuro';
-    if (lower.includes('nexus')) return 'nexus';
-    if (lower.includes('mangaflix')) return 'mangaflix';
-    if (lower.includes('manhastro')) return 'manhastro';
-    if (lower.includes('mangotoons')) return 'mangotoons';
-    return null;
-  }
-
-  function handleSearchInput(e: Event) {
-    const val = (e.target as HTMLInputElement).value;
-    searchQuery = val;
-    clearTimeout(searchDebounceTimeout);
-    detectedProvider = detectProvider(val);
-    isUrlQuery = val.trim().startsWith('http') || val.includes('.com') || val.includes('.org');
-
-    if (val.trim().length < 2) {
-      candidateResults = [];
-      searchLoading = false;
-      searchDone = false;
-      return;
-    }
-
-    searchLoading = true;
-    searchDebounceTimeout = setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/internal/importer/search-candidates?q=${encodeURIComponent(val.trim())}`);
-        if (res.ok) {
-          const json = await res.json();
-          candidateResults = json.candidates || [];
-          isUrlQuery = Boolean(json.isUrl);
-        }
-      } catch {
-        candidateResults = [];
-      } finally {
-        searchLoading = false;
-        searchDone = true;
-      }
-    }, isUrlQuery ? 100 : 300);
-  }
-
-  function clearSearch() {
-    searchQuery = '';
-    candidateResults = [];
-    searchLoading = false;
-    searchDone = false;
-    isUrlQuery = false;
-    detectedProvider = null;
-  }
-
-  $effect(() => {
-    if (form?.conflict) {
-      showConflictModal = true;
-    }
-  });
 
   // UX State: Importing Now, Retries & Forensics
   let selectedJobForDetails = $state<any | null>(null);
@@ -427,10 +408,16 @@
   // One background refresh keeps operational data current without coupling it
   // to a tab change or issuing duplicate full-page invalidations.
   onMount(() => {
+    revealActiveTab();
     const handleGlobalClick = () => {
       activeMenuJobId = null;
     };
     window.addEventListener('click', handleGlobalClick);
+    // M31-002: Escape closes the job menu even while focus is still on its trigger button.
+    const handleGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') activeMenuJobId = null;
+    };
+    window.addEventListener('keydown', handleGlobalKey);
 
     let disposed = false;
     const onTabRequest = (event: Event) => {
@@ -466,6 +453,7 @@
 
     return () => {
       window.removeEventListener('click', handleGlobalClick);
+      window.removeEventListener('keydown', handleGlobalKey);
       window.removeEventListener('nox:importer-tab', onTabRequest);
       window.removeEventListener('popstate', onHistoryChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -487,6 +475,12 @@
 </svelte:head>
 
 <div class="importer-dashboard">
+  {#if (data.unavailableParts?.length ?? 0) > 0}
+    <p class="snapshot-partial-alert" role="alert">
+      Dados parciais: não foi possível ler {data.unavailableParts.map((part: string) => UNAVAILABLE_PART_LABELS[part] ?? part).join(', ')}.
+      Os números dessas áreas podem aparecer zerados ou vazios sem refletir a realidade.
+    </p>
+  {/if}
   <!-- Header: Live Worker Status & Action -->
   <header class="importer-header">
     <div class="header-main-info">
@@ -512,19 +506,19 @@
         <div class="telemetry-pills-row">
           <div class="telemetry-pill">
             <Cpu size={12} />
-            <span>RSS: <strong>{data.telemetry.rss_mb} MB</strong></span>
+            <span>RSS: <strong>{data.telemetry.rss_mb != null ? `${data.telemetry.rss_mb} MB` : 'não reportado'}</strong></span>
           </div>
           <div class="telemetry-pill">
             <Zap size={12} />
-            <span>Lag: <strong>{data.telemetry.event_loop_lag_ms} ms</strong></span>
+            <span>Lag: <strong>{data.telemetry.event_loop_lag_ms != null ? `${data.telemetry.event_loop_lag_ms} ms` : 'não reportado'}</strong></span>
           </div>
           <div class="telemetry-pill">
             <Activity size={12} />
-            <span>Concorrência: <strong>{data.telemetry.concurrency}</strong></span>
+            <span>Concorrência: <strong>{data.telemetry.concurrency ?? 'não reportada'}</strong></span>
           </div>
           <div class="telemetry-pill">
             <Clock size={12} />
-            <span>Heartbeat: <strong>{relativeTime(data.telemetry.created_at)}</strong></span>
+            <span>Heartbeat: <strong>{data.telemetry.created_at ? relativeTime(data.telemetry.created_at) : 'sem horário (vida não comprovada)'}</strong></span>
           </div>
         </div>
       {/if}
@@ -543,10 +537,13 @@
         <RotateCw size={15} class={snapshotRefreshing ? 'spin' : ''} />
         <span>{snapshotRefreshing ? 'Atualizando…' : 'Atualizar'}</span>
       </button>
+      <span class="snapshot-stamp" class:snapshot-error={!!snapshotError} role="status">
+        {snapshotError || `Dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}`}
+      </span>
       <button
         type="button"
         class="btn-prioritize"
-        onclick={() => (showPrioritizeModal = true)}
+        onclick={() => selectTab('prioridades')}
       >
         <Flame size={15} />
         <span>Priorizar Obra</span>
@@ -667,16 +664,16 @@
           <div class="cap-kpi-val-row">
             <span class="cap-kpi-number">{data.rateTelemetry?.rate1m ?? 0}</span>
             <span class="cap-kpi-unit">cap/min</span>
-            {#if (data.rateTelemetry?.rate1m ?? 0) >= 12}
-              <span class="status-pill status-ceiling">TETO 12</span>
-            {:else if (data.rateTelemetry?.rate1m ?? 0) >= 10}
-              <span class="status-pill status-preferred">PREFERIDO 10</span>
-            {:else if (data.rateTelemetry?.rate1m ?? 0) >= 7}
-              <span class="status-pill status-optimal">IDEAL 7–9</span>
-            {:else if (data.rateTelemetry?.rate1m ?? 0) >= 5}
-              <span class="status-pill status-floor">PISO 5</span>
+            {#if (data.rateTelemetry?.rate1m ?? 0) >= bands.ceiling}
+              <span class="status-pill status-ceiling">TETO {bands.ceiling}</span>
+            {:else if (data.rateTelemetry?.rate1m ?? 0) >= bands.preferred}
+              <span class="status-pill status-preferred">PREFERIDO {bands.preferred}</span>
+            {:else if (data.rateTelemetry?.rate1m ?? 0) >= bands.low}
+              <span class="status-pill status-optimal">IDEAL {bands.low}–{bands.high}</span>
+            {:else if (data.rateTelemetry?.rate1m ?? 0) >= bands.floor}
+              <span class="status-pill status-floor">PISO {bands.floor}</span>
             {:else}
-              <span class="status-pill status-subfloor">SUB-PISO &lt;5</span>
+              <span class="status-pill status-subfloor">SUB-PISO &lt;{bands.floor}</span>
             {/if}
           </div>
           <div class="cap-kpi-details">
@@ -687,10 +684,11 @@
             <span class="detail-published">Última publicação: {formatPublishedAt(data.rateTelemetry?.latestPublishedAt)}</span>
           </div>
           <div class="cap-kpi-targets">
-            <span class="target-tick">Piso: 5</span>
-            <span class="target-tick">Ideal: 7-9</span>
-            <span class="target-tick">Preferido: 10</span>
-            <span class="target-tick">Teto: 12</span>
+            <span class="target-tick">Piso: {bands.floor}</span>
+            <span class="target-tick">Ideal: {bands.low}-{bands.high}</span>
+            <span class="target-tick">Preferido: {bands.preferred}</span>
+            <span class="target-tick">Teto: {bands.ceiling}</span>
+            <span class="target-tick" title="Origem das faixas">Faixas: {bands.source}</span>
           </div>
         </div>
 
@@ -722,12 +720,12 @@
             <Zap size={15} class="text-amber-400" />
           </div>
           <div class="cap-kpi-val-row">
-            <span class="cap-kpi-number">{data.adaptiveCapacity?.concurrency ?? 1}</span>
-            <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? 1} permits</span>
+            <span class="cap-kpi-number">{data.adaptiveCapacity?.concurrency ?? data.telemetry?.concurrency ?? "—"}</span>
+            <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? "—"} permits</span>
           </div>
           <div class="cap-kpi-details">
-            <span class="capacity-status-pill status-{(data.adaptiveCapacity?.state || 'RUNNING_STABLE').toLowerCase()}">
-              {data.adaptiveCapacity?.state ?? 'RUNNING_STABLE'}
+            <span class="capacity-status-pill status-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
+              {data.adaptiveCapacity?.state ?? 'estado não reportado'}
             </span>
             {#if data.pipelineCapacity?.slots}
               <span class="detail-sep">·</span>
@@ -746,8 +744,8 @@
             <Shield size={15} class="text-green" />
           </div>
           <div class="cap-kpi-val-row">
-            <span class="cap-kpi-number text-site-health health-{(data.adaptiveCapacity?.siteHealth || 'GREEN').toLowerCase()}">
-              Site {data.adaptiveCapacity?.siteHealth ?? 'GREEN'}
+            <span class="cap-kpi-number text-site-health health-{(data.adaptiveCapacity?.siteHealth || 'unknown').toLowerCase()}">
+              Site {data.adaptiveCapacity?.siteHealth ?? 'não reportado'}
             </span>
           </div>
           <div class="cap-kpi-details">
@@ -758,64 +756,8 @@
         </div>
       </div>
 
-      <!-- 60-Minute Throughput Histogram Chart -->
-      <section class="chart-section-card">
-        <div class="chart-header">
-          <div>
-            <h3 class="chart-title">Vazão Minuto a Minuto (Últimos 60 Minutos)</h3>
-            <p class="chart-sub">Publicações canônicas visíveis no site vs execuções do pipeline</p>
-          </div>
-          <div class="chart-legend">
-            <div class="legend-item">
-              <span class="legend-color-box color-fresh"></span>
-              <span>Canônico visível (Site)</span>
-            </div>
-            <div class="legend-item">
-              <span class="legend-color-box color-completed"></span>
-              <span>Pipeline Concluído</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="chart-bars-wrap">
-          <div class="chart-bars-container">
-            {#each chartBuckets.buckets as b}
-              {@const visiblePct = Math.min(100, Math.round((b.visible / chartBuckets.scaleMax) * 100))}
-              {@const compPct = Math.min(100, Math.round((b.completed / chartBuckets.scaleMax) * 100))}
-              <div class="bar-col" title="{b.time} — Canônico: {b.visible} cap | Pipeline: {b.completed} jobs">
-                <div class="bar-track">
-                  {#if b.completed > 0}
-                    <div class="bar-fill comp-fill" style="height: {compPct}%;"></div>
-                  {/if}
-                  {#if b.visible > 0}
-                    <div class="bar-fill fresh-fill" style="height: {visiblePct}%;"></div>
-                  {/if}
-                </div>
-                <span class="bar-time-tick">{b.time.slice(3)}</span>
-              </div>
-            {/each}
-          </div>
-        </div>
-
-        <div class="chart-footer-metrics">
-          <div class="footer-metric">
-            <span class="f-label">Acumulado 60m (canônico):</span>
-            <span class="f-val text-gold">{chartBuckets.totalVisible60m} capítulos</span>
-          </div>
-          <div class="footer-metric">
-            <span class="f-label">Acumulado 60m (Pipeline):</span>
-            <span class="f-val text-purple">{chartBuckets.totalCompleted60m} jobs</span>
-          </div>
-          <div class="footer-metric">
-            <span class="f-label">Pico de Vazão:</span>
-            <span class="f-val font-mono">{chartBuckets.maxVal} cap/min</span>
-          </div>
-          <div class="footer-metric">
-            <span class="f-label">Intervalo de Atualização:</span>
-            <span class="f-val">20s (Always-On SWR)</span>
-          </div>
-        </div>
-      </section>
+      <!-- M15: series by window (1h/6h/24h/7d), by source/priority/work, durations, idle vs stalled, CSV -->
+      <section class="chart-section-card"><ImporterThroughputPanel {bands} /></section>
 
       <!-- Architecture Governance Summary -->
       <section class="governance-card">
@@ -826,7 +768,7 @@
           <h4 class="gov-title">Princípios da Arquitetura Always-On</h4>
           <div class="gov-bullets">
             <div class="gov-bullet">
-              <strong>Faixas Operacionais de Vazão:</strong> Piso operacional de <strong>5 cap/min</strong>, faixa de cruzeiro ideal entre <strong>7–9 cap/min</strong>, throughput preferido de <strong>10 cap/min</strong> e teto máximo de segurança de <strong>12 cap/min</strong> (proteção do Yugabyte e site).
+              <strong>Faixas Operacionais de Vazão:</strong> Piso operacional de <strong>{bands.floor} cap/min</strong>, faixa de cruzeiro ideal entre <strong>{bands.low}–{bands.high} cap/min</strong>, throughput preferido de <strong>{bands.preferred} cap/min</strong> e teto máximo de segurança de <strong>{bands.ceiling} cap/min</strong> (proteção do Yugabyte e site) — {bands.source}.
             </div>
             <div class="gov-bullet">
               <strong>Throughput Governor (AIMD):</strong> A concorrência escala se a vazão estiver abaixo do piso e a infraestrutura estiver verde. Se houver gargalo de memória, lag ou fila, o status expõe <code>THROUGHPUT_CONSTRAINED</code> com o fator limitante.
@@ -897,8 +839,8 @@
             <span class="card-title">CAPACIDADE ADAPTATIVA</span>
           </div>
           <div class="state-badge-wrap">
-            <span class="state-badge state-{(data.adaptiveCapacity?.state || 'RUNNING_STABLE').toLowerCase()}">
-              {data.adaptiveCapacity?.state || 'RUNNING_STABLE'}
+            <span class="state-badge state-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
+              {data.adaptiveCapacity?.state || 'estado não reportado'}
             </span>
           </div>
         </div>
@@ -907,8 +849,8 @@
             <div class="capacity-block">
               <span class="metric-label">Concorrência Global</span>
               <div class="metric-value-row">
-                <span class="metric-value">{data.adaptiveCapacity?.concurrency ?? 1}</span>
-                <span class="metric-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? 1} permits</span>
+                <span class="metric-value">{data.adaptiveCapacity?.concurrency ?? '—'}</span>
+                <span class="metric-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? '—'} permits</span>
               </div>
               <span class="metric-sub">Piso mínimo = 1 (nunca 0 automático)</span>
             </div>
@@ -916,16 +858,16 @@
             <div class="capacity-block">
               <span class="metric-label">Pressão do Sistema</span>
               <div class="metric-value-row">
-                <span class="metric-value">{data.adaptiveCapacity?.pressureScore ?? 0}</span>
+                <span class="metric-value">{data.adaptiveCapacity?.pressureScore ?? '—'}</span>
                 <span class="metric-unit">/ 100</span>
               </div>
-              <span class="metric-sub">Saúde: <strong class="health-pill health-{(data.adaptiveCapacity?.siteHealth || 'GREEN').toLowerCase()}">{data.adaptiveCapacity?.siteHealth || 'GREEN'}</strong></span>
+              <span class="metric-sub">Saúde: <strong class="health-pill health-{(data.adaptiveCapacity?.siteHealth || 'unknown').toLowerCase()}">{data.adaptiveCapacity?.siteHealth || 'não reportada'}</strong></span>
             </div>
           </div>
 
           <div class="capacity-reason-row">
             <span class="reason-label">Decisão do Autotuner:</span>
-            <span class="reason-text">{data.adaptiveCapacity?.reason || 'Sistema operando com capacidade adaptativa contínua.'}</span>
+            <span class="reason-text">{data.adaptiveCapacity?.reason || 'Nenhuma decisão reportada pelo heartbeat.'}</span>
           </div>
 
           {#if data.pipelineCapacity}
@@ -952,7 +894,11 @@
   </section>
   {/if}
 
-  {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'prioridades'}
+  {#if currentTab === 'prioridades'}
+    <!-- M16: search by title/alias/typo or link, confirmation with cover and ID, active request with its queue, history -->
+    <section class="panel-card" style="margin-top: 24px;"><ImporterPriorityPanel /></section>
+  {/if}
+  {#if currentTab === 'resumo' || currentTab === ''}
   <!-- Hero: Prioridade Absoluta Ativa (Modo Foco) -->
   {#if data.activeFocus}
     <section class="priority-hero-card" aria-label="Prioridade Absoluta Ativa">
@@ -961,7 +907,7 @@
         <div class="hero-work-row">
           <div class="hero-cover-wrap">
             {#if data.activeFocus.works?.cover_id}
-              <img src="/media/{data.activeFocus.works.cover_id}?size=thumb&v=3" alt="" loading="lazy" decoding="async" class="hero-cover-img" />
+              <img onerror={coverFallback} src="/media/{data.activeFocus.works.cover_id}?size=thumb&v=3" alt="" loading="lazy" decoding="async" class="hero-cover-img" />
             {:else}
               <div class="hero-cover-placeholder">NOX</div>
             {/if}
@@ -1142,138 +1088,6 @@
     </section>
   {/if}
 
-  <!-- Card Principal: Busca e Entrada da Prioridade Absoluta -->
-  <section class="priority-entry-card" aria-label="Iniciar Prioridade Absoluta">
-    <div class="priority-entry-header">
-      <div class="priority-entry-title-wrap">
-        <div class="flame-pulse-icon">
-          <Flame size={18} />
-        </div>
-        <div>
-          <h2 class="priority-entry-heading">Prioridade Absoluta</h2>
-          <p class="priority-entry-desc">
-            Cole a URL de qualquer fonte suportada (Nexus, Kuro, MangaFlix, Manhastro, MangoToons) ou busque pelo título para dedicar 100% da capacidade do Importer à obra selecionada.
-          </p>
-        </div>
-      </div>
-    </div>
-
-    <div class="priority-search-box">
-      <div class="search-input-wrap">
-        {#if isUrlQuery}
-          <Link2 size={18} class="input-mode-icon link-mode" />
-        {:else}
-          <Search size={18} class="input-mode-icon" />
-        {/if}
-        <input
-          type="text"
-          class="priority-search-input"
-          placeholder="Cole o link da obra ou digite o nome (ex: Vingança do Cão de Caça)..."
-          bind:value={searchQuery}
-          oninput={handleSearchInput}
-        />
-        {#if searchLoading}
-          <RotateCw size={16} class="search-spin-icon" />
-        {:else if searchQuery}
-          <button type="button" class="btn-clear-search" onclick={clearSearch} aria-label="Limpar busca">
-            <X size={16} />
-          </button>
-        {/if}
-      </div>
-
-      {#if detectedProvider}
-        <div class="provider-detected-tag">
-          <span>Fonte detectada:</span>
-          <strong class="provider-name">{detectedProvider.toUpperCase()}</strong>
-        </div>
-      {/if}
-    </div>
-
-    <!-- Candidate Results / Preview -->
-    {#if candidateResults.length > 0}
-      <div class="candidates-container">
-        <div class="candidates-header-line">
-          <span class="candidates-count-tag">
-            {candidateResults.length} {candidateResults.length === 1 ? 'obra encontrada' : 'obras encontradas'}
-          </span>
-          {#if isUrlQuery}
-            <span class="url-mode-badge">Resolução de URL Direta</span>
-          {/if}
-        </div>
-
-        <div class="candidates-grid">
-          {#each candidateResults as candidate (candidate.sourceWorkId || candidate.slug)}
-            <div class="candidate-card" class:is-direct-url={isUrlQuery}>
-              <div class="candidate-cover-box">
-                {#if candidate.coverId}
-                  <img src="/media/{candidate.coverId}?size=thumb&v=3" alt="" loading="lazy" decoding="async" class="candidate-cover-img" />
-                {:else}
-                  <div class="candidate-cover-placeholder">NOX</div>
-                {/if}
-                <span class="candidate-provider-badge provider-{candidate.provider}">
-                  {candidate.provider}
-                </span>
-              </div>
-
-              <div class="candidate-info">
-                <strong class="candidate-title">{candidate.title}</strong>
-                <div class="candidate-sub-tags">
-                  {#if candidate.existsInNox}
-                    <span class="status-pill in-nox">No Catálogo Nox</span>
-                  {:else}
-                    <span class="status-pill new-work">Nova Obra</span>
-                  {/if}
-
-                  {#if candidate.chapterCount}
-                    <span class="status-pill ch-count">{candidate.chapterCount} capítulos</span>
-                  {/if}
-                </div>
-
-                {#if candidate.sourceUrl}
-                  <span class="candidate-source-url" title={candidate.sourceUrl}>
-                    {candidate.sourceUrl}
-                  </span>
-                {/if}
-              </div>
-
-              <div class="candidate-action-wrap">
-                <form method="POST" action="?/prioritize" use:enhance={() => {
-                  submitting = true;
-                  return async ({ update }) => {
-                    submitting = false;
-                    clearSearch();
-                    await update();
-                  };
-                }}>
-                  {#if candidate.workId}
-                    <input type="hidden" name="work_id" value={candidate.workId} />
-                  {:else}
-                    <input type="hidden" name="candidate_title" value={candidate.title} />
-                    <input type="hidden" name="source" value={candidate.provider} />
-                    <input type="hidden" name="source_work_id" value={candidate.sourceWorkId} />
-                    {#if candidate.sourceUrl}
-                      <input type="hidden" name="source_url" value={candidate.sourceUrl} />
-                    {/if}
-                  {/if}
-                  <input type="hidden" name="reason" value="Prioridade Absoluta solicitada via Central do Importer" />
-
-                  <button type="submit" class="btn-prioritize-card" disabled={submitting}>
-                    <Flame size={14} />
-                    <span>Priorizar Obra</span>
-                  </button>
-                </form>
-              </div>
-            </div>
-          {/each}
-        </div>
-      </div>
-    {:else if searchQuery && !searchLoading && searchDone}
-      <div class="search-empty-state">
-        <AlertTriangle size={18} />
-        <span>Nenhuma obra correspondente encontrada para "{searchQuery}". Tente colar o link direto da obra na fonte de origem.</span>
-      </div>
-    {/if}
-  </section>
   {/if}
 
   {#if currentTab === 'resumo' || currentTab === ''}
@@ -1293,8 +1107,8 @@
 
     <div class="count-pill">
       <div class="dot amber"></div>
-      <span class="label">Retries:</span>
-      <strong class="value">{data.counts.retry}</strong>
+      <span class="label">Aguardando nova tentativa:</span>
+      <strong class="value">{data.counts.retry != null ? Number(data.counts.retry).toLocaleString('pt-BR') : 'indisponível'}</strong>
     </div>
 
     {#if data.counts.paused > 0}
@@ -1321,23 +1135,81 @@
 
     <div class="count-pill">
       <div class="dot green"></div>
-      <span class="label">Concluídos:</span>
-      <strong class="value">{data.counts.completed}</strong>
+      <span class="label">Concluídos (total histórico{data.counts.completedEstimated ? ', estimativa' : ''}):</span>
+      <strong class="value" title={data.counts.completedEstimated ? 'Estimativa do catálogo do PostgreSQL (pg_class), não contagem exata' : 'Contagem informada pelo heartbeat'}>{data.counts.completedEstimated ? '≈ ' : ''}{Number(data.counts.completed).toLocaleString('pt-BR')}</strong>
     </div>
 
     <div class="count-pill" class:has-failures={data.counts.failed1h > 0}>
       <div class="dot red"></div>
-      <span class="label">Falhas Técnicas (1h / 24h):</span>
-      <strong class="value">{data.counts.failed1h} / {data.counts.failed24h}</strong>
+      <span class="label">Bloqueadas (1h / 24h):</span>
+      <strong class="value">{data.counts.failed1h != null ? `${Number(data.counts.failed1h).toLocaleString('pt-BR')} / ${Number(data.counts.failed24h).toLocaleString('pt-BR')}` : 'indisponível'}</strong>
       {#if data.counts.failed > 0}
-        <span class="sub-val" title="Total histórico de falhas técnicas">({data.counts.failed})</span>
+        <span class="sub-val" title="Tarefas bloqueadas no total (exigem ação)">({Number(data.counts.failed).toLocaleString('pt-BR')} no total)</span>
       {/if}
     </div>
   </section>
   {/if}
 
   <!-- 3. Saúde do Catálogo & Reconciliação Multi-Fonte -->
-  {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'capitulos-faltando'}
+  {#if currentTab === 'capitulos-faltando'}
+    <ImporterGapsPanel />
+  {/if}
+
+  {#if currentTab === 'resumo'}
+  <section class="resumo-gaps" aria-label="Saúde do catálogo">
+    <h3>Saúde do catálogo <small>(mesma fonte da aba Capítulos faltando)</small></h3>
+    {#if liteGapsLoading}
+      <p class="lite-gaps-muted">Calculando lacunas…</p>
+    {:else if liteGapsError}
+      <p class="lite-gaps-muted" role="alert">{liteGapsError}</p>
+    {:else if liteGaps}
+      <div class="resumo-gaps-row">
+        <span><strong>{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</strong> obras com lacunas</span>
+        <span><strong>{liteGaps.totalGaps.toLocaleString('pt-BR')}</strong> capítulos faltando</span>
+        <span class="is-blocked"><strong>{liteGaps.totalBlocked.toLocaleString('pt-BR')}</strong> bloqueados</span>
+        <a href="?tab=capitulos-faltando">Ver obras</a>
+      </div>
+      <p class="lite-gaps-muted">Calculado em {new Date(liteGaps.computedAt).toLocaleString('pt-BR')}</p>
+    {/if}
+  </section>
+  {/if}
+
+  {#if currentTab === 'resumo'}
+  <section class="resumo-period" aria-label="Produção por período">
+    <div class="period-head">
+      <h3>Produção do Importer por período</h3>
+      <div class="period-choices" role="radiogroup" aria-label="Período">
+        {#each [['1h', '1 hora'], ['24h', '24 horas'], ['7d', '7 dias']] as [value, text] (value)}
+          <button type="button" role="radio" aria-checked={periodo === value} class:active={periodo === value}
+            onclick={() => (periodo = value as '1h' | '24h' | '7d')} disabled={periodLoading}>{text}</button>
+        {/each}
+      </div>
+    </div>
+    {#if periodError}
+      <p class="lite-gaps-muted" role="alert">{periodError}</p>
+    {:else if periodData && periodData.janela === periodo}
+      <div class="resumo-gaps-row">
+        <span><strong>{periodData.published.toLocaleString('pt-BR')}</strong> capítulos publicados</span>
+        <span><strong>{periodData.perMinute.toLocaleString('pt-BR')}</strong> cap/min em média</span>
+        <span><strong>{Number(periodData.tasks.done).toLocaleString('pt-BR')}</strong> tarefas concluídas</span>
+        <span><strong>{Number(periodData.tasks.retry).toLocaleString('pt-BR')}</strong> aguardando nova tentativa</span>
+        <span class="is-blocked"><strong>{Number(periodData.tasks.blocked).toLocaleString('pt-BR')}</strong> bloqueadas</span>
+      </div>
+      <div class="period-bars" role="img" aria-label={`Capítulos publicados pelo Importer, ${periodData.label}`}>
+        {#each periodData.series as b (b.at)}
+          <span class="period-bar" style={`height: ${Math.max(2, Math.round((b.n / periodMax) * 100))}%`}
+            class:zero={b.n === 0} title={`${new Date(b.at).toLocaleString('pt-BR')}: ${b.n}`}></span>
+        {/each}
+      </div>
+      <p class="lite-gaps-muted">{periodData.label}; tarefas contadas pela última atualização dentro da janela. Calculado em {new Date(periodData.computedAt).toLocaleTimeString('pt-BR')}.</p>
+    {:else}
+      <p class="lite-gaps-muted">Carregando período…</p>
+    {/if}
+  </section>
+  {/if}
+
+  <!-- Legacy reconciliation audit: its tables are no longer written by Importer V3, so it only renders when it has rows. -->
+  {#if (currentTab === 'resumo' || currentTab === '' || currentTab === 'capitulos-faltando') && (data.workHealth?.length ?? 0) > 0}
   <section class="catalog-health-panel" aria-label="Saúde do Catálogo & Reconciliação Multi-Fonte">
     <div class="health-header">
       <div class="health-title-group">
@@ -1347,7 +1219,7 @@
         <div>
           <h2 class="health-title">Saúde do Catálogo & Reconciliação Multi-Fonte</h2>
           <p class="health-subtitle">
-            Auditoria contínua de completude, descoberta cross-provider (Nexus, Kuro, MangaFlix, MangoToons, Manhastro) e eliminação determinística de lacunas sem duplicações.
+            Auditoria contínua de completude, descoberta cross-provider (Nexus, MangaFlix, MangoToons, Manhastro) e eliminação determinística de lacunas sem duplicações.
           </p>
         </div>
       </div>
@@ -1485,13 +1357,13 @@
                   <div class="health-work-info">
                     <div class="health-cover-box">
                       {#if item.work?.cover_id}
-                        <img src="/media/{item.work.cover_id}?size=thumb&v=3" alt="" width="34" height="48" loading="lazy" decoding="async" class="health-cover-img" />
+                        <img onerror={coverFallback} src="/media/{item.work.cover_id}?size=thumb&v=3" alt="" width="34" height="48" loading="lazy" decoding="async" class="health-cover-img" />
                       {:else}
                         <div class="health-cover-fallback">NOX</div>
                       {/if}
                     </div>
                     <div class="health-work-text">
-                      <a href="/obra/{item.work?.slug || ''}" target="_blank" class="health-work-link">
+                      <a href="/obra/{item.work?.slug || ''}" target="_blank" rel="noopener noreferrer" class="health-work-link">
                         {item.work?.title || 'Obra Desconhecida'}
                         <ExternalLink size={12} />
                       </a>
@@ -1610,6 +1482,7 @@
                 <!-- Ações -->
                 <td class="td-actions">
                   <div class="action-btn-group">
+                    {#if LEGACY_QUEUE_CONTROLS}
                     <form
                       method="POST"
                       action="?/reconcile"
@@ -1626,12 +1499,13 @@
                         type="submit"
                         class="btn-reconcile-action"
                         disabled={reconcilingWorkId === item.work_id || item.health_status === 'RECONCILING'}
-                        title="Executar reconciliação imediata em todas as fontes (Kuro, MangaFlix, Nexus, Manhastro, MangoToons)"
+                        title="Executar reconciliação imediata em todas as fontes (Nexus, MangaFlix, Manhastro, MangoToons)"
                       >
                         <RotateCw size={13} class={reconcilingWorkId === item.work_id || item.health_status === 'RECONCILING' ? 'animate-spin' : ''} />
                         <span>{reconcilingWorkId === item.work_id ? 'Reconciliando...' : 'Reconciliar'}</span>
                       </button>
                     </form>
+                    {/if}
 
                     <button
                       type="button"
@@ -1673,39 +1547,40 @@
   {/if}
 
   {#if currentTab === 'proximas-obras'}
+    <section class="panel-card" style="margin-top: 16px;"><ImporterUpcomingPanel vista="obras" /></section>
     <section class="panel-card" style="margin-top: 16px;">
       <div class="panel-header">
         <div>
           <div class="title-with-badge">
-            <h2 class="panel-title">Próximas Obras · Pipeline de Ingestão</h2>
-            <span class="badge-accent">{(data.catalogWorks || []).length} catalogadas</span>
+            <h2 class="panel-title">Obras novas aguardando admissão</h2>
+            <span class="badge-accent">{data.pendingNewWorksTotal == null ? '—' : data.pendingNewWorksTotal.toLocaleString('pt-BR')} aguardando admissão</span>
           </div>
-          <p class="panel-sub">Obras descobertas pelas fontes upstream aguardando admissão ou processamento de novos capítulos</p>
+          <!-- B-047: this tab used to list the 32 most recently updated published works, unrelated to the pipeline. -->
+          <p class="panel-sub">Obras descobertas nas fontes e ainda não admitidas no catálogo, das mais antigas para as mais novas. O título só existe depois da primeira leitura do catálogo da fonte.</p>
         </div>
       </div>
 
-      <div class="proximas-obras-grid">
-        {#each (data.catalogWorks || []) as work (work.id)}
-          <div class="work-pipeline-card">
-            <div class="work-pipeline-thumb">
-              {#if work.cover_id}
-                <img src="/media/{work.cover_id}?size=thumb&v=3" alt={work.title} loading="lazy" decoding="async" class="work-pipe-img" />
-              {:else}
-                <div class="thumb-placeholder">NOX</div>
-              {/if}
+      {#if (data.pendingNewWorks || []).length === 0}
+        <p class="panel-sub">{data.pendingNewWorksTotal == null ? 'Não foi possível ler o pipeline agora.' : 'Nenhuma obra nova aguardando admissão.'}</p>
+      {:else}
+        <div class="proximas-obras-grid">
+          {#each data.pendingNewWorks as task (task.id)}
+            <div class="work-pipeline-card">
+              <div class="work-pipeline-info">
+                <strong class="work-pipe-title">{task.source} · {task.source_work_id}</strong>
+                <span class="work-pipe-slug">
+                  {task.priority === 0 ? 'P0' : task.priority === 1 ? 'Staff' : task.priority === 2 ? 'P1' : 'P2'} · descoberta em {new Date(task.created_at).toLocaleDateString('pt-BR')}
+                </span>
+              </div>
             </div>
-            <div class="work-pipeline-info">
-              <strong class="work-pipe-title" title={work.title}>{work.title}</strong>
-              <span class="work-pipe-slug">{work.slug}</span>
-              <a href="/obra/{work.slug}" class="work-pipe-link" target="_blank" rel="noopener noreferrer">
-                <ExternalLink size={12} />
-                <span>Ver Obra</span>
-              </a>
-            </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
     </section>
+  {/if}
+
+  {#if currentTab === 'proximos-capitulos'}
+    <section class="panel-card" style="margin-top: 16px;"><ImporterUpcomingPanel vista="capitulos" /></section>
   {/if}
 
   {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'fontes' || currentTab === 'atividade' || currentTab === 'erros' || currentTab === 'prioridades' || currentTab === 'proximos-capitulos'}
@@ -1737,7 +1612,7 @@
                 <!-- Work Thumb -->
                 <div class="job-thumb">
                   {#if job.work?.cover_id}
-                    <img src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -1840,6 +1715,7 @@
                       </button>
 
                       {#if job.status === 'PAUSED_BY_STAFF'}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item item-success">
@@ -1847,7 +1723,9 @@
                             <span>Retomar job</span>
                           </button>
                         </form>
+                        {/if}
                       {:else}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/pauseJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item">
@@ -1855,27 +1733,35 @@
                             <span>Pausar (Staff)</span>
                           </button>
                         </form>
+                        {/if}
                       {/if}
 
                       <div class="dropdown-submenu-header">Adiar execução:</div>
                       <div class="dropdown-btn-group">
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <input type="hidden" name="hours" value="1" />
                           <button type="submit" class="dropdown-mini-btn" title="Adiar por 1 hora">+1h</button>
                         </form>
+                        {/if}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <input type="hidden" name="hours" value="6" />
                           <button type="submit" class="dropdown-mini-btn" title="Adiar por 6 horas">+6h</button>
                         </form>
+                        {/if}
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <input type="hidden" name="hours" value="24" />
                           <button type="submit" class="dropdown-mini-btn" title="Adiar por 24 horas">+24h</button>
                         </form>
+                        {/if}
                       </div>
 
+                      {#if LEGACY_QUEUE_CONTROLS}
                       <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
                         <input type="hidden" name="job_id" value={job.id} />
                         <button type="submit" class="dropdown-item item-danger">
@@ -1883,6 +1769,7 @@
                           <span>Cancelar job</span>
                         </button>
                       </form>
+                      {/if}
 
                       {#if (job.payload as any)?.workId}
                         <div class="dropdown-divider"></div>
@@ -1894,6 +1781,7 @@
                           </button>
                         </form>
 
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/freezeWork" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="work_id" value={(job.payload as any).workId} />
                           <button type="submit" class="dropdown-item item-warning">
@@ -1901,6 +1789,7 @@
                             <span>Congelar obra</span>
                           </button>
                         </form>
+                        {/if}
                       {/if}
                     </div>
                   {/if}
@@ -1918,7 +1807,15 @@
       {/if}
 
       <!-- 1b. Área Dedicada: Erros & Retries -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'erros'}
+      {#if currentTab === 'atividade'}
+        <!-- M13: task history with filters, details, auto refresh and CSV -->
+        <section class="panel-card" style="margin-top: 24px;"><ImporterActivityPanel /></section>
+      {/if}
+      {#if currentTab === 'erros'}
+        <!-- M14: every V3 error (filters, patterns, paging) with retries that follow the Importer's own rules -->
+        <section class="panel-card" style="margin-top: 24px;"><ImporterErrorsPanel /></section>
+      {/if}
+      {#if currentTab === 'resumo' || currentTab === ''}
       <section class="panel-card" style="margin-top: 24px;" id="sec-retries">
         <div class="panel-header">
           <div>
@@ -1931,6 +1828,7 @@
             </p>
           </div>
           {#if (data.retryJobs || []).length > 0}
+            {#if LEGACY_QUEUE_CONTROLS}
             <form method="POST" action="?/retryAll" use:enhance>
               <input type="hidden" name="source" value="ALL" />
               <button type="submit" class="btn-retry-all-header" title="Reenfileirar todos os jobs em retry para agora">
@@ -1938,6 +1836,9 @@
                 <span>Retry todos ({(data.retryJobs || []).length})</span>
               </button>
             </form>
+            {:else}
+              <span class="legacy-controls-note" title="Retry, pausa, adiamento e cancelamento por job ainda não existem para o Importer V3; o Importer reprocessa os retries automaticamente.">Retry automático pelo Importer V3</span>
+            {/if}
           {/if}
         </div>
 
@@ -1968,13 +1869,6 @@
                     >
                       {retryFilterGroup?.source === gr.source && retryFilterGroup?.pattern === gr.patternKey ? 'Ver todos' : 'Ver jobs'}
                     </button>
-                    <form method="POST" action="?/retryAll" use:enhance>
-                      <input type="hidden" name="source" value={gr.source} />
-                      <input type="hidden" name="pattern" value={gr.patternKey} />
-                      <button type="submit" class="btn-group-retry" title="Reenfileirar este grupo">
-                        Retry grupo
-                      </button>
-                    </form>
                   </div>
                 </div>
               {/each}
@@ -1998,7 +1892,7 @@
                 <!-- Work Thumb -->
                 <div class="job-thumb">
                   {#if job.work?.cover_id}
-                    <img src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -2036,6 +1930,7 @@
 
                 <!-- Card Actions -->
                 <div class="retry-card-actions">
+                  {#if LEGACY_QUEUE_CONTROLS}
                   <form method="POST" action="?/retryJob" use:enhance>
                     <input type="hidden" name="job_id" value={job.id} />
                     <button type="submit" class="btn-action-retry-now" title="Executar retry agora">
@@ -2043,6 +1938,7 @@
                       <span>Retry agora</span>
                     </button>
                   </form>
+                  {/if}
 
                   <button
                     type="button"
@@ -2085,6 +1981,7 @@
                           <span>Ver detalhes</span>
                         </button>
 
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/pauseJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item">
@@ -2092,26 +1989,34 @@
                             <span>Pausar (Staff)</span>
                           </button>
                         </form>
+                        {/if}
 
                         <div class="dropdown-submenu-header">Adiar execução:</div>
                         <div class="dropdown-btn-group">
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="job_id" value={job.id} />
                             <input type="hidden" name="hours" value="1" />
                             <button type="submit" class="dropdown-mini-btn" title="Adiar por 1 hora">+1h</button>
                           </form>
+                          {/if}
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="job_id" value={job.id} />
                             <input type="hidden" name="hours" value="6" />
                             <button type="submit" class="dropdown-mini-btn" title="Adiar por 6 horas">+6h</button>
                           </form>
+                          {/if}
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="job_id" value={job.id} />
                             <input type="hidden" name="hours" value="24" />
                             <button type="submit" class="dropdown-mini-btn" title="Adiar por 24 horas">+24h</button>
                           </form>
+                          {/if}
                         </div>
 
+                        {#if LEGACY_QUEUE_CONTROLS}
                         <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
                           <input type="hidden" name="job_id" value={job.id} />
                           <button type="submit" class="dropdown-item item-danger">
@@ -2119,6 +2024,7 @@
                             <span>Cancelar job</span>
                           </button>
                         </form>
+                        {/if}
 
                         {#if (job.payload as any)?.workId}
                           <div class="dropdown-divider"></div>
@@ -2130,6 +2036,7 @@
                             </button>
                           </form>
 
+                          {#if LEGACY_QUEUE_CONTROLS}
                           <form method="POST" action="?/freezeWork" use:enhance={() => { activeMenuJobId = null; }}>
                             <input type="hidden" name="work_id" value={(job.payload as any).workId} />
                             <button type="submit" class="dropdown-item item-warning">
@@ -2137,6 +2044,7 @@
                               <span>Congelar obra</span>
                             </button>
                           </form>
+                          {/if}
                         {/if}
                       </div>
                     {/if}
@@ -2172,7 +2080,7 @@
               <div class="active-job-card" style="border-left: 3px solid #fbbf24;">
                 <div class="job-thumb">
                   {#if job.work?.cover_id}
-                    <img src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{job.work.cover_id}?size=thumb&v=3" alt="" width="38" height="52" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -2200,6 +2108,7 @@
                 </div>
 
                 <div class="job-actions-wrap" style="display: flex; align-items: center; gap: 8px;">
+                  {#if LEGACY_QUEUE_CONTROLS}
                   <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
                     <input type="hidden" name="job_id" value={job.id} />
                     <button type="submit" class="btn-action-retry" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3);">
@@ -2207,6 +2116,7 @@
                       <span>Retomar</span>
                     </button>
                   </form>
+                  {/if}
 
                   <button
                     type="button"
@@ -2235,6 +2145,7 @@
                         <span>Ver detalhes</span>
                       </button>
 
+                      {#if LEGACY_QUEUE_CONTROLS}
                       <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
                         <input type="hidden" name="job_id" value={job.id} />
                         <button type="submit" class="dropdown-item item-success">
@@ -2242,7 +2153,9 @@
                           <span>Retomar job</span>
                         </button>
                       </form>
+                      {/if}
 
+                      {#if LEGACY_QUEUE_CONTROLS}
                       <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
                         <input type="hidden" name="job_id" value={job.id} />
                         <button type="submit" class="dropdown-item item-danger">
@@ -2250,6 +2163,7 @@
                           <span>Cancelar job</span>
                         </button>
                       </form>
+                      {/if}
                     </div>
                   {/if}
                 </div>
@@ -2260,7 +2174,7 @@
       {/if}
 
       <!-- 2. Prioridades da Staff -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'prioridades'}
+      {#if currentTab === 'resumo' || currentTab === ''}
       <section class="panel-card" style="margin-top: 24px;">
         <div class="panel-header">
           <div>
@@ -2278,7 +2192,7 @@
               <div class="staff-request-row">
                 <div class="req-work-thumb">
                   {#if req.works?.cover_id}
-                    <img src="/media/{req.works.cover_id}?size=thumb&v=3" alt="" width="34" height="46" loading="lazy" decoding="async" class="thumb-img" />
+                    <img onerror={coverFallback} src="/media/{req.works.cover_id}?size=thumb&v=3" alt="" width="34" height="46" loading="lazy" decoding="async" class="thumb-img" />
                   {:else}
                     <div class="thumb-placeholder">NOX</div>
                   {/if}
@@ -2371,12 +2285,12 @@
     <!-- Right Column: Próximos na Fila & Saúde das Fontes -->
     <div class="grid-secondary-col">
       <!-- 1. Próximos da Fila -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'proximos-capitulos'}
+      {#if currentTab === 'resumo' || currentTab === ''}
       <section class="panel-card">
         <div class="panel-header">
           <div>
             <h2 class="panel-title">Próximos da Fila</h2>
-            <p class="panel-sub">Ordenados por prioridade operacional e sort key canônica</p>
+            <p class="panel-sub">Na ordem em que o Importer escolhe: prioridade (P0, Staff, P1, P2) e horário previsto</p>
           </div>
         </div>
 
@@ -2413,7 +2327,16 @@
           <div>
             <h2 class="panel-title">Saúde das Fontes Operacionais</h2>
             <p class="panel-sub">
-              Provedores: <span style="color: #22c55e; font-weight: 600;">{data.activeSourcesCount ?? 0} operacionais ativos</span>
+              Provedores:
+              {#if data.sourcesQueryFailed}
+                <span role="alert" style="color:#ef4444;font-weight:600;">Falha ao consultar as fontes — contagem indisponível</span>
+              {:else if data.sourceHealthSummary}
+                {@const h = data.sourceHealthSummary}
+                <span style="color: #22c55e; font-weight: 600;">{h.operational} operacionais de {h.enabled} habilitadas</span>
+                <span style="color: #64748b;">· {h.healthy} saudáveis · {h.degraded} degradadas{#if h.rateLimited > 0} · {h.rateLimited} com limite{/if}{#if h.broken > 0} · {h.broken} quebradas{/if}{#if h.cooldown > 0} · {h.cooldown} em cooldown{/if}{#if h.unmeasured > 0} · {h.unmeasured} sem medição{/if}</span>
+              {:else}
+                <span style="color: #22c55e; font-weight: 600;">{data.activeSourcesCount ?? 0} operacionais ativos</span>
+              {/if}
               {#if (data.upstreamBlockedSourcesCount ?? 0) > 0}
                 <span style="color: #64748b; margin: 0 4px;">•</span>
                 <span style="color: #f59e0b;">{data.upstreamBlockedSourcesCount} pausadas por upstream ({data.counts?.blockedByUpstream ?? 0} jobs retidos no total)</span>
@@ -2452,6 +2375,10 @@
           </div>
         {/if}
 
+        {#if currentTab === 'fontes'}
+          <!-- M12: full list (enabled and disabled), filters, details and per-source retry -->
+          <ImporterSourcesPanel />
+        {:else}
         <div class="sources-list">
           {#each (data.operationalSources || data.sources) as src (src.id)}
             <div class="source-card {src.status === 'DEGRADED' ? 'source-card-degraded' : ''}">
@@ -2467,6 +2394,9 @@
                 <span class="source-status-tag status-{src.status.toLowerCase()}">
                   {src.status.replace('_', ' ')}
                 </span>
+                {#if src.health_state && src.health_state !== src.status}
+                  <span class="source-status-tag status-{src.health_state.toLowerCase()}">{src.health_state}</span>
+                {/if}
               </div>
               <div class="source-details">
                 <span class="source-rate">Taxa: {src.rate_limit_per_second} req/s</span>
@@ -2482,11 +2412,30 @@
           {/each}
         </div>
 
+        {/if}
+
+        {#if data.cooldownSources?.length && currentTab !== 'fontes'}
+          <div class="policy-group" style="margin-top: 16px;">
+            <h4 style="font-size: 0.8rem; color: #fbbf24; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
+              <Clock size={13} />
+              Em cooldown ({data.cooldownSources.length})
+            </h4>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              {#each data.cooldownSources as s (s.id)}
+                <div style="background: rgba(245, 158, 11, 0.06); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 6px; padding: 6px 10px; font-size: 0.75rem; display: flex; justify-content: space-between; align-items: center;">
+                  <strong style="color: #f3f4f6;">{s.name}</strong>
+                  <span style="font-size: 0.7rem; color: #94a3b8; font-family: monospace;">{s.cooldown_until ? `Próxima tentativa ${new Date(s.cooldown_until).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : 'Sem horário de retorno'}</span>
+                </div>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
         {#if (data.upstreamBlockedSources && data.upstreamBlockedSources.length > 0) || (data.excludedByPolicySources && data.excludedByPolicySources.length > 0)}
           <div class="policy-sources-wrapper" style="margin-top: 20px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 16px;">
             <div style="display: flex; gap: 16px; flex-wrap: wrap;">
               {#if data.upstreamBlockedSources && data.upstreamBlockedSources.length > 0}
-                <div class="policy-group" style="flex: 1; min-width: 280px;">
+                <div class="policy-group" style="flex: 1; min-width: min(280px, 100%);">
                   <h4 style="font-size: 0.8rem; color: #f59e0b; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
                     <AlertTriangle size={13} />
                     Fontes Bloqueadas Upstream ({data.upstreamBlockedSources.length})
@@ -2511,7 +2460,7 @@
               {/if}
 
               {#if data.excludedByPolicySources && data.excludedByPolicySources.length > 0}
-                <div class="policy-group" style="flex: 1; min-width: 280px;">
+                <div class="policy-group" style="flex: 1; min-width: min(280px, 100%);">
                   <h4 style="font-size: 0.8rem; color: #ef4444; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; font-weight: 600;">
                     <Shield size={13} />
                     Fontes Excluídas por Diretriz do Projeto ({data.excludedByPolicySources.length})
@@ -2544,10 +2493,12 @@
               <Activity size={16} />
               <h2 class="panel-title-inline">Diagnóstico Avançado & Falhas</h2>
             </div>
-            {#if data.counts.failed1h > 0}
-              <span class="badge-red-mini">{data.counts.failed1h} falhas recentes</span>
+            {#if data.counts.failed1h == null}
+              <span class="badge-red-mini">Contagem de falhas indisponível</span>
+            {:else if data.counts.failed1h > 0}
+              <span class="badge-red-mini">{data.counts.failed1h} bloqueadas na última hora</span>
             {:else}
-              <span class="badge-green-mini">Estável</span>
+              <span class="badge-green-mini">Sem bloqueios na última hora</span>
             {/if}
           </summary>
 
@@ -2557,7 +2508,7 @@
               <div class="diag-meta-grid">
                 <div class="diag-stat">
                   <span class="diag-label">Heap Usado</span>
-                  <strong class="diag-val">{data.telemetry.heap_used_mb} MB / {data.telemetry.heap_total_mb} MB</strong>
+                  <strong class="diag-val">{data.telemetry.heap_used_mb != null ? `${data.telemetry.heap_used_mb} MB / ${data.telemetry.heap_total_mb ?? '?'} MB` : 'não reportado'}</strong>
                 </div>
                 <div class="diag-stat">
                   <span class="diag-label">Array Buffers</span>
@@ -2754,6 +2705,7 @@
       <!-- Modal Actions -->
       <div class="modal-actions">
         {#if selectedJobForDetails.status === 'RETRY'}
+          {#if LEGACY_QUEUE_CONTROLS}
           <form method="POST" action="?/retryJob" use:enhance={() => { selectedJobForDetails = null; }}>
             <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
             <button type="submit" class="btn-modal-submit">
@@ -2761,9 +2713,11 @@
               <span>Retry Agora</span>
             </button>
           </form>
+          {/if}
         {/if}
 
         {#if selectedJobForDetails.status === 'PAUSED_BY_STAFF'}
+          {#if LEGACY_QUEUE_CONTROLS}
           <form method="POST" action="?/resumeJob" use:enhance={() => { selectedJobForDetails = null; }}>
             <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
             <button type="submit" class="btn-modal-submit">
@@ -2771,7 +2725,9 @@
               <span>Retomar Job</span>
             </button>
           </form>
+          {/if}
         {:else}
+          {#if LEGACY_QUEUE_CONTROLS}
           <form method="POST" action="?/pauseJob" use:enhance={() => { selectedJobForDetails = null; }}>
             <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
             <button type="submit" class="btn-modal-cancel">
@@ -2779,8 +2735,10 @@
               <span>Pausar (Staff)</span>
             </button>
           </form>
+          {/if}
         {/if}
 
+        {#if LEGACY_QUEUE_CONTROLS}
         <form method="POST" action="?/postponeJob" use:enhance={() => { selectedJobForDetails = null; }}>
           <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
           <input type="hidden" name="hours" value="6" />
@@ -2789,7 +2747,9 @@
             <span>Adiar (+6h)</span>
           </button>
         </form>
+        {/if}
 
+        {#if LEGACY_QUEUE_CONTROLS}
         <form method="POST" action="?/cancelJob" use:enhance={() => { selectedJobForDetails = null; }}>
           <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
           <button type="submit" class="btn-modal-danger">
@@ -2797,6 +2757,7 @@
             <span>Cancelar Job</span>
           </button>
         </form>
+        {/if}
 
         <button
           type="button"
@@ -2810,178 +2771,7 @@
   </div>
 {/if}
 
-<!-- Modal: Priorizar Obra Manualmente -->
-{#if showPrioritizeModal}
-  <div
-    class="modal-backdrop"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={() => (showPrioritizeModal = false)}
-    onkeydown={(e) => { if (e.key === 'Escape') showPrioritizeModal = false; }}
-  >
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="modal-card"
-      role="document"
-      onclick={(e) => e.stopPropagation()}
-    >
-      <div class="modal-header">
-        <div class="modal-title-wrap">
-          <Flame size={18} class="flame-icon" />
-          <h3 class="modal-title">Priorizar Obra no Importer</h3>
-        </div>
-        <button
-          type="button"
-          class="modal-close-btn"
-          onclick={() => (showPrioritizeModal = false)}
-        >
-          <X size={18} />
-        </button>
-      </div>
 
-      <p class="modal-desc">
-        A obra selecionada receberá prioridade operacional Staff (P: 85), ultrapassando a fila de rotina sem quebrar a Barreira Canônica.
-      </p>
-
-      <form method="POST" action="?/prioritize" use:enhance={() => {
-        submitting = true;
-        return async ({ update }) => {
-          submitting = false;
-          showPrioritizeModal = false;
-          await update();
-        };
-      }}>
-        <div class="modal-field">
-          <label for="work-select" class="field-label">Selecione a Obra</label>
-          <select
-            id="work-select"
-            name="work_id"
-            class="field-select"
-            required
-            bind:value={selectedWorkId}
-          >
-            <option value="" disabled selected>Escolha uma obra do catálogo...</option>
-            {#each data.catalogWorks as w (w.id)}
-              <option value={w.id}>{w.title}</option>
-            {/each}
-          </select>
-        </div>
-
-        <div class="modal-field">
-          <label for="reason-input" class="field-label">Motivo da priorização (opcional)</label>
-          <input
-            id="reason-input"
-            name="reason"
-            type="text"
-            class="field-input"
-            placeholder="Ex: Novo arco lançado, pedido de assinante, etc."
-            bind:value={reasonText}
-            maxlength="150"
-          />
-        </div>
-
-        <div class="modal-actions">
-          <button
-            type="button"
-            class="btn-modal-cancel"
-            onclick={() => (showPrioritizeModal = false)}
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            class="btn-modal-submit"
-            disabled={!selectedWorkId || submitting}
-          >
-            {#if submitting}
-              <span>Priorizando…</span>
-            {:else}
-              <Flame size={14} />
-              <span>Priorizar Imediatamente</span>
-            {/if}
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-{/if}
-
-<!-- Modal: Conflito de Prioridade Absoluta -->
-{#if form?.conflict && showConflictModal}
-  <div
-    class="modal-backdrop"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={() => (showConflictModal = false)}
-    onkeydown={(e) => { if (e.key === 'Escape') showConflictModal = false; }}
-  >
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div
-      class="modal-card conflict-card"
-      role="document"
-      onclick={(e) => e.stopPropagation()}
-    >
-      <div class="modal-header">
-        <div class="modal-title-wrap">
-          <AlertTriangle size={20} class="conflict-alert-icon" />
-          <h3 class="modal-title">Substituir Prioridade Absoluta?</h3>
-        </div>
-        <button
-          type="button"
-          class="modal-close-btn"
-          onclick={() => (showConflictModal = false)}
-        >
-          <X size={18} />
-        </button>
-      </div>
-
-      <p class="modal-desc">
-        Já existe uma prioridade absoluta ativa: <strong>{form.activeWorkTitle}</strong>.
-      </p>
-
-      <p class="conflict-prompt">
-        Deseja substituir a prioridade atual por esta nova obra?
-      </p>
-
-      <div class="modal-actions">
-        <button
-          type="button"
-          class="btn-modal-cancel"
-          onclick={() => (showConflictModal = false)}
-        >
-          Não
-        </button>
-        <form method="POST" action="?/prioritize" use:enhance={() => {
-          submitting = true;
-          return async ({ update }) => {
-            submitting = false;
-            showConflictModal = false;
-            await update();
-          };
-        }}>
-          <input type="hidden" name="work_id" value={form.workId} />
-          <input type="hidden" name="force_replace" value="true" />
-          <button
-            type="submit"
-            class="btn-modal-submit replace-btn"
-            disabled={submitting}
-          >
-            {#if submitting}
-              <span>Substituindo…</span>
-            {:else}
-              <Flame size={14} />
-              <span>Substituir prioridade</span>
-            {/if}
-          </button>
-        </form>
-      </div>
-    </div>
-  </div>
-{/if}
 
 <!-- Modal: Confirmação de Cancelamento de Prioridade Absoluta -->
 {#if showCancelConfirmModal && data.activeFocus}
@@ -3271,7 +3061,7 @@
 
   /* Single Column Mode for Focused Tabs */
   .importer-grid.single-col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .importer-grid.single-col .grid-primary-col,
   .importer-grid.single-col .grid-secondary-col {
@@ -3299,25 +3089,24 @@
   }
 
   @media (max-width: 640px) {
+    /* One swipeable row: the old 2-column grid pushed content ~260px down (B-019). */
     .importer-tabs-nav {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      align-items: stretch;
-      overflow-x: visible;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scroll-snap-type: x proximity;
+      scrollbar-width: none;
       gap: 8px;
-      margin-bottom: 20px;
-      padding-bottom: 0;
-      border-bottom: 0;
+      margin: 0 -12px 20px;
+      padding: 0 12px 10px;
     }
+    .importer-tabs-nav::-webkit-scrollbar { display: none; }
 
     .importer-tab-link {
-      min-width: 0;
-      min-height: 42px;
-      justify-content: flex-start;
-      padding: 8px 10px;
-      white-space: normal;
-      text-align: left;
-      line-height: 1.2;
+      flex: 0 0 auto;
+      min-height: 44px;
+      padding: 8px 12px;
+      white-space: nowrap;
+      scroll-snap-align: start;
     }
 
     .importer-tab-link :global(svg) {
@@ -3696,7 +3485,7 @@
   /* Próximas Obras Grid */
   .proximas-obras-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
     gap: 14px;
     margin-top: 16px;
   }
@@ -3954,7 +3743,7 @@
 
   .retry-details-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
     gap: 10px 16px;
   }
 
@@ -4488,7 +4277,7 @@
 
   .adaptive-cards-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
     gap: 16px;
   }
 
@@ -4752,7 +4541,7 @@
   /* Importer Layout Grid */
   .importer-grid {
     display: grid;
-    grid-template-columns: 1.6fr 1fr;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
     gap: 28px;
     align-items: flex-start;
     min-width: 0;
@@ -4761,7 +4550,7 @@
 
   @media (max-width: 1024px) {
     .importer-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -5954,6 +5743,7 @@
 
   .queued-sub {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     font-size: 11px;
@@ -6444,7 +6234,7 @@
 
   .diag-meta-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
     gap: 10px;
   }
 
@@ -6497,6 +6287,7 @@
 
   .fail-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     font-size: 11.5px;
@@ -6717,7 +6508,7 @@
 
   .candidates-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
     gap: 12px;
   }
 
@@ -6787,7 +6578,6 @@
     background: rgba(0, 0, 0, 0.8);
   }
 
-  .candidate-provider-badge.provider-kuro { background: rgba(124, 58, 237, 0.95); }
   .candidate-provider-badge.provider-nexus { background: rgba(37, 99, 235, 0.95); }
   .candidate-provider-badge.provider-mangaflix { background: rgba(217, 119, 6, 0.95); }
   .candidate-provider-badge.provider-manhastro { background: rgba(5, 150, 105, 0.95); }
@@ -7666,4 +7456,23 @@
   .text-amber { color: #f59e0b; }
   .text-cyan { color: #06b6d4; }
   .text-purple { color: #a855f7; }
+  .lite-gaps-muted { color: var(--text-muted, #9aa0b4); font-size: .85rem; margin: 0; max-width: 60ch; }
+  .snapshot-partial-alert { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; color: #fcd34d; background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.35); font-size: 0.9rem; }
+  .legacy-controls-note { font-size: 0.75rem; color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.35); border-radius: 8px; padding: 4px 10px; }
+.snapshot-stamp { font-size: 0.75rem; color: var(--text-muted, #94a3b8); align-self: center; }
+  .snapshot-stamp.snapshot-error { color: #fbbf24; }
+.resumo-gaps { margin: 1rem 0; padding: 0.9rem 1rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; }
+  .resumo-gaps h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+  .resumo-gaps h3 small { font-weight: 400; opacity: 0.7; }
+  .resumo-gaps-row { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: baseline; }
+  .resumo-gaps-row .is-blocked strong { color: #f87171; }
+.resumo-period { margin: 1rem 0; padding: 0.9rem 1rem; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; }
+  .period-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem; }
+  .period-head h3 { margin: 0; font-size: 0.95rem; }
+  .period-choices { display: inline-flex; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; overflow: hidden; }
+  .period-choices button { background: none; border: 0; color: inherit; padding: 0.45rem 0.8rem; min-height: 40px; cursor: pointer; }
+  .period-choices button.active { background: rgba(212,175,55,0.2); font-weight: 600; }
+  .period-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 0.75rem 0 0.4rem; }
+  .period-bar { flex: 1; background: #d4af37; border-radius: 2px 2px 0 0; min-width: 2px; }
+  .period-bar.zero { background: rgba(255,255,255,0.12); }
 </style>

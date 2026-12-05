@@ -1,4 +1,5 @@
 import { json, error } from '@sveltejs/kit';
+import { discardUnreferencedMedia } from '$lib/server/media-discard';
 import { z } from 'zod';
 import { member } from '$lib/server/db';
 import { dispatchMentions } from '$lib/server/mentions';
@@ -12,7 +13,28 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
-import { setMemberSiteRoleAndAudit, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+import { canModerateCommunity, setMemberSiteRoleAndAudit, setMemberSuspensionAndAudit } from '$lib/server/admin-rbac';
+
+/** Moderator actions on someone else's comment leave an audit row; a failed insert is logged, never silent. */
+async function auditModeration(env: any, actorId: string, action: string, targetId: string, metadata: Record<string, unknown>) {
+  await executeYugabyteSql(
+    `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb);`,
+    [actorId, action, targetId, JSON.stringify(metadata)],
+    env
+  ).catch((e: any) => console.error('[MODERATION_AUDIT_FAIL]', action, targetId, e?.message || e));
+}
+import {
+  EDITOR_ACTIONS,
+  OWNER_ACTIONS,
+  runEditorAction,
+  runOwnerAction,
+  type EditorAction,
+  type OwnerAction
+} from '$lib/server/editor-actions';
+import { isSiteStaffRole } from '$lib/role-labels';
+// Owner-scope actions a Moderador may run; settings, hard deletes and test-account flags stay Líder-only.
+const MODERATOR_OWNER_ACTIONS: readonly string[] = ['suspend_member', 'suspend', 'set_role', 'role', 'moderate'];
+
 export const POST = async ({ request, locals, platform }: any) => {
   member(locals);
   const text = await request.text();
@@ -31,10 +53,12 @@ export const POST = async ({ request, locals, platform }: any) => {
   }
 
   // Strict server-side RBAC guard using verified locals.role before touching any RPC
-  if (body.scope === 'owner' && locals.role !== 'ADMIN') {
+  // Owner scope: Líder only, except member management and comment moderation, which a Moderador also runs
+  // (admin-rbac then limits a Moderador to Staff/User changes and never touches a Líder).
+  if (body.scope === 'owner' && !(locals.role === 'ADMIN' || (locals.role === 'MODERATOR' && MODERATOR_OWNER_ACTIONS.includes(body.action)))) {
     error(403, 'Esta ação é exclusiva da liderança do site.');
   }
-  if (body.scope === 'editor' && !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (body.scope === 'editor' && !isSiteStaffRole(locals.role)) {
     error(403, 'Esta ação é exclusiva da equipe editorial.');
   }
 
@@ -108,7 +132,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const commentId = body.data?.comment_id ? String(body.data.comment_id) : (body.data?.id ? String(body.data.id) : null);
     if (!commentId) error(400, 'ID do comentário obrigatório');
 
-    const isStaff = ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '');
+    const isStaff = canModerateCommunity(locals.role);
 
     // 1. Fetch target comment from YugabyteDB
     const targetRes = await executeYugabyteSql<{ id: string; user_id: string; chapter_id: string; work_id: string }>(
@@ -145,6 +169,12 @@ export const POST = async ({ request, locals, platform }: any) => {
     });
 
     const deletedIds = (deleteRes?.rows || []).map((r) => r.id);
+    if (targetComment.user_id !== locals.user.id) {
+      await auditModeration(platform?.env, locals.user.id, 'moderation_comment_delete_api', commentId, {
+        comment_author_id: targetComment.user_id,
+        removed_ids: deletedIds
+      });
+    }
     return json({
       ok: true,
       deleted_id: targetComment.id,
@@ -176,14 +206,25 @@ export const POST = async ({ request, locals, platform }: any) => {
     // Role check: Author or verified Staff/Admin
     const r = (locals.role || '').toUpperCase();
     const isAuthorized =
-      targetComment.user_id === locals.user.id ||
-      ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(r);
+      targetComment.user_id === locals.user.id || canModerateCommunity(r);
 
     if (!isAuthorized) {
       error(403, 'Você não tem permissão para moderar esta mídia');
     }
 
     let updatedBody = targetComment.body || '';
+    // B-120: moderation by someone other than the author is audited in the same statement as the UPDATE (atomic).
+    const reason = body.data?.reason ? String(body.data.reason).trim().slice(0, 500) : null;
+    const moderate = (sql: string, params: unknown[], result: string) =>
+      targetComment.user_id === locals.user!.id
+        ? executeYugabyteSql(sql, params, platform?.env)
+        : executeYugabyteSql(
+            `WITH u AS (${sql} RETURNING id)
+             INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
+             SELECT $${params.length + 1}::uuid, 'comment_moderate_media', u.id, $${params.length + 2}::jsonb FROM u`,
+            [...params, locals.user!.id, JSON.stringify({ mode, result, media_url: mediaUrl, author_id: targetComment.user_id, reason })],
+            platform?.env
+          );
 
     if (mode === 'remove') {
       const escapedUrl = mediaUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -192,18 +233,10 @@ export const POST = async ({ request, locals, platform }: any) => {
       updatedBody = updatedBody.replace(/\n{3,}/g, '\n\n').trim();
 
       if (!updatedBody) {
-        await executeYugabyteSql(
-          `UPDATE comments SET removed = true, deleted = true, updated_at = NOW() WHERE id = $1;`,
-          [commentId],
-          platform?.env
-        );
+        await moderate(`UPDATE comments SET removed = true, deleted = true, updated_at = NOW() WHERE id = $1`, [commentId], 'removed_and_deleted');
         return json({ ok: true, commentId, action: 'removed_and_deleted', empty: true });
       } else {
-        await executeYugabyteSql(
-          `UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2;`,
-          [updatedBody, commentId],
-          platform?.env
-        );
+        await moderate(`UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2`, [updatedBody, commentId], 'removed_media');
         return json({ ok: true, commentId, action: 'removed_media', newBody: updatedBody });
       }
     } else if (mode === 'spoiler') {
@@ -218,11 +251,7 @@ export const POST = async ({ request, locals, platform }: any) => {
           updatedBody = updatedBody.replace(plainRegex, `||![](${mediaUrl})||`);
         }
 
-        await executeYugabyteSql(
-          `UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2;`,
-          [updatedBody, commentId],
-          platform?.env
-        );
+        await moderate(`UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2`, [updatedBody, commentId], 'spoiler_applied');
       }
 
       return json({ ok: true, commentId, action: 'spoiler_applied', newBody: updatedBody });
@@ -833,7 +862,9 @@ export const POST = async ({ request, locals, platform }: any) => {
     data = { ok: true, slot, equipped: !isUnequip, item_id: finalVal };
     problem = null;
   } else if (body.scope === 'owner') {
-    if (locals.role !== 'ADMIN') error(403, 'Esta ação é exclusiva da liderança do site.');
+    if (!(locals.role === 'ADMIN' || (locals.role === 'MODERATOR' && MODERATOR_OWNER_ACTIONS.includes(body.action)))) {
+      error(403, 'Esta ação é exclusiva da liderança do site.');
+    }
     const targetUserId = body.data?.user_id ? String(body.data.user_id) : (body.data?.id ? String(body.data.id) : null);
     if (body.action === 'suspend_member' || body.action === 'suspend') {
       if (!targetUserId) error(400, 'ID do usuário obrigatório.');
@@ -863,12 +894,10 @@ export const POST = async ({ request, locals, platform }: any) => {
       problem = null;
     } else {
       try {
-        const res = await executeYugabyteSql(
-          `SELECT public.owner_action($1, $2::jsonb) AS result;`,
-          [body.action, JSON.stringify(body.data)],
-          platform?.env
-        );
-        data = res.rows[0]?.result || { ok: true };
+        if (!(OWNER_ACTIONS as readonly string[]).includes(body.action)) {
+          error(400, `Ação não suportada: ${body.scope}.${body.action}`);
+        }
+        data = await runOwnerAction(body.action as OwnerAction, body.data, locals.user.id, platform?.env);
         problem = null;
       } catch (err: any) {
         problem = err;
@@ -877,12 +906,12 @@ export const POST = async ({ request, locals, platform }: any) => {
   } else {
     try {
       if (isCanonicalChapterWrite) {
-        const rpcRes = await executeYugabyteSql(
-          `SELECT public.editor_chapter_identity_action($1::jsonb) AS result;`,
-          [JSON.stringify(body.data)],
-          platform?.env
-        );
-        data = rpcRes.rows[0]?.result;
+        // B-072: was public.editor_chapter_identity_action() (is_editor()/auth.uid(), absent in production).
+        data = await runEditorAction('chapter', body.data, locals.user.id, platform?.env);
+        problem = null;
+      } else if (body.scope === 'editor' && (EDITOR_ACTIONS as readonly string[]).includes(body.action)) {
+        // The scope check matters: member requests also fall into this branch, and line ~37 only vets 'editor'.
+        data = await runEditorAction(body.action as EditorAction, body.data, locals.user.id, platform?.env, locals.role);
         problem = null;
       } else {
         error(400, `Ação não suportada: ${body.scope}.${body.action}`);
@@ -892,7 +921,19 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
   }
 
-  if (problem) error(problem.code === '42501' ? 403 : 400, problem.message || 'Erro ao processar ação');
+  if (problem) {
+    // An HttpError thrown inside the try keeps its status and its text in body.message (it used to become
+    // the generic message, hiding "Ação não suportada").
+    if (problem.status && problem.body?.message) error(problem.status, problem.body.message);
+    if (problem.code === '23505') error(409, 'Já existe um registro com este identificador (slug ou ID).');
+    error(problem.code === '42501' ? 403 : 400, problem.message || 'Erro ao processar ação');
+  }
+
+  if (body.action === 'delete_shop_item' && data?.assetMediaId) {
+    // after commit, so a rolled-back delete never loses its image; still-referenced media is kept by the guard
+    await discardUnreferencedMedia(String(data.assetMediaId), { purpose: 'cosmetic' }, platform?.env).catch(() => false);
+    delete data.assetMediaId;
+  }
 
   if (targetWorkId) {
     invalidateObraAuxCache(targetWorkId);

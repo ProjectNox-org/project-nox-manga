@@ -1,9 +1,10 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { loadSnapshot } from '$lib/server/importer-snapshot';
+import { isSiteStaffRole } from '$lib/role-labels';
 
 export const GET: RequestHandler = async (event) => {
   const { locals, url } = event;
-  if (!locals.user || !['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !isSiteStaffRole(locals.role)) {
     return json({ error: 'Não autorizado' }, { status: 403 });
   }
 
@@ -12,6 +13,7 @@ export const GET: RequestHandler = async (event) => {
     const data = await loadSnapshot(event, { forceRefresh });
     return json({ success: true, data });
   } catch (err: any) {
-    return json({ success: false, error: err.message }, { status: 503 });
+    console.error('[IMPORTER_SNAPSHOT_FAIL]', err?.message || err);
+    return json({ success: false, error: 'Snapshot do Importer indisponível no momento.' }, { status: 503 });
   }
 };
