@@ -45,10 +45,10 @@ describe('Yugabyte alias search', () => {
     expect(sql).toContain('JOIN works ON works.id = paged.id');
     expect(sql).toContain('wt.work_id=works.id');
     expect(sql).toContain('ORDER BY title ASC, id ASC');
-    // B-009: the anchor word is bound as $2, never inlined into the SQL text.
-    expect(sql).toContain('works.search_text ILIKE $2');
+    // B-009: the anchor word is bound as a parameter (last), never inlined into the SQL text.
+    expect(sql).toContain('works.search_text ILIKE $6');
     expect(sql).not.toContain("'%혼자만%'");
-    expect(params).toEqual(['%나 혼자만 레벨업%', '%혼자만%', 'MANHWA', 'action', 20, 20]);
+    expect(params).toEqual(['%나 혼자만 레벨업%', 'MANHWA', 'action', 20, 20, '%혼자만%']);
   });
 
   it('does not turn wildcard input into an unbounded match', async () => {
@@ -115,6 +115,12 @@ describe('Yugabyte alias search', () => {
     expect(query.mock.calls[1][0]).toContain("concat_ws(' ', works.title, works.author, works.artist");
     expect(query.mock.calls[1][0]).not.toContain('COALESCE(works.search_text');
     expect(query.mock.calls[1][0]).toContain('works.search_text IS NULL');
+    // B-042: pg rejects a sent parameter the SQL never references ("could not
+    // determine data type of parameter $N"), so each call binds exactly $1..$n.
+    for (const [sql, params] of query.mock.calls) {
+      const refs = new Set([...sql.matchAll(/\$(\d+)/g)].map((m: RegExpMatchArray) => Number(m[1])));
+      expect([...refs].sort((a, b) => a - b)).toEqual(params.map((_: unknown, i: number) => i + 1));
+    }
   });
 
   it('serves public API alias searches from the authoritative catalog', async () => {
