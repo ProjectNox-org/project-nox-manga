@@ -1195,6 +1195,8 @@
   .admin-content {
     min-width: 0;
     padding: 14px 0 48px 0;
+    /* B-105: also a <main>, so app.css `main { z-index: 1 }` would trap fixed modals under the header. */
+    z-index: auto;
   }
 
   .admin-page-container {
