@@ -86,4 +86,3 @@ test('chapter pages are encoded as lossless WebP', async ({ page }) => {
   });
   expect(maxDiff).toBe(0);
 });
-

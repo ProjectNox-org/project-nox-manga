@@ -165,4 +165,3 @@ describe('handleError for a missing route', () => {
     expect(body).toEqual({ message: 'Erro interno no servidor' });
   });
 });
-
