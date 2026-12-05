@@ -18,6 +18,8 @@ vi.mock('$lib/server/yugabyte', () => ({
 describe('health requires evidence', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // the page measures the public site with fetch: no real network in tests (site unreachable by default)
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
   });
 
   it('does not report healthy components or zero errors when telemetry is missing', async () => {
@@ -31,12 +33,14 @@ describe('health requires evidence', () => {
       platform: { env: {} }
     } as any);
 
-    expect(data.overall.status).toBe('ATENCAO');
-    expect(data.components.web.status).toBe('SEM_DADOS');
+    // unreachable public site is a real outage, never "sem dados"
+    expect(data.overall.status).toBe('CRITICO');
+    expect(data.components.web.status).toBe('CRITICO');
+    expect(data.components.web.details.Resposta).toBe('fetch failed');
+    expect(data.components.mobile.status).toBe('CRITICO');
+    expect(data.components.reader.status).toBe('SEM_DADOS');
     expect(data.components.database.status).toBe('SEM_DADOS');
     expect(data.components.importer.status).toBe('SEM_DADOS');
-    expect(data.components.web.details).toEqual({});
-    expect(data.components.mobile.status).toBe('SEM_DADOS');
     expect(data.components.sources.status).toBe('SEM_DADOS');
     expect(data.components.readiness.status).toBe('SEM_DADOS');
   });
@@ -154,5 +158,17 @@ describe('health database saturation (B-045)', () => {
     const data = await load({ locals: { user: { id: 'admin' }, role: 'ADMIN' }, platform: { env: {} } } as any);
     expect(data.components.database.details['Conexões']).toBe('13 / 30');
     expect(data.components.database.status).toBe('BOM');
+  });
+
+  it('rates web and mobile from a real response time', async () => {
+    vi.resetModules();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } })));
+    mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
+    mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+    const { load } = await import('../src/routes/admin/health/+page.server');
+    const data = await load({ locals: { user: { id: 'admin' }, role: 'ADMIN' }, platform: { env: {} } } as any);
+    expect(data.components.web.status).toBe('BOM');
+    expect(data.components.mobile.status).toBe('BOM');
+    expect(data.components.web.details.Resposta).toBe('HTTP 200');
   });
 });
