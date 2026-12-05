@@ -2593,20 +2593,6 @@
             </div>
           </div>
 
-          {#if showSuccess}
-            <div class="success-banner">
-              <CheckCircle2 size={16} />
-              <span>Configurações salvas com sucesso!</span>
-            </div>
-          {/if}
-
-          {#if form?.message}
-            <div class="error-banner">
-              <AlertCircle size={16} />
-              <span>{form.message}</span>
-            </div>
-          {/if}
-
           <SettingsTab
             currentScan={data.currentScan}
             integrations={integrations}
@@ -2616,7 +2602,7 @@
             currentUserId={data.userId}
             userRole={data.userRole}
             isOwner={data.userRole === 'OWNER'}
-            isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+            isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
           />
         </div>
 
