@@ -6,10 +6,10 @@ export default {
       mode: 'auto',
       directives: {
         'default-src': ['self'],
-        'script-src': ['self', 'unsafe-inline'],
+        'script-src': ['self'],
         'style-src': ['self', 'unsafe-inline', 'https://fonts.googleapis.com'],
         'font-src': ['self', 'https://fonts.gstatic.com'],
-        'img-src': ['self', 'blob:', 'data:', 'https:', 'http:'],
+        'img-src': ['self', 'blob:', 'data:', 'https:'],
         'connect-src': ['self'],
         'frame-ancestors': ['none'],
         'object-src': ['none'],
