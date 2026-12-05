@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 
 const EVID = '/home/awerkori/nox-claude-security/missao/evidencias';
 const ROUTES = ['/', '/dmca', '/privacidade', '/sobre'];
+const PRERENDERED = ['/dmca', '/privacidade', '/sobre'];
 const VIEWPORTS = [
 	{ name: 'desktop', width: 1280, height: 800 },
 	{ name: 'mobile', width: 390, height: 844 }
@@ -33,7 +34,8 @@ for (const route of ROUTES) {
 
 		const response = await page.goto(route, { waitUntil: 'load' });
 		expect(response, `resposta de ${route}`).not.toBeNull();
-		expect(response!.headers()['x-robots-tag'] ?? '').toMatch(/noindex/);
+		// Prerendered pages are served as static assets (no hooks): they rely on the meta robots tag below.
+		if (!PRERENDERED.includes(route)) expect(response!.headers()['x-robots-tag'] ?? '').toMatch(/noindex/);
 		await expect(page.locator('meta[name="robots"][content*="noindex"]')).toHaveCount(1);
 		await page.waitForTimeout(500);
 
