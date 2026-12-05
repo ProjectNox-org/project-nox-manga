@@ -32,6 +32,16 @@
   let title = $state(initial.work?.title || '');
   let slug = $state(initial.work?.slug || '');
   let cover = $state(initial.work?.cover_id || '');
+  // M31: copy with a faithful message; when the clipboard is refused the value stays on screen to copy by hand.
+  let copyMsg = $state('');
+  async function copyText(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copyMsg = `${label} copiado: ${value}`;
+    } catch {
+      copyMsg = `Não foi possível copiar automaticamente. ${label}: ${value}`;
+    }
+  }
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
@@ -280,6 +290,8 @@
       <h1 class="page-title">{data.work ? data.work.title : 'Cadastrar Nova Obra'}</h1>
       {#if data.work}
         <span class="slug-preview">/obra/{data.work.slug}</span>
+        <button type="button" class="btn-copy" data-testid="copiar-link-obra" onclick={() => copyText(`${location.origin}/obra/${data.work.slug}`, 'Link')}>Copiar link</button>
+        {#if copyMsg}<span class="copy-msg" role="status">{copyMsg}</span>{/if}
       {/if}
     </div>
 
@@ -972,6 +984,22 @@
 </div>
 
 <style>
+  .btn-copy {
+    margin-left: 8px;
+    padding: 2px 10px;
+    font-size: 12px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .copy-msg {
+    margin-left: 8px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
   .work-editor-shell {
     display: flex;
     flex-direction: column;

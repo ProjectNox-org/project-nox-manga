@@ -236,7 +236,7 @@
             <!-- Target Title and Link -->
             <div class="cluster-target-title-block">
               {#if cluster.targetLink}
-                <a href={cluster.targetLink} class="cluster-target-link" target="_blank">
+                <a href={cluster.targetLink} class="cluster-target-link" target="_blank" rel="noopener noreferrer">
                   <h3 class="cluster-target-heading">{cluster.targetTitle}</h3>
                   <ArrowUpRight size={14} />
                 </a>
@@ -453,7 +453,7 @@
               {#if report.target_type === 'WORK' && report.work}
                 <div class="target-item">
                   <span class="target-label">Obra:</span>
-                  <a href="/admin/obras/{report.work.id}" class="target-link" target="_blank">
+                  <a href="/admin/obras/{report.work.id}" class="target-link" target="_blank" rel="noopener noreferrer">
                     <strong>{report.work.title}</strong>
                     <ArrowUpRight size={12} />
                   </a>

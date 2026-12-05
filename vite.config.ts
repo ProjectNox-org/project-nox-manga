@@ -2,6 +2,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 function isFsWritable(): boolean {
   try {
@@ -14,9 +15,21 @@ function isFsWritable(): boolean {
 
 const writable = isFsWritable();
 
+// M31-009: the panel shows which build is running. Cloudflare builds expose the SHA in env; locally ask git.
+function buildCommit(): string {
+  const fromEnv = process.env.WORKERS_CI_COMMIT_SHA || process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA;
+  if (fromEnv) return fromEnv.slice(0, 12);
+  try {
+    return execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+}
+
 export default defineConfig({
   ...(writable ? { cacheDir: '/tmp/vite-cache' } : {}),
   plugins: writable ? [sveltekit()] : [],
+  define: { __APP_COMMIT__: JSON.stringify(buildCommit()), __APP_BUILT_AT__: JSON.stringify(new Date().toISOString()) },
   resolve: {
     alias: {
       $lib: path.resolve('./src/lib'),

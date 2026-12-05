@@ -11,6 +11,8 @@ export interface AppUser {
 }
 
 declare global {
+  const __APP_COMMIT__: string;
+  const __APP_BUILT_AT__: string;
   namespace App {
     interface Locals {
       user: AppUser | null;

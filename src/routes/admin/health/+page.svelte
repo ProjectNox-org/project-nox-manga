@@ -120,6 +120,9 @@
         </div>
         <h1 class="health-title">Saúde do Sistema</h1>
         <p class="health-subtitle">{data.overall.message}</p>
+        <p class="health-version" data-testid="app-versao">
+          Versão em execução: {__APP_COMMIT__ || 'desconhecida'} · build {new Date(__APP_BUILT_AT__).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}
+        </p>
       </div>
     </div>
     <div class="header-actions">
@@ -578,6 +581,11 @@
 </div>
 
 <style>
+  .health-version {
+    margin: 4px 0 0;
+    font-size: 12px;
+    opacity: 0.8;
+  }
   .health-dashboard {
     max-width: 1300px;
     margin: 0 auto;

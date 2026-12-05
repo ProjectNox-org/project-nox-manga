@@ -1357,7 +1357,7 @@
                       {/if}
                     </div>
                     <div class="health-work-text">
-                      <a href="/obra/{item.work?.slug || ''}" target="_blank" class="health-work-link">
+                      <a href="/obra/{item.work?.slug || ''}" target="_blank" rel="noopener noreferrer" class="health-work-link">
                         {item.work?.title || 'Obra Desconhecida'}
                         <ExternalLink size={12} />
                       </a>

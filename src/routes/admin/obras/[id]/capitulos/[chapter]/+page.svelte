@@ -361,6 +361,17 @@
       busy = false;
     }
   }
+
+  // M31: copy with a faithful message; when the clipboard is refused the value stays on screen to copy by hand.
+  let copyMsg = $state('');
+  async function copyText(value: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copyMsg = `${label} copiado: ${value}`;
+    } catch {
+      copyMsg = `Não foi possível copiar automaticamente. ${label}: ${value}`;
+    }
+  }
 </script>
 
 <svelte:head>
@@ -374,6 +385,10 @@
       <a href="/admin/obras/{data.work.id}">{data.work.title}</a>
       <span>/</span>
       <span>{data.chapter ? `Capítulo ${number || 'Especial'}` : 'Adicionar capítulo'}</span>
+      {#if data.chapter}
+        <button type="button" class="btn-copy" data-testid="copiar-id-capitulo" onclick={() => copyText(data.chapter.id, 'ID do capítulo')}>Copiar ID</button>
+        {#if copyMsg}<span class="copy-msg" role="status">{copyMsg}</span>{/if}
+      {/if}
     </div>
 
     <div class="header-title-bar">
@@ -827,6 +842,22 @@
 </div>
 
 <style>
+  .btn-copy {
+    margin-left: 8px;
+    padding: 2px 10px;
+    font-size: 12px;
+    border: 1px solid var(--border-color, #444);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    min-height: 32px;
+  }
+  .copy-msg {
+    margin-left: 8px;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
   .chapter-editor-view {
     display: flex;
     flex-direction: column;
