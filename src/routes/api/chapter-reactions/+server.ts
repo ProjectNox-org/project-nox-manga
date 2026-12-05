@@ -1,3 +1,4 @@
+import { visitorKey } from '$lib/server/visitor';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
 
@@ -11,19 +12,7 @@ export const GET: RequestHandler = async ({ url, locals, cookies, platform }: an
     return json({ error: 'chapterId é obrigatório' }, { status: 400 });
   }
 
-  let visitorId = locals.user?.id;
-  if (!visitorId) {
-    visitorId = cookies.get('nox-vid');
-    if (!visitorId) {
-      visitorId = crypto.randomUUID();
-      cookies.set('nox-vid', visitorId, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-        maxAge: 31536000 // 1 year
-      });
-    }
-  }
+  const visitorId = visitorKey(locals.user?.id, cookies)!;
 
   return withYugabyteReadSession(platform?.env, async (platformEnv) => {
     try {
@@ -83,19 +72,7 @@ export const POST: RequestHandler = async ({ request, locals, cookies, platform 
     return json({ error: 'Emoji inválido' }, { status: 400 });
   }
 
-  let visitorId = locals.user?.id;
-  if (!visitorId) {
-    visitorId = cookies.get('nox-vid');
-    if (!visitorId) {
-      visitorId = crypto.randomUUID();
-      cookies.set('nox-vid', visitorId, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'lax',
-        maxAge: 31536000
-      });
-    }
-  }
+  const visitorId = visitorKey(locals.user?.id, cookies)!;
 
   const platformEnv = platform?.env;
 

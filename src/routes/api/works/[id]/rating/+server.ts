@@ -1,10 +1,10 @@
+import { visitorKey } from '$lib/server/visitor';
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { getWorkRating, setWorkRating, removeWorkRating } from '$lib/server/ratings';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // In-memory sliding-window rate limiter per visitor/IP to prevent vote flooding
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
@@ -29,18 +29,7 @@ function checkRateLimit(key: string, limit = 10, windowMs = 30_000): boolean {
 }
 
 function resolveVisitorId(locals: App.Locals, cookies: any): string {
-  if (locals.user?.id) return locals.user.id;
-  let vid = cookies.get('nox-vid');
-  if (!vid || !UUID_REGEX.test(vid)) {
-    vid = crypto.randomUUID();
-    cookies.set('nox-vid', vid, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 31536000 // 1 year
-    });
-  }
-  return vid;
+  return visitorKey(locals.user?.id, cookies)!;
 }
 
 export const GET: RequestHandler = async ({ params, locals, cookies, platform }) => {
