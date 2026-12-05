@@ -65,10 +65,36 @@
     })
   );
   let dirty = $derived(JSON.stringify({ number, title, chapterKind, edition, language, pages: pages.map((p) => p.id) }) !== savedVersion);
+  // B-084: pages uploaded in this visit and not saved in the chapter yet. If the staff member gives them up
+  // (removes the page or leaves without saving) the media is discarded instead of staying orphaned in STAFF_STORAGE.
+  const unsavedUploads = new Set<string>();
+  function discardUnsaved(ids: string[], beacon = false) {
+    const gone = ids.filter((id) => unsavedUploads.delete(id));
+    if (!gone.length) return;
+    const body = JSON.stringify({ ids: gone });
+    if (beacon) navigator.sendBeacon('/api/upload/discard', new Blob([body], { type: 'text/plain' }));
+    else void fetch('/api/upload/discard', { method: 'POST', body, keepalive: true }).catch(() => {});
+  }
+  function removePage(index: number) {
+    const id = pages[index]?.id;
+    pages = pages.filter((_, i) => i !== index);
+    if (id && !pages.some((p) => p.id === id)) discardUnsaved([id]);
+  }
   beforeNavigate(({ cancel, willUnload }) => {
     if (savedNavigation || (!dirty && !pendingUploads.length && !uploading)) return;
-    if (willUnload || !window.confirm('Há páginas pendentes ou alterações não salvas. Sair desta página?'))
+    if (willUnload || !window.confirm('Há páginas pendentes ou alterações não salvas. Sair desta página?')) {
       cancel();
+      return;
+    }
+    discardUnsaved([...unsavedUploads]);
+  });
+  $effect(() => {
+    // real unload only: a page kept in the back/forward cache still shows these pages and may save them
+    const onHide = (e: PageTransitionEvent) => {
+      if (!e.persisted && !savedNavigation) discardUnsaved([...unsavedUploads], true);
+    };
+    window.addEventListener('pagehide', onHide);
+    return () => window.removeEventListener('pagehide', onHide);
   });
   async function loadFinals() {
     loadingFinals = true;
@@ -213,9 +239,10 @@
           return results;
         },
         (results, file) => {
-          results.forEach((result: any, n: number) =>
-            pages.push({ id: result.id, name: results.length > 1 ? `${file.name} (parte ${n + 1}/${results.length})` : file.name })
-          );
+          results.forEach((result: any, n: number) => {
+            unsavedUploads.add(result.id);
+            pages.push({ id: result.id, name: results.length > 1 ? `${file.name} (parte ${n + 1}/${results.length})` : file.name });
+          });
           batchDone++;
           progress = Math.round((batchDone / batchTotal) * 100);
           lastProgressTime = Date.now();
@@ -310,6 +337,7 @@
         scans: selectedScanIds
       });
       savedVersion = JSON.stringify({ number, title, chapterKind, edition, language, pages: pages.map((p) => p.id) });
+      unsavedUploads.clear(); // now linked to the chapter
       confirmed = false;
       if (!data.chapter) {
         savedNavigation = true;
@@ -739,7 +767,7 @@
                   <button
                     aria-label="Remover página {index + 1}"
                     disabled={busy}
-                    onclick={() => (pages = pages.filter((_, i) => i !== index))}
+                    onclick={() => removePage(index)}
                   >
                     Remover
                   </button>
