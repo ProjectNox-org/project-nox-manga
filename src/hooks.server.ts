@@ -430,6 +430,12 @@ export const handle: Handle = async ({ event, resolve }) => {
   // state into concurrent ones, so each request works on its own shallow copy.
   event.platform = { ...(event.platform as any) };
 
+  // SvelteKit throws a plain Error (→ 500) for the reserved `?/default` action name
+  // (kit runtime/server/page/actions.js); it is a client error.
+  if (event.request.method === 'POST' && event.url.searchParams.has('/default')) {
+    return new Response('Bad Request', { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  }
+
   const isPrerenderableStatic = building || event.url.pathname === '/sobre' || event.url.pathname === '/privacidade';
   if (isPrerenderableStatic) {
     return handleRequest(event, resolve, reqStart);
@@ -512,6 +518,23 @@ function loggableRoute(event: any): string | undefined {
   return typeof id === 'string' && LOGGABLE_ROUTE_ID.test(id) ? id : undefined;
 }
 
+// Code location only (file basename:line:col of the top frames): no message,
+// function names or directories, so an unexpected error is diagnosable without
+// logging data. Message lines are skipped so a crafted message cannot pose as a frame.
+const STACK_FRAME_LOCATION = /^at .*?([A-Za-z0-9_.-]{1,80}\.(?:js|mjs|cjs|ts|svelte)):(\d{1,7}):(\d{1,7})\)?$/;
+
+function loggableLocation(error: any): string | undefined {
+  if (typeof error?.stack !== 'string') return undefined;
+  const skip = 1 + (typeof error.message === 'string' ? error.message.split('\n').length - 1 : 0);
+  const frames = error.stack
+    .split('\n')
+    .slice(skip, skip + 3)
+    .map((line: string) => STACK_FRAME_LOCATION.exec(line.trim()))
+    .filter(Boolean)
+    .map((m: RegExpExecArray) => `${m[1]}:${m[2]}:${m[3]}`);
+  return frames.length ? frames.join(' < ') : undefined;
+}
+
 export const handleError = ({ error, event }: any) => {
   const entry: Record<string, string | number> = { name: loggableName(error) };
   const code = loggableCode(error);
@@ -520,6 +543,8 @@ export const handleError = ({ error, event }: any) => {
   if (status) entry.status = status;
   const route = loggableRoute(event);
   if (route) entry.route = route;
+  const at = loggableLocation(error);
+  if (at) entry.at = at;
   console.error('[UNHANDLED SERVER ERROR]', entry);
   // SvelteKit only calls handleError for unexpected errors; expected errors
   // from `error(status, message)` keep their own client message without
