@@ -213,6 +213,18 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     let updatedBody = targetComment.body || '';
+    // B-120: moderation by someone other than the author is audited in the same statement as the UPDATE (atomic).
+    const reason = body.data?.reason ? String(body.data.reason).trim().slice(0, 500) : null;
+    const moderate = (sql: string, params: unknown[], result: string) =>
+      targetComment.user_id === locals.user!.id
+        ? executeYugabyteSql(sql, params, platform?.env)
+        : executeYugabyteSql(
+            `WITH u AS (${sql} RETURNING id)
+             INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
+             SELECT $${params.length + 1}::uuid, 'comment_moderate_media', u.id, $${params.length + 2}::jsonb FROM u`,
+            [...params, locals.user!.id, JSON.stringify({ mode, result, media_url: mediaUrl, author_id: targetComment.user_id, reason })],
+            platform?.env
+          );
 
     if (mode === 'remove') {
       const escapedUrl = mediaUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -221,18 +233,10 @@ export const POST = async ({ request, locals, platform }: any) => {
       updatedBody = updatedBody.replace(/\n{3,}/g, '\n\n').trim();
 
       if (!updatedBody) {
-        await executeYugabyteSql(
-          `UPDATE comments SET removed = true, deleted = true, updated_at = NOW() WHERE id = $1;`,
-          [commentId],
-          platform?.env
-        );
+        await moderate(`UPDATE comments SET removed = true, deleted = true, updated_at = NOW() WHERE id = $1`, [commentId], 'removed_and_deleted');
         return json({ ok: true, commentId, action: 'removed_and_deleted', empty: true });
       } else {
-        await executeYugabyteSql(
-          `UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2;`,
-          [updatedBody, commentId],
-          platform?.env
-        );
+        await moderate(`UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2`, [updatedBody, commentId], 'removed_media');
         return json({ ok: true, commentId, action: 'removed_media', newBody: updatedBody });
       }
     } else if (mode === 'spoiler') {
@@ -247,11 +251,7 @@ export const POST = async ({ request, locals, platform }: any) => {
           updatedBody = updatedBody.replace(plainRegex, `||![](${mediaUrl})||`);
         }
 
-        await executeYugabyteSql(
-          `UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2;`,
-          [updatedBody, commentId],
-          platform?.env
-        );
+        await moderate(`UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2`, [updatedBody, commentId], 'spoiler_applied');
       }
 
       return json({ ok: true, commentId, action: 'spoiler_applied', newBody: updatedBody });
