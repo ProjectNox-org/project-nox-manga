@@ -42,4 +42,17 @@ describe('sec hardening: noindex, robots and DMCA page', () => {
   it('hooks set the strict noindex header', () => {
     expect(read('src/hooks.server.ts')).toContain("'noindex, nofollow, noarchive'");
   });
+
+  it('CSP has no http: in img-src and declares object-src, base-uri and form-action', () => {
+    const config = read('svelte.config.js');
+    const imgSrc = config.match(/'img-src': \[([^\]]*)\]/)?.[1] ?? '';
+    expect(imgSrc).not.toMatch(/'http:'/);
+    expect(config).toMatch(/'object-src': \['none'\]/);
+    expect(config).toMatch(/'base-uri': \['self'\]/);
+    expect(config).toMatch(/'form-action': \['self'\]/);
+  });
+
+  it('hsts includes subdomains', () => {
+    expect(read('src/hooks.server.ts')).toContain("'Strict-Transport-Security', 'max-age=31536000; includeSubDomains'");
+  });
 });

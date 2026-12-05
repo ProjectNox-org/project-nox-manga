@@ -326,7 +326,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
   }
   response.headers.set('X-Frame-Options', 'DENY');
   response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000');
+  if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   
   const totalDuration = Math.round(performance.now() - reqStart);
   const renderDuration = Math.max(0, totalDuration - authDuration);
