@@ -51,6 +51,8 @@ jobs:
       # Produção é BR-only no Cloudflare (regra R1); runners GitHub são não-BR.
       TEST_BASE_URL: https://projectnox.org
       PUBLIC_SITE_URL: https://projectnox.org
+      # Specs live de tests/browser ficam para a rede BR; aqui o passo geo prova o 403 R1.
+      NOX_LIVE_GEO_BLOCKED: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
