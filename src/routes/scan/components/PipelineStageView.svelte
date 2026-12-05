@@ -63,7 +63,7 @@
     onOpenQcReader = (_ch: any, _fromStage?: string) => {}
   } = $props();
 
-  let isOwnerOrAdmin = $derived(isOwnerOrAdminProp || userRole === 'OWNER' || userRole === 'ADMIN');
+  let isOwnerOrAdmin = $derived(isOwnerOrAdminProp || ['OWNER', 'ADMIN', 'MANAGER'].includes(String(userRole || '')));
 
   // Feature flag kill-switch
   let pipelinePersonalBadgesEnabled = $state(true);

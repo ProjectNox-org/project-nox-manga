@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import { invalidateAll } from '$app/navigation';
+  import { SvelteMap } from 'svelte/reactivity';
   import { enhance } from '$app/forms';
+  import { buildPublishedStageItems, resolveWorkMeta } from '$lib/scan-published-items';
   import {
+    AlertTriangle,
     BookOpen,
     ExternalLink,
     ChevronDown,
@@ -482,90 +485,16 @@
     EMPTY: []
   };
 
-  // Compile real published chapters from database props
-  let realPublishedItems = $derived.by(() => {
-    const list: any[] = [];
-    const seenTargetIds = new SvelteSet<string>();
-
-    const resolveWorkMeta = (primaryWork: any, workId: string | null | undefined) => {
-      const catalogWork = works.find((w: any) => w.id === (primaryWork?.id || workId));
-      const work = primaryWork || catalogWork;
-      const publishedFlag = work?.published !== undefined ? work.published : catalogWork?.published;
-      return {
-        work,
-        workPublished: publishedFlag !== false
-      };
-    };
-
-    // 1. From scan_production_chapters with status = 'PUBLISHED'
-    for (const ch of chapters) {
-      if (ch.status === 'PUBLISHED') {
-        const targetId = ch.target_chapter_id || ch.id;
-        seenTargetIds.add(targetId);
-
-        // Find work details
-        const { work, workPublished } = resolveWorkMeta(ch.work, ch.work_id);
-
-        // Find publication timeline event
-        const pubEvent = chapterTimeline.find((tl: any) =>
-          tl.production_chapter_id === ch.id &&
-          (tl.event_type === 'CHAPTER_PUBLISHED' || tl.event_type === 'CHAPTER_PUBLISHED_SIMULATION')
-        );
-
-        // Find conference in checklist state
-        const confState = ch.checklist_state?.editorial_conference;
-
-        list.push({
-          id: ch.id,
-          productionChapterId: ch.id,
-          targetChapterId: targetId,
-          chapterNumber: Number(ch.chapter_number),
-          chapterTitle: ch.chapter_label || ch.chapter_title || '',
-          workId: work?.id || ch.work_id,
-          workTitle: work?.title || 'Obra Desconhecida',
-          workSlug: work?.slug || '',
-          workPublished,
-          coverId: work?.cover_id || null,
-          publishedAt: ch.updated_at || ch.created_at || new Date().toISOString(),
-          publishedBy: pubEvent?.user_name || 'Equipe Editorial',
-          typesetVersion: ch.publication_version || pubEvent?.details?.version || 1,
-          conferenceConfirmedBy: confState?.confirmed_by_name || (confState?.confirmed_at ? 'Gerente' : null),
-          conferenceConfirmedAt: confState?.confirmed_at || null,
-          isDemo: false,
-          originType: 'PRODUCTION_PIPELINE'
-        });
-      }
-    }
-
-    // 2. From catalogChapters (chapter_scans) not already matched by a production chapter
-    for (const cat of catalogChapters) {
-      if (!seenTargetIds.has(cat.id)) {
-        const { work, workPublished } = resolveWorkMeta(cat.works, cat.work_id);
-        list.push({
-          id: cat.id,
-          productionChapterId: null,
-          targetChapterId: cat.id,
-          chapterNumber: Number(cat.number),
-          chapterTitle: cat.title || '',
-          workId: work?.id || cat.work_id,
-          workTitle: work?.title || 'Obra Desconhecida',
-          workSlug: work?.slug || '',
-          workPublished,
-          coverId: work?.cover_id || null,
-          publishedAt: cat.published_at || cat.created_at || new Date().toISOString(),
-          publishedBy: 'Catálogo Oficial',
-          typesetVersion: 1,
-          conferenceConfirmedBy: null,
-          conferenceConfirmedAt: null,
-          isDemo: false,
-          originType: 'CATALOG_DIRECT'
-        });
-        seenTargetIds.add(cat.id);
-      }
-    }
-
-    return list;
-  });
+  // Compile real published chapters from database props (cross-checked against catalog status)
+  let realPublishedItems = $derived.by(() =>
+    buildPublishedStageItems({
+      productionChapters: chapters,
+      catalogChapters,
+      works,
+      chapterTimeline,
+      workMetaResolver: resolveWorkMeta
+    })
+  );
 
   // Active items derived from selected mode
   let rawActiveItems = $derived.by(() => {
@@ -631,18 +560,21 @@
     }
   }
 
-  // Work options for filter dropdown
+  // Work options for filter dropdown (only works actually represented in active items)
   let distinctWorks = $derived.by(() => {
     const map = new SvelteMap<string, string>();
-    for (const w of works) {
-      if (w?.id && w?.title) map.set(w.id, w.title);
-    }
     for (const it of rawActiveItems) {
       if (it?.workId && it?.workTitle && !map.has(it.workId)) {
         map.set(it.workId, it.workTitle);
       }
     }
     return Array.from(map.entries()).map(([id, title]) => ({ id, title }));
+  });
+
+  $effect(() => {
+    if (currentPage > totalPages) {
+      currentPage = totalPages;
+    }
   });
 
   function formatDateTime(iso: string): string {
@@ -687,8 +619,10 @@
   let pubConfirmText = $state('');
   let pubBusy = $state(false);
   let pubError = $state('');
+  let pubActionFeedback = $state<{ type: 'success' | 'error'; message: string } | null>(null);
   const canManagePublished = $derived(
-    Boolean(isOwnerOrAdmin) || ['ADMIN', 'STAFF_SITE'].includes(String(userRole || ''))
+    Boolean(isOwnerOrAdmin) ||
+      ['OWNER', 'ADMIN', 'MANAGER', 'STAFF_SITE'].includes(String(userRole || '').toUpperCase())
   );
 
   function openPubAction(item: any, kind: 'unpublish' | 'delete' | 'delete_production') {
@@ -699,45 +633,78 @@
     pubError = '';
   }
 
-  function closePubAction() {
-    if (pubBusy) return;
+  function closePubAction(force = false) {
+    if (pubBusy && !force) return;
     pubActionItem = null;
     pubActionKind = null;
     pubConfirmText = '';
     pubError = '';
   }
 
+  function handleWindowClick(event: MouseEvent) {
+    if (!openActionMenuId) return;
+    const target = event.target as HTMLElement | null;
+    if (!target?.closest('.pub-overflow-wrap')) {
+      openActionMenuId = null;
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      if (openActionMenuId) openActionMenuId = null;
+      else if (pubActionKind && !pubBusy) closePubAction();
+    }
+  }
+
   async function submitPubAction() {
-    if (!pubActionItem || !pubActionKind || pubBusy) return;
+    if (!pubActionItem || !pubActionKind || pubActionKind === 'delete_production' || pubBusy) return;
     const chapterId =
-      pubActionItem.chapterId || pubActionItem.catalogChapterId || pubActionItem.targetChapterId || pubActionItem.id;
+      pubActionItem.targetChapterId ||
+      pubActionItem.chapterId ||
+      pubActionItem.catalogChapterId ||
+      pubActionItem.id;
     pubBusy = true;
     pubError = '';
+    pubActionFeedback = null;
+    const kind = pubActionKind;
     try {
       const res = await fetch('/api/scan/published-chapter', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: pubActionKind, chapterId, reason: pubReason })
+        body: JSON.stringify({ action: kind, chapterId, reason: pubReason })
       });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok || !payload?.ok) {
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || !payload || payload.ok !== true) {
         pubError =
           payload?.message ||
-          (res.status === 403
-            ? 'Sem permissão para esta ação.'
-            : res.status === 409
-              ? 'Este capítulo não está publicado.'
-              : 'Não foi possível concluir a operação.');
+          (res.status === 401
+            ? 'Sua sessão expirou. Faça login novamente.'
+            : res.status === 403
+              ? 'Somente o Dono ou Gerente ativo da Scan (ou Admin global) pode executar esta ação.'
+              : res.status === 404
+                ? 'Capítulo não encontrado no catálogo.'
+                : res.status === 409
+                  ? 'Este capítulo já foi removido ou não está publicado no catálogo.'
+                  : 'Não foi possível concluir a operação.');
         return;
       }
-      window.location.reload();
+      const successMsg =
+        payload.message ||
+        (kind === 'unpublish'
+          ? 'Capítulo despublicado do catálogo com sucesso.'
+          : 'Capítulo retirado do catálogo e bloqueado contra republicação.');
+      closePubAction(true);
+      await invalidateAll();
+      pubActionFeedback = { type: 'success', message: successMsg };
     } catch {
-      pubError = 'Falha de rede. Tente novamente.';
+      pubError = 'Falha de rede ao comunicar com o servidor. Nenhuma alteração foi confirmada.';
     } finally {
       pubBusy = false;
     }
   }
 </script>
+
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 <div class="publicado-view-root">
   <!-- HOMOLOGATION PREVIEW UTILITY BAR (Discrete control for test scenarios) -->
@@ -858,11 +825,11 @@
   {/if}
 
   <!-- 1. COMPACT STAGE HEADER -->
-  <header class="publicado-header-bar">
+  <header class="publicado-header-bar" data-testid="publicado-header-bar">
     <div class="publicado-title-group">
       <div class="title-with-stat">
         <h1 class="stage-main-title">Publicado</h1>
-        <span class="discrete-stat-pill">
+        <span class="discrete-stat-pill" data-testid="publicado-count-pill">
           {rawActiveItems.length} {rawActiveItems.length === 1 ? 'capítulo lançado' : 'capítulos lançados'}
         </span>
       </div>
@@ -870,12 +837,15 @@
     </div>
 
     <!-- Controls Cluster: Search, Work Filter, Sort -->
-    <div class="publicado-controls-cluster">
-      <div class="search-input-shell">
-        <Search size={14} class="search-ico" />
+    <div class="publicado-controls-cluster" data-testid="publicado-controls-cluster">
+      <div class="search-input-shell" data-testid="search-input-shell">
+        <span class="control-icon-slot" aria-hidden="true">
+          <Search size={14} />
+        </span>
         <input
           type="search"
           bind:value={searchQuery}
+          oninput={() => (currentPage = 1)}
           placeholder="Buscar obra ou cap..."
           class="compact-search-input"
           aria-label="Buscar capítulo publicado"
@@ -884,7 +854,7 @@
           <button
             type="button"
             class="btn-clear-q"
-            onclick={() => (searchQuery = '')}
+            onclick={() => { searchQuery = ''; currentPage = 1; }}
             aria-label="Limpar busca"
           >
             <X size={13} />
@@ -893,10 +863,13 @@
       </div>
 
       {#if distinctWorks.length > 1}
-        <div class="work-filter-shell">
-          <Filter size={13} class="filter-ico" />
+        <div class="work-filter-shell" data-testid="work-filter-shell">
+          <span class="control-icon-slot" aria-hidden="true">
+            <Filter size={13} />
+          </span>
           <select
             bind:value={filterWorkId}
+            onchange={() => (currentPage = 1)}
             class="compact-work-select"
             aria-label="Filtrar por obra"
           >
@@ -908,10 +881,13 @@
         </div>
       {/if}
 
-      <div class="sort-select-shell">
-        <ArrowUpDown size={13} class="sort-ico" />
+      <div class="sort-select-shell" data-testid="sort-select-shell">
+        <span class="control-icon-slot" aria-hidden="true">
+          <ArrowUpDown size={13} />
+        </span>
         <select
           bind:value={sortOption}
+          onchange={() => (currentPage = 1)}
           class="compact-sort-select"
           aria-label="Ordenar publicações"
         >
@@ -981,12 +957,38 @@
       {/if}
     </div>
 
+    {#if pubActionFeedback}
+      <div
+        class="pub-feedback-banner"
+        class:is-error={pubActionFeedback.type === 'error'}
+        role="status"
+        data-feedback={pubActionFeedback.type === 'success' ? 'published-action-success' : 'published-action-error'}
+      >
+        <div class="pub-feedback-inner">
+          {#if pubActionFeedback.type === 'success'}
+            <CheckCircle2 size={15} />
+          {:else}
+            <AlertTriangle size={15} />
+          {/if}
+          <span>{pubActionFeedback.message}</span>
+        </div>
+        <button
+          type="button"
+          class="btn-dismiss-feedback"
+          onclick={() => (pubActionFeedback = null)}
+          aria-label="Fechar aviso"
+        >
+          <X size={14} />
+        </button>
+      </div>
+    {/if}
+
     <!-- CARDS LIST -->
     {#if paginatedItems.length > 0}
       <div class="published-cards-list">
         {#each paginatedItems as item (item.id)}
           {@const isExpanded = !!expandedCards[item.id]}
-          <article class="published-card" class:is-expanded={isExpanded}>
+          <article class="published-card" class:is-expanded={isExpanded} data-testid="published-card" data-chapter-number={item.chapterNumber}>
             <div class="card-summary-row">
               <!-- Main Info Group (Cover Thumbnail + Title & Meta) -->
               <div class="card-main-info-group">
@@ -1003,10 +1005,17 @@
                   <div class="work-and-status-row">
                     <span class="work-title-text" title={item.workTitle}>{item.workTitle}</span>
                     <div class="status-badge-wrapper">
-                      <span class="published-status-badge">
-                        <Check size={11} class="check-ico" />
-                        Publicado
-                      </span>
+                      {#if item.catalogSyncState === 'MISSING_OR_UNPUBLISHED'}
+                        <span class="orphan-status-badge" data-testid="orphan-status-badge" title="Este registro ainda consta na pipeline interna, mas não está publicado no catálogo público">
+                          <AlertTriangle size={11} />
+                          Fora do catálogo público
+                        </span>
+                      {:else}
+                        <span class="published-status-badge">
+                          <Check size={11} class="check-ico" />
+                          Publicado
+                        </span>
+                      {/if}
                       {#if item.isDemo}
                         <span class="demo-pill-badge" title="Material isolado para homologação visual">Homologação</span>
                       {:else if item.workPublished === false}
@@ -1046,7 +1055,17 @@
               <!-- Action Cluster -->
               <div class="card-actions-cluster">
                 <!-- Primary Action: Ler no site oficial (projectnox.org) -->
-                {#if getOfficialReaderUrl(item)}
+                {#if item.catalogSyncState === 'MISSING_OR_UNPUBLISHED'}
+                  <button
+                    type="button"
+                    class="btn-read-chapter is-demo-disabled"
+                    disabled
+                    title="Capítulo ausente ou retirado do catálogo público — utilize Remover da Pipeline"
+                  >
+                    <AlertTriangle size={14} />
+                    <span>Fora do catálogo</span>
+                  </button>
+                {:else if getOfficialReaderUrl(item)}
                   <a
                     href={getOfficialReaderUrl(item)}
                     target="_blank"
@@ -1087,7 +1106,7 @@
                   {/if}
                 </button>
 
-                {#if canManagePublished}
+                {#if canManagePublished && (item.isAvailableInCatalog !== false || item.productionChapterId)}
                   <div class="pub-overflow-wrap">
                     <button
                       type="button"
@@ -1100,17 +1119,19 @@
                     </button>
                     {#if openActionMenuId === item.id}
                       <div class="pub-overflow-menu" role="menu">
-                        <button
-                          type="button"
-                          class="pub-menu-item warn"
-                          role="menuitem"
-                          onclick={() => {
-                            openActionMenuId = null;
-                            openPubAction(item, 'unpublish');
-                          }}
-                        >
-                          Despublicar do catálogo
-                        </button>
+                        {#if item.isAvailableInCatalog !== false && item.targetChapterId}
+                          <button
+                            type="button"
+                            class="pub-menu-item warn"
+                            role="menuitem"
+                            onclick={() => {
+                              openActionMenuId = null;
+                              openPubAction(item, 'unpublish');
+                            }}
+                          >
+                            Despublicar do catálogo
+                          </button>
+                        {/if}
                         {#if item.productionChapterId}
                           <button
                             type="button"
@@ -1124,17 +1145,19 @@
                             Remover da Pipeline
                           </button>
                         {/if}
-                        <button
-                          type="button"
-                          class="pub-menu-item danger"
-                          role="menuitem"
-                          onclick={() => {
-                            openActionMenuId = null;
-                            openPubAction(item, 'delete');
-                          }}
-                        >
-                          Excluir do Site
-                        </button>
+                        {#if item.isAvailableInCatalog !== false && item.targetChapterId}
+                          <button
+                            type="button"
+                            class="pub-menu-item danger"
+                            role="menuitem"
+                            onclick={() => {
+                              openActionMenuId = null;
+                              openPubAction(item, 'delete');
+                            }}
+                          >
+                            Excluir do Site
+                          </button>
+                        {/if}
                       </div>
                     {/if}
                   </div>
@@ -1194,7 +1217,12 @@
                     <div class="info-kv-cell">
                       <span class="info-kv-label">Situação no Catálogo:</span>
                       <span class="info-kv-value">
-                        {#if item.workPublished === false && !item.isDemo}
+                        {#if item.catalogSyncState === 'MISSING_OR_UNPUBLISHED'}
+                          <span class="status-pill-demo">
+                            <AlertTriangle size={12} />
+                            Registro órfão na pipeline (ausente/despublicado no catálogo público)
+                          </span>
+                        {:else if item.workPublished === false && !item.isDemo}
                           <span class="status-pill-demo">
                             <Info size={12} />
                             Obra em rascunho (página /obra/ oculta até publicação)
@@ -1216,7 +1244,9 @@
                     <div class="info-kv-cell">
                       <span class="info-kv-label">Leitura Pública:</span>
                       <span class="info-kv-value">
-                        {#if getOfficialReaderUrl(item)}
+                        {#if item.catalogSyncState === 'MISSING_OR_UNPUBLISHED'}
+                          <span class="demo-disabled-note">Indisponível no catálogo público</span>
+                        {:else if getOfficialReaderUrl(item)}
                           <a
                             href={getOfficialReaderUrl(item)}
                             target="_blank"
@@ -1464,14 +1494,22 @@
           use:enhance={() => {
             pubBusy = true;
             pubError = '';
-            return async ({ result, update }) => {
+            return async ({ result }) => {
               pubBusy = false;
-              if (result.type === 'failure') {
-                pubError = String((result.data as any)?.message || 'Não foi possível remover da pipeline.');
+              if (result.type === 'failure' || result.type === 'error') {
+                pubError =
+                  result.type === 'failure'
+                    ? String((result.data as any)?.message || 'Não foi possível remover da pipeline.')
+                    : 'Erro inesperado ao remover da pipeline.';
                 return;
               }
-              closePubAction();
-              await update();
+              const msg = String(
+                (result.type === 'success' && (result.data as any)?.message) ||
+                  'Registro interno removido da pipeline da Scan.'
+              );
+              closePubAction(true);
+              await invalidateAll();
+              pubActionFeedback = { type: 'success', message: msg };
             };
           }}
         >
@@ -1765,26 +1803,33 @@
   }
 
   /* -------------------------------------------------------------
-     1. COMPACT HEADER BAR
+     1. COMPACT HEADER BAR (BUG 01 Fixed Alignment)
      ------------------------------------------------------------- */
   .publicado-header-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1.25rem;
-    padding-bottom: 0.25rem;
+    gap: 0.9rem 1.25rem;
+    padding: 1rem 1.25rem;
+    background: rgba(16, 18, 27, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
     flex-wrap: wrap;
+    box-sizing: border-box;
   }
 
   .publicado-title-group {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
+    gap: 0.25rem;
+    flex: 0 1 auto;
+    min-width: 0;
   }
 
   .title-with-stat {
-    display: flex;
+    display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.65rem;
   }
 
@@ -1803,22 +1848,29 @@
     color: #4ade80;
     font-size: 0.75rem;
     font-weight: 600;
-    padding: 0.2rem 0.55rem;
+    padding: 0.22rem 0.6rem;
     border-radius: 9999px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    line-height: 1.3;
   }
 
   .stage-sub-desc {
     font-size: 0.85rem;
     color: #94a3b8;
     margin: 0;
+    line-height: 1.4;
   }
 
   /* Controls Cluster */
   .publicado-controls-cluster {
     display: flex;
     align-items: center;
-    gap: 0.6rem;
+    justify-content: flex-end;
+    gap: 0.55rem;
     flex-wrap: wrap;
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .search-input-shell,
@@ -1827,26 +1879,47 @@
     position: relative;
     display: flex;
     align-items: center;
+    min-width: 0;
   }
 
-  .search-ico,
-  .filter-ico,
-  .sort-ico {
+  .search-input-shell {
+    flex: 1 1 190px;
+    max-width: 240px;
+    min-width: 155px;
+  }
+
+  .work-filter-shell {
+    flex: 0 1 180px;
+    min-width: 148px;
+  }
+
+  .sort-select-shell {
+    flex: 0 0 auto;
+    min-width: 158px;
+  }
+
+  .control-icon-slot {
     position: absolute;
-    left: 0.65rem;
+    left: 0.72rem;
+    top: 50%;
+    transform: translateY(-50%);
     color: var(--scan-text-muted, #94a3b8);
     pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 0;
   }
 
   .compact-search-input {
+    width: 100%;
     background: #0f172a;
     border: 1px solid #334155;
     color: #f1f5f9;
     font-size: 0.82rem;
-    padding: 0.45rem 2rem 0.45rem 2.1rem;
+    padding: 0 2rem 0 2.25rem;
     border-radius: 8px;
-    min-width: 200px;
-    height: 36px;
+    height: 38px;
     box-sizing: border-box;
     transition: border-color 0.15s ease;
   }
@@ -1859,6 +1932,8 @@
   .btn-clear-q {
     position: absolute;
     right: 0.5rem;
+    top: 50%;
+    transform: translateY(-50%);
     background: none;
     border: none;
     color: #94a3b8;
@@ -1870,19 +1945,32 @@
 
   .compact-work-select,
   .compact-sort-select {
+    width: 100%;
     background: #0f172a;
     border: 1px solid #334155;
     color: #cbd5e1;
     font-size: 0.82rem;
-    padding: 0.45rem 1.6rem 0.45rem 2rem;
+    padding: 0 2rem 0 2.15rem;
     border-radius: 8px;
-    height: 36px;
+    height: 38px;
     cursor: pointer;
     box-sizing: border-box;
     appearance: none;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.6rem center;
+  }
+
+  @media (max-width: 960px) {
+    .publicado-controls-cluster {
+      justify-content: flex-start;
+      width: 100%;
+    }
+
+    .search-input-shell {
+      max-width: none;
+      flex: 1 1 240px;
+    }
   }
 
   .compact-work-select:focus,
@@ -2200,6 +2288,62 @@
     font-weight: 600;
     padding: 0.15rem 0.5rem;
     border-radius: 9999px;
+  }
+
+  .orphan-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 0.15rem 0.55rem;
+    border-radius: 9999px;
+  }
+
+  .pub-feedback-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.7rem 0.95rem;
+    border-radius: 10px;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: #6ee7b7;
+    font-size: 0.84rem;
+    font-weight: 500;
+  }
+
+  .pub-feedback-banner.is-error {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.38);
+    color: #fca5a5;
+  }
+
+  .pub-feedback-inner {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .btn-dismiss-feedback {
+    background: none;
+    border: none;
+    color: inherit;
+    opacity: 0.75;
+    cursor: pointer;
+    padding: 0.2rem;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .btn-dismiss-feedback:hover {
+    opacity: 1;
   }
 
   .demo-pill-badge {
@@ -2911,10 +3055,17 @@
     .publicado-header-bar {
       flex-direction: column;
       align-items: stretch;
-      gap: 0.75rem;
+      padding: 0.9rem;
+      gap: 0.85rem;
+    }
+
+    .publicado-title-group {
+      flex: none;
     }
 
     .publicado-controls-cluster {
+      flex: none;
+      width: 100%;
       flex-direction: column;
       align-items: stretch;
       gap: 0.5rem;
@@ -2933,6 +3084,9 @@
     .work-filter-shell,
     .sort-select-shell {
       width: 100%;
+      max-width: none;
+      flex: none;
+      min-width: 0;
     }
 
     /* Summary Card on Mobile */
@@ -2991,12 +3145,8 @@
     .card-actions-cluster {
       width: 100%;
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: 1fr 1fr auto;
       gap: 0.5rem;
-    }
-
-    .card-actions-cluster > :global(*:last-child:nth-child(odd)) {
-      grid-column: 1 / -1;
     }
 
     .btn-read-chapter,
@@ -3004,7 +3154,14 @@
       width: 100%;
       justify-content: center;
       min-height: 44px; /* Ergonomic 44px touch target */
-      font-size: 0.84rem;
+      font-size: 0.82rem;
+      white-space: nowrap;
+      padding: 0.5rem 0.65rem;
+    }
+
+    .btn-pub-overflow {
+      width: 44px;
+      height: 44px;
     }
 
     .card-expanded-panel {
@@ -3066,8 +3223,12 @@
     }
 
     .card-actions-cluster {
-      grid-template-columns: 1fr;
+      grid-template-columns: 1fr auto;
       gap: 0.45rem;
+    }
+
+    .btn-read-chapter {
+      grid-column: 1 / -1;
     }
 
     .uuid-code-text {

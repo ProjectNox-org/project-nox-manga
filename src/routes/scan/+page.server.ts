@@ -14,7 +14,18 @@ import { deleteVaultObject } from '$lib/server/private-vault';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
-import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { isCatalogChapterPublished } from '$lib/scan-published-items';
+import { invalidateHomePublicCache } from '$lib/server/home-cache';
+import { invalidateLancamentosCache } from '$lib/server/lancamentos-cache';
+import { invalidateObraAuxCache } from '$lib/server/obra-cache';
+import { invalidateTrendingCache } from '$lib/server/trending';
+import {
+  executeYugabyteSql,
+  invalidateReleasesCountCache,
+  invalidateYugabyteLkgPrefix,
+  withYugabyteLkg,
+  withYugabyteReadSession
+} from '$lib/server/yugabyte';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
 import { checkScanInvitesBlocked, checkScanUploadsBlocked } from '$lib/server/scan-maintenance';
 import { parseScanBannerCropInput } from '$lib/scan-banner-crop';
@@ -410,6 +421,23 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const needsCreditSnapshots = isMyQueue;
   const needsMural = isMural || isHome;
 
+  const publicationBlocksPromise = withTimeout(
+    executeYugabyteSql<{ chapter_id: string; mode: string }>(
+      `SELECT chapter_id, mode
+       FROM public.chapter_publication_blocks
+       WHERE work_id IN (
+         SELECT work_id FROM public.work_scans WHERE scan_id = $1
+         UNION
+         SELECT work_id FROM public.scan_production_chapters WHERE scan_id = $1 AND work_id IS NOT NULL
+       )`,
+      [currentScan.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as { chapter_id: string; mode: string }[] })),
+    5000,
+    { rows: [] as { chapter_id: string; mode: string }[] },
+    'scan_publication_blocks_ysql'
+  );
+
   // Start the authoritative editorial graph immediately. It deliberately runs
   // beside the rest of the workspace batch: a member should not wait for
   // unrelated backoffice widgets before the pipeline can render.
@@ -450,11 +478,14 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       `, [currentScan.id], platform?.env),
       executeYugabyteSql<any>(`
         SELECT production_chapter.*,
+          target_ch.published_at AS target_published_at,
+          (target_ch.id IS NOT NULL) AS target_chapter_exists,
           CASE WHEN work.id IS NULL THEN NULL ELSE jsonb_build_object(
             'id', work.id, 'title', work.title, 'slug', work.slug, 'cover_id', work.cover_id, 'published', work.published
           ) END AS work
         FROM public.scan_production_chapters production_chapter
         LEFT JOIN public.works work ON work.id = production_chapter.work_id
+        LEFT JOIN public.chapters target_ch ON target_ch.id = production_chapter.target_chapter_id
         WHERE production_chapter.scan_id = $1
         ORDER BY production_chapter.chapter_sort_key ASC
         LIMIT 500
@@ -887,7 +918,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
            'views_total', work.views_total,
            'updated_at', work.updated_at,
            'published', work.published,
-           'chapters_count', (SELECT count(*)::int FROM public.chapters WHERE work_id = work.id)
+           'chapters_count', (SELECT count(*)::int FROM public.chapters WHERE work_id = work.id AND published_at IS NOT NULL)
          ) AS works
        FROM public.work_scans work_scan
        JOIN public.works work ON work.id = work_scan.work_id
@@ -904,6 +935,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
        JOIN public.chapters chapter ON chapter.id = chapter_scan.chapter_id
        JOIN public.works work ON work.id = chapter.work_id
        WHERE chapter_scan.scan_id = $1
+         AND chapter.published_at IS NOT NULL
        ORDER BY chapter_scan.created_at DESC LIMIT 100`,
       [currentScan.id], platform, 'scan_chapter_scans_ysql'
     ),
@@ -1129,12 +1161,27 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     });
   }
 
+  const publicationBlocks = await publicationBlocksPromise;
+  const blockByChapterId = new Map<string, string>();
+  for (const row of publicationBlocks?.rows || []) {
+    if (row?.chapter_id && row?.mode) {
+      blockByChapterId.set(String(row.chapter_id), String(row.mode));
+    }
+  }
+
   const works = (worksRes.data || []).map((r: any) => ({
     ...r.works,
     project_status: r.status || 'ACTIVE',
     is_primary: r.is_primary
   })).filter(Boolean);
-  const chapters = (chaptersRes.data || []).map((r: any) => r.chapters).filter(Boolean);
+  const chapters = (chaptersRes.data || [])
+    .map((r: any) => r.chapters)
+    .filter((ch: any) =>
+      isCatalogChapterPublished({
+        ...ch,
+        publication_block_mode: blockByChapterId.get(String(ch?.id || '')) ?? null
+      })
+    );
   const team = (teamRes.data || []).map((r: any) => {
     const isCurrentUser = r.members?.id === locals.user!.id;
     return {
@@ -1369,7 +1416,12 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       }
       return cs;
     });
-    productionChapters = productionChapterResult.rows;
+    productionChapters = (productionChapterResult.rows || []).map((pc: any) => ({
+      ...pc,
+      target_publication_block: pc?.target_chapter_id
+        ? blockByChapterId.get(String(pc.target_chapter_id)) ?? null
+        : null
+    }));
     chapterTimeline = timelineResult.rows;
   } else {
     console.warn('scan_pipeline_snapshot_ysql_unavailable', {
@@ -6343,15 +6395,31 @@ export const actions: Actions = {
     if (!productionChapterId) return fail(400, { message: 'ID do capítulo ausente.' });
 
     let data: any;
+    const isGlobalAdmin = ['ADMIN', 'STAFF_SITE'].includes(String(locals.role || ''));
     try {
       const result = await executeYugabyteSql<{ result: any }>(
         `SELECT public.unpublish_scan_production_chapter_ysql($1,$2,$3,$4) AS result`,
-        [productionChapterId, locals.user.id, locals.role === 'ADMIN', reason], platform?.env
+        [productionChapterId, locals.user.id, isGlobalAdmin, reason], platform?.env
       );
       data = result.rows[0]?.result;
-    } catch {
+    } catch (err: any) {
+      const msg = String(err?.message || '').toUpperCase();
+      if (msg.includes('UNPUBLISH_FORBIDDEN')) {
+        return fail(403, { message: 'Somente o Dono ou Gerente ativo desta Scan pode despublicar capítulos.' });
+      }
+      if (msg.includes('PRODUCTION_CHAPTER_NOT_FOUND')) {
+        return fail(404, { message: 'Capítulo de produção não encontrado.' });
+      }
       return fail(503, { message: 'Não foi possível retirar o capítulo do público com segurança agora.' });
     }
+
+    invalidateHomePublicCache();
+    invalidateLancamentosCache();
+    invalidateReleasesCountCache();
+    invalidateTrendingCache();
+    invalidateYugabyteLkgPrefix('work_chapters_');
+    invalidateYugabyteLkgPrefix('work_full_');
+    invalidateObraAuxCache();
 
     return { success: true, result: data };
   },
@@ -6397,10 +6465,11 @@ export const actions: Actions = {
     }
 
     let data: any;
+    const isGlobalAdmin = ['ADMIN', 'STAFF_SITE'].includes(String(locals.role || ''));
     try {
       const result = await executeYugabyteSql<{ result: any }>(
         `SELECT public.delete_scan_production_chapter_ysql($1,$2,$3,$4,$5) AS result`,
-        [productionChapterId, confirmation, reason, locals.user.id, false], platform?.env
+        [productionChapterId, confirmation, reason, locals.user.id, isGlobalAdmin], platform?.env
       );
       data = result.rows[0]?.result;
     } catch (error: any) {
