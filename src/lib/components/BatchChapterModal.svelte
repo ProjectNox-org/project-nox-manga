@@ -1,6 +1,6 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { extractChaptersFromZip, preparePage } from '$lib/uploads';
+  import { extractChaptersFromZip, preparePage, type ZipPage } from '$lib/uploads';
   import { planBatch, type ExistingChapter, type PlanItem } from '$lib/batch-chapters';
   import { flushUploads, UploadPermanentError, UploadRateLimitError } from '$lib/upload-queue';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey } from '$lib/chapter-identity';
@@ -17,7 +17,7 @@
     Check
   } from '@lucide/svelte';
 
-  interface ChapterRow extends PlanItem<File> {
+  interface ChapterRow extends PlanItem<ZipPage> {
     id?: string;
     /** novo: publish it; existente: replace its pages (off by default, needs confirmation). */
     selected: boolean;
@@ -50,7 +50,7 @@
   let currentChapterPageTotal = $state(0);
   let currentChapterPageDone = $state(0);
 
-  const label = (c: PlanItem<File>) => (c.special ? `Especial ${c.display ?? '?'}` : `Capítulo ${c.display ?? '?'}`);
+  const label = (c: PlanItem<ZipPage>) => (c.special ? `Especial ${c.display ?? '?'}` : `Capítulo ${c.display ?? '?'}`);
   let selectedChapters = $derived(chapters.filter((c) => c.selected && c.status !== 'conflito'));
   let toReplace = $derived(selectedChapters.filter((c) => c.status === 'existente'));
   let counts = $derived({
@@ -106,7 +106,7 @@
         const results = [];
         // same preference as the chapter editor's "Otimizar para WebP" (M09)
         const optimize = localStorage.getItem('nox-optimize-webp') !== '0';
-        const { blobs: slices } = await preparePage(file, optimize).catch((e) => {
+        const { blobs: slices } = await file.load().then((f) => preparePage(f, optimize)).catch((e) => {
           throw new UploadPermanentError(`${file.name}: imagem ilegível ou corrompida (${(e as Error).message})`);
         });
         for (const blob of slices) {

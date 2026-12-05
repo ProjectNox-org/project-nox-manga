@@ -1,5 +1,5 @@
 import { naturalCompare } from './batch-chapters';
-import { Unzip, AsyncUnzipInflate, type UnzipFile } from 'fflate';
+import { Unzip, AsyncUnzipInflate, inflate, type UnzipFile } from 'fflate';
 import { inspectImage } from '$lib/media-validation';
 // WebP cannot exceed 16383 px per side; Chromium silently crops taller canvases (an 800x30000 strip came
 // back as 800x16383 on 2026-12-03). Taller pages are split into stacked slices so no pixel is lost.
@@ -350,7 +350,85 @@ export async function expandFiles(input: File[]): Promise<File[]> {
   return result.sort((a, b) => key(a).localeCompare(key(b), 'pt-BR', { numeric: true, sensitivity: 'base' }));
 }
 
-export async function extractChaptersFromZip(file: File): Promise<{ groups: { folder: string; files: File[] }[]; emptyFolders: string[]; rootFiles: number }> {
+/** A page inside a multi-chapter ZIP, inflated only when load() is called (B-121). */
+export type ZipPage = { name: string; size: number; load: () => Promise<File> };
+type ZipEntry = { name: string; method: number; flags: number; compSize: number; size: number; offset: number };
+
+async function readBytes(file: Blob, at: number, len: number): Promise<DataView> {
+  return new DataView(await file.slice(at, at + len).arrayBuffer());
+}
+
+/** Central directory of a ZIP (ZIP64 included), without touching entry data. */
+export async function readZipDirectory(file: Blob): Promise<ZipEntry[]> {
+  const bad = () => new Error('Arquivo compactado corrompido.');
+  const tailStart = Math.max(0, file.size - 65_557);
+  const tail = await readBytes(file, tailStart, file.size - tailStart);
+  let eocd = -1;
+  for (let i = tail.byteLength - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw bad();
+  let count = tail.getUint16(eocd + 10, true);
+  let cdSize = tail.getUint32(eocd + 12, true);
+  let cdOffset = tail.getUint32(eocd + 16, true);
+  if (cdOffset === 0xffffffff || count === 0xffff || cdSize === 0xffffffff) {
+    if (eocd < 20 || tail.getUint32(eocd - 20, true) !== 0x07064b50) throw bad();
+    const z = await readBytes(file, Number(tail.getBigUint64(eocd - 12, true)), 56);
+    if (z.getUint32(0, true) !== 0x06064b50) throw bad();
+    count = Number(z.getBigUint64(32, true));
+    cdSize = Number(z.getBigUint64(40, true));
+    cdOffset = Number(z.getBigUint64(48, true));
+  }
+  if (cdOffset + cdSize > file.size) throw bad();
+  const cd = await readBytes(file, cdOffset, cdSize);
+  const entries: ZipEntry[] = [];
+  for (let at = 0, n = 0; n < count; n++) {
+    if (at + 46 > cd.byteLength || cd.getUint32(at, true) !== 0x02014b50) throw bad();
+    const flags = cd.getUint16(at + 8, true);
+    const nameLen = cd.getUint16(at + 28, true), extraLen = cd.getUint16(at + 30, true), commentLen = cd.getUint16(at + 32, true);
+    const nameBytes = new Uint8Array(cd.buffer, cd.byteOffset + at + 46, nameLen);
+    const entry: ZipEntry = {
+      name: new TextDecoder(flags & 0x800 ? 'utf-8' : 'latin1').decode(nameBytes),
+      method: cd.getUint16(at + 10, true),
+      flags,
+      compSize: cd.getUint32(at + 20, true),
+      size: cd.getUint32(at + 24, true),
+      offset: cd.getUint32(at + 42, true)
+    };
+    // ZIP64 extra field (0x0001): the 0xffffffff fields follow in the order size, compressed size, offset.
+    for (let x = at + 46 + nameLen, endX = x + extraLen; x + 4 <= endX; ) {
+      const id = cd.getUint16(x, true), len = cd.getUint16(x + 2, true);
+      if (id === 1) {
+        let y = x + 4;
+        for (const k of ['size', 'compSize', 'offset'] as const) {
+          if (entry[k] === 0xffffffff && y + 8 <= x + 4 + len) { entry[k] = Number(cd.getBigUint64(y, true)); y += 8; }
+        }
+      }
+      x += 4 + len;
+    }
+    entries.push(entry);
+    at += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+async function loadZipEntry(file: Blob, e: ZipEntry): Promise<File> {
+  const bad = new Error('Arquivo compactado corrompido.');
+  if (e.flags & 1) throw new Error('Arquivos compactados com senha não são suportados.');
+  const local = await readBytes(file, e.offset, 30);
+  if (local.getUint32(0, true) !== 0x04034b50) throw bad;
+  const start = e.offset + 30 + local.getUint16(26, true) + local.getUint16(28, true);
+  if (start + e.compSize > file.size) throw bad;
+  const raw = file.slice(start, start + e.compSize);
+  const name = e.name.split('/').at(-1)!;
+  if (e.method === 0) return new File([raw], name);
+  if (e.method !== 8) throw new Error('Método de compressão não suportado no arquivo compactado.');
+  const data = new Uint8Array(await raw.arrayBuffer());
+  const out = await new Promise<Uint8Array>((resolve, reject) =>
+    inflate(data, { size: e.size }, (err, res) => (err ? reject(bad) : resolve(res)))
+  );
+  return new File([out as BlobPart], name);
+}
+
+export async function extractChaptersFromZip(file: File): Promise<{ groups: { folder: string; files: ZipPage[] }[]; emptyFolders: string[]; rootFiles: number }> {
   const isArchive = await isZipOrCbzFile(file);
   if (!isArchive) {
     throw new Error('Selecione um arquivo .zip ou .cbz');
@@ -359,96 +437,26 @@ export async function extractChaptersFromZip(file: File): Promise<{ groups: { fo
     throw new Error('O arquivo compactado excede o limite de 800 MB.');
   }
 
-  const rawEntries: { path: string; chunks: Uint8Array[] }[] = [];
+  // B-121: only the central directory is read here; each page is inflated on demand by ZipPage.load(), so memory
+  // is bounded by one page at a time instead of the whole archive (up to 800 MB).
+  const rawEntries: { path: string; page: ZipPage }[] = [];
   const allPaths: string[] = [];
-
-  await new Promise<void>((resolve, reject) => {
-    let pending = 0;
-    let streamDone = false;
-    let failed = false;
-    const active = new Set<UnzipFile>();
-
-    const abort = (msg: string) => {
-      if (failed) return;
-      failed = true;
-      for (const entry of active) entry.terminate();
-      active.clear();
-      reject(new Error(msg));
-    };
-
-    const complete = () => {
-      if (streamDone && pending === 0 && !failed) resolve();
-    };
-
-    const unzip = new Unzip((entry) => {
-      if (failed) return;
-      if (
-        entry.name.split('/').includes('..') ||
-        entry.name.includes('\\') ||
-        entry.name.startsWith('/') ||
-        DANGEROUS_EXT_REGEX.test(entry.name)
-      ) {
-        abort('O arquivo compactado contém entradas inválidas ou não permitidas.');
-        return;
-      }
-      if (
-        entry.name.includes('__MACOSX') ||
-        entry.name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')
-      ) {
-        return;
-      }
-      allPaths.push(entry.name);
-      if (entry.name.endsWith('/')) return;
-      if (!SUPPORTED_IMAGE_REGEX.test(entry.name)) {
-        return;
-      }
-      pending++;
-      active.add(entry);
-      const chunks: Uint8Array[] = [];
-      entry.ondata = (problem, chunk, final) => {
-        if (failed) return;
-        if (problem) {
-          abort('Arquivo compactado corrompido.');
-          return;
-        }
-        chunks.push(chunk);
-        if (final) {
-          active.delete(entry);
-          rawEntries.push({ path: entry.name, chunks });
-          pending--;
-          complete();
-        }
-      };
-      entry.start();
-    });
-
-    unzip.register(AsyncUnzipInflate);
-
-    (async () => {
-      const reader = file.stream().getReader();
-      try {
-        while (!failed) {
-          const { value, done } = await reader.read();
-          if (done) {
-            unzip.push(new Uint8Array(), true);
-            streamDone = true;
-            complete();
-            break;
-          }
-          unzip.push(value);
-        }
-        if (failed) await reader.cancel();
-      } catch {
-        abort('Não foi possível ler o arquivo compactado.');
-      }
-    })();
-  });
+  for (const entry of await readZipDirectory(file)) {
+    const name = entry.name;
+    if (name.split('/').includes('..') || name.includes('\\') || name.startsWith('/') || DANGEROUS_EXT_REGEX.test(name)) {
+      throw new Error('O arquivo compactado contém entradas inválidas ou não permitidas.');
+    }
+    if (name.includes('__MACOSX') || name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')) continue;
+    allPaths.push(name);
+    if (name.endsWith('/') || !SUPPORTED_IMAGE_REGEX.test(name)) continue;
+    rawEntries.push({ path: name, page: { name: name.split("/").at(-1)!, size: entry.size, load: () => loadZipEntry(file, entry) } });
+  }
 
   if (!rawEntries.length) {
     throw new Error('Nenhuma imagem válida (PNG, JPG, WebP, AVIF) encontrada no arquivo compactado.');
   }
 
-  const toFile = (e: { path: string; chunks: Uint8Array[] }) => new File(e.chunks as BlobPart[], e.path.split('/').at(-1)!);
+  const toFile = (e: { path: string; page: ZipPage }) => e.page;
   const split = (p: string) => p.split('/').filter(Boolean);
   const imageParts = rawEntries.map((e) => split(e.path));
   // A single wrapper folder around the chapter folders ("Obra/Capítulo 01/1.png") is skipped.
@@ -456,7 +464,7 @@ export async function extractChaptersFromZip(file: File): Promise<{ groups: { fo
   const wrapped = imageParts.every((p) => p.length > 1 && p[0] === first) && imageParts.some((p) => p.length > 2);
   const rel = (parts: string[]) => (wrapped && parts[0] === first ? parts.slice(1) : parts);
 
-  const groups = new Map<string, { path: string; file: File }[]>();
+  const groups = new Map<string, { path: string; file: ZipPage }[]>();
   let rootFiles = 0;
   rawEntries.forEach((e, i) => {
     const parts = rel(imageParts[i]);
