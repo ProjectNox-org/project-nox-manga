@@ -12,7 +12,7 @@ export function encryptSecret(secret: string, env?: any): string {
 export function decryptSecret(value: string, env?: any): string {
   const [iv, tag, ciphertext] = value.split('.');
   if (!iv || !tag || !ciphertext) throw new Error('Invalid encrypted secret');
-  const decipher = createDecipheriv('aes-256-gcm', key(env), Buffer.from(iv, 'base64'));
+  const decipher = createDecipheriv('aes-256-gcm', key(env), Buffer.from(iv, 'base64'), { authTagLength: 16 });
   decipher.setAuthTag(Buffer.from(tag, 'base64'));
   return Buffer.concat([decipher.update(Buffer.from(ciphertext, 'base64')), decipher.final()]).toString('utf8');
 }
