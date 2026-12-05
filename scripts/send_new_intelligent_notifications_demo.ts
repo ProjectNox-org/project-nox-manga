@@ -247,7 +247,8 @@ async function sendViaBrevo(subject: string, htmlContent: string, textContent: s
     textContent
   };
 
-  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+  const brevoEndpoint = process.env.BREVO_SINK_URL || (() => { throw new Error('Disparo real de teste para api.brevo.com bloqueado permanentemente; defina BREVO_SINK_URL para usar o sink local.'); })();
+  const response = await fetch(brevoEndpoint, {
     method: 'POST',
     headers: {
       'accept': 'application/json',
