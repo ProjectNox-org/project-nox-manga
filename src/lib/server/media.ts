@@ -15,12 +15,15 @@ export class RateLimitError extends Error {
   }
 }
 
-export async function storeImage(input: Request | FormData, userId: string, defaultPurpose = 'editorial') {
-  let purpose = defaultPurpose;
-  let scanId: string | undefined;
-  let chapterId: string | undefined;
-  let workId: string | undefined;
-  let accessClass: 'PUBLIC' | 'AUTHENTICATED' | 'STAFF_ONLY' | 'SCAN_MEMBER' | 'ADMIN_ONLY' | 'STAGING' = 'PUBLIC';
+// Purpose and scan/chapter/work come only from the caller, which authorized them; never from the client body or headers.
+export async function storeImage(
+  input: Request | FormData,
+  userId: string,
+  purpose = 'editorial',
+  meta: { scanId?: string; chapterId?: string; workId?: string } = {}
+) {
+  const { scanId, chapterId, workId } = meta;
+  const accessClass = 'PUBLIC';
 
   const max = 52_428_800;
   let bytes: Uint8Array;
@@ -28,18 +31,6 @@ export async function storeImage(input: Request | FormData, userId: string, defa
 
   if (input instanceof FormData) {
     const formData = input;
-    const purposeField = formData.get('purpose');
-    if (typeof purposeField === 'string' && purposeField.trim()) {
-      purpose = purposeField.trim();
-    }
-    const scanIdField = formData.get('scan_id');
-    if (typeof scanIdField === 'string' && scanIdField.trim()) {
-      scanId = scanIdField.trim();
-    }
-    const chapterIdField = formData.get('chapter_id');
-    if (typeof chapterIdField === 'string' && chapterIdField.trim()) {
-      chapterId = chapterIdField.trim();
-    }
     const file = formData.get('file');
     if (!file || !(file instanceof Blob)) error(400, 'Selecione uma imagem.');
     if (file.size > max) error(413, 'Imagem acima do limite permitido.');
@@ -47,29 +38,12 @@ export async function storeImage(input: Request | FormData, userId: string, defa
     bytes = new Uint8Array(arrayBuffer as ArrayBuffer);
   } else {
     const request = input;
-    purpose = request.headers.get('x-media-purpose') || defaultPurpose;
-    scanId = request.headers.get('x-scan-id') || undefined;
-    chapterId = request.headers.get('x-chapter-id') || undefined;
-    workId = request.headers.get('x-work-id') || undefined;
-    accessClass = (request.headers.get('x-access-class') as any) || 'PUBLIC';
 
     const rawContentType = request.headers.get('content-type')?.toLowerCase() || '';
     const isMultipart = rawContentType.includes('multipart/form-data');
 
     if (isMultipart) {
       const formData = await request.formData();
-      const purposeField = formData.get('purpose');
-      if (typeof purposeField === 'string' && purposeField.trim()) {
-        purpose = purposeField.trim();
-      }
-      const scanIdField = formData.get('scan_id');
-      if (typeof scanIdField === 'string' && scanIdField.trim()) {
-        scanId = scanIdField.trim();
-      }
-      const chapterIdField = formData.get('chapter_id');
-      if (typeof chapterIdField === 'string' && chapterIdField.trim()) {
-        chapterId = chapterIdField.trim();
-      }
       const file = formData.get('file');
       if (!file || !(file instanceof Blob)) error(400, 'Selecione uma imagem.');
       if (file.size > max) error(413, 'Imagem acima do limite permitido.');
@@ -96,11 +70,6 @@ export async function storeImage(input: Request | FormData, userId: string, defa
         offset += part.length;
       }
     }
-  }
-
-  // Ensure staff manual uploads are strictly preserved and never degraded to editorial
-  if (defaultPurpose === 'staff_manual' && (!purpose || purpose === 'editorial')) {
-    purpose = 'staff_manual';
   }
 
   let info;
