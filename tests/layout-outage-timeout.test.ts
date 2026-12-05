@@ -64,11 +64,14 @@ describe('layout response while the database hangs', () => {
     const second = load(baseEvent(event));
 
     await first;
-    expect(mocks.signals).toHaveLength(1);
-    expect(mocks.signals[0]?.aborted).toBe(false);
+    // one shared flight per layout query (frames, settings): the second request reuses them
+    const flights = mocks.signals.length;
+    expect(flights).toBeGreaterThan(0);
+    expect(mocks.signals.some((signal) => signal?.aborted)).toBe(false);
 
     await second;
-    expect(mocks.signals[0]?.aborted).toBe(true);
+    expect(mocks.signals).toHaveLength(flights);
+    expect(mocks.signals.every((signal) => signal?.aborted)).toBe(true);
   });
 
   it('hydrates the fallback profile when locals.user exists without sessionCache', async () => {
