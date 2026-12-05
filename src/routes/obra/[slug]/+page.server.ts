@@ -1,3 +1,4 @@
+import { visitorKey } from '$lib/server/visitor';
 import { error, redirect } from '@sveltejs/kit';
 import { structuredDataScript, workStructuredData } from '$lib/seo';
 import { fetchFullWorkPageFromYugabyte, fetchWorkChaptersFromYugabyte, fetchWorkTagsFromYugabyte, executeYugabyteSql } from '$lib/server/yugabyte';
@@ -21,10 +22,7 @@ function safeJsonParse<T>(val: unknown, fallback: T): T {
 export const load = async ({ locals, params, url, cookies, platform, setHeaders }: any) => {
   const isTargetUuid = isUuid(params.slug);
 
-  let visitorId = locals.user?.id;
-  if (!visitorId) {
-    visitorId = cookies?.get?.('nox-vid');
-  }
+  const visitorId = cookies ? visitorKey(locals.user?.id, cookies, false) : locals.user?.id;
 
   const isStaff = isSiteStaffRole(locals.role);
   const preview = isStaff && ['1', 'true'].includes(url.searchParams.get('preview') || '');
