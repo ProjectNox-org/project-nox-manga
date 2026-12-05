@@ -5357,9 +5357,23 @@ export const actions: Actions = {
     const commentId = formData.get('comment_id') ? String(formData.get('comment_id')) : null;
     const emoji = String(formData.get('emoji') || '').trim();
 
-    if (!scanId || !emoji || (!postId && !commentId)) {
+    if (
+      !isUuidString(scanId) || !emoji || emoji.length > 32 || (!postId && !commentId) ||
+      (postId && !isUuidString(postId)) || (commentId && !isUuidString(commentId))
+    ) {
       return fail(400, { message: 'Reação inválida' });
     }
+
+    // Only members may react, and only to a post/comment that belongs to that scan.
+    const allowed = await executeYugabyteSql(
+      `SELECT 1 FROM public.scan_members member
+       WHERE member.scan_id = $1 AND member.user_id = $2 AND COALESCE(member.hidden_by_admin, false) = false
+         AND (($3::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM public.scan_mural_posts p WHERE p.id = $3 AND p.scan_id = $1))
+           OR ($4::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM public.scan_mural_comments c WHERE c.id = $4 AND c.scan_id = $1)))
+       LIMIT 1`,
+      [scanId, locals.user.id, postId, commentId], platform?.env
+    );
+    if (!allowed.rows.length) return fail(403, { message: 'Sem permissão para reagir neste mural.' });
 
     const existingResult = await executeYugabyteSql<{ id: string }>(
       `SELECT id FROM public.scan_mural_reactions
