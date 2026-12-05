@@ -137,7 +137,7 @@
     membersList = null;
     membersLoading = true;
     try {
-      const res = await fetch(`/api/internal/admin/scans/${scan.id}/membros`);
+      const res = await fetch(`/api/admin/scans/${scan.id}/membros`);
       const json = await res.json().catch(() => null);
       if (!res.ok) {
         setActionNotice(json?.error || 'Falha ao carregar membros.', 'error');

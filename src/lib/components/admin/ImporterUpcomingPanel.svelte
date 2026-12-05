@@ -49,7 +49,7 @@
       }
       const depois = cursores[pagina - 1];
       if (depois) p.set('depois', depois);
-      const res = await fetch(`/api/internal/importer/proximos?${p}`);
+      const res = await fetch(`/api/admin/importer/proximos?${p}`);
       const body = await res.json().catch(() => ({}));
       if (mine !== seq) return;
       if (!res.ok) {

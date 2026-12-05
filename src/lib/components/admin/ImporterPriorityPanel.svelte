@@ -24,7 +24,7 @@
     const mine = ++seq;
     searching = true;
     try {
-      const res = await fetch(`/api/internal/importer/search-candidates?q=${encodeURIComponent(term)}`);
+      const res = await fetch(`/api/admin/importer/search-candidates?q=${encodeURIComponent(term)}`);
       const body = await res.json().catch(() => ({}));
       // a slower earlier answer must not overwrite the latest one
       if (mine !== seq) return;
@@ -43,7 +43,7 @@
 
   async function loadList() {
     try {
-      const res = await fetch('/api/internal/importer/prioridades');
+      const res = await fetch('/api/admin/importer/prioridades');
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         listError = body.error || `Falha ao carregar as prioridades (HTTP ${res.status}).`;

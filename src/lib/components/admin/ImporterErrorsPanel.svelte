@@ -27,7 +27,7 @@
     loading = true;
     error = '';
     try {
-      const res = await fetch(`/api/internal/importer/erros?${query(more ? next : null)}`);
+      const res = await fetch(`/api/admin/importer/erros?${query(more ? next : null)}`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         error = body.error || `Falha ao carregar os erros (HTTP ${res.status}).`;

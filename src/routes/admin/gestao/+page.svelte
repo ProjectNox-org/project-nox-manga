@@ -43,7 +43,7 @@
     goto(`?q=${encodeURIComponent(data.q)}&p=${p}`);
   }
 
-  // Ficha do membro (modal): sessões ativas e histórico vêm de /api/internal/users/[id].
+  // Ficha do membro (modal): sessões ativas e histórico vêm de /api/admin/users/[id].
   let fichaOpen = $state(false);
   let fichaLoading = $state(false);
   let fichaBusy = $state(false);
@@ -73,7 +73,7 @@
     fichaLoading = true;
     fichaError = '';
     try {
-      const response = await fetch('/api/internal/users/' + id);
+      const response = await fetch('/api/admin/users/' + id);
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Não foi possível carregar o membro.');
       ficha = body;
@@ -111,7 +111,7 @@
     fichaError = '';
     fichaNotice = '';
     try {
-      const response = await fetch(`/api/internal/users/${m.id}/sessoes`, {
+      const response = await fetch(`/api/admin/users/${m.id}/sessoes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
@@ -310,7 +310,7 @@
 
       <a
         class="button secondary"
-        href="/api/internal/users/exportar?q={encodeURIComponent(data.q)}"
+        href="/api/admin/users/exportar?q={encodeURIComponent(data.q)}"
         download
       >
         Exportar CSV

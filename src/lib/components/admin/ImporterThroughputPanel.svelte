@@ -14,7 +14,7 @@
   async function load() {
     loading = true;
     try {
-      const res = await fetch(`/api/internal/importer/vazao?janela=${janela}${obra ? `&obra=${obra}` : ''}`);
+      const res = await fetch(`/api/admin/importer/vazao?janela=${janela}${obra ? `&obra=${obra}` : ''}`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         error = body.error || `Falha ao carregar a vazão (HTTP ${res.status}).`;

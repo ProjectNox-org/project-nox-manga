@@ -40,7 +40,7 @@
     const mine = ++seq;
     loading = true;
     try {
-      const res = await fetch(`/api/internal/importer/atividade?${query}${cursor ? `&depois=${encodeURIComponent(cursor)}` : ''}`);
+      const res = await fetch(`/api/admin/importer/atividade?${query}${cursor ? `&depois=${encodeURIComponent(cursor)}` : ''}`);
       const body = await res.json().catch(() => ({}));
       if (mine !== seq) return null; // a newer filter won
       if (!res.ok) {
@@ -108,7 +108,7 @@
     if (!(ev.currentTarget as HTMLDetailsElement).open || details[item.id]?.job) return;
     details[item.id] = { loading: true, seenAt: item.updated_at };
     try {
-      const res = await fetch(`/api/internal/importer/atividade?id=${item.id}`);
+      const res = await fetch(`/api/admin/importer/atividade?id=${item.id}`);
       const body = await res.json().catch(() => ({}));
       details[item.id] = res.ok
         ? { job: body.job, seenAt: item.updated_at }
@@ -134,7 +134,7 @@
     <div class="act-actions">
       <label class="act-check"><input type="checkbox" bind:checked={auto} /> Atualizar a cada 15 s</label>
       <button type="button" class="act-btn" onclick={reload} disabled={loading}>{loading ? 'Atualizando…' : 'Atualizar'}</button>
-      <a class="act-btn" href={`/api/internal/importer/atividade?${query}&formato=csv`} download>Exportar CSV</a>
+      <a class="act-btn" href={`/api/admin/importer/atividade?${query}&formato=csv`} download>Exportar CSV</a>
     </div>
   </div>
   <p class="act-muted">
