@@ -51,7 +51,7 @@ describe('Zero-Worker Architecture Verification Suite', () => {
     expect(fs.existsSync(workerRoute)).toBe(false);
 
     const content = fs.readFileSync(staticRobots, 'utf8');
-    expect(content).toContain('Sitemap: https://projectnox.org/sitemap.xml');
+    expect(content).not.toContain('Sitemap:');
   });
 
   it('enforces cron schedule reduction in wrangler.jsonc (eliminates 264 daily worker pings)', () => {

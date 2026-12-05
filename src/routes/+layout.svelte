@@ -567,12 +567,9 @@
       </div>
 
       <div class="footer-links">
-        <a href="/catalogo">Catálogo</a>
-        <a href="/ranking">Ranking</a>
-        <a href="/scans">Scans</a>
-        <a href="/loja">Loja</a>
-        <a href="/sobre">Sobre a Nox</a>
+        <a href="/dmca">DMCA</a>
         <a href="/privacidade">Privacidade</a>
+        <a href="/sobre">Sobre Nox</a>
       </div>
     </div>
 

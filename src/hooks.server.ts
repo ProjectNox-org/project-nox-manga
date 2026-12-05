@@ -19,6 +19,7 @@ import { renewSessionExpiry, touchSessionLastSeen } from '$lib/server/account-se
 const PUBLIC_ROUTES: Array<{ pattern: RegExp; methods: string[] }> = [
   { pattern: /^\/sobre\/?$/, methods: ['GET', 'HEAD'] },
   { pattern: /^\/privacidade\/?$/, methods: ['GET', 'HEAD'] },
+  { pattern: /^\/dmca\/?$/, methods: ['GET', 'HEAD'] },
   // Local-only logout explicitly states that the server session is not revoked.
   { pattern: /^\/logout-local\/?$/, methods: ['GET', 'HEAD', 'POST'] }
 ];
@@ -118,8 +119,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     event.url.pathname.startsWith('/_app/') ||
     event.url.pathname.startsWith('/brand/') ||
     event.url.pathname === '/favicon.ico' ||
-    event.url.pathname === '/robots.txt' ||
-    event.url.pathname === '/sitemap.xml';
+    event.url.pathname === '/robots.txt';
 
   if (isMedia || isStaticAsset) {
     // Public assets need no session. Private media verifies identity after its access class is known.
@@ -302,11 +302,13 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
 
   // Media and static assets handle their own caching and security headers; return immediately
   if (isMedia || isStaticAsset) {
-    return resolved;
+    const mediaResponse = new Response(resolved.body, resolved);
+    mediaResponse.headers.set('X-Robots-Tag', 'noindex, noimageindex');
+    return mediaResponse;
   }
 
   const response = new Response(resolved.body, resolved);
-  response.headers.set('X-Content-Type-Options', 'nosniff');
+  // nosniff, X-Frame-Options, Permissions-Policy and HSTS come from nginx (single source, B-003).
   // Keep a stricter policy set by the route itself (the email-confirmation page
   // carries a bearer token in its URL and must answer with no-referrer).
   if (!response.headers.has('Referrer-Policy')) {
@@ -322,9 +324,6 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     response.headers.set('Referrer-Policy', 'no-referrer');
     response.headers.set('Cache-Control', 'no-store');
   }
-  response.headers.set('X-Frame-Options', 'DENY');
-  response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000');
   
   const totalDuration = Math.round(performance.now() - reqStart);
   const renderDuration = Math.max(0, totalDuration - authDuration);
@@ -417,12 +416,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       response.headers.set('Expires', '0');
     }
   }
-  if (
-    /^\/(?:adulto|admin|auth|api|entrar|cadastrar|recuperar|redefinir|perfil|biblioteca|favoritos|historico|notificacoes|ler)(?:\/|$)/.test(
-      event.url.pathname
-    )
-  )
-    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+  response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
 
   return response;
 }

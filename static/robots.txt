@@ -7,14 +7,6 @@ User-agent: DotBot
 User-agent: Bytespider
 Disallow: /
 
+# Crawlers must read pages to see the noindex directive, so nothing is blocked here.
 User-agent: *
 Allow: /
-Disallow: /admin
-Disallow: /auth
-Disallow: /api/action
-Disallow: /api/upload
-Disallow: /ler/
-Disallow: /catalogo?*pagina=
-Disallow: /lancamentos?*page=
-
-Sitemap: https://projectnox.org/sitemap.xml

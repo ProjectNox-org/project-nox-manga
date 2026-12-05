@@ -586,7 +586,7 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
 
     expect(hooks).toContain("event.url.pathname === '/adulto'");
     expect(hooks).toContain("event.url.pathname.startsWith('/adulto/')");
-    expect(hooks).toContain('adulto|admin|auth');
+    expect(hooks).toContain("'noindex, nofollow, noarchive'");
     expect(wrapper).toContain("p === '/adulto' || p.startsWith('/adulto/')");
     expect(patcher).toContain("p === '/adulto' || p.startsWith('/adulto/')");
   });
