@@ -11,7 +11,7 @@ import { deleteVaultObject } from '$lib/server/private-vault';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
-import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
 import { buildScanWorkspaceUrl, isUuidString, normalizeScanSlug, RESERVED_SCAN_SLUGS } from '$lib/scan-url';
 import {
@@ -1962,8 +1962,12 @@ export const actions: Actions = {
       });
     }
 
-    // 5. Atomic insert of the request in YugabyteDB with race-condition guard
-    const insertRes = await executeYugabyteSql(
+    // 5. Insert under a per-(scan, obra) advisory lock (B-104): the INSERT's snapshot starts after the lock, so a
+    // concurrent twin sees the winner's row. 23505 (unique index scan_project_requests_one_pending) = lost race → 409 (B-115).
+    const requesterId = locals.user.id;
+    const insertRes = await withYugabyteTransaction(platform?.env, async (db) => {
+      await db.query(`SELECT pg_advisory_xact_lock(hashtext('scan_project_request:' || $1 || ':' || $2))`, [scanId, workId]);
+      return db.query(
       `INSERT INTO public.scan_project_requests (scan_id, work_id, user_id, message, status)
        SELECT $1, $2, $3, $4, 'PENDING'
        WHERE NOT EXISTS (
@@ -1975,9 +1979,12 @@ export const actions: Actions = {
          WHERE scan_id = $1 AND work_id = $2
        )
        RETURNING id, created_at;`,
-      [scanId, workId, locals.user.id, message],
-      platform?.env
-    );
+      [scanId, workId, requesterId, message]
+      );
+    }).catch((e: any) => {
+      if (e?.code === '23505') return { rows: [] };
+      throw e;
+    });
 
     if (!insertRes.rows || insertRes.rows.length === 0) {
       return fail(409, {
