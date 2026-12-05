@@ -121,7 +121,7 @@ export const POST: RequestHandler = async ({ request, locals, url, platform }) =
   }
 
   try {
-    const stored = await storeImage(formData ?? request, locals.user.id, purpose);
+    const stored = await storeImage(formData ?? request, locals.user.id, purpose, { scanId });
     if (!stored?.id || !isValidMediaUuid(stored.id)) {
       return json(
         { ok: false, error: 'O armazenamento não retornou um identificador de mídia válido.' },

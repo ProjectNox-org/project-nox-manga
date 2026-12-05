@@ -16,6 +16,8 @@ export const POST = async ({ request, locals, url, platform }: any) => {
   const platformEnv = platform?.env;
 
   let resolvedPurpose = rawPurpose;
+  // Only identifiers authorized below reach storage metadata.
+  let meta: { scanId?: string; chapterId?: string; workId?: string } = {};
 
   // If uploading candidate media for scan application / admission:
   if (['scan_candidate_logo', 'scan_candidate_banner', 'scan_candidate_media'].includes(rawPurpose || '')) {
@@ -36,6 +38,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
         }
       }
       resolvedPurpose = resolvedPurpose || 'scan_media';
+      meta = { scanId };
     } else {
       if (!workId) {
         throw kitError(400, 'Identificador da obra (work_id) é obrigatório para envio de capítulos.');
@@ -53,6 +56,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
         throw kitError(403, 'Você não possui autorização para enviar capítulos desta obra ou a Scan está com envios pausados/em emergência.');
       }
       resolvedPurpose = 'scan_chapter';
+      meta = { scanId, workId, chapterId };
     }
   } else {
     // Normal platform manual upload: require site staff role
@@ -65,8 +69,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
 
   try {
     // Pass chapterId when uploading media associated with a chapter
-    const result = await storeImage(request, locals.user.id, resolvedPurpose);
-    void chapterId;
+    const result = await storeImage(request, locals.user.id, resolvedPurpose, meta);
 
     // If tracked by an upload session, touch session updated_at
     if (sessionId && /^[0-9a-f-]{36}$/.test(sessionId)) {
