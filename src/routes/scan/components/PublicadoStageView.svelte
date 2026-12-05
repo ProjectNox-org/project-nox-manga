@@ -1060,7 +1060,7 @@
                     type="button"
                     class="btn-read-chapter is-demo-disabled"
                     disabled
-                    title="Capítulo ausente ou retirado do catálogo público — utilize Remover da Pipeline"
+                    title="Capítulo ausente ou retirado do catálogo público — utilize Remover da Pipeline Interna"
                   >
                     <AlertTriangle size={14} />
                     <span>Fora do catálogo</span>
@@ -1142,7 +1142,7 @@
                               openPubAction(item, 'delete_production');
                             }}
                           >
-                            Remover da Pipeline
+                            Remover da Pipeline Interna
                           </button>
                         {/if}
                         {#if item.isAvailableInCatalog !== false && item.targetChapterId}
@@ -1545,7 +1545,7 @@
             </button>
             <button type="submit" disabled={pubBusy || !pubConfirmText.trim()}
               style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(148,163,184,.5);background:rgba(148,163,184,.18);color:#f8fafc;font-weight:700;cursor:pointer">
-              {pubBusy ? 'Removendo…' : 'Remover da Pipeline'}
+              {pubBusy ? 'Removendo…' : 'Remover da Pipeline Interna'}
             </button>
           </div>
         </form>
