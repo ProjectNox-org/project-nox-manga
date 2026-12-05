@@ -27,8 +27,11 @@ export const load = async ({ locals, platform, setHeaders }: { locals?: any; pla
     const scans = await getOrFetchScansDirectory(async () => {
       const result = await executeYugabyteSql<any>(`
         SELECT
-          scan.id, scan.name, scan.slug, scan.description, scan.display_preposition,
-          scan.logo_id, scan.banner_id, scan.website, scan.discord, scan.fluxer,
+          scan.id, scan.name, scan.slug, scan.bio, scan.description, scan.display_preposition,
+          scan.logo_id, scan.banner_id, to_jsonb(scan)->'banner_crop' AS banner_crop,
+          scan.website, scan.discord, scan.fluxer,
+          COALESCE(scan.pause_recruitment, false) AS pause_recruitment,
+          COALESCE(scan.emergency_mode, false) AS emergency_mode,
           scan.is_official, scan.status, scan.created_at,
           (SELECT count(*)::int FROM public.work_scans work_scan WHERE work_scan.scan_id = scan.id) AS works_count,
           (SELECT count(DISTINCT chapter.id)::int
@@ -59,8 +62,10 @@ export const load = async ({ locals, platform, setHeaders }: { locals?: any; pla
           chaptersCount: Number(scan.chapters_count) || 0,
           membersCount: Number(scan.members_count) || 0,
           openings,
-          isRecruiting: openings.length > 0,
-          recruitingPositions: Array.from(new Set(openings.map((opening: any) => opening.position?.name || opening.title).filter(Boolean)))
+          isRecruiting: openings.length > 0 && !scan.pause_recruitment && !scan.emergency_mode,
+          recruitingPositions: (scan.pause_recruitment || scan.emergency_mode)
+            ? []
+            : Array.from(new Set(openings.map((opening: any) => opening.position?.name || opening.title).filter(Boolean)))
         };
       });
       setScansDirectoryCache(mapped);

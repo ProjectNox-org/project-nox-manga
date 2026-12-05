@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { deleteTelegramObject } from '$lib/server/storage-router';
+import { checkScanUploadsBlocked } from '$lib/server/scan-maintenance';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import {
   assembleChunkSession,
@@ -318,6 +319,13 @@ export const POST = async ({ locals, request, platform }) => {
     });
     if (!check.ok) return json({ error: check.error }, { status: check.status });
 
+    if (mode !== 'abort') {
+      const uploadBlock = await checkScanUploadsBlocked(scanId, platform?.env);
+      if (uploadBlock.blocked) {
+        return json({ error: uploadBlock.message, code: uploadBlock.code }, { status: uploadBlock.status });
+      }
+    }
+
     if (mode === 'init') {
       const fileName = String(body?.file_name || 'arquivo');
       const byteSize = Number(body?.byte_size || 0);
@@ -414,6 +422,11 @@ export const POST = async ({ locals, request, platform }) => {
     isGlobalAdmin
   });
   if (!check.ok) return json({ error: check.error }, { status: check.status });
+
+  const uploadBlock = await checkScanUploadsBlocked(scanId, platform?.env);
+  if (uploadBlock.blocked) {
+    return json({ error: uploadBlock.message, code: uploadBlock.code }, { status: uploadBlock.status });
+  }
 
   if (!file || !(file instanceof Blob)) {
     return json({ error: 'Nenhum arquivo enviado' }, { status: 400 });
