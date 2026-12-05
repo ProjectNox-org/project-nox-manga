@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 import { adminAuxPanelCache } from '$lib/server/admin-cache';
-import { getLevelFromXp, NOX_HALL_OF_FAME_TITLES } from '$lib/levels';
+import { getLevelFromXp, hallOfFameTitle } from '$lib/levels';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { SEASON_STATUS_SQL, SEASONS_LOCK_SQL } from '$lib/server/seasons-admin';
 
@@ -83,7 +83,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       for (let i = 0; i < topContenders.length; i++) {
         const winner = topContenders[i];
         const place = i + 1;
-        const titleObj = NOX_HALL_OF_FAME_TITLES[i] || NOX_HALL_OF_FAME_TITLES[0];
+        const titleObj = hallOfFameTitle(Number(activeSeason.number), place as 1 | 2 | 3, activeSeason.name || `Temporada ${activeSeason.number}`);
         await client.query(
           `INSERT INTO public.season_winners (
             season_id, place, user_id, username, display_name, avatar_id, avatar_crop,
