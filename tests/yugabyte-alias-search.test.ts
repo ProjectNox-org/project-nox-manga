@@ -45,7 +45,10 @@ describe('Yugabyte alias search', () => {
     expect(sql).toContain('JOIN works ON works.id = paged.id');
     expect(sql).toContain('wt.work_id=works.id');
     expect(sql).toContain('ORDER BY title ASC, id ASC');
-    expect(params).toEqual(['%나 혼자만 레벨업%', 'MANHWA', 'action', 20, 20]);
+    // B-009: the anchor word is bound as $2, never inlined into the SQL text.
+    expect(sql).toContain('works.search_text ILIKE $2');
+    expect(sql).not.toContain("'%혼자만%'");
+    expect(params).toEqual(['%나 혼자만 레벨업%', '%혼자만%', 'MANHWA', 'action', 20, 20]);
   });
 
   it('does not turn wildcard input into an unbounded match', async () => {

@@ -1578,7 +1578,6 @@ export async function fetchCatalogFromYugabyte(
   const searchAnchor = searchTerms.length > 1
     ? searchTerms.reduce((longest, term) => term.length > longest.length ? term : longest)
     : '';
-  const searchAnchorLiteral = searchAnchor.replace(/'/g, "''");
 
   const kind = (options.kind || '').trim().toUpperCase();
   const status = (options.status || '').trim().toUpperCase();
@@ -1624,6 +1623,8 @@ export async function fetchCatalogFromYugabyte(
       if (q) {
         params.push(`%${q}%`);
         const qParamIdx = params.length;
+        if (searchAnchor) params.push(`%${searchAnchor}%`);
+        const anchorParamIdx = params.length;
 
         if (kind) {
           params.push(kind);
@@ -1659,7 +1660,7 @@ export async function fetchCatalogFromYugabyte(
         const buildIndexedSql = (searchExpr: string) => `WITH ${searchAnchor ? `candidates AS MATERIALIZED (
           SELECT works.id, works.${sortCol}
           FROM works
-          WHERE ${[...where.slice(0, 1), `works.search_text ILIKE '%${searchAnchorLiteral}%'`, ...where.slice(1)].join(' AND ')}
+          WHERE ${[...where.slice(0, 1), `works.search_text ILIKE $${anchorParamIdx}`, ...where.slice(1)].join(' AND ')}
         ), ` : ''}matched AS MATERIALIZED (
           SELECT works.id, works.${sortCol}
           FROM ${searchAnchor ? 'candidates JOIN works ON works.id = candidates.id' : 'works'}
