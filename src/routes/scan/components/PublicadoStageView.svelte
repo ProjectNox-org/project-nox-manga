@@ -1929,6 +1929,12 @@
     outline: none;
   }
 
+  .compact-search-input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
+
   .btn-clear-q {
     position: absolute;
     right: 0.5rem;
@@ -2256,6 +2262,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    min-width: 0;
     gap: 0.5rem;
   }
 
@@ -2273,8 +2281,10 @@
   .status-badge-wrapper {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.4rem;
-    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .published-status-badge {
@@ -2353,7 +2363,12 @@
     font-size: 0.68rem;
     font-weight: 600;
     padding: 0.15rem 0.45rem;
-    border-radius: 9999px;
+    border-radius: 10px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.25;
+    box-sizing: border-box;
   }
 
   .chapter-headline-row {
