@@ -97,7 +97,7 @@ export const load = async ({ locals, platform, url }: { locals: App.Locals; plat
   }
   if (flight) return flight;
 
-  flight = buildHealthPayload(locals, platform);
+  flight = buildHealthPayload(locals, platform, url);
   try {
     return await flight;
   } finally {
@@ -105,7 +105,7 @@ export const load = async ({ locals, platform, url }: { locals: App.Locals; plat
   }
 };
 
-async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
+async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, url?: URL) {
   try {
     const ysqlStats = await withYugabyteReadSession(
       platform?.env,
