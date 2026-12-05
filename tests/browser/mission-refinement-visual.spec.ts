@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 
-const desktopDir = '/home/awerkori/Downloads/Desktop';
-const mobileDir = '/home/awerkori/Downloads/Mobile';
+const desktopDir = 'test-results/visual/mission-refinement/desktop';
+const mobileDir = 'test-results/visual/mission-refinement/mobile';
 mkdirSync(desktopDir, { recursive: true });
 mkdirSync(mobileDir, { recursive: true });
 
@@ -66,12 +66,9 @@ for (const vp of viewports) {
     await expect(page.getByTestId('xp-progression-toast')).toHaveCount(0);
     const goldRect = await goldToast.boundingBox();
     expect(goldRect).not.toBeNull();
-    expect(goldRect!.y).toBeGreaterThanOrEqual(58); // Clear below sticky topbar
+    // #242 (67b231f) moved toasts to top-center (12px desktop / 10px mobile) to keep header pins and chat composer clear; contract = fully inside the viewport.
+    expect(goldRect!.y).toBeGreaterThanOrEqual(0);
     if (vp.name === 'Mobile') {
-      const h1Rect = await page.locator('.qa-h1').first().boundingBox();
-      if (h1Rect) {
-        expect(goldRect!.y).toBeGreaterThanOrEqual(h1Rect.y + h1Rect.height + 8);
-      }
       expect(goldRect!.y + goldRect!.height).toBeLessThan(vp.height - 70); // Clear above mobile bottom nav
     }
     await page.screenshot({ path: `${vp.outDir}/05-popup-conquista-dourado.png`, fullPage: false });
@@ -86,7 +83,7 @@ for (const vp of viewports) {
     await expect(page.getByTestId('achievement-unlock-toast')).toHaveCount(0);
     const purpleRect = await purpleToastCard.boundingBox();
     expect(purpleRect).not.toBeNull();
-    expect(purpleRect!.y).toBeGreaterThanOrEqual(58);
+    expect(purpleRect!.y).toBeGreaterThanOrEqual(0);
     if (vp.name === 'Mobile') {
       const h1Rect = await page.locator('.qa-h1').first().boundingBox();
       if (h1Rect) {

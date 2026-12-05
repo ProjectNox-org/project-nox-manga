@@ -37,7 +37,7 @@ test('visitor cannot enter any administrative route or modify the API', async ({
 test('public catalog is read-only and has no provider or staff fields', async ({ request }) => {
   const response = await request.get('/api/v1/works');
   expect(response.ok()).toBe(true);
-  expect(response.headers()['x-robots-tag']).toBe('noindex, nofollow');
+  expect(response.headers()['x-robots-tag']).toBe('noindex, nofollow, noarchive');
   const body = await response.json();
   expect(Array.isArray(body.data)).toBe(true);
   for (const work of body.data) {
@@ -49,15 +49,16 @@ test('public catalog is read-only and has no provider or staff fields', async ({
     (await request.post('/api/v1/works', { data: { title: 'unauthorized' } })).status()
   ).toBeGreaterThanOrEqual(400);
 });
-test('account forms are not indexed and published catalog remains indexable', async ({ request }) => {
+// 6d5ca96: noindex global (site privado de comunidade), inclusive catálogo.
+test('account forms and catalog are not indexed', async ({ request }) => {
   for (const path of ['/entrar', '/cadastrar', '/recuperar']) {
     const response = await request.get(path);
     expect(response.status()).toBe(200);
-    expect(response.headers()['x-robots-tag']).toBe('noindex, nofollow');
+    expect(response.headers()['x-robots-tag']).toBe('noindex, nofollow, noarchive');
   }
   const catalog = await request.get('/catalogo');
   expect(catalog.status()).toBe(200);
-  expect(catalog.headers()['x-robots-tag']).toBeUndefined();
+  expect(catalog.headers()['x-robots-tag']).toBe('noindex, nofollow, noarchive');
 });
 test('invalid confirmation has clear guidance without external redirect or reflected text', async ({
   page
@@ -131,12 +132,9 @@ for (const width of [390, 768, 1440])
     await page.goto('/', { waitUntil: 'networkidle' });
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    if (width <= 760) {
+    // <=768px: desktop nav hidden, bottom nav is the entry point (footer only has DMCA|Privacidade|Sobre since 6d5ca96).
+    if (width <= 768) {
       await page.getByRole('navigation', { name: /Navegação Principal/i }).getByRole('link', { name: 'Catálogo' }).click();
-    } else if (width <= 768) {
-      const catalogFooterLink = page.locator('.site-footer').getByRole('link', { name: 'Catálogo', exact: true });
-      await catalogFooterLink.scrollIntoViewIfNeeded();
-      await catalogFooterLink.click();
     } else {
       await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('link', { name: 'Catálogo' }).click();
     }

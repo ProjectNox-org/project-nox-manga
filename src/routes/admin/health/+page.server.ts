@@ -87,7 +87,8 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
           ).catch(() => ({ rows: [] })),
           executeYugabyteSql(
             `SELECT COUNT(*)::int AS total_conn,
-                    COUNT(*) FILTER (WHERE state = 'active')::int AS active_conn
+                    COUNT(*) FILTER (WHERE state = 'active')::int AS active_conn,
+                    current_setting('max_connections')::int AS max_conn
              FROM pg_stat_activity
              WHERE datname = current_database()`,
             [],
@@ -149,7 +150,7 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
       (ysqlStats?.connRow
         ? {
             current_connections: Number(ysqlStats.connRow.total_conn || 0),
-            max_connections: 13,
+            max_connections: Number(ysqlStats.connRow.max_conn) || 30,
             active_connections: Number(ysqlStats.connRow.active_conn || 0),
             waiting_locks: 0,
             deadlocks: 0,
