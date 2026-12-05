@@ -1,4 +1,5 @@
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isAutomatedTestRuntime, isBrevoSinkEnabled, isTestOrSyntheticPayload } from '$lib/server/brevo-guard';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from '$lib/server/immediate-outbox';
 import { processPendingEmailOutbox } from '$lib/server/notifications';
@@ -179,7 +180,14 @@ export async function createScanNotification(params: ScanNotificationParams) {
   const effectiveSkipEmail = Boolean(params.skipEmail) || params.type === 'REPLY_COMMENT' || rateLimited;
   if (!effectiveSkipEmail) {
     const recipient = await resolveContact(params.recipientUserId, platformEnv);
-    if (recipient.email) {
+    const blockedSynthetic =
+      recipient.email &&
+      !isAutomatedTestRuntime() &&
+      !isBrevoSinkEnabled(platformEnv) &&
+      isTestOrSyntheticPayload({ toEmail: recipient.email, subject: params.title });
+    if (blockedSynthetic) {
+      console.warn('[SCAN_OUTBOX_SKIPPED_SYNTHETIC]');
+    } else if (recipient.email) {
       const actor = params.actorUserId ? await resolveContact(params.actorUserId, platformEnv) : null;
       const { subject, html, text } = generateEmailHtml({
         type: params.type,
