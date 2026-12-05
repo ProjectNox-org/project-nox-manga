@@ -139,6 +139,7 @@ main {
   font-size: 14px;
   font-weight: 600;
   min-height: 46px;
+  max-width: 100%; /* wrap the label instead of overflowing narrow screens (200% zoom) */
   box-shadow: 0 4px 18px rgba(109, 40, 217, 0.35);
   transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }

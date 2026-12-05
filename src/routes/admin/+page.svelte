@@ -631,7 +631,7 @@
 
   .stat-hint {
     font-size: 10.5px;
-    color: #555c6e;
+    color: #94a3b8;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -661,7 +661,7 @@
   .section-label {
     font-size: 10.5px;
     font-weight: 750;
-    color: #646b80;
+    color: #94a3b8;
     letter-spacing: 0.08em;
   }
 
@@ -977,7 +977,7 @@
     align-items: center;
     gap: 4px;
     font-size: 10.5px;
-    color: #646b80;
+    color: #94a3b8;
   }
 
   .btn-edit-draft {
@@ -1123,7 +1123,7 @@
     align-items: center;
     gap: 4px;
     font-size: 10px;
-    color: #646b80;
+    color: #94a3b8;
   }
 
   .pub-action-btn {
@@ -1250,7 +1250,7 @@
   .empty-simple-text {
     margin: 0;
     font-size: 12px;
-    color: #646b80;
+    color: #94a3b8;
     text-align: center;
     padding: 14px 0;
   }

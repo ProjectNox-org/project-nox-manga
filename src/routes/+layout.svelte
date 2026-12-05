@@ -1450,6 +1450,8 @@
   }
 
   .footer-links a {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-size: 14px;
     color: #9d99ab;
     text-decoration: none;

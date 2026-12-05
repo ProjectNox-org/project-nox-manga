@@ -373,7 +373,7 @@
             <tr class="work-table-row">
               <!-- Cover Column -->
               <td class="td-cover">
-                <a href="/admin/obras/{work.id}" class="cover-mini-frame" tabindex="-1">
+                <a href="/admin/obras/{work.id}" class="cover-mini-frame" tabindex="-1" aria-label={work.title}>
                   {#if work.cover_id}
                     <img
                       onerror={coverFallback}
@@ -465,7 +465,7 @@
       {#each data.works as work (work.id)}
         <div class="mobile-work-card">
           <!-- Mini Cover -->
-          <a href="/admin/obras/{work.id}" class="mobile-cover-wrap" tabindex="-1">
+          <a href="/admin/obras/{work.id}" class="mobile-cover-wrap" tabindex="-1" aria-label={work.title}>
             {#if work.cover_id}
               <img
                 onerror={coverFallback}

@@ -321,7 +321,7 @@
             size={36}
             loading="eager"
           />
-          <span class="operator-status-dot"></span>
+          <span class="operator-status-dot" aria-hidden="true"></span>
         </div>
 
         <div class="operator-meta">
@@ -1092,7 +1092,7 @@
     padding: 6px 10px;
     border: none;
     background: transparent;
-    color: #64748b;
+    color: #94a3b8; /* ≥4.5:1 on the sidebar (was #64748b, 3.98) */
     font-size: 11px;
     font-weight: 750;
     letter-spacing: 0.06em;
@@ -1101,7 +1101,7 @@
     transition: all 0.15s ease;
   }
   .category-toggle:hover {
-    color: #94a3b8;
+    color: #cbd5e1;
     background: rgba(255, 255, 255, 0.03);
   }
 
@@ -1185,7 +1185,7 @@
   }
 
   .public-link {
-    color: #64748b;
+    color: #94a3b8;
   }
   .public-link:hover {
     color: #dfc28d;
@@ -1366,7 +1366,9 @@
       border: none;
       border-right: 1px solid rgba(255, 255, 255, 0.1);
       transform: translateX(-100%);
-      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+      /* hidden after the slide-out so the closed drawer's links leave the Tab order */
+      visibility: hidden;
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.24s;
       z-index: 1000;
       background: #0d1117;
       padding-top: env(safe-area-inset-top);
@@ -1375,6 +1377,8 @@
 
     .admin-sidebar.open {
       transform: translateX(0);
+      visibility: visible;
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
       box-shadow: 10px 0 40px rgba(0, 0, 0, 0.7);
     }
 
@@ -1403,6 +1407,14 @@
 
   @media (max-width: 370px) {
     .mobile-section-badge {
+      display: none;
+    }
+  }
+
+  /* 320–390px phones at 200% zoom: keep the tickets alert and the menu button inside the bar */
+  @media (max-width: 280px) {
+    .mobile-brand-titles,
+    .mobile-drawer-toggle-label {
       display: none;
     }
   }

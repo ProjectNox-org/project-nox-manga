@@ -1176,7 +1176,9 @@
 
   .cover-preview-box {
     width: 140px;
-    height: 198px;
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 140 / 198;
     border-radius: 10px;
     overflow: hidden;
     background: #121420;
@@ -1329,6 +1331,7 @@
 
   /* Tags Fieldset */
   .tags-fieldset {
+    min-inline-size: 0; /* fieldset defaults to min-content: overflowed at 200% zoom */
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 10px;
     padding: 14px 18px 18px;
@@ -1391,6 +1394,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+    min-inline-size: 0; /* fieldset defaults to min-content and overflowed narrow screens at 200% zoom */
   }
 
   .scans-fieldset-header {
@@ -1791,7 +1795,7 @@
     display: inline-flex;
     align-items: center;
     width: fit-content;
-    max-width: 160px;
+    max-width: min(160px, 100%);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2278,5 +2282,17 @@
   .field-optional {
     font-weight: 400;
     color: #98a2b8;
+  }
+  @media (max-width: 300px) {
+    .btn-apply-chapters,
+    .scan-chip-label {
+      max-width: 100%;
+      flex-wrap: wrap;
+      white-space: normal;
+    }
+    .scan-name {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
   }
 </style>

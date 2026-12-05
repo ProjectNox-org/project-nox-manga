@@ -652,7 +652,7 @@
 
   .timestamp-label {
     font-size: 0.78rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .health-title {
@@ -845,7 +845,7 @@
 
   .trend-text {
     font-size: 0.75rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .btn-details-toggle {
@@ -887,7 +887,7 @@
   .derivation-hint {
     margin: 0 0 6px 0;
     font-size: 0.74rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .detail-row {
@@ -1015,7 +1015,7 @@
 
   .incident-time {
     font-size: 0.72rem;
-    color: #64748b;
+    color: #94a3b8;
   }
 
   .incident-content h4 {
