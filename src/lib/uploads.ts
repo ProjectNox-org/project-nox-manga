@@ -1,3 +1,4 @@
+import { naturalCompare } from './batch-chapters';
 import { Unzip, AsyncUnzipInflate, type UnzipFile } from 'fflate';
 import { inspectImage } from '$lib/media-validation';
 // WebP cannot exceed 16383 px per side; Chromium silently crops taller canvases (an 800x30000 strip came
@@ -349,24 +350,7 @@ export async function expandFiles(input: File[]): Promise<File[]> {
   return result.sort((a, b) => key(a).localeCompare(key(b), 'pt-BR', { numeric: true, sensitivity: 'base' }));
 }
 
-export interface DetectedChapter {
-  folder: string;
-  number: number;
-  title: string;
-  files: File[];
-}
-
-export function parseChapterNumber(name: string, fallbackIndex = 1): number {
-  const clean = name.trim();
-  const match = clean.match(/(?:cap[ií]tulo|cap\.?|c|ch\.?|chapter)?\s*(\d+(?:\.\d+)?)/i);
-  if (match && match[1]) {
-    const num = parseFloat(match[1]);
-    if (!isNaN(num)) return num;
-  }
-  return fallbackIndex;
-}
-
-export async function extractChaptersFromZip(file: File): Promise<DetectedChapter[]> {
+export async function extractChaptersFromZip(file: File): Promise<{ groups: { folder: string; files: File[] }[]; emptyFolders: string[]; rootFiles: number }> {
   const isArchive = await isZipOrCbzFile(file);
   if (!isArchive) {
     throw new Error('Selecione um arquivo .zip ou .cbz');
@@ -376,6 +360,7 @@ export async function extractChaptersFromZip(file: File): Promise<DetectedChapte
   }
 
   const rawEntries: { path: string; chunks: Uint8Array[] }[] = [];
+  const allPaths: string[] = [];
 
   await new Promise<void>((resolve, reject) => {
     let pending = 0;
@@ -406,13 +391,14 @@ export async function extractChaptersFromZip(file: File): Promise<DetectedChapte
         abort('O arquivo compactado contém entradas inválidas ou não permitidas.');
         return;
       }
-      if (entry.name.endsWith('/')) return;
       if (
         entry.name.includes('__MACOSX') ||
         entry.name.split('/').some((p) => p.startsWith('.') || p === 'Thumbs.db' || p === 'desktop.ini')
       ) {
         return;
       }
+      allPaths.push(entry.name);
+      if (entry.name.endsWith('/')) return;
       if (!SUPPORTED_IMAGE_REGEX.test(entry.name)) {
         return;
       }
@@ -462,59 +448,40 @@ export async function extractChaptersFromZip(file: File): Promise<DetectedChapte
     throw new Error('Nenhuma imagem válida (PNG, JPG, WebP, AVIF) encontrada no arquivo compactado.');
   }
 
-  const pathParts = rawEntries.map((e) => e.path.split('/'));
-  const hasSubfolders = pathParts.some((p) => p.length > 1);
+  const toFile = (e: { path: string; chunks: Uint8Array[] }) => new File(e.chunks as BlobPart[], e.path.split('/').at(-1)!);
+  const split = (p: string) => p.split('/').filter(Boolean);
+  const imageParts = rawEntries.map((e) => split(e.path));
+  // A single wrapper folder around the chapter folders ("Obra/Capítulo 01/1.png") is skipped.
+  const first = imageParts[0][0];
+  const wrapped = imageParts.every((p) => p.length > 1 && p[0] === first) && imageParts.some((p) => p.length > 2);
+  const rel = (parts: string[]) => (wrapped && parts[0] === first ? parts.slice(1) : parts);
 
-  if (!hasSubfolders) {
-    const files = rawEntries.map((e) => new File(e.chunks as BlobPart[], e.path));
-    files.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' }));
-    return [
-      {
-        folder: 'Raiz',
-        number: parseChapterNumber(file.name.replace(/\.zip$/i, ''), 1),
-        title: '',
-        files
-      }
-    ];
-  }
-
-  const firstSegment = pathParts[0][0];
-  const allShareFirst = pathParts.every((p) => p.length > 1 && p[0] === firstSegment);
-  const normalizedEntries = rawEntries.map((e) => {
-    let parts = e.path.split('/');
-    if (allShareFirst && parts.length > 2) {
-      parts = parts.slice(1);
+  const groups = new Map<string, { path: string; file: File }[]>();
+  let rootFiles = 0;
+  rawEntries.forEach((e, i) => {
+    const parts = rel(imageParts[i]);
+    if (parts.length < 2) {
+      rootFiles++;
+      return;
     }
-    return {
-      folder: parts.length > 1 ? parts[0] : 'Raiz',
-      filename: parts.at(-1)!,
-      chunks: e.chunks
-    };
+    const list = groups.get(parts[0]) ?? [];
+    list.push({ path: parts.slice(1).join('/'), file: toFile(e) });
+    groups.set(parts[0], list);
   });
 
-  const groups = new Map<string, File[]>();
-  for (const item of normalizedEntries) {
-    let list = groups.get(item.folder);
-    if (!list) {
-      list = [];
-      groups.set(item.folder, list);
-    }
-    list.push(new File(item.chunks as BlobPart[], item.filename));
+  if (!groups.size) {
+    // Pages only, no chapter folders: one chapter named after the ZIP (old single-chapter behavior).
+    const files = rawEntries.map(toFile).sort((a, b) => naturalCompare(a.name, b.name));
+    return { groups: [{ folder: file.name.replace(/\.(zip|cbz)$/i, ''), files }], emptyFolders: [], rootFiles: 0 };
   }
 
-  const result: DetectedChapter[] = [];
-  let index = 1;
-  for (const [folder, files] of groups.entries()) {
-    files.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' }));
-    const chapterNum = parseChapterNumber(folder, index++);
-    result.push({
-      folder,
-      number: chapterNum,
-      title: '',
-      files
-    });
-  }
-
-  result.sort((a, b) => a.number - b.number);
-  return result;
+  // Chapter folders that ended up without images (only a directory entry or non-image files).
+  const folders = new Set(allPaths.map((p) => ({ parts: rel(split(p)), dir: p.endsWith('/') })).filter((x) => x.parts.length > 1 || (x.dir && x.parts.length === 1)).map((x) => x.parts[0]));
+  const emptyFolders = [...folders].filter((f) => !groups.has(f));
+  return {
+    // B08-026: pages in natural order by their path inside the chapter folder (1, 2, 10, 11)
+    groups: [...groups].map(([folder, list]) => ({ folder, files: list.sort((a, b) => naturalCompare(a.path, b.path)).map((x) => x.file) })),
+    emptyFolders,
+    rootFiles,
+  };
 }

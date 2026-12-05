@@ -101,5 +101,5 @@ export function planBatch<F>(
   if (opts.rootFiles) {
     items.push({ folder: '(raiz do ZIP)', display: null, special: false, files: [], status: 'conflito', reason: `${opts.rootFiles} imagem(ns) solta(s) na raiz junto com pastas de capítulo: mova-as para a pasta certa.` });
   }
-  return items.sort((a, b) => Number(a.special) - Number(b.special) || naturalCompare(a.display ?? '~' + a.folder, b.display ?? '~' + b.folder));
+  return items.sort((a, b) => Number(a.special) - Number(b.special) || Number(!a.display) - Number(!b.display) || naturalCompare(a.display ?? a.folder, b.display ?? b.folder));
 }
