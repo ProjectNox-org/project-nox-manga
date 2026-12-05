@@ -68,6 +68,8 @@ export function sanitizeComments(rawComments: any[]): any[] {
       result.push({
         ...c,
         parent_id: effectiveParentId,
+        // pg returns timestamptz as Date; the UI sorts with localeCompare (B-039)
+        created_at: c.created_at instanceof Date ? c.created_at.toISOString() : c.created_at,
         is_tombstone: false
       });
     }
