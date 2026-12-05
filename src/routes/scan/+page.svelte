@@ -1679,7 +1679,7 @@
                 userRole={data.userRole}
                 userPositions={data.userPositions || []}
                 seenStages={data.seenStages || []}
-                isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+                isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                 scanId={data.currentScan?.id || ''}
                 scanName={data.currentScan?.name || 'Project Nox'}
                 isProductionSite={data.isProductionSite ?? false}
