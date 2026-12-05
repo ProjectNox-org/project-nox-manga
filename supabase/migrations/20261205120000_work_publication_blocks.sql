@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS public.work_publication_blocks (
   blocked_by uuid,
   blocked_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE public.work_publication_blocks ENABLE ROW LEVEL SECURITY;
 CREATE INDEX IF NOT EXISTS work_publication_blocks_work_id_idx ON public.work_publication_blocks (work_id);
 
 CREATE OR REPLACE FUNCTION public.works_block_publish() RETURNS trigger
@@ -31,6 +32,8 @@ FOR EACH ROW EXECUTE FUNCTION public.works_block_publish();
 DO $$ BEGIN
   IF to_regrole('nox_app') IS NOT NULL THEN
     EXECUTE 'GRANT SELECT, INSERT, UPDATE ON public.work_publication_blocks TO nox_app';
+    EXECUTE 'DROP POLICY IF EXISTS nox_app_all ON public.work_publication_blocks';
+    EXECUTE 'CREATE POLICY nox_app_all ON public.work_publication_blocks FOR ALL TO nox_app USING (true) WITH CHECK (true)';
   END IF;
 END $$;
 COMMIT;
