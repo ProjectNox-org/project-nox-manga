@@ -24,7 +24,7 @@
     const mine = ++seq;
     searching = true;
     try {
-      const res = await fetch(`/api/internal/importer/search-candidates?q=${encodeURIComponent(term)}`);
+      const res = await fetch(`/api/admin/importer/search-candidates?q=${encodeURIComponent(term)}`);
       const body = await res.json().catch(() => ({}));
       // a slower earlier answer must not overwrite the latest one
       if (mine !== seq) return;
@@ -43,7 +43,7 @@
 
   async function loadList() {
     try {
-      const res = await fetch('/api/internal/importer/prioridades');
+      const res = await fetch('/api/admin/importer/prioridades');
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         listError = body.error || `Falha ao carregar as prioridades (HTTP ${res.status}).`;
@@ -56,8 +56,42 @@
     }
   }
 
+  let sources = $state<any[] | null>(null);
+  let sourcesError = $state('');
+  let sourceFilter = $state('');
+  const AVAIL: Record<string, string> = { disponivel: 'Disponível', instavel: 'Instável (falhas recentes)', 'em-pausa': 'Em pausa temporária', desativada: 'Desativada' };
+  const shownSources = $derived(
+    (sources || []).filter((s) => {
+      const f = sourceFilter.trim().toLowerCase();
+      return !f || s.name.toLowerCase().includes(f) || s.host.includes(f);
+    })
+  );
+  // instant answer for a pasted link from a domain the Importer does not read (the server checks again)
+  const linkHint = $derived.by(() => {
+    const t = q.trim();
+    if (!sources || !/^(https?:\/\/)?(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$)/i.test(t)) return '';
+    let host = '';
+    try { host = new URL(/^https?:/i.test(t) ? t : `https://${t}`).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; }
+    if (host === location.hostname.replace(/^www\./, '')) return '';
+    const src = sources.find((s) => s.host === host);
+    if (!src) return `${host} não é uma fonte suportada pelo Importer: links dele não podem ser priorizados. Confira a lista de fontes suportadas abaixo ou busque a obra pelo título.`;
+    return src.availability === 'desativada' ? `${src.name} está desativada no Importer: links dela não podem ser priorizados.` : '';
+  });
+
+  async function loadSources() {
+    try {
+      const res = await fetch('/api/admin/importer/fontes-suportadas');
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) sourcesError = body.error || `Falha ao carregar as fontes (HTTP ${res.status}).`;
+      else { sources = body.sources; sourcesError = ''; }
+    } catch {
+      sourcesError = 'Sem conexão com o servidor.';
+    }
+  }
+
   onMount(() => {
     loadList();
+    loadSources();
     const t = setInterval(() => document.visibilityState === 'visible' && loadList(), 30_000);
     return () => clearInterval(t);
   });
@@ -106,10 +140,11 @@
   {#if notice}<p class={notice.ok ? 'pr-ok' : 'pr-alert'} role="status">{notice.text}</p>{/if}
 
   <label class="pr-search">Buscar obra pelo título ou colar o link da obra numa fonte
-    <input type="search" bind:value={q} oninput={onInput} placeholder="Ex.: Solo Leveling ou https://manhastro.net/manga/…" autocomplete="off" maxlength="300" />
+    <input type="search" bind:value={q} oninput={onInput} placeholder="Ex.: Solo Leveling ou o link da obra numa fonte suportada" autocomplete="off" maxlength="300" />
   </label>
+  {#if linkHint}<p class="pr-alert" role="alert">{linkHint}</p>{/if}
   {#if searching}<p class="pr-muted" role="status">Buscando…</p>{/if}
-  {#if results && !searching}
+  {#if results && !searching && !linkHint}
     {#if results.note}<p class="pr-info" role="note">{results.note}</p>{/if}
     {#if results.error}<p class="pr-alert" role="alert">{results.error}</p>{/if}
     {#if results.didYouMean}<p class="pr-muted">Nenhum título exato. Você quis dizer:</p>{/if}
@@ -168,6 +203,31 @@
       </form>
     </div>
   {/if}
+
+  <details class="pr-sources">
+    <summary>Fontes suportadas{sources ? ` (${sources.filter((x) => x.availability !== 'desativada').length} ativas de ${sources.length})` : ''}: links destes sites podem ser colados acima</summary>
+    {#if sourcesError}<p class="pr-alert" role="alert">{sourcesError} <button type="button" class="pr-link" onclick={loadSources}>Tentar novamente</button></p>
+    {:else if !sources}<p class="pr-muted" role="status">Carregando fontes…</p>
+    {:else}
+      <label class="pr-search">Filtrar fontes por nome ou domínio
+        <input type="search" bind:value={sourceFilter} placeholder="Ex.: manhastro" autocomplete="off" />
+      </label>
+      <p class="pr-muted">O link deve ser da página da obra (ou de um capítulo dela) e conter o identificador que aparece no exemplo. Sites fora desta lista não são lidos pelo Importer.</p>
+      {#if shownSources.length === 0}<p class="pr-muted">Nenhuma fonte com "{sourceFilter}". O site não é suportado pelo Importer.</p>{/if}
+      <table class="pr-table">
+        <thead><tr><th>Fonte</th><th>Domínio</th><th>Situação agora</th><th>Exemplo de link válido</th></tr></thead>
+        <tbody>
+          {#each shownSources as s (s.id)}
+            <tr>
+              <td>{s.name}</td><td><code>{s.host}</code></td>
+              <td><span class="pr-av pr-av-{s.availability}">{AVAIL[s.availability]}</span></td>
+              <td>{#if s.example}<code class="pr-ex">{s.example}</code>{:else}<span class="pr-muted">sem obra mapeada ainda</span>{/if}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    {/if}
+  </details>
 
   <h4 class="pr-sub">Prioridade ativa</h4>
   {#if listError}<p class="pr-alert" role="alert">{listError} <button type="button" class="pr-link" onclick={loadList}>Tentar novamente</button></p>{/if}
@@ -250,4 +310,13 @@
   .pr-card { border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 0.7rem; display: flex; flex-direction: column; gap: 0.35rem; }
   .pr-hist { display: flex; flex-direction: column; padding: 0.35rem 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
   @media (max-width: 480px) { .pr-confirm-work dl { grid-template-columns: 1fr; } }
+  .pr-sources { margin: 1rem 0; }
+  .pr-sources summary { cursor: pointer; font-weight: 600; }
+  .pr-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 0.5rem; }
+  .pr-table th, .pr-table td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid rgba(255, 255, 255, 0.08); vertical-align: top; }
+  .pr-ex { word-break: break-all; }
+  .pr-av { white-space: nowrap; }
+  .pr-av-disponivel { color: #4ade80; }
+  .pr-av-instavel, .pr-av-em-pausa { color: #fbbf24; }
+  .pr-av-desativada { color: #f87171; }
 </style>

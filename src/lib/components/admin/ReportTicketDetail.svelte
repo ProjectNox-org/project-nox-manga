@@ -76,7 +76,7 @@
     }
     loadError = '';
     try {
-      const res = await fetch(`/api/internal/tickets/${id}`);
+      const res = await fetch(`/api/admin/tickets/${id}`);
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.error || `Erro HTTP ${res.status}`);
       detail = body;
@@ -181,7 +181,7 @@
     try {
       const fd = new FormData();
       fd.append('file', file);
-      const res = await fetch(`/api/internal/tickets/${reportId}/anexos`, { method: 'POST', body: fd });
+      const res = await fetch(`/api/admin/tickets/${reportId}/anexos`, { method: 'POST', body: fd });
       const body = await res.json().catch(() => null);
       if (!res.ok || !body?.attachment) throw new Error(body?.error || `Não foi possível anexar o arquivo (HTTP ${res.status}).`);
       notice = 'Arquivo anexado.';
@@ -360,7 +360,7 @@
               <li class="row">
                 <span class="file-name">{a.original_filename}</span>
                 <span class="muted">{fmtSize(a.size)} · {fmtDate(a.created_at)}</span>
-                <a class="btn" href="/api/internal/tickets/anexo/{a.id}" download><Download size={14} /> Baixar</a>
+                <a class="btn" href="/api/admin/tickets/anexo/{a.id}" download><Download size={14} /> Baixar</a>
                 {#if isAdmin}
                   <button type="button" class="btn" disabled={busy} onclick={() => deleteAttachment(a.id)}><Trash2 size={14} /> Excluir</button>
                 {/if}

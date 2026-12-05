@@ -64,15 +64,17 @@ describe('importer priority search (B-010)', () => {
 
   it('accepts only the exact adapter hosts for pasted URLs and resolves them through the mappings', async () => {
     executeYugabyteSql
-      .mockResolvedValueOnce({ rows: [{ enabled: true }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'mangaflix', name: 'MangaFlix', base_url: 'https://mangaflix.net', enabled: true, status: 'ACTIVE' }] })
       .mockResolvedValueOnce({ rows: [{ id: 'w1', title: 'Obra', slug: 'obra', cover_id: null, chapters: 3, sources: ['mangaflix'], prioritized: false, source_work_id: 'solo-leveling', rank: 1 }] });
     const ok = await (await call('https://www.mangaflix.net/obra/solo-leveling')).json();
     expect(ok).toMatchObject({ isUrl: true, candidates: [{ workId: 'w1', matchedBy: 'mangaflix · id solo-leveling' }] });
     expect(executeYugabyteSql.mock.calls[1][1]).toEqual(['mangaflix', ['solo-leveling', 'obra']]);
 
     executeYugabyteSql.mockReset();
+    executeYugabyteSql.mockResolvedValueOnce({ rows: [{ id: 'mangaflix', name: 'MangaFlix', base_url: 'https://mangaflix.net', enabled: true, status: 'ACTIVE' }] });
     const spoofed = await (await call('https://mangaflix.net.evil.example/obra/x')).json();
     expect(spoofed).toMatchObject({ isUrl: true, candidates: [], error: expect.stringMatching(/Domínio não suportado \(mangaflix\.net\.evil\.example\)/) });
-    expect(executeYugabyteSql).not.toHaveBeenCalled();
+    // only the source list was read: no catalog lookup for a domain the Importer does not read
+    expect(executeYugabyteSql).toHaveBeenCalledTimes(1);
   });
 });

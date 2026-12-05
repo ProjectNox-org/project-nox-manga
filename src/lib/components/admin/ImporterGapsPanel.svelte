@@ -37,7 +37,7 @@
     loading = true;
     try {
       const qs = `filtro=${filtro}&pagina=${pagina}${q ? `&q=${encodeURIComponent(q)}` : ''}${fresh ? '&fresh=1' : ''}`;
-      const res = await fetch(`/api/internal/importer/gaps?${qs}`);
+      const res = await fetch(`/api/admin/importer/gaps?${qs}`);
       const body = await res.json().catch(() => ({}));
       if (mine !== seq) return;
       if (!res.ok) {
@@ -70,7 +70,7 @@
     detalheErro = '';
     imgs = null;
     try {
-      const res = await fetch(`/api/internal/importer/gaps?work=${workId}`);
+      const res = await fetch(`/api/admin/importer/gaps?work=${workId}`);
       const body = await res.json().catch(() => ({}));
       if (aberta !== workId) return;
       if (!res.ok) detalheErro = body.error || `Falha ao abrir a obra (HTTP ${res.status}).`;
@@ -86,7 +86,7 @@
     let desde: number | null = 0;
     try {
       while (desde !== null) {
-        const res: Response = await fetch(`/api/internal/importer/gaps?work=${workId}&imagens=1&desde=${desde}`);
+        const res: Response = await fetch(`/api/admin/importer/gaps?work=${workId}&imagens=1&desde=${desde}`);
         const body: any = await res.json().catch(() => ({}));
         if (imgs !== st || aberta !== workId) return;
         if (!res.ok) {

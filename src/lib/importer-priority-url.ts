@@ -24,7 +24,7 @@ export function looksLikeUrl(q: string) {
     /^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/|$)/i.test(q) || /^localhost(:\d+)?(\/|$)/i.test(q);
 }
 
-export function parsePriorityLink(raw: string, ownHost = ''): ParsedLink {
+export function parsePriorityLink(raw: string, ownHost = '', hosts: Record<string, string> = PROVIDER_HOSTS): ParsedLink {
   const q = raw.trim();
   const scheme = q.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase();
   // "host:port/..." also parses as a scheme; only a real one followed by // or a known unsafe scheme counts
@@ -52,9 +52,9 @@ export function parsePriorityLink(raw: string, ownHost = ''): ParsedLink {
     if (i < 0 || !segments[i + 1]) return { kind: 'error', error: 'Link do Project Nox sem obra. Use o endereço /obra/<nome-da-obra>.' };
     return { kind: 'site', slug: segments[i + 1] };
   }
-  const provider = PROVIDER_HOSTS[host];
+  const provider = hosts[host];
   if (!provider) {
-    return { kind: 'error', error: `Domínio não suportado (${host}). Fontes aceitas: ${Object.keys(PROVIDER_HOSTS).filter((h) => PROVIDER_HOSTS[h] !== 'kuro').join(', ')}.` };
+    return { kind: 'error', error: `Domínio não suportado (${host}): o Importer não lê esta fonte, então um link dela não pode ser priorizado. Veja a lista de fontes suportadas abaixo ou busque a obra pelo título.` };
   }
   if (segments.length === 0) return { kind: 'error', error: 'Link sem obra: cole o endereço da página da obra, não a página inicial da fonte.' };
   const cut = segments.findIndex((s) => CHAPTER_SEGMENT.test(s));

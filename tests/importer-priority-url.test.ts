@@ -32,3 +32,19 @@ describe('Priorizar obra: pasted links (M16)', () => {
     expect(looksLikeUrl('manhastro.net/manga/x')).toBe(true);
   });
 });
+
+describe('fontes dinâmicas do Importer', async () => {
+  const { toSupportedSource } = await import('../src/lib/server/importer-supported-sources');
+  it('aceita um domínio vindo de importer_sources e recusa um site fora da lista', () => {
+    const hosts = { 'animy.net': 'animy' };
+    expect(parsePriorityLink('https://animy.net/obra/bungou-stray-dogs', '', hosts)).toMatchObject({ kind: 'source', provider: 'animy' });
+    expect(parsePriorityLink('https://curumangas.com/manga/x', '', hosts)).toMatchObject({ kind: 'error', error: expect.stringMatching(/não suportado \(curumangas\.com\)/) });
+  });
+  it('monta domínio, situação e exemplo real', () => {
+    expect(toSupportedSource({ id: 'ler999', name: 'Ler999', base_url: 'https://www.ler999.blogspot.com/', enabled: true, status: 'ACTIVE', health: 'HEALTHY', source_work_id: 'https://ler999.blogspot.com/2023/04/x.html|X' }))
+      .toMatchObject({ host: 'ler999.blogspot.com', availability: 'disponivel', example: 'https://ler999.blogspot.com/2023/04/x.html' });
+    expect(toSupportedSource({ id: 'a', name: 'A', base_url: 'https://a.com', enabled: true, status: 'ACTIVE', health: 'DEGRADED', source_slug: 'obra-x' }))
+      .toMatchObject({ availability: 'instavel', example: 'https://a.com/…/obra-x' });
+    expect(toSupportedSource({ id: 'b', name: 'B', base_url: 'https://b.com', enabled: false, status: 'DISABLED' })).toMatchObject({ availability: 'desativada', example: null });
+  });
+});

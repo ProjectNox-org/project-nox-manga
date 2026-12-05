@@ -75,7 +75,7 @@
     userSearchError = '';
     searchDebounceTimeout = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/internal/users/search?q=${encodeURIComponent(val.trim())}`);
+        const res = await fetch(`/api/admin/users/search?q=${encodeURIComponent(val.trim())}`);
         const json = await res.json();
         if (!res.ok) throw new Error(json.message || 'Falha ao buscar usuários.');
         userSearchResults = json.users || [];

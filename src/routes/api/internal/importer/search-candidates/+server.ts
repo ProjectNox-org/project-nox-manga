@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { looksLikeUrl, parsePriorityLink } from '$lib/importer-priority-url';
+import { loadSupportedSources } from '$lib/server/importer-supported-sources';
 
 // M16 "Priorizar obra" lookup: only works that exist in the catalog, by title (accents, aliases and typos via
 // works.search_text, which holds the accent-free title and the aliases, with its trigram index) or by a pasted link
@@ -38,20 +39,17 @@ export const GET = async ({ url, locals, platform }: any) => {
 };
 
 async function byLink(q: string, ownHost: string, env: any) {
-  const link = parsePriorityLink(q, ownHost);
+  const known = await loadSupportedSources(env);
+  const link = parsePriorityLink(q, ownHost, Object.fromEntries(known.map((s) => [s.host, s.id])));
   if (link.kind === 'error') return { isUrl: true, candidates: [], error: link.error };
   if (link.kind === 'site') {
     const { rows } = await executeYugabyteSql(`SELECT ${WORK_FIELDS} FROM public.works w WHERE w.slug = $1`, [link.slug], env);
     if (!rows.length) return { isUrl: true, candidates: [], error: `Nenhuma obra do Project Nox com o endereço /obra/${link.slug}.` };
     return { isUrl: true, candidates: rows.map((w: any) => toCandidate(w, { matchedBy: 'link do Project Nox' })) };
   }
-  const { rows: [src] } = await executeYugabyteSql(
-    `SELECT enabled FROM public.importer_sources WHERE id = $1`,
-    [link.provider],
-    env
-  );
+  const src = known.find((s) => s.id === link.provider);
   if (!src?.enabled) {
-    return { isUrl: true, candidates: [], error: `A fonte ${link.provider} não está habilitada no Importer; links dela não podem ser priorizados.` };
+    return { isUrl: true, candidates: [], error: `A fonte ${src?.name || link.provider} está desativada no Importer; links dela não podem ser priorizados. Busque a obra pelo título ou use o link de outra fonte.` };
   }
   // first path segment (from the end) that a mapping knows; a chapter link resolves through its work part
   const { rows } = await executeYugabyteSql(

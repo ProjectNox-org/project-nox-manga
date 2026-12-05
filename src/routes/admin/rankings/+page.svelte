@@ -150,7 +150,7 @@
       xpResults = [];
       return;
     }
-    const res = await fetch(`/api/internal/users/search?q=${encodeURIComponent(q)}`);
+    const res = await fetch(`/api/admin/users/search?q=${encodeURIComponent(q)}`);
     const j = await res.json().catch(() => ({ users: [] }));
     if (seq !== searchSeq) return; // a newer search already ran
     xpResults = res.ok ? (j.users ?? []) : [];

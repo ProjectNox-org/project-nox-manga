@@ -22,7 +22,7 @@
     loading = true;
     error = '';
     try {
-      const res = await fetch(`/api/internal/importer/fontes${force ? '?atualizar=1' : ''}`);
+      const res = await fetch(`/api/admin/importer/fontes${force ? '?atualizar=1' : ''}`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) error = body.error || `Falha ao carregar as fontes (HTTP ${res.status}).`;
       else data = body;

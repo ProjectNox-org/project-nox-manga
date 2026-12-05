@@ -70,7 +70,7 @@
     liteGapsLoading = true;
     liteGapsError = '';
     try {
-      const res = await fetch('/api/internal/importer/gaps');
+      const res = await fetch('/api/admin/importer/gaps');
       const body = await res.json().catch(() => ({}));
       if (!res.ok) liteGapsError = body.error || `Falha ao calcular lacunas (HTTP ${res.status}).`;
       else liteGaps = body;
@@ -93,7 +93,7 @@
     periodLoading = true;
     periodError = '';
     try {
-      const res = await fetch(`/api/internal/importer/periodo?janela=${janela}`);
+      const res = await fetch(`/api/admin/importer/periodo?janela=${janela}`);
       const body = await res.json().catch(() => ({}));
       if (!res.ok) periodError = body.error || `Falha ao carregar o período (HTTP ${res.status}).`;
       else if (janela === periodo) periodData = body;
@@ -162,8 +162,8 @@
     snapshotRefreshing = true;
     try {
       const endpoint = force
-        ? '/api/internal/importer/snapshot?refresh=1'
-        : '/api/internal/importer/snapshot';
+        ? '/api/admin/importer/snapshot?refresh=1'
+        : '/api/admin/importer/snapshot';
       const res = await fetch(endpoint);
       const body = res.ok ? await res.json().catch(() => null) : null;
       if (body?.success && body.data) {
@@ -200,7 +200,7 @@
     showManifestModal = true;
     manifestLoading = true;
     try {
-      const res = await fetch(`/api/internal/importer/manifest?workId=${workHealthItem.work_id}`);
+      const res = await fetch(`/api/admin/importer/manifest?workId=${workHealthItem.work_id}`);
       if (res.ok) {
         const json = await res.json();
         manifestChapters = json.chapters || [];

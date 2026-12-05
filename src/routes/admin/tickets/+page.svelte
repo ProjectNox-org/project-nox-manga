@@ -62,7 +62,7 @@
     const params = new SvelteURLSearchParams({ status: currentStatus, type: currentType });
     const q = page.url.searchParams.get('q');
     if (q) params.set('q', q);
-    return `/api/internal/tickets/exportar?${params.toString()}`;
+    return `/api/admin/tickets/exportar?${params.toString()}`;
   });
 
   // B-025: no auto-reload here (open forms would lose context); show the data age and offer a refresh.
