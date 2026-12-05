@@ -22,7 +22,7 @@ const BREVO_FROM_NAME = getVar('BREVO_FROM_NAME') || 'Project Nox';
 const TARGET_EMAIL = 'awerkori@gmail.com';
 const ARTIFACT_DIR = '/home/awerkori/.gemini/antigravity-cli/brain/fa6d1923-db0b-428b-bc07-4973adaffd49';
 
-function getAuthHtml(fileName: string, typeName: string, subjectTitle: string) {
+function getAuthHtml(fileName: string, typeName: string, _subjectTitle: string) {
   const filePath = path.join(process.cwd(), 'supabase', 'templates', fileName);
   let content = fs.readFileSync(filePath, 'utf-8');
   content = content

@@ -500,7 +500,7 @@ async function main() {
     content: 'Mensagem do Owner que membro comum não pode apagar'
   }).select().single();
 
-  const { data: failDelData, error: failDelErr } = await pristamClient.rpc('delete_scan_message', {
+  const { error: failDelErr } = await pristamClient.rpc('delete_scan_message', {
     p_message_id: ownerMsgForGuard.id
   });
 

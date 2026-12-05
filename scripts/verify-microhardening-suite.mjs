@@ -202,8 +202,7 @@ async function run() {
       htmlContent: '<p>Teste de Reconciliação após crash simulado</p>'
     })
   });
-  const brevoJson = await brevoRes.json();
-  const realMessageId = brevoJson.messageId;
+  await brevoRes.json();
 
   // Simula o item no banco: send_started_at foi gravado, lease expirou, mas worker morreu antes de marcar SENT
   const { data: postCrashItem } = await admin.from('scan_email_outbox').insert({
@@ -368,7 +367,7 @@ async function run() {
 
   // Dispara via worker de produção com specificId
   const dispatchRes = await fetch(`${PROD_URL}/api/internal/email-processor?id=${outbox.id}`);
-  const dispatchJson = await dispatchRes.json();
+  await dispatchRes.json();
 
   const { data: outboxSent } = await admin
     .from('scan_email_outbox')
