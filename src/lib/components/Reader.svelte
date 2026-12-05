@@ -1704,6 +1704,8 @@
   }
 
   .header-work-title-link {
+    display: block;
+    min-height: 24px;
     text-decoration: none;
     overflow: hidden;
     text-overflow: ellipsis;

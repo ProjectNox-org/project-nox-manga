@@ -321,7 +321,6 @@
   .cover-thumb-link {
     flex-shrink: 0;
     text-decoration: none;
-    outline: none;
   }
 
   .thumb-wrap {

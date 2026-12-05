@@ -1441,6 +1441,7 @@
 
   .footer-links a {
     font-size: 14px;
+    padding-block: 3px; /* alvo de toque >= 24px (WCAG 2.5.8) */
     color: #9d99ab;
     text-decoration: none;
     transition: color 0.2s ease;
