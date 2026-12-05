@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 
-const EVID = '/home/awerkori/nox-claude-security/missao/evidencias';
+const EVID = process.env.SEC_EVIDENCE_DIR ?? 'test-results/sec-hardening';
 const ROUTES = ['/', '/dmca', '/privacidade', '/sobre'];
 const PRERENDERED = ['/dmca', '/privacidade', '/sobre'];
 const VIEWPORTS = [
