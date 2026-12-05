@@ -382,8 +382,10 @@ async function deleteShopItem(client: Client, d: Data) {
     await client.query(`UPDATE public.shop_items SET is_active = false, status = 'ARCHIVED' WHERE id = $1`, [id]);
     return { id, archived: true, message: 'Item arquivado para proteger inventários de usuários.' };
   }
-  await client.query(`DELETE FROM public.shop_items WHERE id = $1`, [id]);
-  return { id };
+  const del = await client.query(`DELETE FROM public.shop_items WHERE id = $1 RETURNING asset_url`, [id]);
+  // B25-018: the caller discards the image after commit if nothing else uses it (see media-discard.ts)
+  const assetMediaId = String(del.rows[0]?.asset_url || '').match(/^\/media\/([0-9a-f-]{36})(?:[?#]|$)/i)?.[1];
+  return assetMediaId ? { id, assetMediaId } : { id };
 }
 
 export async function runEditorAction(action: EditorAction, data: Data, actorId: string, platformEnv?: any, actorRole?: string) {

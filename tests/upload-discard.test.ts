@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), del: vi.fn() }));
 vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: mocks.execute }));
 vi.mock('$lib/server/storage-router', () => ({ deleteTelegramObject: mocks.del }));
+vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
 import { POST } from '../src/routes/api/upload/discard/+server';
 
@@ -37,8 +38,8 @@ describe('POST /api/upload/discard (B-084)', () => {
     expect(await res.json()).toEqual({ discarded: 0 });
     expect(mocks.execute).toHaveBeenCalledTimes(1); // duplicates collapsed
     const [sql, params] = mocks.execute.mock.calls[0];
-    expect(params).toEqual([ID, 'u1']);
-    for (const guard of ['m.created_by = $2', "m.purpose = 'staff_chapter'", 'public.pages p', 'public.works w', 'public.shop_items si']) {
+    expect(params).toEqual([ID, 'staff_chapter', 'u1', 24]);
+    for (const guard of ['m.created_by = $3', 'm.purpose = $2', 'public.pages p', 'public.works w', 'public.shop_items si']) {
       expect(sql).toContain(guard);
     }
     expect(mocks.del).not.toHaveBeenCalled();

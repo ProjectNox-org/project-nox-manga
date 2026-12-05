@@ -1,4 +1,5 @@
 import { json, error } from '@sveltejs/kit';
+import { discardUnreferencedMedia } from '$lib/server/media-discard';
 import { z } from 'zod';
 import { member } from '$lib/server/db';
 import { dispatchMentions } from '$lib/server/mentions';
@@ -926,6 +927,12 @@ export const POST = async ({ request, locals, platform }: any) => {
     if (problem.status && problem.body?.message) error(problem.status, problem.body.message);
     if (problem.code === '23505') error(409, 'Já existe um registro com este identificador (slug ou ID).');
     error(problem.code === '42501' ? 403 : 400, problem.message || 'Erro ao processar ação');
+  }
+
+  if (body.action === 'delete_shop_item' && data?.assetMediaId) {
+    // after commit, so a rolled-back delete never loses its image; still-referenced media is kept by the guard
+    await discardUnreferencedMedia(String(data.assetMediaId), { purpose: 'cosmetic' }, platform?.env).catch(() => false);
+    delete data.assetMediaId;
   }
 
   if (targetWorkId) {
