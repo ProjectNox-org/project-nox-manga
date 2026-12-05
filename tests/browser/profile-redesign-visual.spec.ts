@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
 
-const desktopDir = '/home/awerkori/Downloads/Desktop';
-const mobileDir = '/home/awerkori/Downloads/Mobile';
+const desktopDir = 'test-results/visual/profile-redesign/desktop';
+const mobileDir = 'test-results/visual/profile-redesign/mobile';
 mkdirSync(desktopDir, { recursive: true });
 mkdirSync(mobileDir, { recursive: true });
 
