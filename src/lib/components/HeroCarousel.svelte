@@ -778,7 +778,6 @@
     height: 100%;
     display: block;
     text-decoration: none;
-    outline: none;
     border-radius: 18px;
     overflow: hidden;
   }

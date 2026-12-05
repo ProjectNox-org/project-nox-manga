@@ -1625,8 +1625,6 @@ export async function fetchCatalogFromYugabyte(
       if (q) {
         params.push(`%${q}%`);
         const qParamIdx = params.length;
-        if (searchAnchor) params.push(`%${searchAnchor}%`);
-        const anchorParamIdx = params.length;
 
         if (kind) {
           params.push(kind);
@@ -1655,6 +1653,10 @@ export async function fetchCatalogFromYugabyte(
         const limitIdx = params.length;
         params.push(offset);
         const offsetIdx = params.length;
+        // Anchor goes last: the fallback query does not use it and must be sent
+        // without it (pg rejects an unreferenced, untyped parameter).
+        if (searchAnchor) params.push(`%${searchAnchor}%`);
+        const anchorParamIdx = params.length;
 
         // The trigram index can return thousands of candidates for a negative
         // phrase. Keep its recheck narrow and fetch the wide catalog row only
@@ -1721,7 +1723,7 @@ export async function fetchCatalogFromYugabyte(
                 ) ELSE false END
               OR translate(lower(concat_ws(' ', works.title, works.author, works.artist, array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' '))), 'áàâãäéèêëíìîïóòôõöúùûüçñ', 'aaaaaeeeeiiiiooooouuuucn') LIKE translate(lower($${qParamIdx}), 'áàâãäéèêëíìîïóòôõöúùûüçñ', 'aaaaaeeeeiiiiooooouuuucn')
             )`),
-            params,
+            searchAnchor ? params.slice(0, -1) : params,
             platformEnv
           );
         }
