@@ -54,6 +54,36 @@ const emptyPayload = (message: string) => ({
   fetchedAt: new Date().toISOString(),
 });
 
+type ProbeResult = { ok: boolean; status: number; ms: number; bytes: number; text?: string; error?: string };
+async function probe(target: string, ua: string): Promise<ProbeResult> {
+  const t0 = performance.now();
+  try {
+    const res = await fetch(target, { headers: { 'user-agent': ua }, redirect: 'manual', signal: AbortSignal.timeout(8000) });
+    const isText = /json|text/.test(res.headers.get('content-type') || '');
+    const buf = await res.arrayBuffer();
+    return { ok: res.status < 400, status: res.status, ms: Math.round(performance.now() - t0), bytes: buf.byteLength, text: isText ? new TextDecoder().decode(buf) : undefined };
+  } catch (e: any) {
+    const error = e?.name === 'TimeoutError' ? 'sem resposta em 8 s' : e?.message || 'falha de rede';
+    return { ok: false, status: 0, ms: Math.round(performance.now() - t0), bytes: 0, error };
+  }
+}
+function rateProbe(c: any, r: ProbeResult, what: string, goodMs: number, warnMs: number) {
+  c.details = {
+    'O que foi medido': what,
+    Resposta: r.status ? `HTTP ${r.status}` : r.error,
+    'Tempo total': `${r.ms} ms`,
+    Tamanho: r.bytes ? `${Math.round(r.bytes / 1024)} KB` : '—',
+    Limites: `Bom < ${goodMs} ms · Atenção < ${warnMs} ms · Ruim acima`,
+    'Medido em': new Date().toISOString(),
+  };
+  const status = !r.ok ? 'CRITICO' : r.ms < goodMs ? 'BOM' : r.ms < warnMs ? 'ATENCAO' : 'RUIM';
+  c.status = status;
+  c.statusLabel = status;
+  c.summary = !r.ok
+    ? `${what}: ${r.status ? `HTTP ${r.status}` : r.error}.`
+    : `${what} carregou em ${r.ms} ms (medido agora pelo servidor, pelo endereço público).`;
+}
+
 export const load = async ({ locals, platform, url }: { locals: App.Locals; platform?: App.Platform; url?: URL }) => {
   if (!locals.user || !isSiteAdminRole(locals.role))
     error(403, 'Acesso exclusivo para administradores globais.');
@@ -124,15 +154,28 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
                   'healthy', count(*) FILTER (WHERE health = 'HEALTHY'),
                   'degraded', count(*) FILTER (WHERE health <> 'HEALTHY'),
                   'cooling', count(*) FILTER (WHERE cooldown_until > now()),
-                  'updated_at', max(updated_at))
+                  'updated_at', max(updated_at),
+                  'degraded_list', coalesce(string_agg(source || ' (' || coalesce(left(last_error, 50), 'sem erro registrado') || ')', '; ' ORDER BY source) FILTER (WHERE health <> 'HEALTHY'), ''))
                 FROM importer_lite_source_health) AS sources,
                (SELECT json_build_object(
                   'sent24h', count(*) FILTER (WHERE sent_at > now() - interval '24 hours'),
                   'failed24h', count(*) FILTER (WHERE terminal_at > now() - interval '24 hours' AND sent_at IS NULL),
                   'pending', count(*) FILTER (WHERE sent_at IS NULL AND terminal_at IS NULL),
                   'oldest_pending', min(created_at) FILTER (WHERE sent_at IS NULL AND terminal_at IS NULL),
-                  'last_sent', max(sent_at))
-                FROM account_email_outbox) AS emails,
+                  'last_sent', max(sent_at),
+                  'last_sent_account', max(sent_at) FILTER (WHERE canal = 'conta'),
+                  'last_sent_scans', max(sent_at) FILTER (WHERE canal = 'scans'))
+                FROM (
+                  SELECT sent_at, terminal_at, created_at, 'conta' AS canal FROM account_email_outbox
+                  UNION ALL
+                  -- Scan e-mails (convites, avisos) use their own outbox: both are the site's e-mail service.
+                  SELECT CASE WHEN status = 'SENT' THEN sent_at END,
+                         CASE WHEN status = 'FAILED' THEN coalesce(lease_expires_at, created_at) END,
+                         created_at, 'scans'
+                  FROM scan_email_outbox_ysql) e) AS emails,
+               (SELECT c.id FROM chapters c JOIN works w ON w.id = c.work_id
+                 WHERE w.published AND w.age_rating < 18 AND c.published_at IS NOT NULL
+                 ORDER BY c.published_at DESC LIMIT 1) AS probe_chapter,
                (SELECT json_build_object(
                   'active', count(*) FILTER (WHERE revoked_at IS NULL AND expires_at > now()),
                   'seen1h', count(*) FILTER (WHERE revoked_at IS NULL AND last_seen_at > now() - interval '1 hour'),
@@ -302,7 +345,7 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
     const sources = component('sources', 'Fontes de Mídia', 'Layers');
     if (ops?.sources && ops.sources.healthy + ops.sources.degraded > 0) {
       const sh = ops.sources;
-      sources.details = { Saudáveis: sh.healthy, Degradadas: sh.degraded, 'Em pausa (cooldown)': sh.cooling, 'Atualizado em': sh.updated_at };
+      sources.details = { Saudáveis: sh.healthy, Degradadas: sh.degraded, 'Em pausa (cooldown)': sh.cooling, 'Quais estão degradadas': sh.degraded_list || '—', 'Atualizado em': sh.updated_at };
       const total = sh.healthy + sh.degraded;
       const staleMin = (Date.now() - Date.parse(sh.updated_at)) / 60000;
       if (staleMin > 360) setStatus(sources, 'SEM_DADOS', `Estado das fontes não é atualizado ${ago(sh.updated_at)}.`);
@@ -320,13 +363,32 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
       else auth.summary = `Nenhuma sessão usada na última hora (último uso ${ago(ss.last_seen)}): sem evidência recente.`;
     }
 
-    // Reader/web/mobile need client-side telemetry (RUM), which does not exist; say so instead of inventing a score.
+    // No browser telemetry (RUM) exists: measure the public site now, from the server, the way a visitor reaches it.
+    const site = url?.protocol === 'https:' ? url.origin : 'https://projectnox.org';
+    const UA_DESKTOP = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 NoxHealthProbe';
+    const UA_MOBILE = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36 NoxHealthProbe';
+    const [deskRes, mobRes, pagesRes] = await Promise.all([
+      probe(`${site}/`, UA_DESKTOP),
+      probe(`${site}/`, UA_MOBILE),
+      ops?.probe_chapter ? probe(`${site}/api/chapters/${ops.probe_chapter}/pages`, UA_DESKTOP) : Promise.resolve(null),
+    ]);
     const web = component('web', 'Web & Desktop', 'Globe');
-    web.summary = 'Sem coletor de desempenho no navegador (RUM): nenhuma amostra para avaliar.';
+    rateProbe(web, deskRes, 'Página inicial (desktop)', 1200, 3000);
     const mobile = component('mobile', 'Experiência Mobile', 'Smartphone');
-    mobile.summary = 'Sem coletor de desempenho em celulares (RUM): nenhuma amostra para avaliar.';
+    rateProbe(mobile, mobRes, 'Página inicial (celular)', 1200, 3000);
     const reader = component('reader', 'Reader (Páginas)', 'BookOpen');
-    reader.summary = 'Sem coletor de latência do leitor: nenhuma amostra para avaliar.';
+    if (!pagesRes) reader.summary = 'Nenhum capítulo publicado para testar o leitor.';
+    else if (!pagesRes.ok) rateProbe(reader, pagesRes, 'Lista de páginas do capítulo mais recente', 1200, 3000);
+    else {
+      let first: string | null = null;
+      try {
+        first = JSON.parse(pagesRes.text || '{}').pages?.[0]?.url || null;
+      } catch {}
+      const img = first ? await probe(new URL(first, site).toString(), UA_DESKTOP) : null;
+      if (!img) setStatus(reader, 'CRITICO', 'Capítulo mais recente respondeu sem nenhuma página.');
+      else rateProbe(reader, img, 'Primeira página do capítulo mais recente', 1500, 4000);
+      reader.details['Lista de páginas'] = `${pagesRes.ms} ms`;
+    }
 
     // The site queries PostgreSQL directly (no PostgREST in use): measure that round trip now.
     const postgrest = component('postgrest', 'API → PostgreSQL', 'Zap', {
@@ -347,14 +409,15 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform) {
         'Falhas definitivas (24h)': em.failed24h,
         'Na fila': em.pending,
         'Mais antigo na fila': em.oldest_pending ?? '—',
-        'Último aceito': em.last_sent ?? missing,
+        'Último aceito (conta: confirmação, senha)': em.last_sent_account ?? 'nunca',
+        'Último aceito (scans: convites, avisos)': em.last_sent_scans ?? 'nunca',
         Observação: 'Aceito pelo provedor não confirma entrega na caixa do destinatário.',
       };
       const oldestMin = em.oldest_pending ? (Date.now() - Date.parse(em.oldest_pending)) / 60000 : 0;
       if (em.failed24h > 0 && em.sent24h === 0) setStatus(emails, 'CRITICO', `${em.failed24h} falha(s) e nenhum e-mail aceito nas últimas 24h.`);
       else if (em.failed24h > 0 || oldestMin > 30) setStatus(emails, 'ATENCAO', `${em.failed24h} falha(s) em 24h; ${em.pending} na fila${oldestMin > 30 ? `, a mais antiga ${ago(em.oldest_pending)}` : ''}.`);
       else if (em.sent24h > 0) setStatus(emails, 'BOM', `${em.sent24h} aceito(s) pelo provedor em 24h, fila em dia.`);
-      else emails.summary = `Nenhum e-mail nas últimas 24h (último aceito ${ago(em.last_sent)}): sem evidência recente.`;
+      else emails.summary = `Fila vazia e sem falhas; nenhum e-mail precisou ser enviado nas últimas 24h (último aceito ${ago(em.last_sent)}).`;
     }
 
     const readiness = component('readiness', 'Capacidade & Expansão de Fontes', 'TrendingUp', {
