@@ -29,11 +29,7 @@ function verifyAuthorization(request: Request, locals: App.Locals, platformEnv?:
       return;
     }
   }
-  // Also allow loopback systemd timer calls on localhost if explicitly tagged and no external origin
-  const url = new URL(request.url);
-  if (['127.0.0.1', 'localhost', '::1'].includes(url.hostname) && !request.headers.get('cf-connecting-ip') && !request.headers.get('x-forwarded-for')) {
-    return;
-  }
+  // No hostname/loopback trust: Host is client-controlled (B-109). Timers must send the Bearer.
   error(401, 'Unauthorized');
 }
 
