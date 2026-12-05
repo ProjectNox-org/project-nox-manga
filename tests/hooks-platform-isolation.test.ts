@@ -93,3 +93,15 @@ describe('request-scoped read sessions stay inside their request', () => {
     expect(shared.env[SESSION_KEY]).toBeUndefined();
   });
 });
+
+describe('reserved ?/default action name', () => {
+  it('answers 400 without reaching the route (B-038)', async () => {
+    const event = makeEvent({ env: BASE_ENV, ctx: { waitUntil() {} }, context: { waitUntil() {} }, caches: {} });
+    event.url = new URL('https://nox.invalid/entrar?/default');
+    event.request = new Request('https://nox.invalid/entrar?/default', { method: 'POST', body: 'x=1' });
+    let reached = false;
+    const res = await handle({ event, resolve: async () => ((reached = true), ok()) });
+    expect(res.status).toBe(400);
+    expect(reached).toBe(false);
+  });
+});
