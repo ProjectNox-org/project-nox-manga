@@ -19,6 +19,7 @@ import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName } from '$lib/server/recipient-identity';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { checkAuthRateLimit } from '$lib/server/auth-rate-limit';
+import { checkAuthAttemptAbuse } from '$lib/server/auth-abuse-limit';
 
 const DEFAULT_SITE_ORIGIN = 'https://projectnox.org';
 
@@ -63,7 +64,7 @@ export const load = ({ params, url, cookies }: any) => ({
       : ''
 });
 export const actions = {
-  default: async ({ request, locals, params, url, platform, cookies }: any) => {
+  default: async ({ request, locals, params, url, platform, cookies, getClientAddress }: any) => {
     const f = await request.formData(),
       mode = params.auth;
     const email = String(f.get('email') || '').trim(),
@@ -75,17 +76,21 @@ export const actions = {
       ['localhost', '127.0.0.1'].includes(url.hostname) &&
       !request.headers.get('cf-connecting-ip');
 
+    const authRate = async (rateMode: string, subject: string) => {
+      const env = isLocalBrowserDev ? undefined : platform?.env;
+      const edge = await checkAuthRateLimit(request, env, rateMode, subject);
+      if (edge !== 'allow' || isLocalBrowserDev || env?.AUTH_ORIGIN_RATE_LIMIT) return edge;
+      // Node/VPS has no Cloudflare limiter bindings: persistent SQL buckets are the app-layer brake.
+      const sql = await checkAuthAttemptAbuse({ event: { request, getClientAddress }, env, mode: rateMode, subject });
+      return sql === 'allowed' ? 'allow' : sql;
+    };
+
     if (intent === 'verify_2fa') {
       const pending = cookies.get('nox-2fa-pending');
       if (!pending) return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
       const payload = await (await import('$lib/server/yugabyte-auth')).verifySessionJwt(pending, getAuthSecret(platform?.env));
       if (!payload || (payload as any).type !== '2fa') return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
-      const twoFaRate = await checkAuthRateLimit(
-        request,
-        isLocalBrowserDev ? undefined : platform?.env,
-        'verify_2fa',
-        String(payload.sub || '')
-      );
+      const twoFaRate = await authRate('verify_2fa', String(payload.sub || ''));
       if (twoFaRate === 'limited') {
         return fail(429, { message: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
       }
@@ -142,12 +147,7 @@ export const actions = {
       cookies.delete('nox-2fa-pending', { path:'/' }); redirect(303, '/biblioteca');
     }
 
-    const rateDecision = await checkAuthRateLimit(
-      request,
-      isLocalBrowserDev ? undefined : platform?.env,
-      mode,
-      email
-    );
+    const rateDecision = await authRate(mode, email);
     if (rateDecision === 'limited') {
       return fail(429, { message: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
     }

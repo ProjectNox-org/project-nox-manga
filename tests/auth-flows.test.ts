@@ -11,10 +11,12 @@ const mocks = vi.hoisted(() => ({
   sendBrevoEmail: vi.fn(),
   executeYugabyteSql: vi.fn(),
   withYugabyteTransaction: vi.fn(),
-  txQuery: vi.fn()
+  txQuery: vi.fn(),
+  checkAuthAttemptAbuse: vi.fn(async (_input: any) => 'allowed')
 }));
 
 vi.mock('$lib/server/invites', () => ({ claimInvite: mocks.claimInvite }));
+vi.mock('$lib/server/auth-abuse-limit', () => ({ checkAuthAttemptAbuse: mocks.checkAuthAttemptAbuse }));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
 vi.mock('$lib/server/yugabyte', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
@@ -133,6 +135,15 @@ describe('account actions', () => {
     expect(mocks.authenticateWithYugabyte.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.claimInvite.mock.invocationCallOrder[0]
     );
+  });
+
+  it('applies the persistent attempt limit on Node (no Cloudflare limiter bindings)', async () => {
+    mocks.checkAuthAttemptAbuse.mockResolvedValueOnce('limited');
+    expect(await actions.default(event())).toMatchObject({ status: 429 });
+    mocks.checkAuthAttemptAbuse.mockResolvedValueOnce('unavailable');
+    expect(await actions.default(event())).toMatchObject({ status: 503 });
+    expect(mocks.authenticateWithYugabyte).not.toHaveBeenCalled();
+    expect(mocks.checkAuthAttemptAbuse).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'entrar', subject: 'reader@example.invalid' }));
   });
 
   it('does not claim roles or expose provider details after invalid login', async () => {
