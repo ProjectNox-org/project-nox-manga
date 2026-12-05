@@ -14,6 +14,19 @@ function safeTokenCompare(provided: string, expected: string): boolean {
   return diff === 0;
 }
 
+const ALLOWED_HOSTS = new Set(['kuromangas.com', 'cdn.kuromangas.com', 'nx-toons.xyz', 'nexustoons.com', 'img.nx-toons.xyz']);
+
+// B-052: exact https host match (a string prefix accepted kuromangas.com.evil.tld and user@host tricks).
+export function _isAllowedBridgeTarget(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port && ALLOWED_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export const POST: RequestHandler = async ({ request }) => {
   const authHeader = request.headers.get('authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -28,14 +41,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
   const { url, method = 'GET', headers = {}, body } = await request.json();
 
-  const allowedPrefixes = [
-    'https://kuromangas.com',
-    'https://cdn.kuromangas.com',
-    'https://nx-toons.xyz',
-    'https://nexustoons.com',
-    'https://img.nx-toons.xyz'
-  ];
-  if (!url || typeof url !== 'string' || !allowedPrefixes.some(p => url.startsWith(p))) {
+  if (!_isAllowedBridgeTarget(url)) {
     error(400, 'Invalid target URL');
   }
 
@@ -69,6 +75,8 @@ export const POST: RequestHandler = async ({ request }) => {
         ...defaultHeaders,
         ...headers,
       },
+      // B-052: never follow upstream redirects to hosts outside the allowlist.
+      redirect: 'manual',
       body: body ? (typeof body === 'object' ? JSON.stringify(body) : body) : undefined,
     });
 
