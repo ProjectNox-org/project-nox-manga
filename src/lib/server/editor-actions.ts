@@ -61,13 +61,15 @@ async function saveWork(client: Client, d: Data) {
   const ageRating = rating === 'ADULT_18' ? 18 : (intOrNull(d.age_rating) ?? 12);
   // B-053: optimistic check. The editor sends the updated_at it loaded; if someone saved in between (another
   // tab or person), refuse instead of silently overwriting. Millisecond compare: JSON carries ms, PG has µs.
-  if (uuidOrNull(d.id) && text(d.expected_updated_at).trim()) {
+  if (uuidOrNull(d.id)) {
     const cur = await client.query(
       `SELECT date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $2::timestamptz) AS same
        FROM public.works WHERE id = $1::uuid FOR UPDATE`,
-      [uuidOrNull(d.id), text(d.expected_updated_at)]
+      [uuidOrNull(d.id), text(d.expected_updated_at).trim() || null]
     );
-    if (cur.rows[0] && !cur.rows[0].same) {
+    // B30-017: an id means "edit"; the upsert below would recreate a work deleted meanwhile in another session.
+    if (!cur.rows[0]) error(409, 'Esta obra foi excluída enquanto você editava. Nada foi salvo.');
+    if (text(d.expected_updated_at).trim() && !cur.rows[0].same) {
       error(409, 'Esta obra foi alterada em outra aba ou por outra pessoa depois que você a abriu. Recarregue a página para ver a versão atual antes de salvar.');
     }
   }

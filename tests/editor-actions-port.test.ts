@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 const queries: string[] = [];
 const calls: { sql: string; params: any[] }[] = [];
 let sameVersion = true;
+let workGone = false;
 let storedSlug = 't';
 vi.mock('$lib/server/yugabyte', () => ({
   withYugabyteTransaction: async (_env: any, fn: any) =>
@@ -10,6 +11,7 @@ vi.mock('$lib/server/yugabyte', () => ({
       query: async (sql: string, params: any[] = []) => {
         queries.push(sql);
         calls.push({ sql, params });
+        if (workGone && sql.includes('FOR UPDATE')) return { rows: [], rowCount: 0 };
         if (sql.includes('SELECT price_xp FROM public.shop_items')) return { rows: [{ price_xp: 100 }], rowCount: 1 };
         if (sql.includes('SELECT slug FROM public.works')) return { rows: [{ slug: storedSlug }], rowCount: 1 };
         return { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 };
@@ -57,8 +59,12 @@ describe('editor/owner action port (B-044)', () => {
     await expect(runEditorAction('work', base, 'a')).rejects.toMatchObject({ status: 409 });
     sameVersion = true;
     await expect(runEditorAction('work', base, 'a')).resolves.toMatchObject({ ok: true });
+    // B30-017: saving a work deleted meanwhile must not recreate it through the upsert
+    workGone = true;
+    await expect(runEditorAction('work', { ...base, expected_updated_at: undefined }, 'a')).rejects.toMatchObject({ status: 409 });
+    workGone = false;
     queries.length = 0;
-    await runEditorAction('work', { ...base, expected_updated_at: undefined }, 'a');
+    await runEditorAction('work', { ...base, id: undefined, expected_updated_at: undefined }, 'a');
     expect(queries.some((q) => q.includes('FOR UPDATE'))).toBe(false);
   });
 
