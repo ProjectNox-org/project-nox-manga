@@ -5208,7 +5208,7 @@ export const actions: Actions = {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
     const chapterId = String(formData.get('chapterId') || '');
-    if (!chapterId) return fail(400, { message: 'ID do capítulo ausente' });
+    if (!isUuidString(chapterId)) return fail(400, { message: 'ID do capítulo ausente' });
 
     const qcResult = await executeYugabyteSql<{ open_count: number }>(
       `SELECT count(*)::int AS open_count FROM public.scan_chapter_qc_issues
@@ -5219,13 +5219,20 @@ export const actions: Actions = {
       return fail(400, { message: 'Publicação bloqueada: existem apontamentos de QC em aberto!' });
     }
 
+    // Authorization lives in `target`: a data-modifying CTE always runs, so `published` must depend on it.
     const result = await executeYugabyteSql(
-      `WITH published AS (
-         UPDATE public.chapters SET published_at = now() WHERE id = $1 RETURNING id
+      `WITH target AS (
+         SELECT production.id FROM public.scan_production_chapters production
+         WHERE production.target_chapter_id = $1
+           AND ($3::boolean OR EXISTS (
+             SELECT 1 FROM public.scan_members member
+             WHERE member.scan_id = production.scan_id AND member.user_id = $2
+               AND member.role IN ('OWNER','ADMIN') AND COALESCE(member.hidden_by_admin, false) = false))
+       ), published AS (
+         UPDATE public.chapters SET published_at = now() WHERE id = $1 AND EXISTS (SELECT 1 FROM target) RETURNING id
        ) UPDATE public.scan_production_chapters production SET status = 'PUBLISHED', updated_at = now()
-       WHERE production.target_chapter_id = $1 AND EXISTS (SELECT 1 FROM published)
-         AND EXISTS (SELECT 1 FROM public.scan_members member WHERE member.scan_id = production.scan_id AND member.user_id = $2)`,
-      [chapterId, locals.user.id], platform?.env
+       WHERE production.id IN (SELECT id FROM target) AND EXISTS (SELECT 1 FROM published)`,
+      [chapterId, locals.user.id, locals.role === 'ADMIN'], platform?.env
     );
     if (result.rowCount === 0) return fail(404, { message: 'Capítulo inexistente ou sem permissão.' });
 
@@ -6439,6 +6446,7 @@ export const actions: Actions = {
     const workId = String(formData.get('work_id') || '');
     const template = String(formData.get('template') || 'MANHWA');
     const customStagesRaw = String(formData.get('custom_stages') || '[]');
+    if (!isUuidString(scanId) || !isUuidString(workId)) return fail(400, { message: 'Scan ou obra inválida.' });
 
     let customStages: unknown[];
     try {
@@ -6449,12 +6457,18 @@ export const actions: Actions = {
     }
 
     try {
-      await executeYugabyteSql(
+      const saved = await executeYugabyteSql(
         `INSERT INTO public.scan_work_workflow_overrides (scan_id, work_id, template, custom_stages, updated_at)
-         VALUES ($1,$2,$3,$4::jsonb,now())
+         SELECT $1::uuid, $2::uuid, $3, $4::jsonb, now()
+         WHERE EXISTS (SELECT 1 FROM public.work_scans ws WHERE ws.scan_id = $1::uuid AND ws.work_id = $2::uuid)
+           AND ($6::boolean OR EXISTS (
+             SELECT 1 FROM public.scan_members member
+             WHERE member.scan_id = $1::uuid AND member.user_id = $5
+               AND member.role IN ('OWNER','ADMIN') AND COALESCE(member.hidden_by_admin, false) = false))
          ON CONFLICT (scan_id, work_id) DO UPDATE SET template = EXCLUDED.template, custom_stages = EXCLUDED.custom_stages, updated_at = now()`,
-        [scanId, workId, template, JSON.stringify(customStages)], platform?.env
+        [scanId, workId, template, JSON.stringify(customStages), locals.user.id, locals.role === 'ADMIN'], platform?.env
       );
+      if (saved.rowCount === 0) return fail(403, { message: 'Apenas Dono e Gerente da Scan podem alterar o fluxo desta obra.' });
     } catch {
       return fail(503, { message: 'Não foi possível salvar o fluxo desta obra agora.' });
     }
