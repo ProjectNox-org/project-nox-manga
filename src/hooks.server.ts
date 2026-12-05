@@ -308,7 +308,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
   }
 
   const response = new Response(resolved.body, resolved);
-  response.headers.set('X-Content-Type-Options', 'nosniff');
+  // nosniff, X-Frame-Options, Permissions-Policy and HSTS come from nginx (single source, B-003).
   // Keep a stricter policy set by the route itself (the email-confirmation page
   // carries a bearer token in its URL and must answer with no-referrer).
   if (!response.headers.has('Referrer-Policy')) {
@@ -324,9 +324,6 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     response.headers.set('Referrer-Policy', 'no-referrer');
     response.headers.set('Cache-Control', 'no-store');
   }
-  response.headers.set('X-Frame-Options', 'DENY');
-  response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   
   const totalDuration = Math.round(performance.now() - reqStart);
   const renderDuration = Math.max(0, totalDuration - authDuration);

@@ -52,7 +52,10 @@ describe('sec hardening: noindex, robots and DMCA page', () => {
     expect(config).toMatch(/'form-action': \['self'\]/);
   });
 
-  it('hsts includes subdomains', () => {
-    expect(read('src/hooks.server.ts')).toContain("'Strict-Transport-Security', 'max-age=31536000; includeSubDomains'");
+  it('edge-wide headers are left to nginx (B-003: no duplicates)', () => {
+    const hooks = read('src/hooks.server.ts');
+    for (const h of ['Strict-Transport-Security', 'X-Frame-Options', 'Permissions-Policy', "'X-Content-Type-Options'"]) {
+      expect(hooks).not.toContain(`headers.set(${h.startsWith("'") ? h : `'${h}'`}`);
+    }
   });
 });
