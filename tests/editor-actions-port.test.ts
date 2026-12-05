@@ -13,7 +13,7 @@ vi.mock('$lib/server/yugabyte', () => ({
         calls.push({ sql, params });
         if (workGone && sql.includes('FOR UPDATE')) return { rows: [], rowCount: 0 };
         if (sql.includes('SELECT price_xp FROM public.shop_items')) return { rows: [{ price_xp: 100 }], rowCount: 1 };
-        if (sql.includes('SELECT slug FROM public.works')) return { rows: [{ slug: storedSlug }], rowCount: 1 };
+        if (sql.includes('SELECT slug, title')) return { rows: [{ slug: storedSlug, title: 'T', kind: 'MANHWA', tags: [] }], rowCount: 1 };
         return { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 };
       },
     }),
@@ -91,6 +91,9 @@ describe('editor/owner action port (B-044)', () => {
     await expect(runEditorAction('work', { ...base, slug: 'novo' }, 'a')).resolves.toMatchObject({ previous_slug: 'antigo' });
     const audit = calls.find((c) => c.sql.includes('INSERT INTO public.audit_log'))!;
     expect(JSON.parse(audit.params[3])).toMatchObject({ slug: 'novo', previous_slug: 'antigo' });
+    // B30-022: the audit carries a before/after diff of the changed fields only
+    expect(JSON.parse(audit.params[3]).changes.slug).toEqual({ before: 'antigo', after: 'novo' });
+    expect(JSON.parse(audit.params[3]).changes).not.toHaveProperty('title');
     storedSlug = 'novo';
     const same = await runEditorAction('work', { ...base, slug: 'novo' }, 'a');
     expect(same).not.toHaveProperty('previous_slug');

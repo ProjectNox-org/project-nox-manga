@@ -74,9 +74,16 @@ async function saveWork(client: Client, d: Data) {
     }
   }
   // B-060: the slug before this save goes into the audit entry, so /obra/<old-slug> can redirect.
-  const prev = uuidOrNull(d.id)
-    ? (await client.query(`SELECT slug FROM public.works WHERE id = $1::uuid`, [uuidOrNull(d.id)])).rows[0]?.slug
+  // B30-022: the row before this save also feeds the audit diff.
+  const before = uuidOrNull(d.id)
+    ? (await client.query(
+        `SELECT slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, content_rating, cover_id,
+                ARRAY(SELECT tag_id::text FROM public.work_tags WHERE work_id = w.id AND NOT system_generated ORDER BY 1) AS tags
+         FROM public.works w WHERE id = $1::uuid`,
+        [uuidOrNull(d.id)]
+      )).rows[0]
     : null;
+  const prev = before?.slug ?? null;
   const res = await client.query(
     `INSERT INTO public.works (id, slug, title, aliases, synopsis, description, author, artist, kind, status, year, age_rating, content_rating, cover_id)
      VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::uuid)
@@ -154,7 +161,17 @@ async function saveWork(client: Client, d: Data) {
       );
     }
   }
-  return { id, aliases_dropped: aliasesDropped, ...(prev && prev !== slug ? { previous_slug: prev } : {}) };
+  const after: Record<string, unknown> = {
+    slug, title, aliases, synopsis: text(d.synopsis), description: text(d.description), author: text(d.author), artist: text(d.artist),
+    kind: d.kind, status: d.status, year: intOrNull(d.year), age_rating: ageRating, content_rating: rating, cover_id: uuidOrNull(d.cover_id),
+    tags: (Array.isArray(d.tags) ? d.tags.map(String) : []).sort(),
+  };
+  const changes = before
+    ? Object.fromEntries(Object.keys(after)
+        .filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null))
+        .map((k) => [k, { before: before[k] ?? null, after: after[k] ?? null }]))
+    : null;
+  return { id, aliases_dropped: aliasesDropped, ...(prev && prev !== slug ? { previous_slug: prev } : {}), ...(changes ? { changes } : {}) };
 }
 
 async function saveTag(client: Client, d: Data) {
@@ -370,7 +387,7 @@ export async function runEditorAction(action: EditorAction, data: Data, actorId:
     const target = typeof result.id === 'string' && /^[0-9a-f-]{36}$/i.test(result.id) ? result.id : null;
     await client.query(
       `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb)`,
-      [actorId, action, target, JSON.stringify(result.previous_slug ? { ...data, previous_slug: result.previous_slug } : data)]
+      [actorId, action, target, JSON.stringify({ ...data, ...(result.previous_slug ? { previous_slug: result.previous_slug } : {}), ...(result.changes ? { changes: result.changes } : {}) })]
     );
     return { ok: true, ...result };
   });
