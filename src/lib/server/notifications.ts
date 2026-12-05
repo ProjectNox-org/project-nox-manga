@@ -548,6 +548,11 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
       details.push({ id: item.id, status: permanent ? 'FAILED' : 'RETRYING' });
     }
   }
+  try {
+    await executeYugabyteSql(`SELECT public.purge_scan_email_outbox_ysql($1) AS removed`, [200], platformEnv);
+  } catch (e) {
+    console.warn('[SCAN_OUTBOX_PURGE_WARN]', e instanceof Error ? e.message : e);
+  }
   return { processed: sent + failed, sent, failed, details };
 }
 
