@@ -413,6 +413,11 @@
       activeMenuJobId = null;
     };
     window.addEventListener('click', handleGlobalClick);
+    // M31-002: Escape closes the job menu even while focus is still on its trigger button.
+    const handleGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') activeMenuJobId = null;
+    };
+    window.addEventListener('keydown', handleGlobalKey);
 
     let disposed = false;
     const onTabRequest = (event: Event) => {
@@ -448,6 +453,7 @@
 
     return () => {
       window.removeEventListener('click', handleGlobalClick);
+      window.removeEventListener('keydown', handleGlobalKey);
       window.removeEventListener('nox:importer-tab', onTabRequest);
       window.removeEventListener('popstate', onHistoryChange);
       document.removeEventListener('visibilitychange', onVisibilityChange);
