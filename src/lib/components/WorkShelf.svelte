@@ -690,7 +690,6 @@
     width: 205px;
     scroll-snap-align: start;
     text-decoration: none;
-    outline: none;
     transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
