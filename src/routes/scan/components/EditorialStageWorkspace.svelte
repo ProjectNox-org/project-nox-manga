@@ -1,9 +1,11 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import { invalidateAll } from '$app/navigation';
   import {
     AlertCircle,
     AlertTriangle,
     ArrowRight,
+    CalendarPlus,
     CheckCircle2,
     ChevronDown,
     ChevronUp,
@@ -28,11 +30,16 @@
   import {
     canExtendStageDeadline,
     formatBrtShortDeadline,
-    getClaimDeadlineOptions,
+    getExtensionBlockedReason,
     isStageDueOverdue
   } from '$lib/scan-deadlines';
+  import { submitScanAction } from '$lib/scan-actions';
   import WorkCover from './WorkCover.svelte';
   import PipelineDeliverableUpload from './PipelineDeliverableUpload.svelte';
+  import ClaimStageModal from './ClaimStageModal.svelte';
+  import ExtendStageModal from './ExtendStageModal.svelte';
+  import ReleaseStageModal from './ReleaseStageModal.svelte';
+  import DeleteChapterModal from './DeleteChapterModal.svelte';
 
   interface Props {
     stageSlug?: string;
@@ -234,6 +241,13 @@
   };
 
   let stageConfig = $derived(STAGE_PRESETS[canonicalSlug] || STAGE_PRESETS.traducao);
+  let stageModalLabel = $derived(
+    stageConfig?.title
+      ? stageConfig.roleRequiredName && stageConfig.roleRequiredName !== stageConfig.title
+        ? `${stageConfig.title} · ${stageConfig.roleRequiredName}`
+        : stageConfig.title
+      : 'Etapa'
+  );
 
   // Active Stage Claim Evaluation based on user role and permissions
   let claimEvaluation = $derived(
@@ -256,13 +270,90 @@
   let mobileAccordionState = $state<Record<string, { inputs: boolean; delivery: boolean }>>({});
 
   // Action Pending States & User Feedback
-  let isClaimingStageId = $state<string | null>(null);
   let isCompletingStageId = $state<string | null>(null);
-  let isReleasingStageId = $state<string | null>(null);
-  let isExtendingStageId = $state<string | null>(null);
-  let claimDeadlineOptions = $derived(getClaimDeadlineOptions());
   let claimFeedback = $state<{ stageId: string; type: 'error' | 'success'; text: string } | null>(null);
   let completeFeedback = $state<{ stageId: string; type: 'error' | 'success'; text: string } | null>(null);
+
+  let claimModalItem = $state<any>(null);
+  let extendModalItem = $state<any>(null);
+  let releaseModalItem = $state<any>(null);
+  let deleteModalItem = $state<any>(null);
+  let p0ModalBusy = $state(false);
+  let p0ModalError = $state<string | null>(null);
+
+  async function handleConfirmClaim(payload: { stageId: string; dueAt: string; notes: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('claimStage', {
+      chapter_stage_id: payload.stageId,
+      due_at: payload.dueAt,
+      notes: payload.notes || null
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível assumir este capítulo.';
+      return;
+    }
+    const openedId = payload.stageId;
+    claimModalItem = null;
+    selectCategory('mine');
+    expandedChapterIds[openedId] = true;
+  }
+
+  async function handleConfirmExtend(payload: { stageId: string; newDueAt: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('extendStageDeadline', {
+      chapter_stage_id: payload.stageId,
+      new_due_at: payload.newDueAt
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível prorrogar este prazo.';
+      return;
+    }
+    completeFeedback = {
+      stageId: payload.stageId,
+      type: 'success',
+      text: 'Prazo prorrogado com sucesso.'
+    };
+    extendModalItem = null;
+  }
+
+  async function handleConfirmRelease(payload: { stageId: string; reason: string }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('releaseStage', {
+      chapter_stage_id: payload.stageId,
+      reason: payload.reason
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível devolver a etapa à fila.';
+      return;
+    }
+    releaseModalItem = null;
+  }
+
+  async function handleConfirmDelete(payload: {
+    productionChapterId: string;
+    confirmation: string;
+    reason: string;
+  }) {
+    p0ModalBusy = true;
+    p0ModalError = null;
+    const res = await submitScanAction('deleteProductionChapter', {
+      production_chapter_id: payload.productionChapterId,
+      confirmation: payload.confirmation,
+      reason: payload.reason
+    });
+    p0ModalBusy = false;
+    if (!res.ok) {
+      p0ModalError = res.message || 'Não foi possível excluir o capítulo da pipeline.';
+      return;
+    }
+    deleteModalItem = null;
+  }
 
   // Helper to reliably retrieve work cover url
   function getWorkCoverUrl(work: any): string | null {
@@ -337,12 +428,15 @@
     if (canonicalSlug === 'revisor_qc') {
       const rawTypesetFiles = files.filter((f: any) => matchesStageSlug(f.stage_slug || f.stage?.slug, 'typeset'));
       const typesetFiles = rawTypesetFiles.map((f: any) => {
-        const isInvalid = (f.byte_size && f.byte_size < 50_000) || f.file_key === 'prod_type_85_v1_1789173275882' || f.is_invalid;
+        const hasZeroBytes = typeof f.byte_size === 'number' && f.byte_size <= 0;
+        const isInvalid = hasZeroBytes || f.file_key === 'prod_type_85_v1_1789173275882' || Boolean(f.is_invalid);
         const isIncomplete = !isInvalid && (f.is_incomplete_typeset || f.file_key === 'prod_type_85_v2_1789173310574' || f.id === '64f6372d-7f27-46b6-9b5c-8a2dfb97d8c3' || (f.note && f.note.includes('sem falas diagramadas')));
         return {
           ...f,
           is_invalid: isInvalid,
-          invalid_reason: isInvalid ? 'Arquivo de teste antigo (placeholder de 4.5 KB)' : '',
+          invalid_reason: isInvalid
+            ? (hasZeroBytes ? 'Arquivo enviado está vazio (0 bytes)' : 'Arquivo inválido ou placeholder legado detectado')
+            : '',
           is_incomplete: isIncomplete,
           incomplete_reason: isIncomplete ? 'Páginas limpas do Clean/Redraw sem falas diagramadas' : ''
         };
@@ -816,78 +910,37 @@
 
           <!-- Card Action Footer -->
           <div class="card-action-footer">
-            <form
-              method="POST"
-              action="?/claimStage"
-              use:enhance={() => {
-                isClaimingStageId = item.cs.id;
-                claimFeedback = null;
-                return async ({ result, update }) => {
-                  isClaimingStageId = null;
-                  if (result.type === 'failure') {
-                    claimFeedback = {
-                      stageId: item.cs.id,
-                      type: 'error',
-                      text: result.data?.message || 'Não foi possível assumir este capítulo.'
-                    };
-                  } else {
-                    await update();
-                    selectCategory('mine');
-                    expandedChapterIds[item.cs.id] = true;
-                  }
-                };
+            <button
+              type="button"
+              class="btn-editorial-claim"
+              class:btn-disabled={!canClaimStrict}
+              disabled={!canClaimStrict}
+              onclick={() => {
+                p0ModalError = null;
+                claimModalItem = item;
               }}
-              class="claim-form-full"
+              title={!claimEvaluation.canClaim
+                ? `Requer o cargo ${stageConfig.roleRequiredName}`
+                : isTypeset && !typesetPrereqs?.isEligible
+                  ? typesetPrereqs?.blockedReason
+                  : isRevisorQc && !qcPrereqs?.isEligible
+                    ? qcPrereqs?.blockedReason
+                    : stageConfig.claimActionLabel}
             >
-              <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
-              {#if canClaimStrict}
-                <div class="claim-deadline-row">
-                  <label class="claim-deadline-label" for={`ed-due-${item.cs.id}`}>Prazo (BRT):</label>
-                  <select
-                    id={`ed-due-${item.cs.id}`}
-                    name="due_at"
-                    class="claim-deadline-select"
-                    aria-label="Escolher prazo em BRT"
-                  >
-                    {#each claimDeadlineOptions as opt (opt.offset)}
-                      <option value={opt.dueIso} selected={opt.offset === 2}>
-                        {opt.label} · {opt.shortDate}
-                      </option>
-                    {/each}
-                  </select>
-                </div>
+              {#if !claimEvaluation.canClaim}
+                <Lock size={13} />
+                <span>Cargo {stageConfig.roleRequiredName} necessário</span>
+              {:else if isTypeset && !typesetPrereqs?.isEligible}
+                <Clock size={13} />
+                <span>Pré-requisitos pendentes</span>
+              {:else if isRevisorQc && !qcPrereqs?.isEligible}
+                <Clock size={13} />
+                <span>Aguardando Typeset</span>
+              {:else}
+                <Zap size={14} class="btn-icon-zap" />
+                <span>{stageConfig.claimActionLabel}</span>
               {/if}
-              <button
-                type="submit"
-                class="btn-editorial-claim"
-                class:btn-disabled={!canClaimStrict}
-                disabled={!canClaimStrict || isClaimingStageId === item.cs.id}
-                title={!claimEvaluation.canClaim
-                  ? `Requer o cargo ${stageConfig.roleRequiredName}`
-                  : isTypeset && !typesetPrereqs?.isEligible
-                    ? typesetPrereqs?.blockedReason
-                    : isRevisorQc && !qcPrereqs?.isEligible
-                      ? qcPrereqs?.blockedReason
-                      : stageConfig.claimActionLabel}
-              >
-                {#if isClaimingStageId === item.cs.id}
-                  <span class="spinner-editorial-xs"></span>
-                  <span>Assumindo...</span>
-                {:else if !claimEvaluation.canClaim}
-                  <Lock size={13} />
-                  <span>Cargo {stageConfig.roleRequiredName} necessário</span>
-                {:else if isTypeset && !typesetPrereqs?.isEligible}
-                  <Clock size={13} />
-                  <span>Pré-requisitos pendentes</span>
-                {:else if isRevisorQc && !qcPrereqs?.isEligible}
-                  <Clock size={13} />
-                  <span>Aguardando Typeset</span>
-                {:else}
-                  <Zap size={14} class="btn-icon-zap" />
-                  <span>{stageConfig.claimActionLabel}</span>
-                {/if}
-              </button>
-            </form>
+            </button>
 
             <button
               type="button"
@@ -898,6 +951,21 @@
               <span>Ver detalhes</span>
               <ArrowRight size={13} />
             </button>
+
+            {#if isOwnerOrAdmin && item.ch?.id}
+              <button
+                type="button"
+                class="btn-p0-quick-op is-delete"
+                onclick={() => {
+                  p0ModalError = null;
+                  deleteModalItem = item;
+                }}
+                title="Excluir capítulo da pipeline interna"
+              >
+                <Trash2 size={13} />
+                <span>Excluir</span>
+              </button>
+            {/if}
           </div>
         </article>
       {/each}
@@ -1197,6 +1265,51 @@
                     </button>
                   </div>
                 {/if}
+                <div class="my-card-quick-ops">
+                  <button
+                    type="button"
+                    class="btn-p0-quick-op is-release"
+                    onclick={() => {
+                      p0ModalError = null;
+                      releaseModalItem = item;
+                    }}
+                    title="Devolver etapa à fila para outro membro"
+                  >
+                    <RotateCcw size={12} />
+                    <span>Devolver</span>
+                  </button>
+                  {#if item.cs.status === 'IN_PROGRESS' && item.cs.due_at}
+                    <button
+                      type="button"
+                      class="btn-p0-quick-op is-extend"
+                      disabled={!canExtendStageDeadline(item.cs)}
+                      onclick={() => {
+                        p0ModalError = null;
+                        extendModalItem = item;
+                      }}
+                      title={canExtendStageDeadline(item.cs)
+                        ? 'Prorrogar prazo desta etapa até D+3'
+                        : (getExtensionBlockedReason(item.cs) || 'Prorrogação indisponível')}
+                    >
+                      <CalendarPlus size={12} />
+                      <span>Prorrogar</span>
+                    </button>
+                  {/if}
+                  {#if isOwnerOrAdmin && item.ch?.id}
+                    <button
+                      type="button"
+                      class="btn-p0-quick-op is-delete"
+                      onclick={() => {
+                        p0ModalError = null;
+                        deleteModalItem = item;
+                      }}
+                      title="Excluir capítulo da pipeline interna"
+                    >
+                      <Trash2 size={12} />
+                      <span>Excluir</span>
+                    </button>
+                  {/if}
+                </div>
               </div>
             </div>
           </div>
@@ -1654,6 +1767,9 @@
                           stageId={item.cs.stage_id}
                           stageSlug={canonicalSlug}
                           currentFiles={deliverables}
+                          onFilesChanged={async () => {
+                            await invalidateAll();
+                          }}
                         />
                       </div>
                     {/if}
@@ -1665,77 +1781,50 @@
               <div class="workspace-actions-footer">
                 <div class="footer-actions-left">
                   <!-- Action: Devolver à fila -->
-                  <form
-                    method="POST"
-                    action="?/releaseStage"
-                    use:enhance={({ cancel }) => {
-                      if (
-                        !confirm(
-                          'Devolver à fila: você deixará de ser o responsável por esta etapa e ela voltará a ficar disponível para qualquer membro pegar. Deseja continuar?'
-                        )
-                      ) {
-                        cancel();
-                      }
-                      isReleasingStageId = item.cs.id;
-                      return async ({ update }) => {
-                        isReleasingStageId = null;
-                        await update();
-                      };
+                  <button
+                    type="button"
+                    class="btn-release-queue"
+                    onclick={() => {
+                      p0ModalError = null;
+                      releaseModalItem = item;
                     }}
+                    title="Largar etapa e devolvê-la para a fila de capítulos disponíveis"
                   >
-                    <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
-                    <button
-                      type="submit"
-                      class="btn-release-queue"
-                      disabled={isReleasingStageId === item.cs.id}
-                      title="Largar etapa e devolvê-la para a fila de capítulos disponíveis"
-                    >
-                      <RotateCcw size={13} />
-                      <span>Devolver à fila</span>
-                    </button>
-                  </form>
+                    <RotateCcw size={13} />
+                    <span>Devolver à fila</span>
+                  </button>
 
                   {#if item.cs.status === 'IN_PROGRESS' && item.cs.due_at}
-                    <form
-                      method="POST"
-                      action="?/extendStageDeadline"
-                      use:enhance={() => {
-                        isExtendingStageId = item.cs.id;
-                        completeFeedback = null;
-                        return async ({ result, update }) => {
-                          isExtendingStageId = null;
-                          if (result.type === 'failure') {
-                            completeFeedback = {
-                              stageId: item.cs.id,
-                              type: 'error',
-                              text: String((result.data as any)?.message || 'Não foi possível prorrogar este prazo.')
-                            };
-                          } else {
-                            completeFeedback = {
-                              stageId: item.cs.id,
-                              type: 'success',
-                              text: 'Prazo prorrogado em +1 dia (BRT).'
-                            };
-                            await update();
-                          }
-                        };
+                    <button
+                      type="button"
+                      class="btn-extend-deadline"
+                      disabled={!canExtendStageDeadline(item.cs)}
+                      onclick={() => {
+                        p0ModalError = null;
+                        extendModalItem = item;
                       }}
+                      title={canExtendStageDeadline(item.cs)
+                        ? 'Prorrogar prazo desta etapa até D+3'
+                        : (getExtensionBlockedReason(item.cs) || 'Prorrogação indisponível')}
                     >
-                      <input type="hidden" name="chapter_stage_id" value={item.cs.id} />
-                      <button
-                        type="submit"
-                        class="btn-extend-deadline"
-                        disabled={!canExtendStageDeadline(item.cs) || isExtendingStageId === item.cs.id}
-                        title={canExtendStageDeadline(item.cs)
-                          ? `Prorrogar prazo em +1 dia (${Number(item.cs.extension_count) || 0}/2)`
-                          : isStageDueOverdue(item.cs.due_at)
-                            ? 'Prazo já expirado'
-                            : 'Limite máximo de D+3 dias atingido'}
-                      >
-                        <Clock size={13} />
-                        <span>{isExtendingStageId === item.cs.id ? 'Prorrogando...' : 'Prorrogar (+1 dia)'}</span>
-                      </button>
-                    </form>
+                      <CalendarPlus size={13} />
+                      <span>Prorrogar prazo</span>
+                    </button>
+                  {/if}
+
+                  {#if isOwnerOrAdmin && item.ch?.id}
+                    <button
+                      type="button"
+                      class="btn-p0-inline-delete"
+                      onclick={() => {
+                        p0ModalError = null;
+                        deleteModalItem = item;
+                      }}
+                      title="Excluir capítulo da pipeline interna"
+                    >
+                      <Trash2 size={13} />
+                      <span>Excluir</span>
+                    </button>
                   {/if}
                 </div>
 
@@ -2707,7 +2796,102 @@
   </div>
 {/if}
 
+<ClaimStageModal
+  open={Boolean(claimModalItem)}
+  stageId={claimModalItem?.cs?.id || ''}
+  workTitle={claimModalItem?.work?.title || 'Obra'}
+  chapterLabel={claimModalItem?.ch?.chapter_number ? `Cap. #${claimModalItem.ch.chapter_number}` : (claimModalItem?.ch?.chapter_label || 'Capítulo')}
+  stageLabel={stageModalLabel}
+  busy={p0ModalBusy}
+  errorMessage={p0ModalError}
+  onCancel={() => { if (!p0ModalBusy) { claimModalItem = null; p0ModalError = null; } }}
+  onConfirm={handleConfirmClaim}
+/>
+
+<ExtendStageModal
+  open={Boolean(extendModalItem)}
+  stage={extendModalItem?.cs || null}
+  workTitle={extendModalItem?.work?.title || 'Obra'}
+  chapterLabel={extendModalItem?.ch?.chapter_number ? `Cap. #${extendModalItem.ch.chapter_number}` : (extendModalItem?.ch?.chapter_label || 'Capítulo')}
+  stageLabel={stageModalLabel}
+  busy={p0ModalBusy}
+  errorMessage={p0ModalError}
+  onCancel={() => { if (!p0ModalBusy) { extendModalItem = null; p0ModalError = null; } }}
+  onConfirm={handleConfirmExtend}
+/>
+
+<ReleaseStageModal
+  open={Boolean(releaseModalItem)}
+  stageId={releaseModalItem?.cs?.id || ''}
+  workTitle={releaseModalItem?.work?.title || 'Obra'}
+  chapterLabel={releaseModalItem?.ch?.chapter_number ? `Cap. #${releaseModalItem.ch.chapter_number}` : (releaseModalItem?.ch?.chapter_label || 'Capítulo')}
+  stageLabel={stageModalLabel}
+  busy={p0ModalBusy}
+  errorMessage={p0ModalError}
+  onCancel={() => { if (!p0ModalBusy) { releaseModalItem = null; p0ModalError = null; } }}
+  onConfirm={handleConfirmRelease}
+/>
+
+<DeleteChapterModal
+  open={Boolean(deleteModalItem)}
+  productionChapterId={deleteModalItem?.ch?.id || ''}
+  workTitle={deleteModalItem?.work?.title || 'Obra'}
+  chapterNumber={deleteModalItem?.ch?.chapter_number ?? ''}
+  chapterLabel={deleteModalItem?.ch?.chapter_label || null}
+  chapterStatus={deleteModalItem?.ch?.status || null}
+  busy={p0ModalBusy}
+  errorMessage={p0ModalError}
+  onCancel={() => { if (!p0ModalBusy) { deleteModalItem = null; p0ModalError = null; } }}
+  onConfirm={handleConfirmDelete}
+/>
+
 <style>
+  .my-card-quick-ops {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 6px;
+  }
+
+  .btn-p0-quick-op,
+  .btn-p0-inline-delete {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    font-size: 0.73rem;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    white-space: nowrap;
+  }
+
+  .btn-p0-quick-op.is-extend {
+    border-color: rgba(245, 158, 11, 0.32);
+    background: rgba(245, 158, 11, 0.1);
+    color: #fde68a;
+  }
+
+  .btn-p0-quick-op.is-release {
+    border-color: rgba(148, 163, 184, 0.28);
+    color: #e2e8f0;
+  }
+
+  .btn-p0-quick-op.is-delete,
+  .btn-p0-inline-delete {
+    border-color: rgba(239, 68, 68, 0.36);
+    background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5;
+  }
+
+  .btn-p0-quick-op:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
   /* ==========================================================================
      PROJECT NOX — EDITORIAL WORKSPACE UNIFIED STYLES
      Tradução (Blue), Clean/Redraw (Pink), Typeset (Amber)

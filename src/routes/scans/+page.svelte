@@ -17,6 +17,7 @@
   } from "@lucide/svelte";
   import DiscordIcon from "$lib/components/icons/DiscordIcon.svelte";
   import FluxerIcon from "$lib/components/icons/FluxerIcon.svelte";
+  import { getScanBannerImageStyle } from "$lib/scan-banner-crop";
 
   let { data } = $props();
 
@@ -185,6 +186,7 @@
         <!-- Single Scan Spotlight Showcase (quando há 1 scan ou filtro isolado) -->
         {#if filteredScans.length === 1}
           {@const scan = filteredScans[0]}
+          {@const spotlightFrame = getScanBannerImageStyle(scan.banner_crop)}
           <div class="spotlight-wrapper">
             <div class="spotlight-label-row">
               <span class="spotlight-tag">
@@ -196,9 +198,14 @@
 
             <article class="spotlight-card" class:is-official={scan.is_official}>
               <!-- Banner 100% Livre e Desimpedido (Sem elementos poluindo a arte) -->
-              <div class="spotlight-banner-hero">
+              <div class="spotlight-banner-hero" class:is-contain-mode={spotlightFrame.isContain}>
                 {#if scan.banner_id}
-                  <img src="/media/{scan.banner_id}" alt="Banner de {scan.name}" class="spotlight-banner-img" />
+                  <img
+                    src="/media/{scan.banner_id}"
+                    alt="Banner de {scan.name}"
+                    class="spotlight-banner-img"
+                    style={spotlightFrame.style}
+                  />
                 {:else}
                   <div class="spotlight-banner-fallback" class:official-gradient={scan.is_official}></div>
                 {/if}
@@ -259,10 +266,17 @@
                         </a>
                       {/if}
                       {#if scan.fluxer}
-                        <a href={scan.fluxer} target="_blank" rel="noopener noreferrer" class="social-pill fluxer" title="Fluxer oficial">
-                          <FluxerIcon size={14} />
-                          <span>Fluxer</span>
-                        </a>
+                        {#if /^https?:\/\//i.test(scan.fluxer)}
+                          <a href={scan.fluxer} target="_blank" rel="noopener noreferrer" class="social-pill fluxer" title="Fluxer oficial">
+                            <FluxerIcon size={14} />
+                            <span>Fluxer</span>
+                          </a>
+                        {:else}
+                          <span class="social-pill fluxer" title="Fluxer: {scan.fluxer}">
+                            <FluxerIcon size={14} />
+                            <span>{scan.fluxer}</span>
+                          </span>
+                        {/if}
                       {/if}
                       {#if scan.website}
                         <a href={scan.website} target="_blank" rel="noopener noreferrer" class="social-pill website" title="Website oficial">
@@ -369,11 +383,18 @@
         {:else}
           <div class="scans-catalog-grid">
             {#each filteredScans as scan (scan.id)}
+              {@const cardFrame = getScanBannerImageStyle(scan.banner_crop)}
               <article class="scan-catalog-card" class:is-official={scan.is_official}>
                 <!-- Card Banner -->
-                <div class="card-banner-wrap">
+                <div class="card-banner-wrap" class:is-contain-mode={cardFrame.isContain}>
                   {#if scan.banner_id}
-                    <img src="/media/{scan.banner_id}" alt="Banner de {scan.name}" class="card-banner-img" loading="lazy" />
+                    <img
+                      src="/media/{scan.banner_id}"
+                      alt="Banner de {scan.name}"
+                      class="card-banner-img"
+                      style={cardFrame.style}
+                      loading="lazy"
+                    />
                   {:else}
                     <div class="card-banner-fallback" class:official-bg={scan.is_official}></div>
                   {/if}
@@ -477,9 +498,15 @@
                         </a>
                       {/if}
                       {#if scan.fluxer}
-                        <a href={scan.fluxer} target="_blank" rel="noopener noreferrer" class="social-icon-btn fluxer" title="Fluxer oficial">
-                          <FluxerIcon size={14} />
-                        </a>
+                        {#if /^https?:\/\//i.test(scan.fluxer)}
+                          <a href={scan.fluxer} target="_blank" rel="noopener noreferrer" class="social-icon-btn fluxer" title="Fluxer oficial">
+                            <FluxerIcon size={14} />
+                          </a>
+                        {:else}
+                          <span class="social-icon-btn fluxer" title="Fluxer: {scan.fluxer}">
+                            <FluxerIcon size={14} />
+                          </span>
+                        {/if}
                       {/if}
                       {#if scan.website}
                         <a href={scan.website} target="_blank" rel="noopener noreferrer" class="social-icon-btn website" title="Website oficial">
@@ -1395,10 +1422,16 @@
     border-color: rgba(245, 158, 11, 0.25);
   }
 
+  .spotlight-banner-hero.is-contain-mode,
+  .card-banner-wrap.is-contain-mode {
+    background: #000000;
+  }
+
   .card-banner-wrap {
     position: relative;
     height: 120px;
     background: #0d111e;
+    overflow: hidden;
   }
 
   .card-banner-img {

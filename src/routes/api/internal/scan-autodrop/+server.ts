@@ -3,6 +3,7 @@ import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { createScanNotification } from '$lib/server/scan-notifications';
+import { findEligibleUsersForWorkflowStage } from '$lib/server/scan-pipeline-notifications';
 
 function safeTokenCompare(provided: string, expected: string): boolean {
   if (!provided || !expected) return false;
@@ -33,7 +34,12 @@ function verifyAuthorization(request: Request, locals: App.Locals, platformEnv?:
   error(401, 'Unauthorized');
 }
 
-async function runAutoDrop(scanId: string | null, onlyTestChapters: boolean, platform?: any) {
+async function runAutoDrop(
+  scanId: string | null,
+  onlyTestChapters: boolean,
+  platform?: any,
+  allowTestEmail = false
+) {
   const res = await executeYugabyteSql<{ result: any }>(
     `SELECT public.process_expired_scan_stages_ysql($1::uuid, $2::boolean) AS result`,
     [scanId, onlyTestChapters],
@@ -54,9 +60,22 @@ async function runAutoDrop(scanId: string | null, onlyTestChapters: boolean, pla
     availability_version: number;
   }> = Array.isArray(payload.events) ? payload.events : [];
 
+  const scanSlugCache = new Map<string, string | null>();
+  const shouldSkipEmail = onlyTestChapters && !allowTestEmail;
   let notificationsDispatched = 0;
   for (const ev of events) {
-    const deepLink = `/scan?id=${ev.scan_id}&tab=pipeline&stage=${ev.stage_slug}`;
+    if (!scanSlugCache.has(ev.scan_id)) {
+      const slugRes = await executeYugabyteSql<{ slug: string | null }>(
+        'SELECT slug FROM public.scans WHERE id = $1 LIMIT 1',
+        [ev.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ slug: string | null }> }));
+      scanSlugCache.set(ev.scan_id, slugRes.rows[0]?.slug || null);
+    }
+    const scanSlug = scanSlugCache.get(ev.scan_id);
+    const deepLink = scanSlug
+      ? `/scan/${scanSlug}?tab=pipeline&stage=${ev.stage_slug}`
+      : `/scan?id=${ev.scan_id}&tab=pipeline&stage=${ev.stage_slug}`;
     const dueTag = String(ev.due_at || '').slice(0, 13);
 
     if (ev.previous_assignee) {
@@ -71,33 +90,24 @@ async function runAutoDrop(scanId: string | null, onlyTestChapters: boolean, pla
         priority: 'URGENT',
         dedupeKey: `autodrop_prev:${ev.stage_id}:${ev.previous_assignee}:v${ev.availability_version}:${dueTag}`,
         eventCategory: 'PIPELINE',
-        skipEmail: onlyTestChapters,
+        skipEmail: shouldSkipEmail,
         platform
       }).catch(() => ({ notificationId: null }));
       if (r.notificationId) notificationsDispatched++;
     }
 
-    // Notify eligible members who can pick up the re-opened stage
-    const eligibleRes = await executeYugabyteSql<{ user_id: string }>(
-      `SELECT DISTINCT sm.user_id
-       FROM public.scan_members sm
-       JOIN public.scan_workflow_stages ws ON ws.id = $2 AND ws.scan_id = sm.scan_id
-       LEFT JOIN public.scan_member_positions smp
-         ON smp.scan_id = sm.scan_id AND smp.user_id = sm.user_id AND COALESCE(smp.hidden_by_admin, false) = false
-       WHERE sm.scan_id = $1
-         AND COALESCE(sm.hidden_by_admin, false) = false
-         AND sm.user_id <> $3
-         AND (
-           (ws.allowed_position_ids IS NOT NULL AND array_length(ws.allowed_position_ids, 1) > 0 AND smp.position_id = ANY(ws.allowed_position_ids))
-           OR (COALESCE(array_length(ws.allowed_position_ids, 1), 0) = 0 AND sm.role IN ('OWNER', 'ADMIN'))
-         )`,
-      [ev.scan_id, ev.workflow_stage_id, ev.previous_assignee],
+    // Notify eligible members (unified role/alias matching) who can pick up the re-opened stage
+    const eligibleIds = await findEligibleUsersForWorkflowStage(
+      ev.scan_id,
+      ev.workflow_stage_id,
+      ev.stage_slug,
       platform?.env
-    ).catch(() => ({ rows: [] }));
+    ).catch(() => []);
 
-    for (const row of eligibleRes.rows) {
+    for (const eligibleUserId of eligibleIds) {
+      if (eligibleUserId === ev.previous_assignee) continue;
       const r = await createScanNotification({
-        recipientUserId: row.user_id,
+        recipientUserId: eligibleUserId,
         type: 'STAGE_READY',
         title: `Etapa liberada na fila: ${ev.stage_name}`,
         body: `${ev.work_title} Cap. #${ev.chapter_number} voltou à fila após expiração de prazo.`,
@@ -105,9 +115,9 @@ async function runAutoDrop(scanId: string | null, onlyTestChapters: boolean, pla
         scanId: ev.scan_id,
         context: `${ev.work_title} • Cap. #${ev.chapter_number}`,
         priority: 'NORMAL',
-        dedupeKey: `autodrop_avail:${ev.stage_id}:${row.user_id}:v${ev.availability_version}:${dueTag}`,
+        dedupeKey: `autodrop_avail:${ev.stage_id}:${eligibleUserId}:v${ev.availability_version}:${dueTag}`,
         eventCategory: 'PIPELINE',
-        skipEmail: onlyTestChapters,
+        skipEmail: shouldSkipEmail,
         platform
       }).catch(() => ({ notificationId: null }));
       if (r.notificationId) notificationsDispatched++;
@@ -132,8 +142,9 @@ export const POST: RequestHandler = async ({ request, locals, platform, url }) =
   }
   const scanIdParam = body?.scanId || url.searchParams.get('scanId') || null;
   const onlyTest = Boolean(body?.onlyTestChapters ?? (url.searchParams.get('onlyTestChapters') === '1'));
+  const allowTestEmail = Boolean(body?.allowTestEmail ?? (url.searchParams.get('allowTestEmail') === '1'));
   const scanId = typeof scanIdParam === 'string' && /^[0-9a-f-]{36}$/i.test(scanIdParam) ? scanIdParam : null;
-  const result = await runAutoDrop(scanId, onlyTest, platform);
+  const result = await runAutoDrop(scanId, onlyTest, platform, allowTestEmail);
   return json(result);
 };
 
@@ -141,7 +152,8 @@ export const GET: RequestHandler = async ({ request, locals, platform, url }) =>
   verifyAuthorization(request, locals, platform?.env);
   const scanIdParam = url.searchParams.get('scanId');
   const onlyTest = url.searchParams.get('onlyTestChapters') === '1';
+  const allowTestEmail = url.searchParams.get('allowTestEmail') === '1';
   const scanId = scanIdParam && /^[0-9a-f-]{36}$/i.test(scanIdParam) ? scanIdParam : null;
-  const result = await runAutoDrop(scanId, onlyTest, platform);
+  const result = await runAutoDrop(scanId, onlyTest, platform, allowTestEmail);
   return json(result);
 };

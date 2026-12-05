@@ -41,6 +41,9 @@
   import {
     canManageMembers,
     canRemoveMember,
+    formatInviteGrantedSummary,
+    formatInvitePositionDisplayName,
+    getInviteRoleOptionsForCaller,
     normalizePositionName
   } from '$lib/scan-roles';
   import PipelineTab from './components/PipelineTab.svelte';
@@ -70,13 +73,17 @@
   import './scan-design-system.css';
   import { onMount, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import { invalidateAll, pushState } from '$app/navigation';
   import { page } from '$app/state';
   import {
     Menu,
     Search,
     Home,
     CheckSquare,
-    MoreHorizontal
+    MoreHorizontal,
+    Bell,
+    ArrowLeft,
+    CheckCheck
   } from '@lucide/svelte';
 
   let { data, form } = $props();
@@ -123,6 +130,8 @@
       if (!data.integrations || data.integrations.length === 0) ensureModuleLoaded('settings');
     } else if (tab === 'canais_config') {
       ensureModuleLoaded('channels_admin');
+    } else if (tab === 'chat' && ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)) {
+      if (!dynamicModuleData.channels_admin) ensureModuleLoaded('channels_admin');
     } else if (tab === 'membros') {
       if (!data.invites || data.invites.length === 0) ensureModuleLoaded('team_invites');
     } else if (tab === 'obras' || tab === 'capitulos') {
@@ -141,12 +150,15 @@
   }
 
   let positions = $derived(
-    dynamicModuleData.recruitment?.positions ||
-      dynamicModuleData.channels_admin?.positions ||
+    (dynamicModuleData.recruitment?.positions?.length ? dynamicModuleData.recruitment.positions : null) ||
+      (dynamicModuleData.team_invites?.positions?.length ? dynamicModuleData.team_invites.positions : null) ||
+      (dynamicModuleData.channels_admin?.positions?.length ? dynamicModuleData.channels_admin.positions : null) ||
       data.positions ||
       []
   );
   let adminChannels = $derived(dynamicModuleData.channels_admin?.adminChannels ?? data.adminChannels ?? []);
+  let adminCategories = $derived(dynamicModuleData.channels_admin?.adminCategories ?? data.adminCategories ?? []);
+  let adminMembers = $derived(dynamicModuleData.channels_admin?.adminMembers ?? data.adminMembers ?? team ?? []);
   let openings = $derived(dynamicModuleData.recruitment?.openings || data.openings || []);
   let applications = $derived(dynamicModuleData.recruitment?.applications || data.applications || []);
   let applicationAnswers = $derived(dynamicModuleData.recruitment?.applicationAnswers || data.applicationAnswers || []);
@@ -168,13 +180,86 @@
   let productionFiles = $derived(dynamicModuleData.pipeline_files?.productionFiles ?? data.productionFiles ?? []);
   let chapterNotes = $derived(dynamicModuleData.pipeline_files?.chapterNotes ?? data.chapterNotes ?? []);
   let qcIssues = $derived(dynamicModuleData.pipeline_files?.qcIssues ?? data.qcIssues ?? []);
-  let notifications = $derived(dynamicModuleData.inbox?.notifications ?? data.notifications ?? []);
+  let localReadNotifIds = $state<Record<string, boolean>>({});
+  let allReadTimestamp = $state<number>(0);
+  let notifications = $derived.by(() => {
+    const base = dynamicModuleData.inbox?.notifications ?? data.notifications ?? [];
+    return base.map((n: any) => {
+      if (!n) return n;
+      const markedByTime = allReadTimestamp > 0 && new Date(n.created_at || 0).getTime() <= allReadTimestamp;
+      if (n.is_read || localReadNotifIds[n.id] || markedByTime) {
+        return { ...n, is_read: true };
+      }
+      return n;
+    });
+  });
+  let unreadNotificationsCountOverride = $state<number | null>(null);
   let unreadNotificationsCount = $derived(
-    dynamicModuleData.inbox?.unreadNotificationsCount ??
+    unreadNotificationsCountOverride ??
+      dynamicModuleData.inbox?.unreadNotificationsCount ??
       dynamicModuleData.pipeline_files?.unreadNotificationsCount ??
       data.unreadNotificationsCount ??
       notifications.filter((n: any) => !n.is_read).length
   );
+
+  function applyLocalNotificationsRead(target: string, unreadCount?: number) {
+    if (target === 'ALL') {
+      allReadTimestamp = Date.now();
+      const nextMap: Record<string, boolean> = { ...localReadNotifIds };
+      for (const n of notifications || []) {
+        if (n?.id) nextMap[n.id] = true;
+      }
+      localReadNotifIds = nextMap;
+      unreadNotificationsCountOverride = typeof unreadCount === 'number' ? unreadCount : 0;
+    } else if (target) {
+      localReadNotifIds = { ...localReadNotifIds, [target]: true };
+      unreadNotificationsCountOverride =
+        typeof unreadCount === 'number'
+          ? unreadCount
+          : Math.max(0, notifications.filter((n: any) => !n.is_read && n.id !== target).length);
+    }
+  }
+
+  let showQuickInbox = $state(false);
+  let quickInboxBusyId = $state<string | null>(null);
+  let quickInboxMarkingAll = $state(false);
+  let quickInboxError = $state('');
+
+  async function markQuickNotificationRead(notificationId?: string) {
+    const scanId = data.currentScan?.id;
+    if (!scanId) return;
+    quickInboxError = '';
+    if (notificationId) quickInboxBusyId = notificationId;
+    else quickInboxMarkingAll = true;
+    try {
+      const payload = notificationId ? { scanId, notificationId } : { scanId, markAll: true };
+      const res = await fetch('/api/scan/notifications/read', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.ok) {
+        quickInboxError = resData?.error || 'Não foi possível marcar como lida.';
+        return;
+      }
+      applyLocalNotificationsRead(notificationId || 'ALL', typeof resData.unreadCount === 'number' ? resData.unreadCount : undefined);
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('nox_notifications');
+          bc.postMessage({ type: 'SCAN_NOTIF_READ', scanId, target: notificationId || 'ALL', unreadCount: unreadNotificationsCount });
+          bc.close();
+        }
+      } catch {
+        // ignore
+      }
+    } catch {
+      quickInboxError = 'Falha de rede ao atualizar notificações.';
+    } finally {
+      quickInboxBusyId = null;
+      quickInboxMarkingAll = false;
+    }
+  }
   let sidebarOpenQueueCount = $derived.by(() => {
     const activeGeneral = (data.tasks || []).filter(
       (t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)
@@ -251,19 +336,39 @@
 
   let lastNavigatedHref = '';
 
+  function safePushUrl(url: URL, statePayload: Record<string, any>) {
+    if (typeof window === 'undefined') return;
+    const href = url.pathname + url.search;
+    try {
+      pushState(href, statePayload);
+    } catch {
+      window.history.pushState(statePayload, '', href);
+    }
+    lastNavigatedHref = window.location.href;
+  }
+
   $effect(() => {
     const currentHref = page.url.href;
     if (currentHref === lastNavigatedHref) return;
+    if (typeof window !== 'undefined' && currentHref !== window.location.href && window.location.search.includes('tab=')) {
+      lastNavigatedHref = currentHref;
+      return;
+    }
     lastNavigatedHref = currentHref;
 
     const rawTab = page.url.searchParams.get('tab');
     const tabParam = normalizeTab(rawTab);
     const stageParam = page.url.searchParams.get('stage') || (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(rawTab || '') ? rawTab : null);
-    const chParam = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id');
+    const chParam =
+      page.url.searchParams.get('id') ||
+      page.url.searchParams.get('chapter_id') ||
+      page.url.searchParams.get('chapterId');
     untrack(() => {
-      if (tabParam && tabParam !== currentWorkspaceTab) {
+      if (rawTab && tabParam !== currentWorkspaceTab) {
         currentWorkspaceTab = tabParam;
         triggerModuleLoadForTab(tabParam);
+      } else if (!rawTab && typeof window !== 'undefined' && !window.location.search.includes('tab=') && currentWorkspaceTab !== 'home') {
+        currentWorkspaceTab = 'home';
       }
       if (stageParam && stageParam !== currentPipelineStage) {
         currentPipelineStage = stageParam;
@@ -285,13 +390,40 @@
     });
   });
 
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    const isMobileChat = currentWorkspaceTab === 'chat' && !activeWorkspaceChapter && !activeQcReaderChapter;
+    document.body.classList.toggle('nox-mobile-chat-open', isMobileChat);
+    return () => {
+      document.body.classList.remove('nox-mobile-chat-open');
+    };
+  });
+
   onMount(() => {
+    let bc: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('nox_notifications');
+        bc.onmessage = (ev: MessageEvent) => {
+          const msg = ev?.data;
+          if (msg?.type === 'SCAN_NOTIF_READ' && (!msg.scanId || msg.scanId === data.currentScan?.id)) {
+            applyLocalNotificationsRead(String(msg.target || 'ALL'), typeof msg.unreadCount === 'number' ? msg.unreadCount : undefined);
+          }
+        };
+      }
+    } catch {
+      // ignore
+    }
+
     const onPopState = () => {
       if (typeof window === 'undefined') return;
       const url = new URL(window.location.href);
       const tab = normalizeTab(url.searchParams.get('tab'));
       const stage = url.searchParams.get('stage') || 'clean_redraw';
-      const chParam = url.searchParams.get('id') || url.searchParams.get('chapter_id');
+      const chParam =
+        url.searchParams.get('id') ||
+        url.searchParams.get('chapter_id') ||
+        url.searchParams.get('chapterId');
       currentWorkspaceTab = tab;
       currentPipelineStage = stage;
       if (tab === 'capitulo' && chParam) {
@@ -322,6 +454,7 @@
     }
 
     return () => {
+      bc?.close();
       window.removeEventListener('popstate', onPopState);
       if (typeof window !== 'undefined') {
         window.removeEventListener('touchstart', handleWindowTouchStart);
@@ -348,8 +481,10 @@
       } else {
         url.searchParams.delete('stage');
       }
-      window.history.pushState(window.history.state, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      url.searchParams.delete('id');
+      url.searchParams.delete('from_stage');
+      url.searchParams.delete('chapter_id');
+      safePushUrl(url, { tab, stage: tab === 'pipeline' ? currentPipelineStage : undefined });
       triggerModuleLoadForTab(tab);
     }
   }
@@ -377,24 +512,27 @@
       if (currentPipelineStage) {
         url.searchParams.set('from_stage', currentPipelineStage);
       }
-      window.history.pushState({ tab: 'capitulo', id: targetId }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'capitulo', id: targetId });
+      currentWorkspaceTab = 'capitulo';
       triggerModuleLoadForTab('capitulo');
     }
   }
 
   function handleBackFromChapter() {
+    const resolvedFromStage =
+      activeWorkspaceChapter?.current_stage_slug ||
+      currentPipelineStage ||
+      'raw';
     activeWorkspaceChapter = null;
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
-      const fromStage = url.searchParams.get('from_stage') || currentPipelineStage || 'traducao';
+      const fromStage = url.searchParams.get('from_stage') || resolvedFromStage;
       url.searchParams.set('tab', 'pipeline');
       url.searchParams.set('stage', fromStage);
       url.searchParams.delete('id');
       url.searchParams.delete('from_stage');
       url.searchParams.delete('chapter_id');
-      window.history.pushState({ tab: 'pipeline', stage: fromStage }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'pipeline', stage: fromStage });
       currentWorkspaceTab = 'pipeline';
       currentPipelineStage = fromStage;
     }
@@ -416,8 +554,7 @@
       url.searchParams.set('tab', 'qc_leitor');
       url.searchParams.set('id', String(targetId));
       url.searchParams.set('from_stage', fromStage);
-      window.history.pushState({ tab: 'qc_leitor', id: targetId }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'qc_leitor', id: targetId });
       currentWorkspaceTab = 'qc_leitor';
     }
   }
@@ -432,8 +569,7 @@
       url.searchParams.delete('id');
       url.searchParams.delete('from_stage');
       url.searchParams.delete('chapter_id');
-      window.history.pushState({ tab: 'pipeline', stage: stageToReturn }, '', url.pathname + url.search);
-      lastNavigatedHref = window.location.href;
+      safePushUrl(url, { tab: 'pipeline', stage: stageToReturn });
       currentWorkspaceTab = 'pipeline';
       currentPipelineStage = stageToReturn;
     }
@@ -443,18 +579,29 @@
   let newStaffNotePinned = $state(false);
   let isPostingStaffNote = $state(false);
 
-  // Application filter
-  let appFilter = $state<'ALL' | 'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED'>('ALL');
+  // Application filter (default PENDING so closed apps stay in history tabs without cluttering queue)
+  let appFilter = $state<'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED' | 'ALL'>('PENDING');
   let filteredApplications = $derived(
     appFilter === 'ALL'
       ? applications
       : applications.filter((a: any) => a.status === appFilter)
   );
+  let pendingOnlyAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'PENDING').length
+  );
+  let underReviewAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'UNDER_REVIEW').length
+  );
+  let approvedAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'APPROVED').length
+  );
+  let rejectedAppsCount = $derived(
+    applications.filter((a: any) => a.status === 'REJECTED').length
+  );
   let pendingAppsCount = $derived(
     applications.filter((a: any) => ['PENDING', 'UNDER_REVIEW'].includes(a.status)).length
   );
 
-  let saving = $state(false);
   let showSuccess = $state(false);
 
   // Non-member request form state
@@ -472,14 +619,43 @@
 
   // Active member modals state
   let showInviteModal = $state(false);
-  let inviteRole = $state('MEMBER');
+  let inviteRole = $state('TRADUTOR');
   let inviteHours = $state(24);
+  let inviteExtraPositionIds = $state<string[]>([]);
+  let inviteError = $state('');
   let inviteSubmitting = $state(false);
   let copiedCode = $state<string | null>(null);
 
+  let inviteRoleOptions = $derived(getInviteRoleOptionsForCaller(data.userRole));
+
+  function openInviteModal() {
+    inviteRole = 'TRADUTOR';
+    inviteHours = 24;
+    inviteExtraPositionIds = [];
+    inviteError = '';
+    showInviteModal = true;
+    if (!positions || positions.length === 0) {
+      ensureModuleLoaded('team_invites');
+    }
+  }
+
+  function toggleInviteExtraPosition(posId: string) {
+    if (inviteExtraPositionIds.includes(posId)) {
+      inviteExtraPositionIds = inviteExtraPositionIds.filter((id) => id !== posId);
+    } else {
+      inviteExtraPositionIds = [...inviteExtraPositionIds, posId];
+    }
+  }
+
   let createdInvite = $derived(
     form && typeof form === 'object' && 'createdInvite' in form && form.createdInvite
-      ? (form.createdInvite as { code: string; expires_at: string; role: string; id: string })
+      ? (form.createdInvite as {
+          code: string;
+          expires_at: string;
+          role: string;
+          id: string;
+          positions?: Array<{ id: string; name: string }>;
+        })
       : null
   );
 
@@ -714,12 +890,6 @@
       settingsPreposition = data.currentScan.display_preposition;
     }
   });
-
-  const ROLE_LABELS: Record<string, string> = {
-    OWNER: 'Dono',
-    ADMIN: 'Gerente',
-    MEMBER: 'Membro'
-  };
 
   function copyInviteLink(code: string) {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://noxscans.com';
@@ -1067,7 +1237,7 @@
               <Settings size={22} />
             </div>
             <h3>Painel Dedicado e Equipe</h3>
-            <p>Gerencie membros da sua scan (Líder, Admins, Uploaders) e personalize a bio e redes do seu grupo.</p>
+            <p>Gerencie membros da sua scan (Dono, Gerentes e Equipe) e personalize a bio e redes do seu grupo.</p>
           </div>
         </div>
 
@@ -1242,7 +1412,38 @@
           onOpenCommandPalette={() => (showCommandPalette = true)}
         />
 
-        <div class="workspace-main-area">
+        <div class="workspace-main-area" class:is-mobile-chat-mode={currentWorkspaceTab === 'chat' && !activeWorkspaceChapter && !activeQcReaderChapter}>
+          <div class="desktop-workspace-utility-bar">
+            <a href="/" class="desktop-utility-site-link" title="Sair da área da Scan e voltar ao site principal">
+              <ArrowLeft size={14} />
+              <span>Voltar ao site</span>
+            </a>
+            <div class="desktop-utility-right">
+              <button
+                type="button"
+                class="desktop-utility-bell-btn"
+                onclick={() => { showQuickInbox = !showQuickInbox; ensureModuleLoaded('inbox'); }}
+                title="Notificações rápidas (sem sair da página atual)"
+                aria-expanded={showQuickInbox}
+              >
+                <Bell size={14} />
+                <span>Notificações</span>
+                {#if unreadNotificationsCount > 0}
+                  <span class="utility-bell-badge">{unreadNotificationsCount}</span>
+                {/if}
+              </button>
+              <a
+                href="/scans/{data.currentScan?.slug || ''}"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="desktop-utility-public-link"
+              >
+                <span>Página pública</span>
+                <ExternalLink size={13} />
+              </a>
+            </div>
+          </div>
+
           <header class="workspace-mobile-topbar">
             <button
               type="button"
@@ -1252,11 +1453,31 @@
             >
               <Menu size={18} />
             </button>
+            <a
+              href="/"
+              class="btn-mobile-site-exit"
+              aria-label="Voltar ao site principal"
+              title="Voltar ao site principal"
+            >
+              <ArrowLeft size={15} />
+              <span>Site</span>
+            </a>
             <div class="mobile-scan-brand">
               <span class="mobile-context-prefix">Área da Scan</span>
               <span class="mobile-context-sep">·</span>
               <span class="mobile-scan-title">{data.currentScan?.name}</span>
             </div>
+            <button
+              type="button"
+              class="btn-quick-inbox-mobile"
+              aria-label="Abrir notificações rápidas"
+              onclick={() => { showQuickInbox = !showQuickInbox; ensureModuleLoaded('inbox'); }}
+            >
+              <Bell size={16} />
+              {#if unreadNotificationsCount > 0}
+                <span class="mobile-bell-badge">{unreadNotificationsCount}</span>
+              {/if}
+            </button>
             <button
               type="button"
               class="btn-search-mobile"
@@ -1266,6 +1487,74 @@
               <Search size={16} />
             </button>
           </header>
+
+          {#if showQuickInbox}
+            <div class="quick-inbox-overlay-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) showQuickInbox = false; }}>
+              <div class="quick-inbox-drawer" role="dialog" aria-modal="true" aria-label="Notificações rápidas da Scan">
+                <header class="quick-inbox-header">
+                  <div class="quick-inbox-title-wrap">
+                    <Bell size={16} />
+                    <strong>Notificações da Scan ({unreadNotificationsCount} não lidas)</strong>
+                  </div>
+                  <div class="quick-inbox-head-actions">
+                    {#if unreadNotificationsCount > 0}
+                      <button
+                        type="button"
+                        class="btn-quick-mark-all"
+                        disabled={quickInboxMarkingAll}
+                        onclick={() => markQuickNotificationRead()}
+                      >
+                        <CheckCheck size={13} />
+                        <span>{quickInboxMarkingAll ? 'Marcando...' : 'Marcar todas'}</span>
+                      </button>
+                    {/if}
+                    <button type="button" class="btn-quick-close" aria-label="Fechar notificações rápidas" onclick={() => (showQuickInbox = false)}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                </header>
+                {#if quickInboxError}
+                  <div class="quick-inbox-error" role="alert">{quickInboxError}</div>
+                {/if}
+                <div class="quick-inbox-list">
+                  {#if (notifications || []).length === 0}
+                    <p class="quick-inbox-empty">Nenhuma notificação recente nesta Scan.</p>
+                  {:else}
+                    {#each (notifications || []).slice(0, 15) as qn (qn.id)}
+                      <div class="quick-notif-row" class:is-unread={!qn.is_read}>
+                        <div class="quick-notif-body">
+                          <div class="quick-notif-top">
+                            <span class="quick-notif-title">{qn.title}</span>
+                            <span class="quick-notif-state">{qn.is_read ? 'Lida' : 'Não lida'}</span>
+                          </div>
+                          <p class="quick-notif-desc">{qn.body}</p>
+                        </div>
+                        <div class="quick-notif-actions">
+                          {#if !qn.is_read}
+                            <button
+                              type="button"
+                              class="btn-quick-mark-one"
+                              disabled={quickInboxBusyId === qn.id || quickInboxMarkingAll}
+                              onclick={() => markQuickNotificationRead(qn.id)}
+                            >
+                              <Check size={12} />
+                              <span>{quickInboxBusyId === qn.id ? 'Salvando...' : 'Marcar como lida'}</span>
+                            </button>
+                          {/if}
+                          {#if qn.deep_link}
+                            <a href={qn.deep_link} class="btn-quick-open-link" onclick={() => (showQuickInbox = false)}>
+                              <span>Abrir</span>
+                              <ExternalLink size={12} />
+                            </a>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/if}
 
           {#if data.currentScan?.emergency_mode}
             <div class="emergency-banner-alert">
@@ -1284,8 +1573,9 @@
 
           <div class="workspace-view-content">
             {#if currentWorkspaceTab === 'qc_leitor' || activeQcReaderChapter}
-              {@const activeCh = activeQcReaderChapter || (data.productionChapters || []).find((c: any) => c.id === page.url.searchParams.get('id') || c.target_chapter_id === page.url.searchParams.get('id')) || (chapters || []).find((c: any) => c.id === page.url.searchParams.get('id')) || null}
-              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || page.url.searchParams.get('id') || ''}
+              {@const urlChId = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id') || page.url.searchParams.get('chapterId') || ''}
+              {@const activeCh = activeQcReaderChapter || (data.productionChapters || []).find((c: any) => c.id === urlChId || c.target_chapter_id === urlChId) || (chapters || []).find((c: any) => c.id === urlChId) || null}
+              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || urlChId}
               <QcReaderView
                 chapterId={activeChId}
                 chapter={activeCh}
@@ -1298,13 +1588,14 @@
                 onBack={handleBackFromQcReader}
               />
             {:else if activeWorkspaceChapter || currentWorkspaceTab === 'capitulo'}
-              {@const activeCh = activeWorkspaceChapter || (data.productionChapters || []).find((c: any) => c.id === page.url.searchParams.get('id') || c.target_chapter_id === page.url.searchParams.get('id')) || (chapters || []).find((c: any) => c.id === page.url.searchParams.get('id')) || null}
-              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || page.url.searchParams.get('id') || ''}
+              {@const urlChId = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id') || page.url.searchParams.get('chapterId') || ''}
+              {@const activeCh = activeWorkspaceChapter || (data.productionChapters || []).find((c: any) => c.id === urlChId || c.target_chapter_id === urlChId) || (chapters || []).find((c: any) => c.id === urlChId) || null}
+              {@const activeChId = activeCh?.id || activeCh?.target_chapter_id || activeCh?.chapters?.id || urlChId}
               <ChapterDetailsView
                 chapterId={activeChId}
                 chapter={activeCh}
                 scan={data.currentScan}
-                chapters={[activeCh, ...(data.productionChapters || []), ...(chapters || [])]}
+                chapters={[...(activeCh ? [activeCh] : []), ...(data.productionChapters || []), ...(chapters || [])].filter(Boolean)}
                 stages={data.stages || []}
                 chapterStages={data.chapterStages || []}
                 productionFiles={productionFiles}
@@ -1316,7 +1607,7 @@
                 userPositions={data.userPositions || []}
                 scanId={data.currentScan.id}
                 qcIssues={qcIssues.filter((q: any) => q.chapter_id === activeChId || (activeCh && (q.chapter_id === activeCh.id || q.chapter_id === activeCh.target_chapter_id)))}
-                fromStage={page.url.searchParams.get('from_stage') || currentPipelineStage}
+                fromStage={page.url.searchParams.get('from_stage') || activeCh?.current_stage_slug || currentPipelineStage || 'raw'}
                 onBackToPipeline={handleBackFromChapter}
               />
             {:else if currentWorkspaceTab === 'home'}
@@ -1388,7 +1679,7 @@
                 userRole={data.userRole}
                 userPositions={data.userPositions || []}
                 seenStages={data.seenStages || []}
-                isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+                isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                 scanId={data.currentScan?.id || ''}
                 scanName={data.currentScan?.name || 'Project Nox'}
                 isProductionSite={data.isProductionSite ?? false}
@@ -1427,7 +1718,7 @@
               <h2>Membros da Equipe ({team.length})</h2>
             </div>
             {#if ['OWNER', 'ADMIN'].includes(data.userRole)}
-              <button type="button" class="btn-sm-action" onclick={() => (showInviteModal = true)}>
+              <button type="button" class="btn-sm-action" onclick={openInviteModal}>
                 <Plus size={14} />
                 <span>Gerar Convite</span>
               </button>
@@ -1438,7 +1729,10 @@
             <div class="created-invite-banner">
               <div class="invite-banner-header">
                 <CheckCircle2 size={16} />
-                <span>Convite gerado com sucesso!</span>
+                <span>
+                  Convite gerado com sucesso!
+                  <strong>({formatInviteGrantedSummary(createdInvite.role, createdInvite.positions || [])})</strong>
+                </span>
               </div>
               <div class="invite-copy-group">
                 <input
@@ -1472,7 +1766,7 @@
                 {#each invites as inv (inv.id)}
                   <div class="active-invite-item">
                     <div class="invite-info-left">
-                      <span class="invite-role-tag">{ROLE_LABELS[inv.role] || inv.role}</span>
+                      <span class="invite-role-tag">{formatInviteGrantedSummary(inv.role, inv.positions || [])}</span>
                       <span class="invite-exp-tag">
                         <Clock size={11} />
                         <span>Expira {relativeTime(inv.expires_at)}</span>
@@ -1569,7 +1863,7 @@
                       {#each member.positions as pos (pos.position_id)}
                         <span class="pos-badge" class:primary={pos.is_primary}>
                           <span class="pos-emoji">{getPositionIcon(pos.name)}</span>
-                          {#if pos.is_primary}★ {/if}{pos.name}
+                          {#if pos.is_primary}★ {/if}{formatInvitePositionDisplayName(pos.name)}
                         </span>
                       {/each}
                     {:else}
@@ -1727,7 +2021,7 @@
                         type="button"
                         class="btn-op-action"
                         onclick={() => {
-                          appFilter = 'ALL';
+                          appFilter = 'PENDING';
                           handleSelectTab('candidaturas');
                         }}
                       >
@@ -1828,23 +2122,15 @@
               <FileText size={18} />
               <h2>Candidaturas Recebidas ({applications.length})</h2>
             </div>
-            <!-- Status Filter Tabs -->
+            <!-- Status Filter Tabs (Pendentes padrão) -->
             <div class="filter-pills-row">
-              <button
-                type="button"
-                class="filter-pill"
-                class:active={appFilter === 'ALL'}
-                onclick={() => (appFilter = 'ALL')}
-              >
-                Todas ({applications.length})
-              </button>
               <button
                 type="button"
                 class="filter-pill"
                 class:active={appFilter === 'PENDING'}
                 onclick={() => (appFilter = 'PENDING')}
               >
-                Pendentes ({pendingAppsCount})
+                Pendentes ({pendingOnlyAppsCount})
               </button>
               <button
                 type="button"
@@ -1852,7 +2138,7 @@
                 class:active={appFilter === 'UNDER_REVIEW'}
                 onclick={() => (appFilter = 'UNDER_REVIEW')}
               >
-                Em Análise
+                Em Análise ({underReviewAppsCount})
               </button>
               <button
                 type="button"
@@ -1860,7 +2146,7 @@
                 class:active={appFilter === 'APPROVED'}
                 onclick={() => (appFilter = 'APPROVED')}
               >
-                Aprovadas
+                Aprovadas ({approvedAppsCount})
               </button>
               <button
                 type="button"
@@ -1868,7 +2154,15 @@
                 class:active={appFilter === 'REJECTED'}
                 onclick={() => (appFilter = 'REJECTED')}
               >
-                Recusadas
+                Recusadas ({rejectedAppsCount})
+              </button>
+              <button
+                type="button"
+                class="filter-pill"
+                class:active={appFilter === 'ALL'}
+                onclick={() => (appFilter = 'ALL')}
+              >
+                Todas ({applications.length})
               </button>
             </div>
           </div>
@@ -1972,7 +2266,7 @@
                     {/if}
                   </div>
 
-                  {#if ['OWNER', 'ADMIN'].includes(data.userRole)}
+                  {#if ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                     <div class="app-card-footer">
                       <button
                         type="button"
@@ -1988,10 +2282,28 @@
               {/each}
             </div>
           {:else}
-            <div class="empty-tab-state">
+            <div class="empty-tab-state" data-testid="applications-empty-state">
               <FileText size={36} />
-              <h4>Nenhuma Candidatura Encontrada</h4>
-              <p>Não há nenhuma candidatura nesta categoria no momento.</p>
+              <h4>
+                {#if appFilter === 'PENDING'}
+                  Nenhuma candidatura pendente no momento
+                {:else if appFilter === 'UNDER_REVIEW'}
+                  Nenhuma candidatura em análise no momento
+                {:else if appFilter === 'APPROVED'}
+                  Nenhuma candidatura aprovada ainda
+                {:else if appFilter === 'REJECTED'}
+                  Nenhuma candidatura recusada ainda
+                {:else}
+                  Nenhuma Candidatura Encontrada
+                {/if}
+              </h4>
+              <p>
+                {#if appFilter === 'PENDING' && applications.length > 0}
+                  Todas as candidaturas atuais já foram triadas. Consulte <strong>Em Análise</strong>, <strong>Aprovadas</strong> ou <strong>Recusadas</strong> para ver o histórico.
+                {:else}
+                  Não há nenhuma candidatura nesta categoria no momento.
+                {/if}
+              </p>
             </div>
           {/if}
         </section>
@@ -2017,7 +2329,7 @@
             <div>
               <strong>Cargos Editoriais vs Permissões do Sistema</strong>
               <p>
-                Os cargos editoriais (ex: <em>Tradutor</em>, <em>Clean/Redraw</em>, <em>Typer</em>, <em>Revisor (QC)</em>) definem as funções públicas dos membros e são exibidos nos perfis dos usuários como "Tradutor {settingsPreposition} {data.currentScan?.name}" e nos créditos das obras. A permissão técnica de acesso (Líder, Admin, Uploader, Staff) é gerenciada separadamente na aba <strong>Equipe</strong>.
+                Os cargos editoriais (ex: <em>RAW Provider</em>, <em>Tradutor</em>, <em>Clean/Redraw</em>, <em>Typeset</em>, <em>Revisor (QC)</em>) definem as funções públicas dos membros e são exibidos nos perfis dos usuários como "Tradutor {settingsPreposition} {data.currentScan?.name}" e nos créditos das obras. A permissão técnica de acesso (Dono, Gerente, Staff) é gerenciada separadamente na aba <strong>Equipe</strong>.
               </p>
             </div>
           </div>
@@ -2258,18 +2570,20 @@
         </section>
 
       <!-- TAB PANE: CANAIS DE CHAT -->
-      {:else if currentWorkspaceTab === 'canais_config' && ['OWNER', 'ADMIN'].includes(data.userRole)}
+      {:else if currentWorkspaceTab === 'canais_config' && ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
         <ChatChannelsConfigTab
           currentScan={data.currentScan}
           channels={adminChannels}
+          categories={adminCategories}
           positions={positions}
+          members={adminMembers}
           loading={!dynamicModuleData.channels_admin && (!data.adminChannels || data.adminChannels.length === 0)}
           onRefresh={() => ensureModuleLoaded('channels_admin', true)}
           onOpenChat={() => handleSelectTab('chat')}
         />
 
       <!-- TAB PANE: CONFIGURAÇÕES -->
-      {:else if (currentWorkspaceTab === 'settings' || activeDashTab === 'settings') && ['OWNER', 'ADMIN'].includes(data.userRole)}
+      {:else if (currentWorkspaceTab === 'settings' || activeDashTab === 'settings') && ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
         <div class="settings-workspace-stack">
           <div class="settings-page-header">
             <Settings size={18} />
@@ -2278,100 +2592,6 @@
               <p>Identidade pública, manutenção, webhooks e exportação de dados da equipe.</p>
             </div>
           </div>
-
-          <section class="settings-section-card">
-            <div class="settings-card-heading">
-              <h3>Perfil e Links Públicos</h3>
-              <p>Descrição editorial, preposição de títulos e contatos oficiais exibidos na vitrine pública.</p>
-            </div>
-
-            {#if showSuccess}
-              <div class="success-banner">
-                <CheckCircle2 size={16} />
-                <span>Configurações salvas com sucesso!</span>
-              </div>
-            {/if}
-
-            {#if form?.message}
-              <div class="error-banner">
-                <AlertCircle size={16} />
-                <span>{form.message}</span>
-              </div>
-            {/if}
-
-            <form
-              method="POST"
-              action="?/updateProfile"
-              use:enhance={() => {
-                saving = true;
-                return async ({ update }) => {
-                  saving = false;
-                  await update();
-                };
-              }}
-              class="settings-form"
-            >
-              <input type="hidden" name="scan_id" value={data.currentScan.id} />
-
-              <div class="form-field">
-                <label for="desc">Descrição / Bio da Scan:</label>
-                <textarea
-                  id="desc"
-                  name="description"
-                  rows="4"
-                  maxlength="2000"
-                  placeholder="Apresente sua scan para os leitores, gêneros preferidos, história do grupo..."
-                >{data.currentScan.description || ''}</textarea>
-              </div>
-
-              <!-- Display Preposition with Live Preview -->
-              <div class="form-field">
-                <label for="prep">Preposição Gramatical para Títulos e Perfis:</label>
-                <select
-                  id="prep"
-                  name="display_preposition"
-                  bind:value={settingsPreposition}
-                  class="form-select"
-                >
-                  <option value="de">de — Ex: Tradutor de {data.currentScan.name}</option>
-                  <option value="da">da — Ex: Tradutor da {data.currentScan.name}</option>
-                  <option value="do">do — Ex: Tradutor do {data.currentScan.name}</option>
-                </select>
-                <div class="prep-live-preview">
-                  <span>Prévia no Perfil dos Membros:</span>
-                  <strong>Tradutor {settingsPreposition} {data.currentScan.name}</strong>
-                </div>
-              </div>
-
-              <div class="form-row">
-                <div class="form-field flex-1">
-                  <label for="discord">Link de Convite do Discord:</label>
-                  <input
-                    id="discord"
-                    name="discord"
-                    type="url"
-                    placeholder="https://discord.gg/..."
-                    value={data.currentScan.discord || ''}
-                  />
-                </div>
-
-                <div class="form-field flex-1">
-                  <label for="website">Website Oficial (opcional):</label>
-                  <input
-                    id="website"
-                    name="website"
-                    type="url"
-                    placeholder="https://..."
-                    value={data.currentScan.website || ''}
-                  />
-                </div>
-              </div>
-
-              <button type="submit" class="btn-save" disabled={saving}>
-                {saving ? 'Salvando...' : 'Salvar Alterações'}
-              </button>
-            </form>
-          </section>
 
           <SettingsTab
             currentScan={data.currentScan}
@@ -2382,7 +2602,7 @@
             currentUserId={data.userId}
             userRole={data.userRole}
             isOwner={data.userRole === 'OWNER'}
-            isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+            isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
           />
         </div>
 
@@ -2426,9 +2646,15 @@
       <!-- TAB PANE: CALENDÁRIO -->
       {:else if currentWorkspaceTab === 'calendario' || activeDashTab === 'calendar'}
         <CalendarTab
-          tasks={data.tasks}
-          chapters={data.chapters}
-          team={data.team}
+          tasks={data.tasks || []}
+          chapters={data.chapters || []}
+          productionChapters={data.productionChapters || chapters || []}
+          chapterStages={data.chapterStages || []}
+          stages={data.stages || []}
+          works={works}
+          team={team}
+          chapterTimeline={data.chapterTimeline || []}
+          onOpenChapter={handleOpenChapter}
         />
 
       <!-- TAB PANE: ONBOARDING -->
@@ -2446,7 +2672,7 @@
           works={data.works}
           scanId={data.currentScan?.id}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          isUploader={data.userRole === 'UPLOADER'}
+          isUploader={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
         />
 
       <!-- TAB PANE: REFERÊNCIAS -->
@@ -2456,7 +2682,7 @@
           works={data.works}
           scanId={data.currentScan?.id}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          isUploader={data.userRole === 'UPLOADER'}
+          isUploader={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
         />
 
       <!-- TAB PANE: WIKI -->
@@ -2471,15 +2697,18 @@
       {:else if currentWorkspaceTab === 'chat' || activeDashTab === 'chat'}
         <ChatTab
           channels={data.channels || []}
+          categories={adminCategories}
           messages={data.messages || []}
           team={team}
+          adminMembers={adminMembers}
           positions={positions}
           channelReadStates={data.channelReadStates || []}
           currentUserId={data.userId}
           currentScanId={data.currentScan?.id}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
           userRole={data.userRole}
           initialChannelId={page.url.searchParams.get('channelId') || ''}
+          initialMessageId={page.url.searchParams.get('messageId') || ''}
         />
 
       <!-- TAB PANE: INBOX -->
@@ -2493,10 +2722,10 @@
           scanId={data.currentScan?.id || ''}
           isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
           onUnreadCountChange={(count: number) => {
-            dynamicModuleData = {
-              ...dynamicModuleData,
-              inbox: { ...(dynamicModuleData.inbox || {}), unreadNotificationsCount: count }
-            };
+            unreadNotificationsCountOverride = count;
+          }}
+          onNotificationsRead={(target: string) => {
+            applyLocalNotificationsRead(target);
           }}
         />
 
@@ -2604,9 +2833,9 @@
       >
         <div class="nav-item-icon-wrap">
           <CheckSquare size={18} />
-          {#if (data.tasks || []).filter((t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)).length > 0}
+          {#if sidebarOpenQueueCount > 0}
             <span class="nav-item-badge amber">
-              {(data.tasks || []).filter((t: any) => t.status !== 'DONE' && (t.assigned_to === data.userId || t.assignee_id === data.userId)).length}
+              {sidebarOpenQueueCount}
             </span>
           {/if}
           {#if currentWorkspaceTab === 'minha_fila'}
@@ -2667,30 +2896,66 @@
       <div class="modal-card mini-modal">
         <div class="modal-header">
           <h2 class="modal-title">Gerar Convite de Equipe</h2>
-          <button class="btn-close-modal" onclick={() => (showInviteModal = false)}><X size={18} /></button>
+          <button type="button" class="btn-close-modal" onclick={() => (showInviteModal = false)}><X size={18} /></button>
         </div>
         <form
           method="POST"
           action="?/createInvite"
           use:enhance={() => {
             inviteSubmitting = true;
-            return async ({ update }) => {
+            inviteError = '';
+            return async ({ result, update }) => {
               inviteSubmitting = false;
-              showInviteModal = false;
-              await update();
+              if (result.type === 'failure') {
+                inviteError = String((result.data as any)?.message || 'Não foi possível gerar o convite.');
+                await update();
+              } else if (result.type === 'error') {
+                inviteError = 'Erro ao comunicar com o servidor. Tente novamente.';
+              } else {
+                showInviteModal = false;
+                inviteExtraPositionIds = [];
+                await update();
+                await ensureModuleLoaded('team_invites', true);
+              }
             };
           }}
           class="modal-form"
         >
           <input type="hidden" name="scan_id" value={data.currentScan?.id} />
+          {#if inviteError}
+            <div class="modal-alert-error" role="alert">
+              <AlertCircle size={15} />
+              <span>{inviteError}</span>
+            </div>
+          {/if}
           <div class="form-field">
             <label for="inv-role">Cargo Concedido:</label>
             <select id="inv-role" name="role" bind:value={inviteRole} class="form-select">
-              <option value="MEMBER">Membro / Tradutor</option>
-              <option value="UPLOADER">Uploader / Revisor</option>
-              <option value="ADMIN">Administrador</option>
+              {#each inviteRoleOptions as opt (opt.code)}
+                <option value={opt.code}>{opt.label}</option>
+              {/each}
             </select>
           </div>
+          {#if inviteRole !== 'MANAGER' && positions.length > 0}
+            <div class="form-field">
+              <span class="invite-extra-label">Áreas editoriais adicionais (opcional):</span>
+              <div class="invite-extra-grid">
+                {#each positions as pos (pos.id)}
+                  {@const checked = inviteExtraPositionIds.includes(pos.id)}
+                  <label class="invite-extra-chip" class:is-checked={checked}>
+                    <input
+                      type="checkbox"
+                      name="position_ids"
+                      value={pos.id}
+                      checked={checked}
+                      onchange={() => toggleInviteExtraPosition(pos.id)}
+                    />
+                    <span>{formatInvitePositionDisplayName(pos.name)}</span>
+                  </label>
+                {/each}
+              </div>
+            </div>
+          {/if}
           <div class="form-field">
             <label for="inv-hours">Validade do Link:</label>
             <select id="inv-hours" name="hours" bind:value={inviteHours} class="form-select">
@@ -3238,6 +3503,8 @@
               reviewSubmitting = false;
               reviewingApp = null;
               await update();
+              await ensureModuleLoaded('recruitment', true);
+              await invalidateAll();
             };
           }}
           class="modal-form review-form"
@@ -3273,11 +3540,12 @@
 
               {#if reviewAddToTeam}
                 <div class="form-field mt-2">
-                  <label for="rev-role">Nível de Acesso Técnico:</label>
+                  <label for="rev-role">Nível de Acesso na Scan:</label>
                   <select id="rev-role" name="initial_role" bind:value={reviewInitialRole} class="form-select">
-                    <option value="MEMBER">Staff (Padrão editorial)</option>
-                    <option value="UPLOADER">Uploader (Permissão para postar capítulos)</option>
-                    <option value="ADMIN">Admin da Scan (Gestão de membros e vagas)</option>
+                    <option value="MEMBER">Staff da Scan (Padrão editorial)</option>
+                    {#if data.userRole === 'OWNER'}
+                      <option value="ADMIN">Gerente da Scan (Gestão da equipe)</option>
+                    {/if}
                   </select>
                 </div>
               {/if}
@@ -3692,6 +3960,342 @@
   .btn-search-mobile:hover {
     background: rgba(255, 255, 255, 0.08);
     color: #ffffff;
+  }
+
+  /* Explicit Desktop Utility Bar ("Voltar ao site" + Quick Notifications + Public Scan Link) */
+  .desktop-workspace-utility-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 28px;
+    min-height: 44px;
+    background: rgba(9, 13, 20, 0.92);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    position: sticky;
+    top: 0;
+    z-index: 25;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+
+  .desktop-utility-site-link,
+  .desktop-utility-public-link,
+  .desktop-utility-bell-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-decoration: none;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .desktop-utility-site-link:hover,
+  .desktop-utility-public-link:hover,
+  .desktop-utility-bell-btn:hover {
+    background: rgba(139, 92, 246, 0.14);
+    border-color: rgba(167, 139, 250, 0.35);
+    color: #ffffff;
+  }
+
+  .desktop-utility-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .utility-bell-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #8b5cf6;
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .btn-mobile-site-exit,
+  .btn-quick-inbox-mobile {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 36px;
+    min-width: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+    font-size: 0.74rem;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .btn-mobile-site-exit:hover,
+  .btn-quick-inbox-mobile:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+  }
+
+  .mobile-bell-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #8b5cf6;
+    color: #ffffff;
+    font-size: 0.62rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1.5px solid #0a0b12;
+  }
+
+  /* Quick Inbox Overlay Drawer (never redirects or scrolls underlying workspace) */
+  .quick-inbox-overlay-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(2, 6, 23, 0.68);
+    backdrop-filter: blur(4px);
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-start;
+    padding: 56px 18px 18px;
+  }
+
+  .quick-inbox-drawer {
+    width: min(440px, 100%);
+    max-height: min(76dvh, 620px);
+    background: #0f1420;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 14px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .quick-inbox-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 13px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .quick-inbox-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #f8fafc;
+    font-size: 0.86rem;
+    min-width: 0;
+  }
+
+  .quick-inbox-head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .btn-quick-mark-all,
+  .btn-quick-mark-one,
+  .btn-quick-open-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    border: 1px solid rgba(139, 92, 246, 0.35);
+    background: rgba(139, 92, 246, 0.14);
+    color: #ddd6fe;
+  }
+
+  .btn-quick-open-link {
+    border-color: rgba(148, 163, 184, 0.24);
+    background: rgba(255, 255, 255, 0.05);
+    color: #e2e8f0;
+  }
+
+  .btn-quick-mark-all:disabled,
+  .btn-quick-mark-one:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .btn-quick-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: #94a3b8;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .quick-inbox-error {
+    padding: 9px 14px;
+    background: rgba(239, 68, 68, 0.14);
+    border-bottom: 1px solid rgba(239, 68, 68, 0.3);
+    color: #fecaca;
+    font-size: 0.78rem;
+  }
+
+  .quick-inbox-list {
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .quick-inbox-empty {
+    padding: 28px 16px;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 0.84rem;
+    margin: 0;
+  }
+
+  .quick-notif-row {
+    padding: 11px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .quick-notif-row.is-unread {
+    background: rgba(139, 92, 246, 0.08);
+    border-color: rgba(139, 92, 246, 0.28);
+  }
+
+  .quick-notif-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .quick-notif-title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .quick-notif-state {
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: #a5b4fc;
+    white-space: nowrap;
+  }
+
+  .quick-notif-desc {
+    margin: 4px 0 0;
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    line-height: 1.4;
+  }
+
+  .quick-notif-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 1024px) and (min-width: 768px) {
+    .desktop-workspace-utility-bar {
+      padding: 8px 20px;
+    }
+  }
+
+  @media (max-width: 767px) {
+    .desktop-workspace-utility-bar {
+      display: none;
+    }
+
+    .btn-mobile-site-exit,
+    .btn-quick-inbox-mobile {
+      height: 40px;
+      min-width: 40px;
+    }
+
+    .quick-inbox-overlay-backdrop {
+      padding: 58px 10px 70px;
+      align-items: stretch;
+    }
+
+    .quick-inbox-drawer {
+      max-height: 100%;
+    }
+
+    .workspace-main-area.is-mobile-chat-mode {
+      height: 100dvh;
+      max-height: 100dvh;
+      overflow: hidden;
+    }
+
+    .workspace-main-area.is-mobile-chat-mode .workspace-view-content {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 0 0 calc(56px + env(safe-area-inset-bottom, 0px)) 0;
+      overflow: hidden;
+    }
+
+    :global(body.nox-mobile-chat-open) {
+      overflow: hidden !important;
+      overscroll-behavior: none;
+    }
+
+    :global(body.nox-mobile-chat-open footer.site-footer) {
+      display: none !important;
+    }
+
+    :global(body.nox-mobile-keyboard-open .scan-mobile-bottom-bar) {
+      display: none !important;
+    }
+
+    :global(body.nox-mobile-keyboard-open .workspace-main-area.is-mobile-chat-mode .workspace-view-content) {
+      padding-bottom: 0 !important;
+    }
   }
 
   .mobile-scan-brand {
@@ -4448,6 +5052,8 @@
   .member-user {
     font-size: 0.75rem;
     color: #64748b;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 
   .role-pill {
@@ -4932,10 +5538,49 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     padding: 0.6rem 0.85rem;
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 8px;
+  }
+
+  .invite-extra-label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+
+  .invite-extra-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-top: 0.25rem;
+  }
+
+  .invite-extra-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.32rem 0.6rem;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #cbd5e1;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .invite-extra-chip.is-checked {
+    background: rgba(139, 92, 246, 0.2);
+    border-color: rgba(167, 139, 250, 0.5);
+    color: #ede9fe;
+  }
+
+  .invite-extra-chip input {
+    accent-color: #8b5cf6;
   }
 
   .invite-info-left {
@@ -5164,10 +5809,12 @@
     background: rgba(0, 0, 0, 0.75);
     backdrop-filter: blur(8px);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
-    z-index: 999;
-    padding: 20px;
+    overflow-y: auto;
+    z-index: 1200;
+    padding: 90px 16px 24px;
+    box-sizing: border-box;
   }
 
   .modal-card {
@@ -5176,7 +5823,11 @@
     border-radius: 18px;
     width: 100%;
     max-width: 560px;
+    max-height: calc(100dvh - 116px);
+    overflow-y: auto;
+    margin: auto;
     padding: 24px;
+    box-sizing: border-box;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.8);
   }
 
@@ -5711,10 +6362,25 @@
   .modal-actions {
     display: flex;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 0.75rem;
     margin-top: 0.5rem;
     padding-top: 1rem;
     border-top: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  @media (max-width: 420px) {
+    .modal-card {
+      padding: 18px 14px;
+    }
+    .modal-actions {
+      flex-direction: column-reverse;
+      align-items: stretch;
+    }
+    .modal-actions > button {
+      width: 100%;
+      justify-content: center;
+    }
   }
 
   .btn-danger-action {
@@ -6124,6 +6790,10 @@
     flex-direction: column;
     gap: 0.9rem;
     height: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
     transition: border-color 0.16s ease, background-color 0.16s ease;
   }
 
@@ -6502,7 +7172,8 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
     gap: 1.25rem;
-    margin-top: 1rem;
+    margin-top: 1.25rem;
+    align-items: stretch;
   }
 
   .app-card {
@@ -6512,7 +7183,7 @@
     padding: 1.25rem;
     display: flex;
     flex-direction: column;
-    gap: 1rem;
+    gap: 0.9rem;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
@@ -6529,7 +7200,7 @@
     align-items: flex-start;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 0.5rem;
+    gap: 0.75rem;
   }
 
   .applicant-profile-row {
@@ -6537,6 +7208,7 @@
     align-items: center;
     gap: 0.75rem;
     min-width: 0;
+    flex: 1 1 200px;
   }
 
   .applicant-names {
@@ -6758,11 +7430,18 @@
     color: #cbd5e1;
   }
 
-  .callout-info-box strong {
+  .callout-info-box > div > strong {
     display: block;
     color: #f1f5f9;
     font-size: 0.95rem;
     margin-bottom: 0.25rem;
+  }
+
+  .callout-info-box p strong {
+    display: inline;
+    font-size: inherit;
+    margin-bottom: 0;
+    color: #f1f5f9;
   }
 
   .positions-grid {
@@ -6995,6 +7674,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.75rem;
     padding: 1rem 1.25rem;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.06);
@@ -7006,6 +7687,13 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+
+  .review-candidate-profile > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .review-candidate-profile strong {
@@ -7021,6 +7709,22 @@
 
   .review-vac-badge {
     text-align: right;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 520px) {
+    .review-vac-badge {
+      text-align: left;
+      flex: 1 1 100%;
+    }
+    .app-status-badge-wrap {
+      flex-direction: row;
+      align-items: center;
+      flex-wrap: wrap;
+      width: 100%;
+    }
   }
 
   .review-vac-badge span {

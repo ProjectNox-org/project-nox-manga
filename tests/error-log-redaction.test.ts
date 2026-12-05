@@ -60,13 +60,24 @@ describe('handleError logging', () => {
     expect(line).not.toContain('bad');
   });
 
-  it('drops the message and stack entirely, even without a secret', () => {
+  it('drops the message, function names and directories; keeps only file:line:col', () => {
     const error = new Error('boom');
-    error.stack = 'Error: boom\n    at verify (/app/account-security.ts:103:20)';
+    error.stack = 'Error: boom\n    at verify (/app/account-security.ts:103:20)\n    at /srv/x/chunk-Ab1.js:7:9';
     const line = logged(error, '/me');
     expect(line).not.toContain('boom');
-    expect(line).not.toContain('account-security.ts');
+    expect(line).not.toContain('verify');
+    expect(line).not.toContain('/app/');
+    expect(line).not.toContain('/srv/');
+    expect(line).toContain('"at":"account-security.ts:103:20 < chunk-Ab1.js:7:9"');
     expect(line).not.toContain('redacted');
+  });
+
+  it('a multi-line message cannot pose as a stack frame', () => {
+    const error = new Error(`x\nat y (${SECRET}.js:1:1)`);
+    error.stack = `Error: x\nat y (${SECRET}.js:1:1)\n    at f (/app/a.ts:1:2)`;
+    const line = logged(error, '/me');
+    expect(line).not.toContain(SECRET);
+    expect(line).toContain('"at":"a.ts:1:2"');
   });
 
   it('drops a secret smuggled into the error code or name', () => {

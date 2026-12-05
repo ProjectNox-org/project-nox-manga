@@ -365,9 +365,10 @@ export async function extractArchiveImages(
     return { pages, format: 'zip' };
   }
 
-  // RAR / 7z extraction using system 7z/bsdtar when available on host
-  const extractor = commandExists('7z') ? '7z' : commandExists('7za') ? '7za' : null;
-  if (!extractor) {
+  // RAR / 7z extraction using system 7z/7za, with bsdtar fallback when needed
+  const sevenZipBin = commandExists('7z') ? '7z' : commandExists('7za') ? '7za' : commandExists('7zz') ? '7zz' : null;
+  const bsdtarBin = commandExists('bsdtar') ? 'bsdtar' : null;
+  if (!sevenZipBin && !bsdtarBin) {
     throw new Error('ARCHIVE_FORMAT_EXTRACTOR_UNAVAILABLE');
   }
 
@@ -376,49 +377,93 @@ export async function extractArchiveImages(
     const ext = magic === 'rar' ? '.rar' : '.7z';
     const archivePath = path.join(tmpDir, `payload${ext}`);
     await fsp.writeFile(archivePath, bytes);
-
-    // 1. List archive contents with -slt before extracting
-    const { stdout: listOut } = await execFileAsync(extractor, ['l', '-slt', '-p-', archivePath], {
-      timeout: 20_000,
-      maxBuffer: 10 * 1024 * 1024
-    }).catch(() => {
-      throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
-    });
-
-    const blocks = listOut.split(/\r?\n\r?\n+/);
-    let totalSize = 0;
-    let entryCount = 0;
-    for (const blk of blocks) {
-      const pathMatch = /^Path = (.+)$/m.exec(blk);
-      if (!pathMatch) continue;
-      const entryPath = pathMatch[1].trim();
-      if (entryPath === archivePath) continue;
-      entryCount++;
-      if (entryCount > MAX_ARCHIVE_ENTRIES) throw new Error('ARCHIVE_TOO_MANY_ENTRIES');
-      if (isUnsafeArchivePath(entryPath)) throw new Error('ARCHIVE_UNSAFE_PATH');
-      const attrMatch = /^Attributes = (.+)$/m.exec(blk);
-      if (attrMatch && attrMatch[1].includes('L')) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
-      if (/^Symbolic Link = /m.test(blk)) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
-      const sizeMatch = /^Size = (\d+)$/m.exec(blk);
-      const sz = sizeMatch ? Number(sizeMatch[1]) : 0;
-      totalSize += sz;
-      if (totalSize > MAX_ARCHIVE_UNCOMPRESSED_BYTES) throw new Error('ARCHIVE_UNCOMPRESSED_LIMIT_EXCEEDED');
-      if (!isIgnoredArchiveJunk(entryPath) && BLOCKED_EXTENSIONS.has(getExtension(entryPath))) {
-        throw new Error('ARCHIVE_BLOCKED_FILE_INSIDE');
-      }
-    }
-    if (bytes.byteLength > 65536 && totalSize / Math.max(1, bytes.byteLength) > MAX_COMPRESSION_RATIO) {
-      throw new Error('ARCHIVE_ZIP_BOMB_DETECTED');
-    }
-
     const extractDir = path.join(tmpDir, 'out');
     await fsp.mkdir(extractDir, { recursive: true });
-    await execFileAsync(extractor, ['x', '-y', '-p-', `-o${extractDir}`, archivePath], {
-      timeout: 30_000,
-      maxBuffer: 10 * 1024 * 1024
-    }).catch(() => {
-      throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
-    });
+
+    let extractedWith7z = false;
+    if (sevenZipBin) {
+      try {
+        // 1. List archive contents with -slt before extracting
+        const { stdout: listOut } = await execFileAsync(sevenZipBin, ['l', '-slt', '-p-', archivePath], {
+          timeout: 20_000,
+          maxBuffer: 10 * 1024 * 1024
+        });
+
+        const blocks = listOut.split(/\r?\n\r?\n+/);
+        let totalSize = 0;
+        let entryCount = 0;
+        for (const blk of blocks) {
+          const pathMatch = /^Path = (.+)$/m.exec(blk);
+          if (!pathMatch) continue;
+          const entryPath = pathMatch[1].trim();
+          if (entryPath === archivePath) continue;
+          entryCount++;
+          if (entryCount > MAX_ARCHIVE_ENTRIES) throw new Error('ARCHIVE_TOO_MANY_ENTRIES');
+          if (isUnsafeArchivePath(entryPath)) throw new Error('ARCHIVE_UNSAFE_PATH');
+          const attrMatch = /^Attributes = (.+)$/m.exec(blk);
+          if (attrMatch && attrMatch[1].includes('L')) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
+          if (/^Symbolic Link = /m.test(blk)) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
+          const sizeMatch = /^Size = (\d+)$/m.exec(blk);
+          const sz = sizeMatch ? Number(sizeMatch[1]) : 0;
+          totalSize += sz;
+          if (totalSize > MAX_ARCHIVE_UNCOMPRESSED_BYTES) throw new Error('ARCHIVE_UNCOMPRESSED_LIMIT_EXCEEDED');
+          if (!isIgnoredArchiveJunk(entryPath) && BLOCKED_EXTENSIONS.has(getExtension(entryPath))) {
+            throw new Error('ARCHIVE_BLOCKED_FILE_INSIDE');
+          }
+        }
+        if (bytes.byteLength > 65536 && totalSize / Math.max(1, bytes.byteLength) > MAX_COMPRESSION_RATIO) {
+          throw new Error('ARCHIVE_ZIP_BOMB_DETECTED');
+        }
+
+        await execFileAsync(sevenZipBin, ['x', '-y', '-p-', `-o${extractDir}`, archivePath], {
+          timeout: 30_000,
+          maxBuffer: 10 * 1024 * 1024
+        });
+        extractedWith7z = true;
+      } catch (err: any) {
+        if (typeof err?.message === 'string' && err.message.startsWith('ARCHIVE_')) throw err;
+        if (!bsdtarBin) throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE', { cause: err });
+      }
+    }
+
+    if (!extractedWith7z) {
+      if (!bsdtarBin) throw new Error('ARCHIVE_FORMAT_EXTRACTOR_UNAVAILABLE');
+      const { stdout: tarList } = await execFileAsync(bsdtarBin, ['-tvf', archivePath], {
+        timeout: 20_000,
+        maxBuffer: 10 * 1024 * 1024
+      }).catch(() => {
+        throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
+      });
+
+      let totalSize = 0;
+      let entryCount = 0;
+      for (const rawLine of tarList.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        entryCount++;
+        if (entryCount > MAX_ARCHIVE_ENTRIES) throw new Error('ARCHIVE_TOO_MANY_ENTRIES');
+        if (line.startsWith('l')) throw new Error('ARCHIVE_SYMLINK_BLOCKED');
+        const m = /\s(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$/.exec(line);
+        const sz = m ? Number(m[1]) : 0;
+        const entryPath = m ? m[2].trim() : line.split(/\s+/).pop() || '';
+        if (isUnsafeArchivePath(entryPath)) throw new Error('ARCHIVE_UNSAFE_PATH');
+        totalSize += Number.isFinite(sz) ? sz : 0;
+        if (totalSize > MAX_ARCHIVE_UNCOMPRESSED_BYTES) throw new Error('ARCHIVE_UNCOMPRESSED_LIMIT_EXCEEDED');
+        if (!isIgnoredArchiveJunk(entryPath) && BLOCKED_EXTENSIONS.has(getExtension(entryPath))) {
+          throw new Error('ARCHIVE_BLOCKED_FILE_INSIDE');
+        }
+      }
+      if (bytes.byteLength > 65536 && totalSize / Math.max(1, bytes.byteLength) > MAX_COMPRESSION_RATIO) {
+        throw new Error('ARCHIVE_ZIP_BOMB_DETECTED');
+      }
+
+      await execFileAsync(bsdtarBin, ['-xf', archivePath, '-C', extractDir], {
+        timeout: 30_000,
+        maxBuffer: 10 * 1024 * 1024
+      }).catch(() => {
+        throw new Error('CORRUPT_OR_ENCRYPTED_ARCHIVE');
+      });
+    }
 
     const foundFiles: string[] = [];
     async function walk(dir: string, relBase: string) {
@@ -468,7 +513,7 @@ export async function validateStageDeliverable(options: {
   mimeType: string;
   bytes: Uint8Array;
 }): Promise<{ ok: true; pageCount?: number; format?: string } | { ok: false; code: string; message: string }> {
-  const { stageSlug, fileName, bytes } = options;
+  const { stageSlug, fileName, mimeType, bytes } = options;
   const ext = getExtension(fileName);
 
   if (BLOCKED_EXTENSIONS.has(ext)) {
@@ -550,7 +595,34 @@ export async function validateStageDeliverable(options: {
         message: 'Envie documentos de tradução suportados: TXT, MD, DOCX, ODT ou RTF.'
       };
     }
+    const normMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    const CONFLICTING_TEXT_MIMES = new Set([
+      'application/pdf',
+      'application/zip',
+      'application/x-zip-compressed',
+      'application/x-rar-compressed',
+      'application/vnd.rar',
+      'application/x-7z-compressed',
+      'application/x-msdownload',
+      'application/x-dosexec',
+      'application/x-elf',
+      'application/x-executable',
+      'application/octet-stream'
+    ]);
     if (ext === '.txt' || ext === '.md' || ext === '.markdown') {
+      if (
+        normMime &&
+        (normMime.startsWith('image/') ||
+          normMime.startsWith('video/') ||
+          normMime.startsWith('audio/') ||
+          CONFLICTING_TEXT_MIMES.has(normMime))
+      ) {
+        return {
+          ok: false,
+          code: 'INVALID_TEXT_MIME',
+          message: `Tipo MIME "${normMime}" incompatível com documento textual ${ext.toUpperCase()}.`
+        };
+      }
       if (magic !== 'text') {
         return {
           ok: false,
@@ -569,17 +641,38 @@ export async function validateStageDeliverable(options: {
         };
       }
       try {
+        let unsafePathFound = false;
         const unzipped = fflate.unzipSync(bytes, {
-          filter: (f) => !isUnsafeArchivePath(f.name) && (f.originalSize || 0) < 25 * 1024 * 1024
+          filter: (f) => {
+            if (isUnsafeArchivePath(f.name)) {
+              unsafePathFound = true;
+              return false;
+            }
+            return (f.originalSize || 0) < 25 * 1024 * 1024;
+          }
         });
-        const hasDoc = Object.keys(unzipped).some(
-          (k) => k === 'word/document.xml' || k === 'content.xml'
-        );
-        if (!hasDoc) {
+        if (unsafePathFound) {
+          return {
+            ok: false,
+            code: 'UNSAFE_OFFICE_ARCHIVE_PATH',
+            message: `O arquivo ${ext.toUpperCase()} contém caminho inseguro dentro do pacote.`
+          };
+        }
+        const expectedEntry = ext === '.docx' ? 'word/document.xml' : 'content.xml';
+        const docBytes = unzipped[expectedEntry];
+        if (!docBytes || docBytes.byteLength === 0) {
           return {
             ok: false,
             code: 'INVALID_OFFICE_STRUCTURE',
             message: `O arquivo ${ext.toUpperCase()} não contém documento editorial válido.`
+          };
+        }
+        const headText = new TextDecoder('utf-8', { fatal: false }).decode(docBytes.subarray(0, 64)).trimStart();
+        if (!headText.startsWith('<')) {
+          return {
+            ok: false,
+            code: 'INVALID_OFFICE_STRUCTURE',
+            message: `O conteúdo principal do arquivo ${ext.toUpperCase()} está malformado.`
           };
         }
         return { ok: true, format: ext.slice(1) };

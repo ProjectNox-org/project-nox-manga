@@ -27,6 +27,7 @@
   import FluxerIcon from "$lib/components/icons/FluxerIcon.svelte";
   import DiscordIcon from "$lib/components/icons/DiscordIcon.svelte";
   import { relativeTime } from "$lib/types";
+  import { getScanBannerImageStyle } from "$lib/scan-banner-crop";
   import { onMount } from "svelte";
 
   let { data, form }: { data: any; form: any } = $props();
@@ -83,7 +84,8 @@
     (data.members || []).filter((m: any) => m.role !== "OWNER" && m.role !== "ADMIN")
   );
 
-  let isRecruiting = $derived((data.openings || []).length > 0);
+  let isRecruiting = $derived((data.openings || []).length > 0 && !data.recruitmentPaused);
+  let bannerFrame = $derived(getScanBannerImageStyle(data.scan?.banner_crop));
 
   // Threading for comments
   let rootComments = $derived(
@@ -169,9 +171,14 @@
 
   <!-- 1. PRIMEIRO: BANNER COMPLETO (Sozinho no topo, 100% desimpedido e sem informações cobrindo) -->
   <section class="profile-banner-stage" aria-label="Banner da Scan">
-    <div class="profile-banner-container">
+    <div class="profile-banner-container" class:is-contain-mode={bannerFrame.isContain}>
       {#if data.scan.banner_id}
-        <img src="/media/{data.scan.banner_id}" alt="Banner de {data.scan.name}" class="profile-banner-img" />
+        <img
+          src="/media/{data.scan.banner_id}"
+          alt="Banner de {data.scan.name}"
+          class="profile-banner-img"
+          style={bannerFrame.style}
+        />
       {:else}
         <div class="profile-banner-fallback" class:official-bg={data.scan.is_official}>
           <div class="fallback-glow"></div>
@@ -208,7 +215,15 @@
             </span>
           {/if}
 
-          {#if isRecruiting}
+          {#if data.recruitmentPaused}
+            <div class="empty-state-view recruitment-paused-box">
+              <AlertCircle size={44} class="empty-icon" />
+              <h3 class="empty-title">Recrutamento Temporariamente Pausado</h3>
+              <p class="empty-desc">
+                {data.recruitmentPauseReason || `A equipe de ${data.scan.name} pausou temporariamente o recebimento de novas candidaturas.`}
+              </p>
+            </div>
+          {:else if isRecruiting}
             <button
               type="button"
               class="seal-recruiting-beacon"
@@ -222,6 +237,10 @@
         </div>
 
         <h1 class="profile-title">{data.scan.name}</h1>
+
+        {#if data.scan.bio}
+          <p class="profile-bio-tagline">{data.scan.bio}</p>
+        {/if}
 
         <p class="profile-description">
           {data.scan.description || (data.scan.is_official ? "Scan oficial e núcleo editorial de traduções do Project Nox. Equipe dedicada à localização e diagramação de alta fidelidade." : "Grupo independente de tradução e edição parceiro da comunidade Project Nox.")}
@@ -242,10 +261,17 @@
             </a>
           {/if}
           {#if data.scan.fluxer}
-            <a href={data.scan.fluxer} target="_blank" rel="noopener noreferrer" class="social-dock-btn fluxer" title="Comunidade oficial no Fluxer">
-              <FluxerIcon size={14} />
-              <span>Fluxer</span>
-            </a>
+            {#if /^https?:\/\//i.test(data.scan.fluxer)}
+              <a href={data.scan.fluxer} target="_blank" rel="noopener noreferrer" class="social-dock-btn fluxer" title="Comunidade oficial no Fluxer">
+                <FluxerIcon size={14} />
+                <span>Fluxer</span>
+              </a>
+            {:else}
+              <span class="social-dock-btn fluxer" title="Fluxer: {data.scan.fluxer}">
+                <FluxerIcon size={14} />
+                <span>{data.scan.fluxer}</span>
+              </span>
+            {/if}
           {/if}
           {#if data.scan.website}
             <a href={data.scan.website} target="_blank" rel="noopener noreferrer" class="social-dock-btn website" title="Website oficial">
@@ -322,7 +348,15 @@
         >
           <Briefcase size={16} class="tab-icon" />
           <span>Recrutamento</span>
-          {#if isRecruiting}
+          {#if data.recruitmentPaused}
+            <div class="empty-state-view recruitment-paused-box">
+              <AlertCircle size={44} class="empty-icon" />
+              <h3 class="empty-title">Recrutamento Temporariamente Pausado</h3>
+              <p class="empty-desc">
+                {data.recruitmentPauseReason || `A equipe de ${data.scan.name} pausou temporariamente o recebimento de novas candidaturas.`}
+              </p>
+            </div>
+          {:else if isRecruiting}
             <span class="tab-count-badge badge-green">{data.openings.length}</span>
             <span class="pulse-beacon green small"></span>
           {:else}
@@ -576,7 +610,15 @@
             </div>
           </div>
 
-          {#if isRecruiting}
+          {#if data.recruitmentPaused}
+            <div class="empty-state-view recruitment-paused-box">
+              <AlertCircle size={44} class="empty-icon" />
+              <h3 class="empty-title">Recrutamento Temporariamente Pausado</h3>
+              <p class="empty-desc">
+                {data.recruitmentPauseReason || `A equipe de ${data.scan.name} pausou temporariamente o recebimento de novas candidaturas.`}
+              </p>
+            </div>
+          {:else if isRecruiting}
             <div class="openings-cards-grid">
               {#each data.openings as opening (opening.id)}
                 {@const alreadyApplied = (data.userAppOpenings || []).includes(opening.id)}
@@ -1335,12 +1377,17 @@
   .profile-banner-container {
     position: relative;
     width: 100%;
-    height: 350px;
+    aspect-ratio: 16 / 5;
+    height: auto;
     border-radius: 20px;
     overflow: hidden;
     background: #080b15;
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 18px 45px rgba(0, 0, 0, 0.6);
+  }
+
+  .profile-banner-container.is-contain-mode {
+    background: #000000;
   }
 
   .profile-banner-img {
@@ -1349,6 +1396,14 @@
     object-fit: cover;
     object-position: center center;
     display: block;
+  }
+
+  .profile-bio-tagline {
+    margin: 0.15rem 0 0;
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: #c4b5fd;
+    line-height: 1.45;
   }
 
   .profile-banner-fallback {
@@ -1391,6 +1446,9 @@
     display: flex;
     align-items: center;
     gap: 1.75rem;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     background: linear-gradient(135deg, rgba(17, 22, 39, 0.95) 0%, rgba(11, 15, 27, 0.98) 100%);
     border: 1px solid rgba(255, 255, 255, 0.09);
     border-radius: 20px;
@@ -1408,6 +1466,8 @@
     flex-direction: column;
     gap: 0.35rem;
     flex: 1;
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
   }
 
@@ -1533,9 +1593,11 @@
   /* Social Dock */
   .profile-social-dock {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.45rem;
     margin-top: 0.15rem;
+    max-width: 100%;
   }
 
   .social-dock-btn {
@@ -2617,7 +2679,7 @@
   .modal-backdrop-layer {
     position: fixed;
     inset: 0;
-    z-index: 100;
+    z-index: 1000;
     background: rgba(0, 0, 0, 0.8);
     backdrop-filter: blur(12px);
     display: flex;
@@ -2812,10 +2874,6 @@
      RESPONSIVE BREAKPOINTS
      ========================================================================== */
   @media (max-width: 1024px) {
-    .profile-banner-container {
-      height: 260px;
-    }
-
     .profile-identity-card {
       flex-direction: column;
       align-items: center;
@@ -2854,8 +2912,20 @@
     }
 
     .profile-banner-container {
-      height: 190px;
       border-radius: 14px;
+    }
+
+    .profile-identity-card {
+      padding: 1.15rem 1rem;
+    }
+
+    .seal-official-gold,
+    .seal-partner-cyan,
+    .seal-recruiting-beacon {
+      max-width: 100%;
+      white-space: normal;
+      text-align: center;
+      justify-content: center;
     }
 
     .profile-identity-section {
@@ -2908,17 +2978,16 @@
     }
 
     .nav-tabs-segmented {
-      overflow-x: auto;
-      scrollbar-width: none;
-      white-space: nowrap;
-      justify-content: flex-start;
-      padding: 0.3rem;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.35rem;
+      padding: 0.35rem;
     }
 
     .nav-tab-item {
-      flex: none;
-      padding: 0.65rem 1rem;
-      font-size: 0.84rem;
+      padding: 0.65rem 0.65rem;
+      font-size: 0.82rem;
+      min-width: 0;
     }
 
     .works-catalog-grid {

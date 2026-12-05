@@ -12,8 +12,10 @@
     phaseLabel?: string;
     error?: string;
     version?: number;
+    cancelled?: boolean;
+    abort?: () => void;
   };
-  type UploadRequestError = Error & { status?: number };
+  type UploadRequestError = Error & { status?: number; aborted?: boolean };
 
   const CHUNK_THRESHOLD = 4 * 1024 * 1024;
   const CHUNK_SIZE = 2 * 1024 * 1024;
@@ -139,6 +141,7 @@
       if (item.replaceFileId) data.set('replace_file_id', item.replaceFileId);
 
       const request = new XMLHttpRequest();
+      item.abort = () => request.abort();
       request.open('POST', '/api/scan/production/upload');
       request.responseType = 'json';
       request.upload.onprogress = (event) => {
@@ -147,6 +150,11 @@
         item.progress = Math.min(92, Math.max(0, rawPct));
         item.phaseLabel = event.loaded >= event.total ? 'Validando pacote no servidor...' : `Enviando ${item.progress}%`;
         queue = [...queue];
+      };
+      request.onabort = () => {
+        const abortErr = new Error('Upload cancelado pelo usuário.') as UploadRequestError;
+        abortErr.aborted = true;
+        reject(abortErr);
       };
       request.onerror = () => reject(new Error('Falha de rede durante o envio.'));
       request.onload = () => {
@@ -166,6 +174,8 @@
   }
 
   async function uploadChunked(item: UploadItem): Promise<any> {
+    const controller = new AbortController();
+    item.abort = () => controller.abort();
     const totalChunks = Math.ceil(item.file.size / CHUNK_SIZE);
     item.phaseLabel = 'Preparando envio...';
     item.progress = 0;
@@ -174,8 +184,9 @@
     const initRes = await fetch('/api/scan/production/upload', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
-        action: 'init',
+        mode: 'init',
         scan_id: scanId,
         production_chapter_id: productionChapterId,
         stage_id: stageId,
@@ -198,10 +209,18 @@
     }
 
     for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      if (item.cancelled || controller.signal.aborted) {
+        const abortErr = new Error('Upload cancelado pelo usuário.') as UploadRequestError;
+        abortErr.aborted = true;
+        throw abortErr;
+      }
       const start = chunkIndex * CHUNK_SIZE;
       const end = Math.min(item.file.size, start + CHUNK_SIZE);
       const fd = new FormData();
-      fd.set('action', 'chunk');
+      fd.set('mode', 'chunk');
+      fd.set('scan_id', scanId);
+      fd.set('production_chapter_id', productionChapterId);
+      fd.set('stage_id', stageId);
       fd.set('upload_id', item.uploadId);
       fd.set('chunk_index', String(chunkIndex));
       fd.set('total_chunks', String(totalChunks));
@@ -209,6 +228,7 @@
 
       const partRes = await fetch('/api/scan/production/upload', {
         method: 'POST',
+        signal: controller.signal,
         body: fd
       });
       const partBody = await partRes.json().catch(() => ({}));
@@ -229,8 +249,9 @@
     const completeRes = await fetch('/api/scan/production/upload', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
-        action: 'complete',
+        mode: 'complete',
         upload_id: item.uploadId,
         total_chunks: totalChunks,
         scan_id: scanId,
@@ -265,7 +286,11 @@
       item.progress = 100;
       item.phaseLabel = `enviado${result.version ? ` · v${result.version}` : ''}`;
       scheduleRefresh();
-    } catch (error) {
+    } catch (error: any) {
+      if (item.cancelled || error?.aborted || error?.name === 'AbortError') {
+        queue = queue.filter((entry) => entry.id !== item.id);
+        return;
+      }
       item.status = 'error';
       item.progress = 0;
       item.phaseLabel = 'Falha';
@@ -275,6 +300,7 @@
       // of leaving this browser showing an obsolete delivery state.
       if ((error as UploadRequestError)?.status === 409) scheduleRefresh();
     } finally {
+      item.abort = undefined;
       queue = [...queue];
       void drainQueue();
     }
@@ -283,13 +309,22 @@
   function retry(item: UploadItem) {
     item.status = 'queued';
     item.error = undefined;
+    item.cancelled = false;
     item.progress = 0;
     queue = [...queue];
     void drainQueue();
   }
 
+  async function cancelUpload(item: UploadItem) {
+    item.cancelled = true;
+    item.abort?.();
+    await fetch(`/api/scan/production/upload?upload_id=${encodeURIComponent(item.uploadId)}`, { method: 'DELETE' }).catch(() => {});
+    queue = queue.filter((entry) => entry.id !== item.id);
+    void drainQueue();
+  }
+
   async function discard(item: UploadItem) {
-    await fetch(`/api/scan/production/upload?upload_id=${encodeURIComponent(item.uploadId)}`, { method: 'DELETE' });
+    await fetch(`/api/scan/production/upload?upload_id=${encodeURIComponent(item.uploadId)}`, { method: 'DELETE' }).catch(() => {});
     queue = queue.filter((entry) => entry.id !== item.id);
   }
 
@@ -414,6 +449,10 @@
           </div>
           {#if item.status === 'success'}
             <CheckCircle2 size={18} class="success-icon" aria-label="Enviado" />
+          {:else if item.status === 'uploading' || item.status === 'queued'}
+            <div class="queue-actions">
+              <button type="button" class="text-action" onclick={() => cancelUpload(item)} aria-label="Cancelar upload de {item.file.name}"><X size={14} /> Cancelar</button>
+            </div>
           {:else if item.status === 'error'}
             <div class="queue-actions">
               <button type="button" class="text-action" onclick={() => retry(item)}><RefreshCw size={14} /> Tentar novamente</button>

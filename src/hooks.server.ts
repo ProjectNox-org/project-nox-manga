@@ -20,6 +20,7 @@ import { isSiteAdminRole } from '$lib/role-labels';
 const PUBLIC_ROUTES: Array<{ pattern: RegExp; methods: string[] }> = [
   { pattern: /^\/sobre\/?$/, methods: ['GET', 'HEAD'] },
   { pattern: /^\/privacidade\/?$/, methods: ['GET', 'HEAD'] },
+  { pattern: /^\/dmca\/?$/, methods: ['GET', 'HEAD'] },
   // Local-only logout explicitly states that the server session is not revoked.
   { pattern: /^\/logout-local\/?$/, methods: ['GET', 'HEAD', 'POST'] }
 ];
@@ -121,8 +122,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     event.url.pathname.startsWith('/_app/') ||
     event.url.pathname.startsWith('/brand/') ||
     event.url.pathname === '/favicon.ico' ||
-    event.url.pathname === '/robots.txt' ||
-    event.url.pathname === '/sitemap.xml';
+    event.url.pathname === '/robots.txt';
 
   if (isMedia || isStaticAsset) {
     // Public assets need no session. Private media verifies identity after its access class is known.
@@ -294,11 +294,13 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
 
   // Media and static assets handle their own caching and security headers; return immediately
   if (isMedia || isStaticAsset) {
-    return resolved;
+    const mediaResponse = new Response(resolved.body, resolved);
+    mediaResponse.headers.set('X-Robots-Tag', 'noindex, noimageindex');
+    return mediaResponse;
   }
 
   const response = new Response(resolved.body, resolved);
-  response.headers.set('X-Content-Type-Options', 'nosniff');
+  // nosniff, X-Frame-Options, Permissions-Policy and HSTS come from nginx (single source, B-003).
   // Keep a stricter policy set by the route itself (the email-confirmation page
   // carries a bearer token in its URL and must answer with no-referrer).
   if (!response.headers.has('Referrer-Policy')) {
@@ -314,9 +316,6 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     response.headers.set('Referrer-Policy', 'no-referrer');
     response.headers.set('Cache-Control', 'no-store');
   }
-  response.headers.set('X-Frame-Options', 'DENY');
-  response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  if (event.url.protocol === 'https:') response.headers.set('Strict-Transport-Security', 'max-age=31536000');
   
   const totalDuration = Math.round(performance.now() - reqStart);
   const renderDuration = Math.max(0, totalDuration - authDuration);
@@ -409,12 +408,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       response.headers.set('Expires', '0');
     }
   }
-  if (
-    /^\/(?:adulto|admin|auth|api|entrar|cadastrar|recuperar|redefinir|perfil|biblioteca|favoritos|historico|notificacoes|ler)(?:\/|$)/.test(
-      event.url.pathname
-    )
-  )
-    response.headers.set('X-Robots-Tag', 'noindex, nofollow');
+  response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
 
   return response;
 }
@@ -445,6 +439,12 @@ export const handle: Handle = async ({ event, resolve }) => {
   // (injected env below, request-scoped read session) would leak one request's
   // state into concurrent ones, so each request works on its own shallow copy.
   event.platform = { ...(event.platform as any) };
+
+  // SvelteKit throws a plain Error (→ 500) for the reserved `?/default` action name
+  // (kit runtime/server/page/actions.js); it is a client error.
+  if (event.request.method === 'POST' && event.url.searchParams.has('/default')) {
+    return new Response('Bad Request', { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  }
 
   const isPrerenderableStatic = building || event.url.pathname === '/sobre' || event.url.pathname === '/privacidade';
   if (isPrerenderableStatic) {
@@ -528,6 +528,23 @@ function loggableRoute(event: any): string | undefined {
   return typeof id === 'string' && LOGGABLE_ROUTE_ID.test(id) ? id : undefined;
 }
 
+// Code location only (file basename:line:col of the top frames): no message,
+// function names or directories, so an unexpected error is diagnosable without
+// logging data. Message lines are skipped so a crafted message cannot pose as a frame.
+const STACK_FRAME_LOCATION = /^at .*?([A-Za-z0-9_.-]{1,80}\.(?:js|mjs|cjs|ts|svelte)):(\d{1,7}):(\d{1,7})\)?$/;
+
+function loggableLocation(error: any): string | undefined {
+  if (typeof error?.stack !== 'string') return undefined;
+  const skip = 1 + (typeof error.message === 'string' ? error.message.split('\n').length - 1 : 0);
+  const frames = error.stack
+    .split('\n')
+    .slice(skip, skip + 3)
+    .map((line: string) => STACK_FRAME_LOCATION.exec(line.trim()))
+    .filter(Boolean)
+    .map((m: RegExpExecArray) => `${m[1]}:${m[2]}:${m[3]}`);
+  return frames.length ? frames.join(' < ') : undefined;
+}
+
 export const handleError = ({ error, event, status: kitStatus }: any) => {
   // A missing route also lands here (SvelteKitError 404): it is not a server fault, so no alarm log and no 500 text.
   if (kitStatus === 404) return { message: 'Página não encontrada' };
@@ -538,6 +555,8 @@ export const handleError = ({ error, event, status: kitStatus }: any) => {
   if (status) entry.status = status;
   const route = loggableRoute(event);
   if (route) entry.route = route;
+  const at = loggableLocation(error);
+  if (at) entry.at = at;
   console.error('[UNHANDLED SERVER ERROR]', entry);
   // SvelteKit only calls handleError for unexpected errors; expected errors
   // from `error(status, message)` keep their own client message without

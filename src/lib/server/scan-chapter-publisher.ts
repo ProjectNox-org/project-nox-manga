@@ -295,15 +295,106 @@ export interface PublishWebpResult {
   idempotent?: boolean;
 }
 
+const activeChapterPublishes = new Set<string>();
+
+/**
+ * Upload a single WebP page using `scan_chapter` with bounded transient retries.
+ * Falls back to `editorial` ONLY when no partner shard exists, never masking authorization errors.
+ */
+async function uploadWebpPageWithRetry(params: {
+  bytes: Uint8Array;
+  userId: string;
+  scanId: string;
+  chapterId: string;
+  workId: string;
+}) {
+  const { bytes, userId, scanId, chapterId, workId } = params;
+  const maxAttempts = 3;
+  let lastErr: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await uploadToStorageSupremo({
+        bytes,
+        mime: 'image/webp',
+        purpose: 'scan_chapter',
+        userId,
+        scanId,
+        chapterId,
+        workId,
+        accessClass: 'PUBLIC'
+      });
+    } catch (err) {
+      lastErr = err;
+      const msg = String((err as Error)?.message || err);
+      if (msg.includes('Upload não autorizado') || msg.includes('Nenhum shard disponível')) {
+        break;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+      }
+    }
+  }
+
+  const lastMsg = String((lastErr as Error)?.message || lastErr);
+  if (lastMsg.includes('Nenhum shard disponível')) {
+    try {
+      return await uploadToStorageSupremo({
+        bytes,
+        mime: 'image/webp',
+        purpose: 'editorial',
+        userId,
+        scanId,
+        chapterId,
+        workId,
+        accessClass: 'PUBLIC'
+      });
+    } catch (fallbackErr) {
+      const fbMsg = String((fallbackErr as Error)?.message || fallbackErr);
+      if (fbMsg.includes('Upload não autorizado')) {
+        throw lastErr;
+      }
+      throw fallbackErr;
+    }
+  }
+
+  throw lastErr;
+}
+
 /**
  * Full verifiable chapter publishing pipeline:
  *  1. Extract Typeset deliverable in natural numeric order (1, 2, 10)
  *  2. Transcode each page JPG/PNG -> verified WebP
- *  3. Upload each WebP page to PARTNER_SCAN_STORAGE (fallback MANGA_STORAGE)
+ *  3. Upload each WebP page to PARTNER_SCAN_STORAGE (fallback MANGA_STORAGE only if shard absent)
  *  4. Insert/update public.chapters + public.pages + public.chapter_scans
  *  5. Publish only after all pages succeed; rollback/compensate everything on any error.
  */
 export async function publishProductionChapterToWebp(options: {
+  productionChapterId: string;
+  scanId: string;
+  targetWorkId: string;
+  targetChapterNumber: number;
+  targetChapterLabel?: string | null;
+  targetChapterType?: string | null;
+  actorId: string;
+  latestTypesetFile: any;
+  confirmDuplicate?: boolean;
+  simulateMidPublishFailureAfterPage?: number;
+  platformEnv?: any;
+}): Promise<PublishWebpResult> {
+  const publishLockKey = `${options.scanId}:${options.productionChapterId}`;
+  if (activeChapterPublishes.has(publishLockKey)) {
+    throw new Error('CHAPTER_PUBLISH_IN_PROGRESS');
+  }
+  activeChapterPublishes.add(publishLockKey);
+  try {
+    return await executePublishProductionChapterToWebp(options);
+  } finally {
+    activeChapterPublishes.delete(publishLockKey);
+  }
+}
+
+async function executePublishProductionChapterToWebp(options: {
   productionChapterId: string;
   scanId: string;
   targetWorkId: string;
@@ -459,37 +550,21 @@ export async function publishProductionChapterToWebp(options: {
       }
     }
     if (createdNewChapter && chapterId) {
+      await executeYugabyteSql(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
       await executeYugabyteSql(`DELETE FROM public.chapter_scans WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
-      await executeYugabyteSql(`DELETE FROM public.chapters WHERE id = $1 AND published_at IS NULL`, [chapterId], platformEnv).catch(() => {});
+      await executeYugabyteSql(`DELETE FROM public.chapters WHERE id = $1`, [chapterId], platformEnv).catch(() => {});
     }
   };
 
   try {
     for (const page of encodedPages) {
-      let stored;
-      try {
-        stored = await uploadToStorageSupremo({
-          bytes: page.webp,
-          mime: 'image/webp',
-          purpose: 'scan_chapter',
-          userId: actorId,
-          scanId,
-          chapterId,
-          workId: targetWorkId,
-          accessClass: 'PUBLIC'
-        });
-      } catch {
-        stored = await uploadToStorageSupremo({
-          bytes: page.webp,
-          mime: 'image/webp',
-          purpose: 'editorial',
-          userId: actorId,
-          scanId,
-          chapterId,
-          workId: targetWorkId,
-          accessClass: 'PUBLIC'
-        });
-      }
+      const stored = await uploadWebpPageWithRetry({
+        bytes: page.webp,
+        userId: actorId,
+        scanId,
+        chapterId,
+        workId: targetWorkId
+      });
 
       uploadedRecords.push({
         mediaId: stored.id,
@@ -539,16 +614,16 @@ export async function publishProductionChapterToWebp(options: {
       `UPDATE public.scan_production_chapters
        SET status = 'PUBLISHED',
            current_stage_slug = 'publicado',
-           target_chapter_id = $2,
+           target_chapter_id = $2::uuid,
            publication_version = COALESCE(publication_version, 0) + 1,
            published_snapshot = jsonb_build_object(
-             'chapter_id', $2,
+             'chapter_id', $2::uuid,
              'page_count', $3::int,
              'format', 'image/webp',
              'published_at', now()
            ),
            updated_at = now()
-       WHERE id = $1`,
+       WHERE id = $1::uuid`,
       [productionChapterId, chapterId, uploadedRecords.length],
       platformEnv
     );

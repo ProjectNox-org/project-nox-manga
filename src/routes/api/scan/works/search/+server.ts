@@ -26,7 +26,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   const userScanRole = permRes.rows[0]?.role;
   if (!userScanRole || !['OWNER', 'ADMIN'].includes(userScanRole)) {
     return json(
-      { error: 'Apenas a liderança da scan (Dono ou Administradores) possui permissão para pesquisar e solicitar obras do catálogo.' },
+      { error: 'Apenas a liderança da scan (Dono ou Gerentes) possui permissão para pesquisar e solicitar obras do catálogo.' },
       { status: 403 }
     );
   }

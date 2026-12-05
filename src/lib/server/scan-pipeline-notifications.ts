@@ -28,23 +28,35 @@ async function resolveChapterContext(scanId: string, productionChapterId: string
 }
 
 function slugMatchesPositionName(stageSlug: string): string[] {
-  switch (stageSlug) {
+  const s = String(stageSlug || '').toLowerCase().trim();
+  switch (s) {
     case 'raw':
+    case 'raw_provider':
+    case 'raw provider':
       return ['raw'];
     case 'traducao':
-      return ['tradu'];
+    case 'translation':
+      return ['tradu', 'trans'];
     case 'clean_redraw':
     case 'clean':
+    case 'redraw':
+    case 'clean/redraw':
       return ['clean', 'redraw'];
     case 'typeset':
-      return ['type'];
+    case 'letrista':
+      return ['type', 'letr'];
     case 'revisor_qc':
     case 'revisao':
     case 'qc':
-      return ['revis', 'qc'];
+    case 'revisor (qc)':
+      return ['revis', 'qc', 'qualit'];
     default:
       return [];
   }
+}
+
+function matchesStageKeyword(posName: string, kw: string): boolean {
+  return kw === 'raw' ? /\braw\b/.test(posName) : posName.includes(kw);
 }
 
 export async function findEligibleUsersForWorkflowStage(
@@ -83,7 +95,7 @@ export async function findEligibleUsersForWorkflowStage(
 
   for (const row of res.rows) {
     if (stageSlug === 'pre_aprovado') {
-      if (['OWNER', 'ADMIN'].includes(row.role)) recipients.add(row.user_id);
+      if (['OWNER', 'ADMIN', 'MANAGER'].includes(row.role)) recipients.add(row.user_id);
       continue;
     }
 
@@ -91,17 +103,19 @@ export async function findEligibleUsersForWorkflowStage(
     const userPosIds = Array.isArray(row.position_ids) ? row.position_ids : [];
     const userPosNames = Array.isArray(row.position_names) ? row.position_names : [];
 
-    if (allowedPos.length > 0 && userPosIds.some((id) => allowedPos.includes(id))) {
+    if (allowedPos.length > 0) {
+      if (userPosIds.some((id) => allowedPos.includes(id))) {
+        recipients.add(row.user_id);
+      }
+      continue;
+    }
+
+    if (keywords.length > 0 && userPosNames.some((n) => keywords.some((kw) => matchesStageKeyword(n, kw)))) {
       recipients.add(row.user_id);
       continue;
     }
 
-    if (keywords.length > 0 && userPosNames.some((n) => keywords.some((kw) => n.includes(kw)))) {
-      recipients.add(row.user_id);
-      continue;
-    }
-
-    if (allowedPos.length === 0 && keywords.length === 0 && ['OWNER', 'ADMIN'].includes(row.role)) {
+    if (allowedPos.length === 0 && keywords.length === 0 && ['OWNER', 'ADMIN', 'MANAGER'].includes(row.role)) {
       recipients.add(row.user_id);
     }
   }
@@ -280,5 +294,193 @@ export async function notifyStageReturnedForRework(options: {
       eventCategory: 'PIPELINE',
       platform
     }).catch((err) => console.error('notify_rework_err:', err));
+  }
+}
+
+export async function notifyStageReleasedToQueue(options: {
+  stageId: string;
+  actorId: string;
+  reason?: string | null;
+  platform?: any;
+}) {
+  const { stageId, actorId, reason, platform } = options;
+  const stageRes = await executeYugabyteSql<{
+    scan_id: string;
+    production_chapter_id: string;
+    workflow_stage_id: string;
+    slug: string;
+    name: string;
+    availability_version: number;
+  }>(
+    `SELECT cs.scan_id,
+            COALESCE(cs.production_chapter_id, cs.chapter_id) AS production_chapter_id,
+            ws.id AS workflow_stage_id,
+            ws.slug,
+            ws.name,
+            COALESCE(cs.availability_version, 1) AS availability_version
+     FROM public.scan_chapter_stages cs
+     JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
+     WHERE cs.id = $1
+     LIMIT 1`,
+    [stageId],
+    platform?.env
+  ).catch(() => ({ rows: [] }));
+
+  const st = stageRes.rows[0];
+  if (!st?.scan_id || !st.production_chapter_id) return;
+  const ctx = await resolveChapterContext(st.scan_id, st.production_chapter_id, platform?.env);
+  const recipients = await findEligibleUsersForWorkflowStage(st.scan_id, st.workflow_stage_id, st.slug, platform?.env);
+  const deepLink = ctx.scan_slug
+    ? `/scan/${ctx.scan_slug}?tab=pipeline&stage=${st.slug}`
+    : `/scan?id=${st.scan_id}&tab=pipeline&stage=${st.slug}`;
+
+  for (const recipientUserId of recipients) {
+    if (recipientUserId === actorId) continue;
+    await createScanNotification({
+      recipientUserId,
+      actorUserId: actorId,
+      type: 'STAGE_READY',
+      title: `Etapa devolvida à fila (${st.name}): ${ctx.work_title} Cap. #${ctx.chapter_number}`,
+      body: reason
+        ? `A etapa ${st.name} voltou para a fila disponível. Motivo: ${reason}`
+        : `A etapa ${st.name} voltou para a fila disponível e já pode ser assumida na equipe.`,
+      deepLink,
+      scanId: st.scan_id,
+      context: `${ctx.scan_name || 'Scan'} • ${st.name}`,
+      meta: {
+        Obra: ctx.work_title || 'Obra',
+        Capítulo: `#${ctx.chapter_number}`,
+        Etapa: st.name
+      },
+      priority: 'NORMAL',
+      dedupeKey: `released:${stageId}:${recipientUserId}:v${st.availability_version}`,
+      eventCategory: 'PIPELINE',
+      platform
+    }).catch((err) => console.error('notify_released_err:', err));
+  }
+}
+
+export async function notifyStageDeadlineExtended(options: {
+  stageId: string;
+  actorId: string;
+  newDueAt?: string | null;
+  platform?: any;
+}) {
+  const { stageId, actorId, newDueAt, platform } = options;
+  const stageRes = await executeYugabyteSql<{
+    scan_id: string;
+    production_chapter_id: string;
+    assigned_to: string | null;
+    due_at: string | null;
+    extension_count: number;
+    slug: string;
+    name: string;
+  }>(
+    `SELECT cs.scan_id,
+            COALESCE(cs.production_chapter_id, cs.chapter_id) AS production_chapter_id,
+            cs.assigned_to,
+            cs.due_at,
+            COALESCE(cs.extension_count, 1) AS extension_count,
+            ws.slug,
+            ws.name
+     FROM public.scan_chapter_stages cs
+     JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
+     WHERE cs.id = $1
+     LIMIT 1`,
+    [stageId],
+    platform?.env
+  ).catch(() => ({ rows: [] }));
+
+  const st = stageRes.rows[0];
+  if (!st?.scan_id || !st.production_chapter_id) return;
+  const ctx = await resolveChapterContext(st.scan_id, st.production_chapter_id, platform?.env);
+  const dueLabel = (newDueAt || st.due_at)
+    ? new Date(newDueAt || st.due_at || '').toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
+    : 'atualizado';
+
+  const leadersRes = await executeYugabyteSql<{ user_id: string }>(
+    `SELECT user_id FROM public.scan_members
+     WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false`,
+    [st.scan_id],
+    platform?.env
+  ).catch(() => ({ rows: [] }));
+
+  const recipients = new Set<string>(leadersRes.rows.map((r) => r.user_id));
+  if (st.assigned_to) recipients.add(st.assigned_to);
+
+  const deepLink = ctx.scan_slug
+    ? `/scan/${ctx.scan_slug}?tab=calendario`
+    : `/scan?id=${st.scan_id}&tab=calendario`;
+
+  for (const recipientUserId of recipients) {
+    if (recipientUserId === actorId) continue;
+    await createScanNotification({
+      recipientUserId,
+      actorUserId: actorId,
+      type: 'DEADLINE_EXTENDED',
+      title: `Prazo prorrogado (${st.name}): ${ctx.work_title} Cap. #${ctx.chapter_number}`,
+      body: `O prazo desta etapa foi estendido até ${dueLabel} (horário de Brasília).`,
+      deepLink,
+      scanId: st.scan_id,
+      context: `${ctx.scan_name || 'Scan'} • ${st.name}`,
+      meta: {
+        Obra: ctx.work_title || 'Obra',
+        Capítulo: `#${ctx.chapter_number}`,
+        Etapa: st.name,
+        NovoPrazo: dueLabel
+      },
+      priority: 'NORMAL',
+      dedupeKey: `extended:${stageId}:${recipientUserId}:${st.extension_count}`,
+      eventCategory: 'PIPELINE',
+      platform
+    }).catch((err) => console.error('notify_extended_err:', err));
+  }
+}
+
+export async function notifyChapterPublished(options: {
+  scanId: string;
+  productionChapterId: string;
+  actorId: string;
+  platform?: any;
+}) {
+  const { scanId, productionChapterId, actorId, platform } = options;
+  const ctx = await resolveChapterContext(scanId, productionChapterId, platform?.env);
+
+  const recRes = await executeYugabyteSql<{ user_id: string }>(
+    `SELECT DISTINCT u_id AS user_id FROM (
+       SELECT assigned_to AS u_id FROM public.scan_chapter_stages WHERE production_chapter_id = $1 AND assigned_to IS NOT NULL
+       UNION
+       SELECT completed_by AS u_id FROM public.scan_chapter_stages WHERE production_chapter_id = $1 AND completed_by IS NOT NULL
+       UNION
+       SELECT user_id AS u_id FROM public.scan_members WHERE scan_id = $2 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false
+     ) t WHERE u_id IS NOT NULL`,
+    [productionChapterId, scanId],
+    platform?.env
+  ).catch(() => ({ rows: [] }));
+
+  const deepLink = ctx.scan_slug
+    ? `/scan/${ctx.scan_slug}?tab=capitulo&chapterId=${productionChapterId}`
+    : `/scan?id=${scanId}&tab=capitulo&chapterId=${productionChapterId}`;
+
+  for (const row of recRes.rows) {
+    if (row.user_id === actorId) continue;
+    await createScanNotification({
+      recipientUserId: row.user_id,
+      actorUserId: actorId,
+      type: 'STAGE_READY',
+      title: `Capítulo publicado: ${ctx.work_title} Cap. #${ctx.chapter_number}`,
+      body: `O capítulo #${ctx.chapter_number} de "${ctx.work_title}" foi publicado no catálogo oficial pela ${ctx.scan_name}.`,
+      deepLink,
+      scanId,
+      context: `${ctx.scan_name || 'Scan'} • Publicação`,
+      meta: {
+        Obra: ctx.work_title || 'Obra',
+        Capítulo: `#${ctx.chapter_number}`
+      },
+      priority: 'NORMAL',
+      dedupeKey: `published:${productionChapterId}:${row.user_id}`,
+      eventCategory: 'PIPELINE',
+      platform
+    }).catch((err) => console.error('notify_published_err:', err));
   }
 }

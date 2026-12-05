@@ -35,6 +35,8 @@ export type AbuseDecision = 'allowed' | 'limited' | 'unavailable';
 
 const RETRYABLE_CODES = new Set(['40001', '40P01']);
 
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
 function isNodeRuntime(): boolean {
   return typeof process !== 'undefined' && Boolean(process.versions?.node);
 }
@@ -59,11 +61,17 @@ function normalizeIp(value: unknown): string | null {
  */
 export function trustedClientIp(event: any): string | null {
   if (isNodeRuntime()) {
+    let socket: string | null;
     try {
-      return normalizeIp(event?.getClientAddress?.());
+      socket = normalizeIp(event?.getClientAddress?.());
     } catch {
       return null;
     }
+    // VPS: the only public path is Cloudflare -> cloudflared -> nginx on
+    // loopback, and Cloudflare overwrites cf-connecting-ip. Without this every
+    // visitor would share the 127.0.0.1 bucket.
+    if (socket && LOOPBACK.has(socket)) return normalizeIp(event?.request?.headers?.get('cf-connecting-ip'));
+    return socket;
   }
   return normalizeIp(event?.request?.headers?.get('cf-connecting-ip'));
 }
@@ -188,4 +196,56 @@ export async function checkEmailChangeAbuse({
     windowMs: EMAIL_CHANGE_LIMITS.windowMs,
     now
   });
+}
+
+/** Login/registration/recovery/2FA attempts on deployments without Cloudflare limiter bindings. */
+export const AUTH_ATTEMPT_LIMITS = Object.freeze({
+  /** Per trusted client IP, all accounts. */
+  origin: 60,
+  /** Per trusted client IP and account. */
+  subject: 10,
+  /** Per account across all networks: bounds distributed guessing; high enough that a lockout costs the attacker. */
+  account: 100,
+  windowMs: 900_000
+});
+
+export async function checkAuthAttemptAbuse({
+  event,
+  env,
+  mode,
+  subject,
+  now = Date.now()
+}: {
+  event: any;
+  env: any;
+  mode: string;
+  subject: string;
+  now?: number;
+}): Promise<AbuseDecision> {
+  const id = String(subject || '').trim().toLowerCase();
+  if (id.length > 1024 || !mode || mode.length > 64) return 'unavailable';
+  let secret: string;
+  try {
+    secret = getAuthSecret(env);
+  } catch {
+    return 'unavailable';
+  }
+  const { windowMs } = AUTH_ATTEMPT_LIMITS;
+  const windowStart = new Date(Math.floor(now / windowMs) * windowMs);
+  const ip = trustedClientIp(event);
+  const specs: Array<{ scope: string; subject: string; limit: number }> = [];
+  if (id) specs.push({ scope: `auth:${mode}:account`, subject: id, limit: AUTH_ATTEMPT_LIMITS.account });
+  if (ip) specs.push({ scope: 'auth:origin', subject: ip, limit: AUTH_ATTEMPT_LIMITS.origin });
+  if (ip && id) specs.push({ scope: `auth:${mode}:subject`, subject: `${ip}\0${id}`, limit: AUTH_ATTEMPT_LIMITS.subject });
+  // Nothing provable to key on: the edge rate-limit rule is the remaining brake.
+  if (!specs.length) return 'allowed';
+  try {
+    const buckets: Bucket[] = await Promise.all(
+      specs.map(async (spec) => ({ scope: spec.scope, hash: await subjectDigest(secret, spec.scope, spec.subject), limit: spec.limit }))
+    );
+    const hits = await bump(windowStart, buckets, env);
+    return buckets.some((bucket, index) => hits[index] > bucket.limit) ? 'limited' : 'allowed';
+  } catch {
+    return 'unavailable';
+  }
 }

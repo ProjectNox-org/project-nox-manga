@@ -224,6 +224,14 @@ function getEnvChat(rawUpper: string): string | undefined {
   return undefined;
 }
 
+export function hasConfiguredBotToken(botRef: string): boolean {
+  const norm = normalizeBotReference(botRef);
+  if (norm === 'PRODUCTION_STORAGE') {
+    return Boolean(getEnvToken(norm));
+  }
+  return Boolean(getEnvToken(norm) || env.TELEGRAM_BOT_TOKEN);
+}
+
 /**
  * Resolves the Telegram client with token and chat ID for the designated bot reference.
  * Supports dedicated bot tokens per shard pool or gracefully falls back to primary credentials.
@@ -341,6 +349,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
 
   try {
     // 5. Select optimal shard via control plane RPC in YugabyteDB
+    let effectivePoolKey: StoragePoolKey = poolKey;
     const shardQueryRes = await executeYugabyteSql<{
       shard_id: string;
       pool_id: string;
@@ -350,6 +359,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       display_name: string;
       write_status: string;
       is_overflow: boolean;
+      owner_scan_id?: string | null;
     }>(
       `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
       [poolKey, chapterId || null, scanId || null]
@@ -360,11 +370,40 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       throw new Error(`Falha ao selecionar shard de armazenamento para o pool [${poolKey}]: Nenhum shard disponível`);
     }
 
-    const shard = shardRows[0];
-    const shardId = shard.shard_id;
-    const botRef = shard.bot_reference || 'primary';
-    const channelId = shard.channel_id;
-    const isOverflow = Boolean(shard.is_overflow);
+    let shard = shardRows[0];
+    let shardId = shard.shard_id;
+    let botRef = shard.bot_reference || 'primary';
+    let channelId = shard.channel_id;
+    let isOverflow = Boolean(shard.is_overflow);
+
+    // Production guard: SCAN_MEDIA shards may exist in DB without TELEGRAM_BOT_SCAN_MEDIA configured.
+    // When SCAN_MEDIA has no configured token, safely fall back to PROFILE_MEDIA which shares
+    // public delivery compatibility (/media/:id and api-01 /midia/:id).
+    if (!hasConfiguredBotToken(botRef) && poolKey === 'SCAN_MEDIA') {
+      const fallbackRes = await executeYugabyteSql<{
+        shard_id: string;
+        pool_id: string;
+        backend: string;
+        bot_reference: string;
+        channel_id: string;
+        display_name: string;
+        write_status: string;
+        is_overflow: boolean;
+        owner_scan_id?: string | null;
+      }>(
+        `SELECT * FROM public.select_optimal_storage_shard('PROFILE_MEDIA', $1, $2);`,
+        [chapterId || null, scanId || null]
+      );
+      const fallbackShard = fallbackRes.rows?.[0];
+      if (fallbackShard && hasConfiguredBotToken(fallbackShard.bot_reference || '')) {
+        shard = fallbackShard;
+        shardId = fallbackShard.shard_id;
+        botRef = fallbackShard.bot_reference || 'PROFILE_MEDIA';
+        channelId = fallbackShard.channel_id;
+        isOverflow = Boolean(fallbackShard.is_overflow);
+        effectivePoolKey = 'PROFILE_MEDIA';
+      }
+    }
 
     // 6. Reserve media record (zero artificial hourly limit, clean in-flight debounce)
     await executeYugabyteSql(
@@ -474,7 +513,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       id: mediaId,
       providerKey: receipt.fileId,
       shardId,
-      poolKey,
+      poolKey: effectivePoolKey,
       botReference: botRef,
       mime: info.mime,
       width: info.width,

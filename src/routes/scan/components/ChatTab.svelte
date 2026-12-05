@@ -16,31 +16,60 @@
     GripVertical,
     Edit2,
     Trash2,
-    Copy
+    Copy,
+    ChevronDown,
+    ChevronRight,
+    FolderPlus,
+    Lock,
+    Archive,
+    Menu,
+    ArrowUp,
+    ArrowDown,
+    Download,
+    ExternalLink,
+    FileText
   } from '@lucide/svelte';
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import ChatPermissionsEditor from './ChatPermissionsEditor.svelte';
+  import {
+    appendGranularPermissionsToFormData,
+    createPermissionStateFromRecord,
+    type GranularPermissionState
+  } from '$lib/scan-chat-permissions-form';
+  import {
+    parseChatAttachmentLink,
+    type ParsedChatAttachment
+  } from '$lib/scan-chat-attachments';
+  import { resolveEquippedCommentBanner } from '$lib/comment-banner';
+  import { getNameColorInfo } from '$lib/name-colors';
 
   let {
     channels = [],
+    categories = [],
     messages = [],
     team = [],
+    adminMembers = [],
     positions = [],
     channelReadStates = [],
     currentUserId = '',
     currentScanId = '',
     isOwnerOrAdmin: isOwnerOrAdminProp = false,
     userRole = 'MEMBER',
-    initialChannelId = ''
+    initialChannelId = '',
+    initialMessageId = ''
   } = $props();
 
-  let isOwnerOrAdmin = $derived(isOwnerOrAdminProp || userRole === 'OWNER' || userRole === 'ADMIN');
+  let isOwnerOrAdmin = $derived(isOwnerOrAdminProp || ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole));
   let chatChannels = $state<any[]>(channels);
+  let chatCategories = $state<any[]>(categories);
   let chatMessages = $state<any[]>(messages);
   let chatReadStates = $state<any[]>(channelReadStates);
   let chatLoading = $state(false);
   let chatError = $state('');
+  let collapsedCategories = $state<Record<string, boolean>>({});
 
   // The server is the source of truth. This small local order is only kept
   // while an owner receives feedback from a channel-reorder request.
@@ -56,11 +85,14 @@
   let activeChannelId = $state<string>('');
 
   $effect(() => {
-    if (!activeChannelId && localChannels.length > 0) {
+    if (localChannels.length === 0) return;
+    if (!activeChannelId || !localChannels.some((c: any) => c.id === activeChannelId)) {
       if (initialChannelId && localChannels.some((c: any) => c.id === initialChannelId)) {
         activeChannelId = initialChannelId;
       } else {
-        const preferred = !isOwnerOrAdmin ? localChannels.find((c: any) => c.type !== 'ANNOUNCEMENT') : null;
+        const preferred = !isOwnerOrAdmin
+          ? localChannels.find((c: any) => c.can_post !== false && c.type !== 'ANNOUNCEMENT')
+          : null;
         activeChannelId = preferred ? preferred.id : localChannels[0].id;
       }
     }
@@ -89,14 +121,86 @@
   let activeMenuMsgId = $state<string | null>(null);
   let activeEmojiPickerMsgId = $state<string | null>(null);
 
-  // Mobile long-press context menu
+  // Desktop right-click & Mobile long-press Discord context menus
+  let desktopContextMenu = $state<{ msg: any; x: number; y: number } | null>(null);
+  let desktopMenuEl = $state<HTMLDivElement | null>(null);
   let mobileLongPressMsg = $state<any | null>(null);
+  let adminContextMenu = $state<{ kind: 'category' | 'channel'; target: any; x: number; y: number } | null>(null);
+  let adminMenuEl = $state<HTMLDivElement | null>(null);
+  let mobileAdminContext = $state<{ kind: 'category' | 'channel'; target: any } | null>(null);
+  let showMobileChannelsDrawer = $state(false);
   let longPressTimer: any = null;
+  let longPressStart = { x: 0, y: 0 };
+  let longPressOpenedAt = 0;
 
-  function startLongPress(msg: any) {
+  async function openDesktopContextMenu(e: MouseEvent, msg: any) {
+    if (!msg || msg.deleted_at) return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('input, textarea, select')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    activeMenuMsgId = null;
+    activeEmojiPickerMsgId = null;
+    adminContextMenu = null;
+    closeMobileMsgMenu();
+
+    const menuWidth = 224;
+    const menuHeight = 264;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const x = Math.min(Math.max(8, e.clientX), Math.max(8, vw - menuWidth - 8));
+    const y = Math.min(Math.max(8, e.clientY), Math.max(8, vh - menuHeight - 8));
+    desktopContextMenu = { msg, x, y };
+    await tick();
+    const firstBtn = desktopMenuEl?.querySelector('[role="menuitem"]') as HTMLButtonElement | null;
+    firstBtn?.focus();
+  }
+
+  function closeDesktopContextMenu() {
+    desktopContextMenu = null;
+  }
+
+  function handleDesktopMenuKeydown(e: KeyboardEvent) {
+    if (!desktopContextMenu) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeDesktopContextMenu();
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const items = Array.from(desktopMenuEl?.querySelectorAll('[role="menuitem"]') || []) as HTMLButtonElement[];
+    if (items.length === 0) return;
+    e.preventDefault();
+    const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    const delta = e.key === 'ArrowDown' ? 1 : -1;
+    const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + items.length) % items.length;
+    items[nextIdx]?.focus();
+  }
+
+  function startLongPress(e: TouchEvent, msg: any) {
+    if (!msg || msg.deleted_at) return;
+    cancelLongPress();
+    const touch = e.touches?.[0];
+    longPressStart = touch ? { x: touch.clientX, y: touch.clientY } : { x: 0, y: 0 };
     longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      longPressOpenedAt = Date.now();
+      desktopContextMenu = null;
       mobileLongPressMsg = msg;
-    }, 500);
+    }, 450);
+  }
+
+  function handleLongPressMove(e: TouchEvent) {
+    if (!longPressTimer) return;
+    const touch = e.touches?.[0];
+    if (!touch) {
+      cancelLongPress();
+      return;
+    }
+    const dist = Math.hypot(touch.clientX - longPressStart.x, touch.clientY - longPressStart.y);
+    if (dist > 10) {
+      cancelLongPress();
+    }
   }
 
   function cancelLongPress() {
@@ -108,6 +212,62 @@
 
   function closeMobileMsgMenu() {
     mobileLongPressMsg = null;
+  }
+
+  async function openAdminContextMenu(e: MouseEvent, kind: 'category' | 'channel', target: any) {
+    if (!isOwnerOrAdmin || !target) return;
+    if (kind === 'category' && target.id === 'NONE') return;
+    e.preventDefault();
+    e.stopPropagation();
+    desktopContextMenu = null;
+    mobileLongPressMsg = null;
+    mobileAdminContext = null;
+
+    const menuWidth = 236;
+    const menuHeight = 250;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const x = Math.min(Math.max(8, e.clientX), Math.max(8, vw - menuWidth - 8));
+    const y = Math.min(Math.max(8, e.clientY), Math.max(8, vh - menuHeight - 8));
+    adminContextMenu = { kind, target, x, y };
+    await tick();
+    const firstBtn = adminMenuEl?.querySelector('[role="menuitem"]') as HTMLButtonElement | null;
+    firstBtn?.focus();
+  }
+
+  function closeAdminContextMenu() {
+    adminContextMenu = null;
+  }
+
+  function closeMobileAdminContext() {
+    mobileAdminContext = null;
+  }
+
+  function startAdminLongPress(e: TouchEvent, kind: 'category' | 'channel', target: any) {
+    if (!isOwnerOrAdmin || !target) return;
+    if (kind === 'category' && target.id === 'NONE') return;
+    cancelLongPress();
+    const touch = e.touches?.[0];
+    longPressStart = touch ? { x: touch.clientX, y: touch.clientY } : { x: 0, y: 0 };
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      longPressOpenedAt = Date.now();
+      adminContextMenu = null;
+      desktopContextMenu = null;
+      mobileLongPressMsg = null;
+      mobileAdminContext = { kind, target };
+    }, 450);
+  }
+
+  async function copyMessageText(content: string) {
+    const trimmed = String(content || '').trim();
+    if (!trimmed) return;
+    try {
+      await navigator.clipboard.writeText(trimmed);
+      showDeepLinkNotice('Texto copiado para a área de transferência.');
+    } catch {
+      showDeepLinkNotice('Não foi possível copiar automaticamente.');
+    }
   }
 
   // Drag and drop / Reordering channels state
@@ -131,7 +291,18 @@
       return;
     }
 
-    const [moved] = items.splice(fromIdx, 1);
+    const targetChannel = items[toIdx];
+    const [movedRaw] = items.splice(fromIdx, 1);
+    const crossCategory =
+      (movedRaw.category_id ?? null) !== (targetChannel.category_id ?? null) ||
+      String(movedRaw.category || '') !== String(targetChannel.category || '');
+    const moved = crossCategory
+      ? {
+          ...movedRaw,
+          category_id: targetChannel.category_id ?? null,
+          category: targetChannel.category ?? 'Sem categoria'
+        }
+      : movedRaw;
     items.splice(toIdx, 0, moved);
 
     const updated = items.map((ch, idx) => ({ ...ch, display_order: idx * 10 }));
@@ -141,7 +312,11 @@
 
     try {
       isReordering = true;
-      const payload = updated.map((ch) => ({ id: ch.id, display_order: ch.display_order }));
+      const payload = updated.map((ch) =>
+        ch.id === moved.id && crossCategory
+          ? { id: ch.id, display_order: ch.display_order, category_id: moved.category_id ?? null }
+          : { id: ch.id, display_order: ch.display_order }
+      );
       const fd = new FormData();
       fd.set('scan_id', currentScanId);
       fd.set('orders', JSON.stringify(payload));
@@ -215,6 +390,9 @@
       const snapshot = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(snapshot?.error || 'Não foi possível carregar o chat.');
       chatChannels = Array.isArray(snapshot.channels) ? snapshot.channels : [];
+      if (Array.isArray(snapshot.categories)) {
+        chatCategories = snapshot.categories;
+      }
       chatMessages = Array.isArray(snapshot.messages) ? snapshot.messages : [];
       chatReadStates = Array.isArray(snapshot.channelReadStates) ? snapshot.channelReadStates : [];
     } catch (error) {
@@ -227,6 +405,8 @@
   let lastChatInteraction = Date.now();
   let handleVisibilityChange: (() => void) | null = null;
   let handleChatActivity: (() => void) | null = null;
+  let handleGlobalPointerDown: ((e: PointerEvent) => void) | null = null;
+  let handleWindowBlurOrResize: (() => void) | null = null;
 
   function scheduleNextChatPoll() {
     if (chatPollTimer) {
@@ -247,7 +427,26 @@
   }
 
   onMount(() => {
-    void loadChatSnapshot();
+    try {
+      const savedCollapsed = localStorage.getItem(`nox_scan_chat_collapsed_${currentScanId}`);
+      if (savedCollapsed) collapsedCategories = JSON.parse(savedCollapsed);
+    } catch {
+      /* ignore localStorage parse error */
+    }
+
+    const initFlow = async () => {
+      await loadChatSnapshot();
+      const hashTarget =
+        typeof window !== 'undefined' && window.location.hash?.startsWith('#msg-')
+          ? window.location.hash.replace('#msg-', '')
+          : '';
+      const targetMsgId = initialMessageId || hashTarget;
+      if (targetMsgId) {
+        await tick();
+        await scrollToMessage(targetMsgId);
+      }
+    };
+    void initFlow();
     scheduleNextChatPoll();
 
     if (typeof document !== 'undefined') {
@@ -266,26 +465,28 @@
       handleChatActivity = () => {
         lastChatInteraction = Date.now();
       };
+      handleGlobalPointerDown = (e: PointerEvent) => {
+        if (desktopContextMenu && desktopMenuEl && !desktopMenuEl.contains(e.target as Node)) {
+          desktopContextMenu = null;
+        }
+        if (adminContextMenu && adminMenuEl && !adminMenuEl.contains(e.target as Node)) {
+          adminContextMenu = null;
+        }
+      };
+      handleWindowBlurOrResize = () => {
+        desktopContextMenu = null;
+        adminContextMenu = null;
+      };
       window.addEventListener('keydown', handleChatActivity, { passive: true });
       window.addEventListener('click', handleChatActivity, { passive: true });
-    }
-
-    // Deep link hash handling (#msg-<id>)
-    if (typeof window !== 'undefined' && window.location.hash?.startsWith('#msg-')) {
-      const targetMsgId = window.location.hash.replace('#msg-', '');
-      const foundMsg = chatMessages.find((m: any) => m.id === targetMsgId);
-      if (foundMsg) {
-        if (foundMsg.channel_id && foundMsg.channel_id !== activeChannelId) {
-          activeChannelId = foundMsg.channel_id;
-        }
-        setTimeout(() => {
-          scrollToMessage(targetMsgId);
-        }, 400);
-      }
+      window.addEventListener('pointerdown', handleGlobalPointerDown, { passive: true });
+      window.addEventListener('resize', handleWindowBlurOrResize, { passive: true });
+      window.addEventListener('blur', handleWindowBlurOrResize);
     }
   });
 
   onDestroy(() => {
+    cancelLongPress();
     if (chatPollTimer) {
       clearTimeout(chatPollTimer);
       chatPollTimer = null;
@@ -295,6 +496,11 @@
       if (handleChatActivity) {
         window.removeEventListener('keydown', handleChatActivity);
         window.removeEventListener('click', handleChatActivity);
+      }
+      if (handleGlobalPointerDown) window.removeEventListener('pointerdown', handleGlobalPointerDown);
+      if (handleWindowBlurOrResize) {
+        window.removeEventListener('resize', handleWindowBlurOrResize);
+        window.removeEventListener('blur', handleWindowBlurOrResize);
       }
     }
     for (const item of Object.values(typingUsers)) {
@@ -348,24 +554,66 @@
 
   function openDeleteModal(msg: any) {
     activeMenuMsgId = null;
+    closeDesktopContextMenu();
     closeMobileMsgMenu();
     messageToDelete = msg;
   }
 
+  async function togglePinMessageDirect(msg: any) {
+    if (!msg || !isOwnerOrAdmin || !currentScanId) return;
+    closeDesktopContextMenu();
+    activeMenuMsgId = null;
+    try {
+      const fd = new FormData();
+      fd.set('messageId', msg.id);
+      fd.set('pinned', String(!msg.pinned));
+      await fetch(`?/togglePinMessage&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      await loadChatSnapshot();
+    } catch (e) {
+      console.error('Failed to toggle pin:', e);
+    }
+  }
+
   async function confirmDeleteMessage() {
-    if (!messageToDelete) return;
+    if (!messageToDelete || isDeletingMessage) return;
+    const targetId = messageToDelete.id;
     isDeletingMessage = true;
     try {
       const fd = new FormData();
-      fd.set('messageId', messageToDelete.id);
-      await fetch('?/deleteMessage&id=' + currentScanId + '&tab=chat', {
+      fd.set('messageId', targetId);
+      fd.set('scan_id', currentScanId);
+      const res = await fetch(`?/deleteMessage&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
         method: 'POST',
         body: fd
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
+        const msg = payload?.data?.message || payload?.message || 'Não foi possível excluir esta mensagem.';
+        showDeepLinkNotice(String(msg));
+        messageToDelete = null;
+        return;
+      }
+
+      if (replyingTo?.id === targetId) replyingTo = null;
+      if (activeThreadMessage?.id === targetId) activeThreadMessage = null;
+      const deletedTimestamp = new Date().toISOString();
+      chatMessages = chatMessages.map((m: any) => {
+        if (m.id === targetId) {
+          return { ...m, deleted_at: deletedTimestamp, content: '' };
+        }
+        if (m.reply_to_id === targetId && m.reply_to) {
+          return { ...m, reply_to: { ...m.reply_to, deleted_at: deletedTimestamp, content: null } };
+        }
+        return m;
       });
       messageToDelete = null;
       await loadChatSnapshot();
     } catch (e) {
       console.error('Failed to delete message:', e);
+      showDeepLinkNotice('Falha de rede ao excluir a mensagem.');
     } finally {
       isDeletingMessage = false;
     }
@@ -380,17 +628,59 @@
     }, 4500);
   }
 
-  // Scroll to quoted message with deep link support
-  function scrollToMessage(id: string) {
+  // Scroll to quoted message with async around_message_id support
+  async function scrollToMessage(id: string) {
+    if (!id) return;
+    let targetMsg = chatMessages.find((m: any) => m.id === id);
+
+    if (!targetMsg && currentScanId) {
+      try {
+        const res = await fetch(
+          `/api/scan/chat?scan_id=${encodeURIComponent(currentScanId)}&around_message_id=${encodeURIComponent(id)}`,
+          { headers: { accept: 'application/json' }, cache: 'no-store' }
+        );
+        if (res.ok) {
+          const snap = await res.json().catch(() => ({}));
+          if (Array.isArray(snap.channels) && snap.channels.length > 0) chatChannels = snap.channels;
+          if (Array.isArray(snap.categories)) chatCategories = snap.categories;
+          if (Array.isArray(snap.messages) && snap.messages.length > 0) {
+            const byId = new SvelteMap<string, any>();
+            for (const m of chatMessages) byId.set(m.id, m);
+            for (const m of snap.messages) byId.set(m.id, m);
+            chatMessages = Array.from(byId.values()).sort(
+              (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+            );
+            targetMsg = byId.get(id);
+          }
+        }
+      } catch {
+        /* fallback handled below */
+      }
+    }
+
+    if (!targetMsg) {
+      showDeepLinkNotice('Esta mensagem não está mais disponível ou você não tem acesso ao canal.');
+      return;
+    }
+
+    if (targetMsg.channel_id && targetMsg.channel_id !== activeChannelId) {
+      activeChannelId = targetMsg.channel_id;
+    }
+    if (showOnlyPinned && !targetMsg.pinned) {
+      showOnlyPinned = false;
+    }
+    await tick();
+
     const el = document.getElementById('msg-' + id);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('highlight-pulse');
+      void el.offsetWidth;
       el.classList.add('highlight-pulse');
       setTimeout(() => el.classList.remove('highlight-pulse'), 2500);
 
-      const msgObj = chatMessages.find((m: any) => m.id === id);
-      if (msgObj?.deleted_at) {
-        showDeepLinkNotice('Esta mensagem não está mais disponível.');
+      if (targetMsg.deleted_at) {
+        showDeepLinkNotice('Esta mensagem foi excluída.');
       }
     } else {
       showDeepLinkNotice('Esta mensagem não está mais disponível.');
@@ -442,13 +732,121 @@
     }
   });
 
+  let isNearBottom = $state(true);
+  let hasUnseenWhileScrolledUp = $state(false);
+  let mobileChatHeightPx = $state<number | null>(null);
+  let mobileKeyboardOpen = $state(false);
+  const channelScrollCache: Record<string, number> = {};
+  let lastScrollChannelId = '';
+  const lastMessageCountByChannel: Record<string, number> = {};
+
+  function handleMessagesScroll() {
+    desktopContextMenu = null;
+    if (!messagesFeedEl) return;
+    const distanceFromBottom =
+      messagesFeedEl.scrollHeight - messagesFeedEl.scrollTop - messagesFeedEl.clientHeight;
+    isNearBottom = distanceFromBottom <= 72;
+    if (isNearBottom) {
+      hasUnseenWhileScrolledUp = false;
+    }
+    if (activeChannelId) {
+      channelScrollCache[activeChannelId] = messagesFeedEl.scrollTop;
+    }
+  }
+
+  function jumpToLatestMessages() {
+    if (!messagesFeedEl) return;
+    messagesFeedEl.scrollTo({ top: messagesFeedEl.scrollHeight, behavior: 'smooth' });
+    isNearBottom = true;
+    hasUnseenWhileScrolledUp = false;
+  }
+
+  function resetMobileWindowDrift() {
+    if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  onMount(() => {
+    if (typeof window === 'undefined') return;
+    let wasKbOpen = false;
+    const syncVisualViewport = () => {
+      const isMobile = window.innerWidth <= 768;
+      if (!isMobile) {
+        mobileChatHeightPx = null;
+        mobileKeyboardOpen = false;
+        document.body.classList.remove('nox-mobile-keyboard-open');
+        wasKbOpen = false;
+        return;
+      }
+      const vvHeight = window.visualViewport?.height || window.innerHeight;
+      const kbOpen = window.innerHeight - vvHeight > 120;
+      mobileKeyboardOpen = kbOpen;
+      document.body.classList.toggle('nox-mobile-keyboard-open', kbOpen);
+      const chromeOffset = kbOpen ? 52 : 108;
+      mobileChatHeightPx = Math.max(240, Math.round(vvHeight - chromeOffset));
+      window.scrollTo(0, 0);
+      if (kbOpen && !wasKbOpen && isNearBottom && messagesFeedEl) {
+        requestAnimationFrame(() => {
+          if (messagesFeedEl) messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+        });
+      }
+      wasKbOpen = kbOpen;
+    };
+
+    syncVisualViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncVisualViewport);
+    vv?.addEventListener('scroll', syncVisualViewport);
+    window.addEventListener('resize', syncVisualViewport);
+    return () => {
+      vv?.removeEventListener('resize', syncVisualViewport);
+      vv?.removeEventListener('scroll', syncVisualViewport);
+      window.removeEventListener('resize', syncVisualViewport);
+      document.body.classList.remove('nox-mobile-keyboard-open');
+    };
+  });
+
   $effect(() => {
     const channelId = activeChannelId;
-    const messageCount = displayedMessages.length;
-    if (!channelId || messageCount === 0 || !messagesFeedEl) return;
+    const msgs = displayedMessages;
+    const messageCount = msgs.length;
+    if (!channelId || !messagesFeedEl) return;
+
+    const channelChanged = channelId !== lastScrollChannelId;
+    const prevCount = lastMessageCountByChannel[channelId] ?? 0;
+    const lastMsg = msgs[messageCount - 1];
+    const lastAuthorIsMe = Boolean(lastMsg && (lastMsg.user_id === currentUserId || lastMsg.user?.id === currentUserId));
+
     requestAnimationFrame(() => {
-      if (messagesFeedEl) {
-        messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+      if (!messagesFeedEl) return;
+      if (channelChanged) {
+        lastScrollChannelId = channelId;
+        lastMessageCountByChannel[channelId] = messageCount;
+        const saved = channelScrollCache[channelId];
+        if (typeof saved === 'number' && saved >= 0) {
+          messagesFeedEl.scrollTop = saved;
+          const dist = messagesFeedEl.scrollHeight - messagesFeedEl.scrollTop - messagesFeedEl.clientHeight;
+          isNearBottom = dist <= 72;
+        } else {
+          messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+          isNearBottom = true;
+        }
+        hasUnseenWhileScrolledUp = false;
+        return;
+      }
+
+      if (messageCount > prevCount) {
+        lastMessageCountByChannel[channelId] = messageCount;
+        if (isNearBottom || lastAuthorIsMe) {
+          messagesFeedEl.scrollTop = messagesFeedEl.scrollHeight;
+          isNearBottom = true;
+          hasUnseenWhileScrolledUp = false;
+        } else {
+          hasUnseenWhileScrolledUp = true;
+        }
+      } else {
+        lastMessageCountByChannel[channelId] = messageCount;
       }
     });
   });
@@ -484,7 +882,104 @@
     }
   }
 
-  type MessageSegment = { type: 'text' | 'mention' | 'link'; value: string; href?: string };
+  type MessageSegment = {
+    type: 'text' | 'mention_user' | 'mention_role' | 'link' | 'image_attachment' | 'file_attachment';
+    value: string;
+    href?: string;
+    username?: string;
+    attachment?: ParsedChatAttachment;
+  };
+
+  let lightboxAttachment = $state<ParsedChatAttachment | null>(null);
+  let brokenChatImageIds = $state<Record<string, boolean>>({});
+
+  let teamLookup = $derived.by(() => {
+    const byId: Record<string, any> = {};
+    const byUsernameLower: Record<string, { username: string; displayName: string }> = {};
+    for (const m of team || []) {
+      const u = m?.members || m?.member || m;
+      const uid = m?.user_id || m?.id || u?.id;
+      const username = m?.username || u?.username || '';
+      const displayName = m?.display_name || u?.display_name || username || 'Membro';
+      const normalized = {
+        id: uid,
+        username,
+        displayName,
+        avatar_id: m?.avatar_id ?? u?.avatar_id ?? null,
+        avatar_crop: m?.avatar_crop ?? u?.avatar_crop ?? null,
+        avatar_frame_id: m?.avatar_frame_id ?? u?.avatar_frame_id ?? null,
+        equipped_comment_banner_id: m?.equipped_comment_banner_id ?? u?.equipped_comment_banner_id ?? null,
+        name_color: m?.name_color ?? u?.name_color ?? null,
+        privacy_show_cosmetics: m?.privacy_show_cosmetics ?? u?.privacy_show_cosmetics ?? true
+      };
+      if (uid) byId[String(uid)] = normalized;
+      if (username) {
+        byUsernameLower[username.toLowerCase()] = { username, displayName };
+      }
+    }
+    return { byId, byUsernameLower };
+  });
+
+  function resolveMessageAuthorProfile(msg: any, fallbackUser?: any) {
+    const u = fallbackUser || msg?.user || {};
+    const uid = msg?.user_id || u?.id;
+    const teamMember = uid ? teamLookup.byId[String(uid)] : null;
+    const privacyAllowed =
+      'privacy_show_cosmetics' in u
+        ? u.privacy_show_cosmetics !== false
+        : teamMember?.privacy_show_cosmetics !== false;
+    const rawFrame = 'avatar_frame_id' in u ? u.avatar_frame_id : (teamMember?.avatar_frame_id ?? null);
+    const rawBanner =
+      'equipped_comment_banner_id' in u
+        ? u.equipped_comment_banner_id
+        : (teamMember?.equipped_comment_banner_id ?? null);
+    const rawColor = 'name_color' in u ? u.name_color : (teamMember?.name_color ?? null);
+    return {
+      id: uid || null,
+      username: u?.username || teamMember?.username || null,
+      display_name: u?.display_name || teamMember?.displayName || null,
+      avatar_id: 'avatar_id' in u ? u.avatar_id : (teamMember?.avatar_id ?? null),
+      avatar_crop: 'avatar_crop' in u ? u.avatar_crop : (teamMember?.avatar_crop ?? null),
+      avatar_frame_id: privacyAllowed ? rawFrame : null,
+      equipped_comment_banner_id: privacyAllowed ? rawBanner : null,
+      name_color: privacyAllowed ? rawColor : null,
+      privacy_show_cosmetics: privacyAllowed
+    };
+  }
+
+  let effectivePositions = $derived.by(() => {
+    const merged: Array<{ id: string; name: string }> = [];
+    const seen: Record<string, boolean> = {};
+    const pushPos = (p: any) => {
+      const name = String(p?.name || '').trim();
+      const key = name.toLowerCase();
+      if (!name || seen[key]) return;
+      seen[key] = true;
+      merged.push({ id: String(p?.id || key), name });
+    };
+    for (const p of positions || []) pushPos(p);
+    for (const m of team || []) {
+      for (const p of m?.positions || []) pushPos(p);
+    }
+    return merged;
+  });
+
+  let roleNamesLower = $derived.by(() => {
+    const set: Record<string, boolean> = { todos: true, everyone: true };
+    for (const p of effectivePositions) {
+      if (p?.name) set[String(p.name).toLowerCase()] = true;
+    }
+    return set;
+  });
+
+  function resolveMessageAuthorUsername(msg: any): string | null {
+    if (msg?.user?.username) return String(msg.user.username);
+    const uid = msg?.user_id || msg?.user?.id;
+    if (uid && teamLookup.byId[String(uid)]?.username) {
+      return String(teamLookup.byId[String(uid)].username);
+    }
+    return null;
+  }
 
   function safeChatHref(value: string): string | null {
     if (value.startsWith('/api/scan/attachments/')) return value;
@@ -499,16 +994,35 @@
   function formatMessageSegments(text: string): MessageSegment[] {
     if (!text) return [];
     const segments: MessageSegment[] = [];
-    const token = /\[([^\]]+)\]\(([^)]+)\)|(@[a-zA-Z0-9_À-ÿ]+)/g;
+    const token = /(?:📎\s*)?\[([^\]]+)\]\(([^)]+)\)(?:\s*\(([^)]+(?:KB|MB|B|bytes))\))?|(@[a-zA-Z0-9_À-ÿ-]+)/g;
     let cursor = 0;
     for (const match of text.matchAll(token)) {
       const offset = match.index ?? 0;
       if (offset > cursor) segments.push({ type: 'text', value: text.slice(cursor, offset) });
       if (match[1] !== undefined) {
-        const href = safeChatHref(match[2]);
-        segments.push(href ? { type: 'link', value: match[1], href } : { type: 'text', value: match[0] });
+        const attachment = parseChatAttachmentLink(match[1], match[2], match[3]);
+        if (attachment) {
+          segments.push({
+            type: attachment.kind === 'image' ? 'image_attachment' : 'file_attachment',
+            value: attachment.filename,
+            href: attachment.downloadUrl,
+            attachment
+          });
+        } else {
+          const href = safeChatHref(match[2]);
+          segments.push(href ? { type: 'link', value: match[1], href } : { type: 'text', value: match[0] });
+        }
       } else {
-        segments.push({ type: 'mention', value: match[3] });
+        const rawHandle = match[4];
+        const cleanLower = rawHandle.slice(1).toLowerCase();
+        const userHit = teamLookup.byUsernameLower[cleanLower];
+        if (userHit) {
+          segments.push({ type: 'mention_user', value: rawHandle, username: userHit.username });
+        } else if (roleNamesLower[cleanLower]) {
+          segments.push({ type: 'mention_role', value: rawHandle });
+        } else {
+          segments.push({ type: 'text', value: rawHandle });
+        }
       }
       cursor = offset + match[0].length;
     }
@@ -526,33 +1040,405 @@
   let threadReplyInput = $state('');
   let isSendingThread = $state(false);
 
-  // Create Channel Modal state
+  // Category & Channel Create / Edit / Delete Modal states
+  let showCreateCategoryModal = $state(false);
+  let editingCategoryObj = $state<any | null>(null);
+  let newCategoryName = $state('');
+  let categoryPermState = $state<GranularPermissionState>(createPermissionStateFromRecord());
+  let categoryActionError = $state('');
+  let isSavingCategory = $state(false);
+
   let showCreateChannelModal = $state(false);
+  let editingChannelObj = $state<any | null>(null);
   let newChannelName = $state('');
-  let newChannelCategory = $state('GERAL');
+  let newChannelCategoryId = $state('NONE');
+  let newChannelCustomCategory = $state('');
   let newChannelType = $state<'CHAT' | 'ANNOUNCEMENT'>('CHAT');
   let newChannelDesc = $state('');
+  let newChannelInheritCategory = $state(true);
+  let channelPermState = $state<GranularPermissionState>(createPermissionStateFromRecord());
+  let createChannelError = $state('');
+  let isSavingChannel = $state(false);
+
+  let deletingCategoryObj = $state<any | null>(null);
+  let categoryDeleteConfirmed = $state(false);
+  let categoryDeleteStrategy = $state<'uncategorized' | 'move'>('uncategorized');
+  let categoryDeleteTargetId = $state('');
+  let categoryDeleteError = $state('');
+  let isDeletingCategory = $state(false);
+
+  let deletingChannelObj = $state<any | null>(null);
+  let channelDeleteConfirmed = $state(false);
+  let channelDeleteHasMessages = $state(false);
+  let channelDeleteForceWithMessages = $state(false);
+  let channelDeleteMessageCount = $state(0);
+  let channelDeleteError = $state('');
+  let isDeletingChannel = $state(false);
+
+  let adminMembersList = $derived(
+    Array.isArray(adminMembers) && adminMembers.length > 0 ? adminMembers : team || []
+  );
 
   function closeDeleteModal() {
     if (!isDeletingMessage) messageToDelete = null;
   }
 
+  function openCategoryModal(section?: any) {
+    categoryActionError = '';
+    if (section) {
+      editingCategoryObj = section;
+      newCategoryName = section.name || '';
+      categoryPermState = createPermissionStateFromRecord(section.raw || section);
+    } else {
+      editingCategoryObj = null;
+      newCategoryName = '';
+      categoryPermState = createPermissionStateFromRecord();
+    }
+    showCreateCategoryModal = true;
+  }
+
+  function closeCreateCategoryModal() {
+    showCreateCategoryModal = false;
+    editingCategoryObj = null;
+    categoryActionError = '';
+  }
+
+  function openCreateChannelForCategory(catId?: string) {
+    createChannelError = '';
+    editingChannelObj = null;
+    newChannelName = '';
+    newChannelDesc = '';
+    newChannelType = 'CHAT';
+    newChannelInheritCategory = true;
+    channelPermState = createPermissionStateFromRecord();
+    if (catId && (catId === 'NONE' || orderedChatCategories.some((c) => c.id === catId))) {
+      newChannelCategoryId = catId;
+      newChannelCustomCategory = '';
+    } else if (orderedChatCategories.length > 0) {
+      newChannelCategoryId = orderedChatCategories[0].id;
+      newChannelCustomCategory = '';
+    } else {
+      newChannelCategoryId = 'NONE';
+      newChannelCustomCategory = '';
+    }
+    showCreateChannelModal = true;
+  }
+
+  function openEditChannelModal(ch: any) {
+    createChannelError = '';
+    editingChannelObj = ch;
+    newChannelName = ch.name || '';
+    newChannelDesc = ch.description || '';
+    newChannelType = ch.type === 'ANNOUNCEMENT' || ch.type === 'ANNOUNCEMENTS' ? 'ANNOUNCEMENT' : 'CHAT';
+    if (ch.category_id && orderedChatCategories.some((c) => c.id === String(ch.category_id))) {
+      newChannelCategoryId = String(ch.category_id);
+    } else {
+      const legacyCatName = String(ch.category || '').trim().toLowerCase();
+      const matchedCat =
+        legacyCatName && legacyCatName !== 'sem categoria'
+          ? orderedChatCategories.find((c) => c.name.toLowerCase() === legacyCatName)
+          : null;
+      newChannelCategoryId = matchedCat ? matchedCat.id : 'NONE';
+    }
+    newChannelCustomCategory = '';
+    newChannelInheritCategory = newChannelCategoryId !== 'NONE' && ch.inherit_category_permissions !== false;
+    channelPermState = createPermissionStateFromRecord(ch);
+    showCreateChannelModal = true;
+  }
+
   function closeCreateChannelModal() {
     showCreateChannelModal = false;
+    editingChannelObj = null;
+    createChannelError = '';
+  }
+
+  function openDeleteCategoryModal(section: any) {
+    deletingCategoryObj = section;
+    categoryDeleteConfirmed = false;
+    categoryDeleteStrategy = 'uncategorized';
+    const altCat = orderedChatCategories.find((c) => c.id !== section.id);
+    categoryDeleteTargetId = altCat?.id || '';
+    categoryDeleteError = '';
+  }
+
+  function closeDeleteCategoryModal() {
+    if (!isDeletingCategory) deletingCategoryObj = null;
+  }
+
+  function openDeleteChannelModal(ch: any) {
+    deletingChannelObj = ch;
+    channelDeleteConfirmed = false;
+    channelDeleteHasMessages = false;
+    channelDeleteForceWithMessages = false;
+    channelDeleteMessageCount = 0;
+    channelDeleteError = '';
+  }
+
+  function closeDeleteChannelModal() {
+    if (!isDeletingChannel) deletingChannelObj = null;
+  }
+
+  async function submitCategoryForm(event: SubmitEvent) {
+    event.preventDefault();
+    if (!newCategoryName.trim() || isSavingCategory) return;
+    isSavingCategory = true;
+    categoryActionError = '';
+    try {
+      const fd = new FormData();
+      fd.set('scan_id', currentScanId);
+      fd.set('name', newCategoryName.trim());
+      if (editingCategoryObj) {
+        if (editingCategoryObj.persisted) {
+          fd.set('category_id', editingCategoryObj.id);
+        } else if (String(editingCategoryObj.id || '').startsWith('LEGACY:')) {
+          fd.set('old_category', editingCategoryObj.name);
+        }
+      }
+      appendGranularPermissionsToFormData(fd, categoryPermState, true);
+      if (editingCategoryObj) {
+        fd.set('clear_roles', '1');
+        fd.set('clear_write_roles', '1');
+      }
+      const actionName = editingCategoryObj ? 'updateCategory' : 'createCategory';
+      const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
+        categoryActionError = String(payload?.data?.message || payload?.message || 'Não foi possível salvar a categoria.');
+        return;
+      }
+      closeCreateCategoryModal();
+      await loadChatSnapshot();
+    } catch {
+      categoryActionError = 'Erro de rede ao salvar a categoria.';
+    } finally {
+      isSavingCategory = false;
+    }
+  }
+
+  async function submitChannelForm(event: SubmitEvent) {
+    event.preventDefault();
+    if (!newChannelName.trim() || isSavingChannel) return;
+    isSavingChannel = true;
+    createChannelError = '';
+    try {
+      const fd = new FormData();
+      fd.set('scan_id', currentScanId);
+      fd.set('name', newChannelName.trim());
+      fd.set('type', newChannelType);
+      fd.set('category_id', newChannelCategoryId);
+      if (newChannelCategoryId === 'CUSTOM' && newChannelCustomCategory.trim()) {
+        fd.set('category', newChannelCustomCategory.trim());
+      }
+      fd.set('description', newChannelDesc.trim());
+      const effectiveInherit = newChannelCategoryId !== 'NONE' && newChannelInheritCategory;
+      fd.set('inherit_category_permissions', effectiveInherit ? 'true' : 'false');
+      if (editingChannelObj) {
+        fd.set('channel_id', editingChannelObj.id);
+      }
+      if (!effectiveInherit) {
+        appendGranularPermissionsToFormData(fd, channelPermState, true);
+        if (editingChannelObj) {
+          fd.set('clear_roles', '1');
+          fd.set('clear_write_roles', '1');
+        }
+      } else if (editingChannelObj) {
+        appendGranularPermissionsToFormData(fd, createPermissionStateFromRecord({ type: newChannelType }), true);
+      }
+      const actionName = editingChannelObj ? 'updateChannel' : 'createChannel';
+      const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
+        createChannelError = String(payload?.data?.message || payload?.message || 'Não foi possível salvar o canal.');
+        return;
+      }
+      closeCreateChannelModal();
+      await loadChatSnapshot();
+    } catch {
+      createChannelError = 'Erro de rede ao salvar o canal.';
+    } finally {
+      isSavingChannel = false;
+    }
+  }
+
+  async function confirmDeleteCategory(event: SubmitEvent) {
+    event.preventDefault();
+    if (!deletingCategoryObj || !categoryDeleteConfirmed || isDeletingCategory) return;
+    isDeletingCategory = true;
+    categoryDeleteError = '';
+    try {
+      const fd = new FormData();
+      fd.set('scan_id', currentScanId);
+      if (deletingCategoryObj.persisted) {
+        fd.set('category_id', deletingCategoryObj.id);
+      } else {
+        fd.set('old_category', deletingCategoryObj.name);
+      }
+      fd.set('confirm_delete', 'true');
+      fd.set('channel_strategy', categoryDeleteStrategy);
+      if (categoryDeleteStrategy === 'move' && categoryDeleteTargetId) {
+        fd.set('target_category_id', categoryDeleteTargetId);
+      }
+      const res = await fetch(`?/deleteCategory&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
+        categoryDeleteError = String(payload?.data?.message || payload?.message || 'Não foi possível excluir a categoria.');
+        return;
+      }
+      deletingCategoryObj = null;
+      await loadChatSnapshot();
+    } catch {
+      categoryDeleteError = 'Erro de rede ao excluir a categoria.';
+    } finally {
+      isDeletingCategory = false;
+    }
+  }
+
+  async function archiveChannelFromModal(ch: any) {
+    if (!ch || isDeletingChannel) return;
+    isDeletingChannel = true;
+    channelDeleteError = '';
+    try {
+      const fd = new FormData();
+      fd.set('scan_id', currentScanId);
+      fd.set('channel_id', ch.id);
+      fd.set('archived', 'true');
+      const res = await fetch(`?/archiveChannel&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
+        channelDeleteError = String(payload?.data?.message || payload?.message || 'Não foi possível arquivar o canal.');
+        return;
+      }
+      deletingChannelObj = null;
+      showDeepLinkNotice(`Canal #${ch.name} arquivado com histórico preservado.`);
+      await loadChatSnapshot();
+    } catch {
+      channelDeleteError = 'Erro de rede ao arquivar canal.';
+    } finally {
+      isDeletingChannel = false;
+    }
+  }
+
+  async function confirmDeleteChannel(event: SubmitEvent) {
+    event.preventDefault();
+    if (!deletingChannelObj || !channelDeleteConfirmed || isDeletingChannel) return;
+    isDeletingChannel = true;
+    channelDeleteError = '';
+    try {
+      const fd = new FormData();
+      fd.set('scan_id', currentScanId);
+      fd.set('channel_id', deletingChannelObj.id);
+      fd.set('confirm_delete', 'true');
+      if (channelDeleteForceWithMessages) {
+        fd.set('confirm_with_messages', 'true');
+      }
+      const res = await fetch(`?/deleteChannel&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      const payload = await res.json().catch(() => null);
+      if (payload?.data?.hasMessages) {
+        channelDeleteHasMessages = true;
+        channelDeleteMessageCount = Number(payload.data.messageCount || 0);
+        channelDeleteError = String(payload.data.message || 'Este canal possui mensagens.');
+        return;
+      }
+      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
+        channelDeleteError = String(payload?.data?.message || payload?.message || 'Não foi possível excluir o canal.');
+        return;
+      }
+      const removedId = deletingChannelObj.id;
+      deletingChannelObj = null;
+      if (activeChannelId === removedId) activeChannelId = '';
+      await loadChatSnapshot();
+    } catch {
+      channelDeleteError = 'Erro de rede ao excluir o canal.';
+    } finally {
+      isDeletingChannel = false;
+    }
+  }
+
+  async function moveCategory(categoryId: string, direction: 'up' | 'down') {
+    if (!isOwnerOrAdmin || isReordering) return;
+    const items = [...orderedChatCategories];
+    const idx = items.findIndex((c) => c.id === categoryId);
+    if (idx === -1) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= items.length) return;
+    const [moved] = items.splice(idx, 1);
+    items.splice(targetIdx, 0, moved);
+    const orders = items.map((c, i) => ({ id: c.id, display_order: i * 10 }));
+    try {
+      isReordering = true;
+      const fd = new FormData();
+      fd.set('scan_id', currentScanId);
+      fd.set('orders', JSON.stringify(orders));
+      await fetch(`?/reorderCategories&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
+        method: 'POST',
+        body: fd
+      });
+      await loadChatSnapshot();
+    } catch (e) {
+      console.error('Failed to reorder categories:', e);
+    } finally {
+      isReordering = false;
+    }
   }
 
   function dismissBackdrop(event: MouseEvent, close: () => void) {
-    if (event.target === event.currentTarget) close();
+    if (event.target === event.currentTarget) {
+      if ((mobileLongPressMsg || mobileAdminContext) && Date.now() - longPressOpenedAt < 450) return;
+      close();
+    }
   }
 
   function closeOverlayOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
-    if (messageToDelete) {
+    if (lightboxAttachment) {
+      lightboxAttachment = null;
+    } else if (desktopContextMenu) {
+      closeDesktopContextMenu();
+    } else if (adminContextMenu) {
+      closeAdminContextMenu();
+    } else if (deletingCategoryObj) {
+      closeDeleteCategoryModal();
+    } else if (deletingChannelObj) {
+      closeDeleteChannelModal();
+    } else if (messageToDelete) {
       closeDeleteModal();
+    } else if (showCreateCategoryModal) {
+      closeCreateCategoryModal();
     } else if (showCreateChannelModal) {
       closeCreateChannelModal();
+    } else if (mobileAdminContext) {
+      closeMobileAdminContext();
+    } else if (showMobileChannelsDrawer) {
+      showMobileChannelsDrawer = false;
     } else if (mobileLongPressMsg) {
       closeMobileMsgMenu();
+    } else if (replyingTo) {
+      replyingTo = null;
+    }
+  }
+
+  function toggleCategoryCollapsed(catKey: string) {
+    const next = { ...collapsedCategories, [catKey]: !collapsedCategories[catKey] };
+    collapsedCategories = next;
+    try {
+      localStorage.setItem(`nox_scan_chat_collapsed_${currentScanId}`, JSON.stringify(next));
+    } catch {
+      /* ignore */
     }
   }
 
@@ -564,28 +1450,82 @@
       : channelMessages
   );
 
-  // Categories grouping
-  let channelCategories = $derived.by(() => {
-    const cats: Record<string, any[]> = {};
-    for (const c of localChannels) {
-      const cat = c.category || 'GERAL';
-      if (!cats[cat]) cats[cat] = [];
-      cats[cat].push(c);
+  // Dynamic Discord Categories & Channels grouping
+  let orderedChatCategories = $derived.by(() => {
+    const sortedCats = [...(chatCategories || [])].sort(
+      (a: any, b: any) =>
+        (a.display_order ?? 0) - (b.display_order ?? 0) ||
+        String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR')
+    );
+    const seen = new SvelteSet<string>();
+    const list: Array<{ id: string; name: string; raw?: any }> = [];
+    for (const c of sortedCats) {
+      const id = String(c?.id || '');
+      const name = String(c?.name || '').trim();
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+      list.push({ id, name, raw: c });
     }
-    return cats;
+    return list;
+  });
+
+  let groupedChannelSections = $derived.by(() => {
+    const buckets = new SvelteMap<string, any[]>();
+    for (const c of localChannels) {
+      let key = 'NONE';
+      if (c.category_id && orderedChatCategories.some((cat) => cat.id === String(c.category_id))) {
+        key = String(c.category_id);
+      } else {
+        const raw = String(c.category || '').trim();
+        if (raw && raw.toLowerCase() !== 'sem categoria') {
+          const byName = orderedChatCategories.find((cat) => cat.name.toLowerCase() === raw.toLowerCase());
+          key = byName ? byName.id : `LEGACY:${raw}`;
+        }
+      }
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key)!.push(c);
+    }
+
+    const sections: Array<{ id: string; name: string; persisted: boolean; raw?: any; channels: any[] }> = [];
+    for (const cat of orderedChatCategories) {
+      const chs = buckets.get(cat.id) || [];
+      if (chs.length > 0 || isOwnerOrAdmin) {
+        sections.push({ id: cat.id, name: cat.name, persisted: true, raw: cat.raw, channels: chs });
+      }
+      buckets.delete(cat.id);
+    }
+    for (const [key, chs] of buckets.entries()) {
+      sections.push({
+        id: key,
+        name: key === 'NONE' ? 'Sem categoria' : key.startsWith('LEGACY:') ? key.slice(7) : String(chs[0]?.category || 'Sem categoria'),
+        persisted: false,
+        channels: chs
+      });
+    }
+    return sections;
   });
 
   // Autocomplete candidate list
   let mentionCandidates = $derived.by(() => {
     if (!showMentionMenu) return [];
     const q = mentionQuery.toLowerCase();
-    const res: Array<{ type: 'user' | 'position' | 'all'; id: string; label: string; sub: string }> = [];
+    const res: Array<{
+      type: 'user' | 'position' | 'all';
+      id: string;
+      label: string;
+      sub: string;
+      avatar_id?: string | null;
+      avatar_crop?: any;
+      avatar_frame_id?: string | null;
+      display_name?: string | null;
+      username?: string | null;
+    }> = [];
 
     if (isOwnerOrAdmin && ('todos'.includes(q) || 'everyone'.includes(q))) {
       res.push({ type: 'all', id: 'all', label: '@todos', sub: 'Notifica todos os membros da Scan' });
     }
 
-    for (const p of positions) {
+    for (const p of effectivePositions) {
       if (p.name.toLowerCase().includes(q)) {
         res.push({ type: 'position', id: p.id, label: '@' + p.name, sub: 'Notifica todos os ' + p.name + 's da Scan' });
       }
@@ -598,6 +1538,10 @@
       const displayName = m.display_name || m.members?.display_name || m.member?.display_name;
       const memberId = m.id || m.members?.id || m.member?.id;
       const avatarId = m.avatar_id || m.members?.avatar_id || m.member?.avatar_id;
+      const avatarCrop = m.avatar_crop ?? m.members?.avatar_crop ?? m.member?.avatar_crop ?? null;
+      const avatarFrameId = m.privacy_show_cosmetics === false
+        ? null
+        : (m.avatar_frame_id || m.members?.avatar_frame_id || m.member?.avatar_frame_id || null);
       if (username) {
         const matchName = (displayName || '').toLowerCase().includes(q) || username.toLowerCase().includes(q);
         if (matchName) {
@@ -607,6 +1551,8 @@
             label: '@' + username,
             sub: displayName || m.role || '',
             avatar_id: avatarId,
+            avatar_crop: avatarCrop,
+            avatar_frame_id: avatarFrameId,
             display_name: displayName,
             username: username
           });
@@ -677,106 +1623,194 @@
 
 <svelte:window onkeydown={closeOverlayOnEscape} />
 
-<div class="chat-module-root">
+<div
+  class="chat-module-root"
+  class:is-mobile-keyboard-open={mobileKeyboardOpen}
+  style={mobileChatHeightPx ? `--chat-mobile-height: ${mobileChatHeightPx}px;` : ''}
+>
   <!-- Left Sidebar: Channels & Categories -->
   <aside class="chat-channels-sidebar">
     <div class="channels-sidebar-header">
       <span class="channels-header-title">CANAIS DA SCAN</span>
       {#if isOwnerOrAdmin}
-        <button
-          type="button"
-          class="btn-icon-xs"
-          title="Criar novo canal"
-          onclick={() => (showCreateChannelModal = true)}
-        >
-          <Plus size={14} />
-        </button>
+        <div class="channels-sidebar-admin-btns">
+          <button
+            type="button"
+            class="btn-icon-xs"
+            data-testid="chat-btn-new-category"
+            title="Criar categoria"
+            onclick={() => openCategoryModal()}
+          >
+            <FolderPlus size={14} />
+          </button>
+          <button
+            type="button"
+            class="btn-icon-xs"
+            data-testid="chat-btn-new-channel"
+            title="Criar novo canal"
+            onclick={() => openCreateChannelForCategory()}
+          >
+            <Plus size={14} />
+          </button>
+        </div>
       {/if}
     </div>
 
     <div class="channels-list-scroll">
-      {#each Object.entries(channelCategories) as [category, chList] (category)}
-        <div class="category-block">
-          <span class="category-name">{category}</span>
-          <div class="category-channels">
-            {#each chList as ch, chIdx (ch.id)}
-              <div
-                class="channel-nav-item-wrapper"
-                class:is-dragged={draggedChannelId === ch.id}
-                class:drag-over={dragOverChannelId === ch.id}
-                draggable={isOwnerOrAdmin}
-                ondragstart={(e) => {
-                  if (!isOwnerOrAdmin) return;
-                  draggedChannelId = ch.id;
-                  e.dataTransfer?.setData('text/plain', ch.id);
-                }}
-                ondragover={(e) => {
-                  if (!isOwnerOrAdmin) return;
-                  e.preventDefault();
-                  dragOverChannelId = ch.id;
-                }}
-                ondragleave={() => {
-                  if (dragOverChannelId === ch.id) dragOverChannelId = null;
-                }}
-                ondrop={(e) => {
-                  e.preventDefault();
-                  handleDropChannel(ch.id);
-                }}
+      {#each groupedChannelSections as section (section.id)}
+        {@const isCollapsed = Boolean(collapsedCategories[section.id])}
+        <div class="category-block" data-category-id={section.id}>
+          <div
+            class="category-header-row"
+            role={isOwnerOrAdmin && section.id !== 'NONE' ? 'button' : undefined}
+            tabindex={isOwnerOrAdmin && section.id !== 'NONE' ? 0 : undefined}
+            oncontextmenu={(e) => {
+              if (isOwnerOrAdmin && section.id !== 'NONE') openAdminContextMenu(e, 'category', section);
+            }}
+            ontouchstart={(e) => startAdminLongPress(e, 'category', section)}
+            ontouchmove={handleLongPressMove}
+            ontouchend={cancelLongPress}
+            ontouchcancel={cancelLongPress}
+          >
+            <button
+              type="button"
+              class="category-toggle-btn"
+              aria-expanded={!isCollapsed}
+              onclick={() => toggleCategoryCollapsed(section.id)}
+            >
+              {#if isCollapsed}
+                <ChevronRight size={12} />
+              {:else}
+                <ChevronDown size={12} />
+              {/if}
+              <span class="category-name">{section.name}</span>
+              {#if section.raw?.is_private}
+                <Shield size={11} class="private-badge" title="Categoria restrita" />
+              {/if}
+            </button>
+            {#if isOwnerOrAdmin && section.id !== 'NONE'}
+              <button
+                type="button"
+                class="btn-cat-add-ch"
+                title="Permissões e renomear categoria {section.name}"
+                aria-label="Permissões e renomear categoria {section.name}"
+                onclick={(e) => { e.stopPropagation(); openCategoryModal(section); }}
               >
-                {#if isOwnerOrAdmin}
-                  <span class="drag-handle" title="Arraste para reordenar canal">
-                    <GripVertical size={13} />
-                  </span>
-                {/if}
-
-                <button
-                  type="button"
-                  class="channel-nav-item"
-                  class:active={ch.id === activeChannelId}
-                  onclick={() => {
-                    activeChannelId = ch.id;
-                    showOnlyPinned = false;
-                    activeThreadMessage = null;
-                    replyingTo = null;
-                    editingMessageId = null;
+                <Edit2 size={11} />
+              </button>
+            {/if}
+            {#if isOwnerOrAdmin && section.persisted}
+              <button
+                type="button"
+                class="btn-cat-add-ch"
+                title="Novo canal em {section.name}"
+                aria-label="Novo canal em {section.name}"
+                onclick={() => openCreateChannelForCategory(section.id)}
+              >
+                <Plus size={12} />
+              </button>
+            {/if}
+          </div>
+          {#if !isCollapsed}
+            <div class="category-channels">
+              {#each section.channels as ch, chIdx (ch.id)}
+                <div
+                  class="channel-nav-item-wrapper"
+                  class:is-dragged={draggedChannelId === ch.id}
+                  class:drag-over={dragOverChannelId === ch.id}
+                  draggable={isOwnerOrAdmin}
+                  oncontextmenu={(e) => {
+                    if (isOwnerOrAdmin) openAdminContextMenu(e, 'channel', ch);
+                  }}
+                  ontouchstart={(e) => startAdminLongPress(e, 'channel', ch)}
+                  ontouchmove={handleLongPressMove}
+                  ontouchend={cancelLongPress}
+                  ontouchcancel={cancelLongPress}
+                  ondragstart={(e) => {
+                    if (!isOwnerOrAdmin) return;
+                    draggedChannelId = ch.id;
+                    e.dataTransfer?.setData('text/plain', ch.id);
+                  }}
+                  ondragover={(e) => {
+                    if (!isOwnerOrAdmin) return;
+                    e.preventDefault();
+                    dragOverChannelId = ch.id;
+                  }}
+                  ondragleave={() => {
+                    if (dragOverChannelId === ch.id) dragOverChannelId = null;
+                  }}
+                  ondrop={(e) => {
+                    e.preventDefault();
+                    handleDropChannel(ch.id);
                   }}
                 >
-                  {#if ch.type === 'ANNOUNCEMENT'}
-                    <Megaphone size={14} class="channel-icon icon-announcement" />
-                  {:else}
-                    <Hash size={14} class="channel-icon" />
+                  {#if isOwnerOrAdmin}
+                    <span class="drag-handle" title="Arraste para reordenar canal">
+                      <GripVertical size={13} />
+                    </span>
                   {/if}
-                  <span class="channel-label">{ch.name}</span>
-                  {#if ch.is_private}
-                    <Shield size={11} class="private-badge" title="Canal Privado" />
-                  {/if}
-                </button>
 
-                {#if isOwnerOrAdmin}
-                  <div class="channel-order-controls">
-                    <button
-                      type="button"
-                      class="btn-order-arrow"
-                      title="Mover canal para cima"
-                      disabled={chIdx === 0 || isReordering}
-                      onclick={(e) => { e.stopPropagation(); moveChannel(ch.id, 'up'); }}
-                    >
-                      ▲
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-order-arrow"
-                      title="Mover canal para baixo"
-                      disabled={chIdx === chList.length - 1 || isReordering}
-                      onclick={(e) => { e.stopPropagation(); moveChannel(ch.id, 'down'); }}
-                    >
-                      ▼
-                    </button>
-                  </div>
-                {/if}
-              </div>
-            {/each}
-          </div>
+                  <button
+                    type="button"
+                    class="channel-nav-item"
+                    class:active={ch.id === activeChannelId}
+                    onclick={() => {
+                      activeChannelId = ch.id;
+                      showOnlyPinned = false;
+                      activeThreadMessage = null;
+                      replyingTo = null;
+                      editingMessageId = null;
+                    }}
+                  >
+                    {#if ch.type === 'ANNOUNCEMENT'}
+                      <Megaphone size={14} class="channel-icon icon-announcement" />
+                    {:else}
+                      <Hash size={14} class="channel-icon" />
+                    {/if}
+                    <span class="channel-label">{ch.name}</span>
+                    {#if ch.effective_is_private ?? ch.is_private}
+                      <Shield size={11} class="private-badge" title="Canal Privado" />
+                    {/if}
+                    {#if (ch.effective_write_mode ?? ch.write_mode) === 'READ_ONLY'}
+                      <Lock size={11} class="private-badge" title="Somente leitura" />
+                    {/if}
+                  </button>
+
+                  {#if isOwnerOrAdmin}
+                    <div class="channel-order-controls">
+                      <button
+                        type="button"
+                        class="btn-order-arrow"
+                        title="Editar canal e permissões"
+                        aria-label="Editar canal #{ch.name}"
+                        onclick={(e) => { e.stopPropagation(); openEditChannelModal(ch); }}
+                      >
+                        <Edit2 size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-order-arrow"
+                        title="Mover canal para cima"
+                        disabled={chIdx === 0 || isReordering}
+                        onclick={(e) => { e.stopPropagation(); moveChannel(ch.id, 'up'); }}
+                      >
+                        ▲
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-order-arrow"
+                        title="Mover canal para baixo"
+                        disabled={chIdx === section.channels.length - 1 || isReordering}
+                        onclick={(e) => { e.stopPropagation(); moveChannel(ch.id, 'down'); }}
+                      >
+                        ▼
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/each}
     </div>
@@ -811,6 +1845,16 @@
       <div class="channel-header-controls">
         <button
           type="button"
+          class="btn-control-pill btn-mobile-channels"
+          data-testid="btn-mobile-channels-drawer"
+          title="Categorias e canais"
+          onclick={() => (showMobileChannelsDrawer = true)}
+        >
+          <Menu size={13} />
+          <span>Canais</span>
+        </button>
+        <button
+          type="button"
           class="btn-control-pill"
           class:active={showOnlyPinned}
           title="Ver mensagens fixadas"
@@ -823,7 +1867,12 @@
     </header>
 
     <!-- Messages Scroll Feed -->
-    <div class="messages-feed-viewport" bind:this={messagesFeedEl}>
+    <div class="messages-feed-viewport" bind:this={messagesFeedEl} onscroll={handleMessagesScroll}>
+      {#if hasUnseenWhileScrolledUp}
+        <button type="button" class="btn-jump-new-messages" onclick={jumpToLatestMessages}>
+          <span>Novas mensagens ↓</span>
+        </button>
+      {/if}
       {#if deepLinkNotice}
         <div class="deep-link-notice-banner">
           <Shield size={14} />
@@ -877,7 +1926,25 @@
                 </div>
               </div>
             {:else}
-              <div class="message-card" id="msg-{msg.id}" class:pinned={msg.pinned} class:is-grouped={isGrouped}>
+              {@const authorUsername = resolveMessageAuthorUsername(msg)}
+              {@const authorDisplay = msg.user?.display_name || msg.user?.username || 'Membro'}
+              {@const authorProfile = resolveMessageAuthorProfile(msg)}
+              {@const authorCommentBanner = !isGrouped ? resolveEquippedCommentBanner(authorProfile) : null}
+              {@const authorColor = getNameColorInfo(authorProfile.name_color)}
+              <div
+                class="message-card"
+                id="msg-{msg.id}"
+                class:pinned={msg.pinned}
+                class:is-grouped={isGrouped}
+                class:has-comment-banner={!!authorCommentBanner}
+                oncontextmenu={(e) => openDesktopContextMenu(e, msg)}
+              >
+                {#if authorCommentBanner}
+                  <div class="chat-banner-backdrop-wrap" aria-hidden="true">
+                    <div class="chat-comment-banner-bg" style="background: {authorCommentBanner};"></div>
+                    <div class="chat-comment-banner-mask"></div>
+                  </div>
+                {/if}
                 {#if msg.reply_to_id}
                   <button
                     type="button"
@@ -897,18 +1964,35 @@
 
               <div
                 class="message-card-inner"
-                ontouchstart={() => startLongPress(msg)}
+                ontouchstart={(e) => startLongPress(e, msg)}
                 ontouchend={cancelLongPress}
-                ontouchmove={cancelLongPress}
+                ontouchcancel={cancelLongPress}
+                ontouchmove={handleLongPressMove}
               >
                 <div class="message-avatar-col">
                   {#if isGrouped}
                     <span class="grouped-hover-time">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
+                  {:else if authorUsername}
+                    <a href="/u/{authorUsername}" class="chat-author-avatar-link" title="Ver perfil de {authorDisplay}">
+                      <UserAvatar
+                        user={authorProfile}
+                        displayName={authorDisplay}
+                        avatarId={authorProfile.avatar_id}
+                        crop={authorProfile.avatar_crop}
+                        frameId={authorProfile.avatar_frame_id}
+                        size={36}
+                        loading="eager"
+                      />
+                    </a>
                   {:else}
                     <UserAvatar
-                      displayName={msg.user?.display_name || msg.user?.username || 'Membro'}
-                      avatarId={msg.user?.avatar_id}
+                      user={authorProfile}
+                      displayName={authorDisplay}
+                      avatarId={authorProfile.avatar_id}
+                      crop={authorProfile.avatar_crop}
+                      frameId={authorProfile.avatar_frame_id}
                       size={36}
+                      loading="eager"
                     />
                   {/if}
                 </div>
@@ -916,7 +2000,13 @@
                 <div class="message-body-col">
                   {#if !isGrouped}
                     <div class="message-meta-row">
-                      <span class="author-name">{msg.user?.display_name || msg.user?.username || 'Membro'}</span>
+                      {#if authorUsername}
+                        <a href="/u/{authorUsername}" class="author-name author-name-link {authorColor.className}" style={authorColor.style} title="Abrir perfil de {authorDisplay}">
+                          {authorDisplay}
+                        </a>
+                      {:else}
+                        <span class="author-name {authorColor.className}" style={authorColor.style}>{authorDisplay}</span>
+                      {/if}
                       <span class="msg-timestamp">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
                       {#if msg.is_edited}
                         <span class="edited-tag" title="Editada">(editado)</span>
@@ -960,10 +2050,75 @@
                   {:else}
                     <div class="message-content-text">
                       {#each formatMessageSegments(msg.content) as segment, segmentIndex (`${msg.id}:${segmentIndex}`)}
-                        {#if segment.type === 'link' && segment.href}
+                        {#if segment.type === 'image_attachment' && segment.attachment}
+                          {@const att = segment.attachment}
+                          {#if !brokenChatImageIds[att.id]}
+                            <div class="chat-image-attachment-card" data-testid="chat-image-preview">
+                              <button
+                                type="button"
+                                class="chat-img-thumb-btn"
+                                title="Ampliar {att.filename}"
+                                aria-label="Ampliar imagem {att.filename}"
+                                onclick={() => (lightboxAttachment = att)}
+                              >
+                                <img
+                                  src={att.previewUrl}
+                                  alt={att.filename}
+                                  loading="lazy"
+                                  class="chat-img-thumb"
+                                  onerror={() => {
+                                    brokenChatImageIds = { ...brokenChatImageIds, [att.id]: true };
+                                  }}
+                                />
+                              </button>
+                              <div class="chat-img-meta-bar">
+                                <span class="chat-att-name" title={att.filename}>{att.filename}</span>
+                                {#if att.sizeLabel}
+                                  <span class="chat-att-size">{att.sizeLabel}</span>
+                                {/if}
+                                <a
+                                  href={att.downloadUrl}
+                                  download={att.filename}
+                                  class="chat-att-download-link"
+                                  title="Baixar {att.filename}"
+                                >
+                                  <Download size={12} />
+                                  <span>Baixar</span>
+                                </a>
+                              </div>
+                            </div>
+                          {:else}
+                            <div class="chat-file-attachment-card">
+                              <FileText size={16} class="chat-file-ico" />
+                              <div class="chat-file-info">
+                                <span class="chat-att-name">{att.filename}</span>
+                                {#if att.sizeLabel}<span class="chat-att-size">{att.sizeLabel}</span>{/if}
+                              </div>
+                              <a href={att.downloadUrl} download={att.filename} class="chat-att-download-link">
+                                <Download size={13} />
+                                <span>Baixar</span>
+                              </a>
+                            </div>
+                          {/if}
+                        {:else if segment.type === 'file_attachment' && segment.attachment}
+                          {@const att = segment.attachment}
+                          <div class="chat-file-attachment-card" data-testid="chat-file-attachment">
+                            <FileText size={16} class="chat-file-ico" />
+                            <div class="chat-file-info">
+                              <span class="chat-att-name" title={att.filename}>{att.filename}</span>
+                              {#if att.sizeLabel}<span class="chat-att-size">{att.sizeLabel}</span>{/if}
+                            </div>
+                            <a href={att.downloadUrl} download={att.filename} class="chat-att-download-link">
+                              <Download size={13} />
+                              <span>Baixar</span>
+                            </a>
+                          </div>
+                        {:else if segment.type === 'link' && segment.href}
                           <a href={segment.href} target="_blank" rel="noopener noreferrer" class="chat-file-link">{segment.value}</a>
-                        {:else if segment.type === 'mention'}
-                          <span class="mention-tag">{segment.value}</span>
+                        {:else if segment.type === 'mention_user' && segment.username}
+                          <a href="/u/{segment.username}" class="mention-tag mention-user-link" title="Abrir perfil de {segment.value}">{segment.value}</a>
+                        {:else if segment.type === 'mention_role'}
+                          <span class="mention-tag mention-role-pill">{segment.value}</span>
                         {:else}
                           {segment.value}
                         {/if}
@@ -1082,17 +2237,19 @@
                             <span>Excluir mensagem</span>
                           </button>
                         {/if}
-                        <button
-                          type="button"
-                          class="dropdown-item"
-                          onclick={() => {
-                            navigator.clipboard.writeText(msg.content);
-                            activeMenuMsgId = null;
-                          }}
-                        >
-                          <Copy size={13} />
-                          <span>Copiar texto</span>
-                        </button>
+                        {#if msg.content?.trim()}
+                          <button
+                            type="button"
+                            class="dropdown-item"
+                            onclick={() => {
+                              copyMessageText(msg.content);
+                              activeMenuMsgId = null;
+                            }}
+                          >
+                            <Copy size={13} />
+                            <span>Copiar texto</span>
+                          </button>
+                        {/if}
                       </div>
                     {/if}
                   </div>
@@ -1124,10 +2281,15 @@
 
     <!-- Message Composer Bar -->
     <div class="composer-container">
-      {#if activeChannel?.type === 'ANNOUNCEMENT' && !isOwnerOrAdmin}
-        <div class="announcement-readonly-banner">
-          <Megaphone size={14} />
-          <span>Apenas Administradores e Donos da Scan podem postar neste canal de avisos.</span>
+      {#if activeChannel?.can_post === false || (activeChannel?.can_post === undefined && activeChannel?.type === 'ANNOUNCEMENT' && !isOwnerOrAdmin)}
+        <div class="announcement-readonly-banner" data-testid="chat-readonly-banner">
+          {#if activeChannel?.type === 'ANNOUNCEMENT'}
+            <Megaphone size={14} />
+            <span>Apenas Gerentes e o Dono da Scan podem postar neste canal de avisos.</span>
+          {:else}
+            <Lock size={14} />
+            <span>Você tem permissão somente de leitura neste canal.</span>
+          {/if}
         </div>
       {:else}
         {#if typingText}
@@ -1144,7 +2306,11 @@
             <div class="reply-banner-left">
               <CornerDownRight size={13} class="text-indigo-400" />
               <span class="replying-to-text">Respondendo a <strong>@{replyingTo.user?.display_name || replyingTo.user?.username || 'Membro'}</strong>:</span>
-              <span class="replying-preview">"{replyingTo.content.slice(0, 50)}..."</span>
+              <span class="replying-preview">
+                {replyingTo.content?.trim()
+                  ? `"${replyingTo.content.trim().slice(0, 60)}${replyingTo.content.trim().length > 60 ? '...' : ''}"`
+                  : '[Anexo]'}
+              </span>
             </div>
             <button type="button" class="btn-cancel-reply" onclick={() => (replyingTo = null)} title="Cancelar resposta">
               <X size={14} />
@@ -1166,6 +2332,8 @@
                 {#if cand.type === 'user'}
                   <UserAvatar
                     avatarId={cand.avatar_id}
+                    crop={cand.avatar_crop}
+                    frameId={cand.avatar_frame_id}
                     displayName={cand.display_name || cand.label.replace(/^@/, '')}
                     size={28}
                   />
@@ -1209,6 +2377,7 @@
               placeholder="Conversar em #{activeChannel?.name || 'geral'}... (Shift+Enter para nova linha, @ para mencionar)"
               bind:value={messageInput}
               onkeydown={handleInputKeyDown}
+              onblur={resetMobileWindowDrift}
               oninput={(e) => handleInputChange((e.target as HTMLTextAreaElement).value)}
               disabled={isSubmitting}
               rows={2}
@@ -1263,38 +2432,364 @@
     </div>
   </main>
 
+  <!-- Desktop right-click context menu -->
+  {#if desktopContextMenu}
+    {@const ctxMsg = desktopContextMenu.msg}
+    <div
+      bind:this={desktopMenuEl}
+      class="desktop-context-menu"
+      data-testid="msg-context-menu"
+      role="menu"
+      aria-label="Ações da mensagem"
+      tabindex="-1"
+      style="left: {desktopContextMenu.x}px; top: {desktopContextMenu.y}px;"
+      onkeydown={handleDesktopMenuKeydown}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        class="context-menu-item"
+        onclick={() => {
+          replyingTo = ctxMsg;
+          closeDesktopContextMenu();
+          textareaEl?.focus();
+        }}
+      >
+        <CornerDownRight size={14} />
+        <span>Responder</span>
+      </button>
+
+      {#if ctxMsg.content?.trim()}
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item"
+          onclick={() => {
+            copyMessageText(ctxMsg.content);
+            closeDesktopContextMenu();
+          }}
+        >
+          <Copy size={14} />
+          <span>Copiar texto</span>
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        role="menuitem"
+        class="context-menu-item"
+        onclick={() => {
+          activeEmojiPickerMsgId = ctxMsg.id;
+          closeDesktopContextMenu();
+        }}
+      >
+        <Smile size={14} />
+        <span>Reagir</span>
+      </button>
+
+      {#if ctxMsg.user_id === currentUserId}
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item"
+          onclick={() => {
+            editingMessageId = ctxMsg.id;
+            editingContent = ctxMsg.content;
+            closeDesktopContextMenu();
+          }}
+        >
+          <Edit2 size={14} />
+          <span>Editar mensagem</span>
+        </button>
+      {/if}
+
+      {#if isOwnerOrAdmin}
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item"
+          onclick={() => togglePinMessageDirect(ctxMsg)}
+        >
+          <Pin size={14} />
+          <span>{ctxMsg.pinned ? 'Desafixar mensagem' : 'Fixar mensagem'}</span>
+        </button>
+      {/if}
+
+      {#if ctxMsg.user_id === currentUserId || isOwnerOrAdmin}
+        <div class="context-menu-divider"></div>
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item danger"
+          onclick={() => openDeleteModal(ctxMsg)}
+        >
+          <Trash2 size={14} />
+          <span>Excluir mensagem</span>
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   <!-- Mobile long-press context menu -->
   {#if mobileLongPressMsg}
     <div class="mobile-msg-menu-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeMobileMsgMenu)}>
-      <div class="mobile-msg-menu" role="menu" aria-label="Ações da mensagem" tabindex="-1">
+      <div class="mobile-msg-menu" data-testid="mobile-msg-context-menu" role="menu" aria-label="Ações da mensagem" tabindex="-1">
         <div class="mobile-msg-menu-header">
           <span class="mobile-menu-author">{mobileLongPressMsg.user?.display_name || mobileLongPressMsg.user?.username || 'Membro'}</span>
           <span class="mobile-menu-preview">{mobileLongPressMsg.content?.slice(0, 60)}{mobileLongPressMsg.content?.length > 60 ? '...' : ''}</span>
         </div>
-        <button type="button" class="mobile-menu-item" onclick={() => { replyingTo = mobileLongPressMsg; closeMobileMsgMenu(); if (textareaEl) textareaEl.focus(); }}>
+        <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { replyingTo = mobileLongPressMsg; closeMobileMsgMenu(); if (textareaEl) textareaEl.focus(); }}>
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
           <span>Responder</span>
         </button>
-        <button type="button" class="mobile-menu-item" onclick={() => { activeEmojiPickerMsgId = mobileLongPressMsg.id; closeMobileMsgMenu(); }}>
+        {#if mobileLongPressMsg.content?.trim()}
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { copyMessageText(mobileLongPressMsg.content); closeMobileMsgMenu(); }}>
+            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Copiar texto</span>
+          </button>
+        {/if}
+        <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { activeEmojiPickerMsgId = mobileLongPressMsg.id; closeMobileMsgMenu(); }}>
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
           <span>Reagir</span>
         </button>
         {#if mobileLongPressMsg.user_id === currentUserId}
-          <button type="button" class="mobile-menu-item" onclick={() => { editingMessageId = mobileLongPressMsg.id; editingContent = mobileLongPressMsg.content; closeMobileMsgMenu(); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { editingMessageId = mobileLongPressMsg.id; editingContent = mobileLongPressMsg.content; closeMobileMsgMenu(); }}>
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
             <span>Editar</span>
           </button>
         {/if}
-        <button type="button" class="mobile-menu-item" onclick={() => { navigator.clipboard.writeText(mobileLongPressMsg.content); closeMobileMsgMenu(); }}>
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          <span>Copiar texto</span>
-        </button>
         {#if mobileLongPressMsg.user_id === currentUserId || isOwnerOrAdmin}
-          <button type="button" class="mobile-menu-item danger" onclick={() => { openDeleteModal(mobileLongPressMsg); }}>
+          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { openDeleteModal(mobileLongPressMsg); }}>
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-            <span>Excluir</span>
+            <span>Excluir mensagem</span>
           </button>
         {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Desktop right-click context menu for Categories & Channels -->
+  {#if adminContextMenu && isOwnerOrAdmin}
+    {@const activeAdminMenu = adminContextMenu}
+    {@const targetCatIdx = activeAdminMenu.kind === 'category'
+      ? orderedChatCategories.findIndex((c) => c.id === activeAdminMenu.target?.id)
+      : -1}
+    {@const targetChIdx = activeAdminMenu.kind === 'channel'
+      ? localChannels.findIndex((c) => c.id === activeAdminMenu.target?.id)
+      : -1}
+    <div
+      bind:this={adminMenuEl}
+      class="desktop-context-menu"
+      data-testid={activeAdminMenu.kind === 'category' ? 'cat-context-menu' : 'ch-context-menu'}
+      role="menu"
+      aria-label={activeAdminMenu.kind === 'category' ? 'Ações da categoria' : 'Ações do canal'}
+      tabindex="-1"
+      style="left: {activeAdminMenu.x}px; top: {activeAdminMenu.y}px;"
+    >
+      {#if activeAdminMenu.kind === 'category'}
+        {@const sec = activeAdminMenu.target}
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = sec; closeAdminContextMenu(); if (target) openCategoryModal(target); }}>
+          <Edit2 size={14} />
+          <span>Renomear / Permissões</span>
+        </button>
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = sec; closeAdminContextMenu(); if (target) openCreateChannelForCategory(target.persisted ? target.id : undefined); }}>
+          <Plus size={14} />
+          <span>Novo canal nesta categoria</span>
+        </button>
+        {#if sec.persisted}
+          <button type="button" role="menuitem" class="context-menu-item" disabled={targetCatIdx <= 0} onclick={() => { const targetId = sec.id; closeAdminContextMenu(); moveCategory(targetId, 'up'); }}>
+            <ArrowUp size={14} />
+            <span>Mover categoria para cima</span>
+          </button>
+          <button type="button" role="menuitem" class="context-menu-item" disabled={targetCatIdx === -1 || targetCatIdx >= orderedChatCategories.length - 1} onclick={() => { const targetId = sec.id; closeAdminContextMenu(); moveCategory(targetId, 'down'); }}>
+            <ArrowDown size={14} />
+            <span>Mover categoria para baixo</span>
+          </button>
+        {/if}
+        <div class="context-menu-divider" role="separator"></div>
+        <button type="button" role="menuitem" class="context-menu-item danger" onclick={() => { const target = sec; closeAdminContextMenu(); if (target) openDeleteCategoryModal(target); }}>
+          <Trash2 size={14} />
+          <span>Excluir categoria</span>
+        </button>
+      {:else}
+        {@const ch = activeAdminMenu.target}
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = ch; closeAdminContextMenu(); if (target) openEditChannelModal(target); }}>
+          <Edit2 size={14} />
+          <span>Editar canal e permissões</span>
+        </button>
+        <button type="button" role="menuitem" class="context-menu-item" disabled={targetChIdx <= 0} onclick={() => { const targetId = ch.id; closeAdminContextMenu(); moveChannel(targetId, 'up'); }}>
+          <ArrowUp size={14} />
+          <span>Mover canal para cima</span>
+        </button>
+        <button type="button" role="menuitem" class="context-menu-item" disabled={targetChIdx === -1 || targetChIdx >= localChannels.length - 1} onclick={() => { const targetId = ch.id; closeAdminContextMenu(); moveChannel(targetId, 'down'); }}>
+          <ArrowDown size={14} />
+          <span>Mover canal para baixo</span>
+        </button>
+        <button type="button" role="menuitem" class="context-menu-item" onclick={() => { const target = ch; closeAdminContextMenu(); if (target) archiveChannelFromModal(target); }}>
+          <Archive size={14} />
+          <span>Arquivar canal</span>
+        </button>
+        <div class="context-menu-divider" role="separator"></div>
+        <button type="button" role="menuitem" class="context-menu-item danger" onclick={() => { const target = ch; closeAdminContextMenu(); if (target) openDeleteChannelModal(target); }}>
+          <Trash2 size={14} />
+          <span>Excluir canal</span>
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Mobile long-press context menu for Categories & Channels -->
+  {#if mobileAdminContext && isOwnerOrAdmin}
+    {@const activeMobileAdmin = mobileAdminContext}
+    <div class="mobile-msg-menu-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeMobileAdminContext)}>
+      <div
+        class="mobile-msg-menu"
+        data-testid={activeMobileAdmin.kind === 'category' ? 'mobile-cat-context-menu' : 'mobile-ch-context-menu'}
+        role="menu"
+        aria-label={activeMobileAdmin.kind === 'category' ? 'Ações da categoria' : 'Ações do canal'}
+        tabindex="-1"
+      >
+        {#if activeMobileAdmin.kind === 'category'}
+          {@const sec = activeMobileAdmin.target}
+          {@const targetCatIdx = orderedChatCategories.findIndex((c) => c.id === sec.id)}
+          <div class="mobile-msg-menu-header">
+            <span class="mobile-menu-author">Categoria: {sec.name}</span>
+          </div>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = sec; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openCategoryModal(target); }}>
+            <Edit2 size={16} />
+            <span>Renomear / Permissões</span>
+          </button>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = sec; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openCreateChannelForCategory(target.persisted ? target.id : undefined); }}>
+            <Plus size={16} />
+            <span>Novo canal nesta categoria</span>
+          </button>
+          {#if sec.persisted}
+            <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetCatIdx <= 0} onclick={() => { const targetId = sec.id; closeMobileAdminContext(); moveCategory(targetId, 'up'); }}>
+              <ArrowUp size={16} />
+              <span>Mover categoria para cima</span>
+            </button>
+            <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetCatIdx === -1 || targetCatIdx >= orderedChatCategories.length - 1} onclick={() => { const targetId = sec.id; closeMobileAdminContext(); moveCategory(targetId, 'down'); }}>
+              <ArrowDown size={16} />
+              <span>Mover categoria para baixo</span>
+            </button>
+          {/if}
+          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { const target = sec; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openDeleteCategoryModal(target); }}>
+            <Trash2 size={16} />
+            <span>Excluir categoria</span>
+          </button>
+        {:else}
+          {@const ch = activeMobileAdmin.target}
+          {@const targetChIdx = localChannels.findIndex((c) => c.id === ch.id)}
+          <div class="mobile-msg-menu-header">
+            <span class="mobile-menu-author">#{ch.name}</span>
+          </div>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = ch; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openEditChannelModal(target); }}>
+            <Edit2 size={16} />
+            <span>Editar canal e permissões</span>
+          </button>
+          <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetChIdx <= 0} onclick={() => { const targetId = ch.id; closeMobileAdminContext(); moveChannel(targetId, 'up'); }}>
+            <ArrowUp size={16} />
+            <span>Mover canal para cima</span>
+          </button>
+          <button type="button" role="menuitem" class="mobile-menu-item" disabled={targetChIdx === -1 || targetChIdx >= localChannels.length - 1} onclick={() => { const targetId = ch.id; closeMobileAdminContext(); moveChannel(targetId, 'down'); }}>
+            <ArrowDown size={16} />
+            <span>Mover canal para baixo</span>
+          </button>
+          <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const target = ch; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) archiveChannelFromModal(target); }}>
+            <Archive size={16} />
+            <span>Arquivar canal</span>
+          </button>
+          <button type="button" role="menuitem" class="mobile-menu-item danger" onclick={() => { const target = ch; closeMobileAdminContext(); showMobileChannelsDrawer = false; if (target) openDeleteChannelModal(target); }}>
+            <Trash2 size={16} />
+            <span>Excluir canal</span>
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <!-- Mobile Channels & Categories Drawer -->
+  {#if showMobileChannelsDrawer}
+    <div class="modal-backdrop" role="presentation" onclick={(e) => dismissBackdrop(e, () => (showMobileChannelsDrawer = false))}>
+      <div class="modal-card-sm modal-card-wide mobile-channels-drawer-card" data-testid="mobile-channels-drawer" role="dialog" aria-modal="true" aria-label="Categorias e Canais" tabindex="-1">
+        <div class="modal-header">
+          <h3 class="modal-title">Categorias e Canais</h3>
+          <div class="drawer-header-actions">
+            {#if isOwnerOrAdmin}
+              <button type="button" class="btn-icon-xs" title="Nova Categoria" onclick={() => { showMobileChannelsDrawer = false; openCategoryModal(); }}>
+                <FolderPlus size={15} />
+              </button>
+              <button type="button" class="btn-icon-xs" title="Novo Canal" onclick={() => { showMobileChannelsDrawer = false; openCreateChannelForCategory(); }}>
+                <Plus size={15} />
+              </button>
+            {/if}
+            <button type="button" class="btn-icon-xs" aria-label="Fechar canais" onclick={() => (showMobileChannelsDrawer = false)}>
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+        <div class="drawer-sections-scroll">
+          {#each groupedChannelSections as sec (sec.id)}
+            <div class="drawer-section">
+              <div
+                class="drawer-section-head"
+                ontouchstart={(e) => startAdminLongPress(e, 'category', sec)}
+                ontouchmove={handleLongPressMove}
+                ontouchend={cancelLongPress}
+                ontouchcancel={cancelLongPress}
+              >
+                <span class="drawer-section-title">{sec.name}</span>
+                {#if isOwnerOrAdmin && sec.id !== 'NONE'}
+                  <button
+                    type="button"
+                    class="btn-icon-xs"
+                    aria-label="Ações da categoria {sec.name}"
+                    onclick={() => (mobileAdminContext = { kind: 'category', target: sec })}
+                  >
+                    <Edit2 size={12} />
+                  </button>
+                {/if}
+              </div>
+              <div class="drawer-channel-list">
+                {#each sec.channels as ch (ch.id)}
+                  <div
+                    class="drawer-channel-row"
+                    ontouchstart={(e) => startAdminLongPress(e, 'channel', ch)}
+                    ontouchmove={handleLongPressMove}
+                    ontouchend={cancelLongPress}
+                    ontouchcancel={cancelLongPress}
+                  >
+                    <button
+                      type="button"
+                      class="channel-nav-item"
+                      class:active={ch.id === activeChannelId}
+                      onclick={() => {
+                        activeChannelId = ch.id;
+                        showMobileChannelsDrawer = false;
+                      }}
+                    >
+                      <Hash size={14} />
+                      <span class="channel-label">{ch.name}</span>
+                      {#if ch.effective_is_private ?? ch.is_private}
+                        <Shield size={11} class="private-badge" />
+                      {/if}
+                    </button>
+                    {#if isOwnerOrAdmin}
+                      <button
+                        type="button"
+                        class="btn-icon-xs"
+                        aria-label="Configurar canal {ch.name}"
+                        onclick={() => (mobileAdminContext = { kind: 'channel', target: ch })}
+                      >
+                        <Edit2 size={12} />
+                      </button>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/each}
+        </div>
       </div>
     </div>
   {/if}
@@ -1346,6 +2841,9 @@
 
   <!-- Right Drawer: Thread View (if active) -->
   {#if activeThreadMessage}
+    {@const threadAuthorUsername = resolveMessageAuthorUsername(activeThreadMessage)}
+    {@const threadAuthorDisplay = activeThreadMessage.user?.display_name || activeThreadMessage.user?.username || 'Membro'}
+    {@const threadAuthorProfile = resolveMessageAuthorProfile(activeThreadMessage)}
     <aside class="chat-thread-drawer">
       <div class="thread-header">
         <div class="thread-header-title">
@@ -1363,15 +2861,35 @@
       </div>
 
       <div class="thread-parent-card">
-        <UserAvatar
-          displayName={activeThreadMessage.user?.display_name || 'Membro'}
-          avatarId={activeThreadMessage.user?.avatar_id}
-          size={30}
-        />
-        <div class="thread-parent-body">
-          <span class="thread-author">{activeThreadMessage.user?.display_name || 'Membro'}</span>
-          <p class="thread-parent-text">{activeThreadMessage.content}</p>
-        </div>
+        {#if threadAuthorUsername}
+          <a href="/u/{threadAuthorUsername}" class="chat-author-avatar-link">
+            <UserAvatar
+              user={threadAuthorProfile}
+              displayName={threadAuthorDisplay}
+              avatarId={threadAuthorProfile.avatar_id}
+              crop={threadAuthorProfile.avatar_crop}
+              frameId={threadAuthorProfile.avatar_frame_id}
+              size={30}
+            />
+          </a>
+          <div class="thread-parent-body">
+            <a href="/u/{threadAuthorUsername}" class="thread-author author-name-link">{threadAuthorDisplay}</a>
+            <p class="thread-parent-text">{activeThreadMessage.content}</p>
+          </div>
+        {:else}
+          <UserAvatar
+            user={threadAuthorProfile}
+            displayName={threadAuthorDisplay}
+            avatarId={threadAuthorProfile.avatar_id}
+            crop={threadAuthorProfile.avatar_crop}
+            frameId={threadAuthorProfile.avatar_frame_id}
+            size={30}
+          />
+          <div class="thread-parent-body">
+            <span class="thread-author">{threadAuthorDisplay}</span>
+            <p class="thread-parent-text">{activeThreadMessage.content}</p>
+          </div>
+        {/if}
       </div>
 
       <div class="thread-replies-viewport">
@@ -1407,28 +2925,73 @@
   {/if}
 </div>
 
-<!-- Modal: Criar Novo Canal -->
-{#if showCreateChannelModal}
-  <div class="modal-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeCreateChannelModal)}>
-    <div class="modal-card-sm" role="dialog" aria-modal="true" aria-labelledby="create-channel-dialog-title" tabindex="-1">
+<!-- Modal: Criar / Editar Categoria -->
+{#if showCreateCategoryModal}
+  <div class="modal-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeCreateCategoryModal)}>
+    <div class="modal-card-sm modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="create-category-dialog-title" tabindex="-1">
       <div class="modal-header">
-        <h3 id="create-channel-dialog-title" class="modal-title">Novo Canal de Equipe</h3>
-        <button type="button" class="btn-icon-xs" aria-label="Fechar criação de canal" onclick={closeCreateChannelModal}>
+        <h3 id="create-category-dialog-title" class="modal-title">
+          {editingCategoryObj ? `Editar Categoria: ${editingCategoryObj.name}` : 'Nova Categoria'}
+        </h3>
+        <button type="button" class="btn-icon-xs" aria-label="Fechar modal de categoria" onclick={closeCreateCategoryModal}>
           <X size={16} />
         </button>
       </div>
 
-      <form
-        method="POST"
-        action="?/createChannel"
-        use:enhance={() => {
-          return async ({ update }) => {
-            closeCreateChannelModal();
-            await update();
-          };
-        }}
-        class="modal-body-form"
-      >
+      <form onsubmit={submitCategoryForm} class="modal-body-form modal-scroll-body">
+        {#if categoryActionError}
+          <p class="form-error-inline" role="alert">{categoryActionError}</p>
+        {/if}
+        <div class="form-group">
+          <label for="cat-name" class="form-label">Nome da Categoria</label>
+          <input
+            id="cat-name"
+            type="text"
+            name="name"
+            required
+            maxlength="60"
+            class="form-input"
+            placeholder="ex: Equipe de Tradução, Projetos Especiais"
+            bind:value={newCategoryName}
+          />
+        </div>
+        <ChatPermissionsEditor
+          bind:value={categoryPermState}
+          positions={effectivePositions}
+          members={adminMembersList}
+          subjectLabel="categoria"
+          idPrefix="chat-cat"
+        />
+        <div class="modal-footer-actions">
+          <button type="button" class="btn-secondary" onclick={closeCreateCategoryModal}>
+            Cancelar
+          </button>
+          <button type="submit" class="btn-primary" disabled={!newCategoryName.trim() || isSavingCategory}>
+            {isSavingCategory ? 'Salvando...' : editingCategoryObj ? 'Salvar Alterações' : 'Criar Categoria'}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Modal: Criar / Editar Canal -->
+{#if showCreateChannelModal}
+  <div class="modal-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeCreateChannelModal)}>
+    <div class="modal-card-sm modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="create-channel-dialog-title" tabindex="-1">
+      <div class="modal-header">
+        <h3 id="create-channel-dialog-title" class="modal-title">
+          {editingChannelObj ? `Editar Canal: #${editingChannelObj.name}` : 'Novo Canal de Equipe'}
+        </h3>
+        <button type="button" class="btn-icon-xs" aria-label="Fechar modal de canal" onclick={closeCreateChannelModal}>
+          <X size={16} />
+        </button>
+      </div>
+
+      <form onsubmit={submitChannelForm} class="modal-body-form modal-scroll-body">
+        {#if createChannelError}
+          <p class="form-error-inline" role="alert">{createChannelError}</p>
+        {/if}
         <div class="form-group">
           <label for="ch-name" class="form-label">Nome do Canal</label>
           <input
@@ -1436,6 +2999,7 @@
             type="text"
             name="name"
             required
+            maxlength="60"
             class="form-input"
             placeholder="ex: revisao-urgente"
             bind:value={newChannelName}
@@ -1445,20 +3009,37 @@
         <div class="form-group">
           <label for="ch-type" class="form-label">Tipo de Canal</label>
           <select id="ch-type" name="type" class="form-select" bind:value={newChannelType}>
-            <option value="CHAT">Chat de Equipe (Todos podem conversar)</option>
+            <option value="CHAT">Chat de Equipe (Permissões personalizadas ou aberto)</option>
             <option value="ANNOUNCEMENT">Canal de Avisos (Apenas Líderes postam)</option>
           </select>
         </div>
 
         <div class="form-group">
           <label for="ch-cat" class="form-label">Categoria</label>
-          <select id="ch-cat" name="category" class="form-select" bind:value={newChannelCategory}>
-            <option value="GERAL">GERAL</option>
-            <option value="PRODUÇÃO">PRODUÇÃO</option>
-            <option value="EDITORIAL">EDITORIAL</option>
-            <option value="RECRUTAMENTO">RECRUTAMENTO</option>
+          <select id="ch-cat" name="category_id" class="form-select" bind:value={newChannelCategoryId}>
+            {#each orderedChatCategories as cat (cat.id)}
+              <option value={cat.id}>{cat.name}</option>
+            {/each}
+            <option value="NONE">Sem categoria</option>
+            <option value="CUSTOM">+ Nova Categoria...</option>
           </select>
         </div>
+
+        {#if newChannelCategoryId === 'CUSTOM'}
+          <div class="form-group">
+            <label for="ch-cat-custom" class="form-label">Nome da Nova Categoria</label>
+            <input
+              id="ch-cat-custom"
+              type="text"
+              name="category"
+              required
+              maxlength="60"
+              class="form-input"
+              placeholder="ex: Projetos Especiais"
+              bind:value={newChannelCustomCategory}
+            />
+          </div>
+        {/if}
 
         <div class="form-group">
           <label for="ch-desc" class="form-label">Descrição (Opcional)</label>
@@ -1472,15 +3053,191 @@
           />
         </div>
 
+        {#if newChannelCategoryId !== 'NONE'}
+          <label class="inherit-toggle-row">
+            <input type="checkbox" bind:checked={newChannelInheritCategory} />
+            <span>Herdar permissões da categoria pai automaticamente</span>
+          </label>
+        {/if}
+
+        {#if !newChannelInheritCategory || newChannelCategoryId === 'NONE'}
+          <ChatPermissionsEditor
+            bind:value={channelPermState}
+            positions={effectivePositions}
+            members={adminMembersList}
+            subjectLabel="canal"
+            idPrefix="chat-ch"
+          />
+        {/if}
+
         <div class="modal-footer-actions">
           <button type="button" class="btn-secondary" onclick={closeCreateChannelModal}>
             Cancelar
           </button>
-          <button type="submit" class="btn-primary" disabled={!newChannelName.trim()}>
-            Criar Canal
+          <button
+            type="submit"
+            class="btn-primary"
+            disabled={!newChannelName.trim() || isSavingChannel || (newChannelCategoryId === 'CUSTOM' && !newChannelCustomCategory.trim())}
+          >
+            {isSavingChannel ? 'Salvando...' : editingChannelObj ? 'Salvar Canal' : 'Criar Canal'}
           </button>
         </div>
       </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Modal: Confirmar Exclusão de Categoria -->
+{#if deletingCategoryObj}
+  <div class="modal-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeDeleteCategoryModal)}>
+    <div class="modal-card-sm" data-testid="delete-category-modal" role="dialog" aria-modal="true" aria-label="Excluir categoria" tabindex="-1">
+      <div class="modal-header">
+        <h3 class="modal-title">Excluir categoria "{deletingCategoryObj.name}"</h3>
+        <button type="button" class="btn-icon-xs" aria-label="Fechar exclusão de categoria" onclick={closeDeleteCategoryModal}>
+          <X size={16} />
+        </button>
+      </div>
+      <form onsubmit={confirmDeleteCategory} class="modal-body-form">
+        {#if categoryDeleteError}
+          <p class="form-error-inline" role="alert">{categoryDeleteError}</p>
+        {/if}
+        {#if deletingCategoryObj.channels?.length > 0}
+          <p class="delete-warning-text">
+            Esta categoria contém <strong>{deletingCategoryObj.channels.length}</strong> canal(is). O histórico será preservado conforme sua escolha:
+          </p>
+          <label class="inherit-toggle-row">
+            <input type="radio" name="cat-del-strategy" value="uncategorized" bind:group={categoryDeleteStrategy} />
+            <span>Mover canais para "Sem categoria"</span>
+          </label>
+          {#if orderedChatCategories.some((c) => c.id !== deletingCategoryObj.id)}
+            <label class="inherit-toggle-row">
+              <input type="radio" name="cat-del-strategy" value="move" bind:group={categoryDeleteStrategy} />
+              <span>Mover canais para outra categoria</span>
+            </label>
+            {#if categoryDeleteStrategy === 'move'}
+              <select class="form-select" bind:value={categoryDeleteTargetId}>
+                {#each orderedChatCategories.filter((c) => c.id !== deletingCategoryObj.id) as cat (cat.id)}
+                  <option value={cat.id}>{cat.name}</option>
+                {/each}
+              </select>
+            {/if}
+          {/if}
+        {:else}
+          <p class="delete-warning-text">Esta categoria está vazia e será removida permanentemente.</p>
+        {/if}
+        <label class="inherit-toggle-row">
+          <input type="checkbox" bind:checked={categoryDeleteConfirmed} />
+          <span>Confirmo que desejo excluir esta categoria</span>
+        </label>
+        <div class="modal-footer-actions">
+          <button type="button" class="btn-secondary" onclick={closeDeleteCategoryModal}>Cancelar</button>
+          <button type="submit" class="btn-danger" disabled={!categoryDeleteConfirmed || isDeletingCategory}>
+            {isDeletingCategory ? 'Excluindo...' : 'Excluir Categoria'}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Modal: Confirmar Exclusão Segura de Canal -->
+{#if deletingChannelObj}
+  <div class="modal-backdrop" role="presentation" onclick={(event) => dismissBackdrop(event, closeDeleteChannelModal)}>
+    <div class="modal-card-sm" data-testid="delete-channel-modal" role="dialog" aria-modal="true" aria-label="Excluir canal" tabindex="-1">
+      <div class="modal-header">
+        <h3 class="modal-title">Excluir canal #{deletingChannelObj.name}</h3>
+        <button type="button" class="btn-icon-xs" aria-label="Fechar exclusão de canal" onclick={closeDeleteChannelModal}>
+          <X size={16} />
+        </button>
+      </div>
+      <form onsubmit={confirmDeleteChannel} class="modal-body-form">
+        {#if channelDeleteError}
+          <p class="form-error-inline" role="alert">{channelDeleteError}</p>
+        {/if}
+        <p class="delete-warning-text">
+          Para proteger o histórico contra perda acidental, recomendamos <strong>arquivar</strong> o canal em vez de excluí-lo.
+        </p>
+        {#if channelDeleteHasMessages}
+          <p class="form-error-inline">
+            Este canal possui {channelDeleteMessageCount} mensagem(ns) no histórico.
+          </p>
+          <label class="inherit-toggle-row">
+            <input type="checkbox" bind:checked={channelDeleteForceWithMessages} />
+            <span>Entendo que o histórico de {channelDeleteMessageCount} mensagem(ns) será apagado permanentemente</span>
+          </label>
+        {/if}
+        <label class="inherit-toggle-row">
+          <input type="checkbox" bind:checked={channelDeleteConfirmed} />
+          <span>Confirmo que desejo excluir o canal #{deletingChannelObj.name}</span>
+        </label>
+        <div class="modal-footer-actions">
+          <button type="button" class="btn-secondary" onclick={() => archiveChannelFromModal(deletingChannelObj)} disabled={isDeletingChannel}>
+            Arquivar Canal
+          </button>
+          <button
+            type="submit"
+            class="btn-danger"
+            disabled={!channelDeleteConfirmed || (channelDeleteHasMessages && !channelDeleteForceWithMessages) || isDeletingChannel}
+          >
+            {isDeletingChannel ? 'Excluindo...' : 'Excluir Definitivamente'}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Modal: Lightbox de Imagem do Chat -->
+{#if lightboxAttachment}
+  <div
+    class="chat-lightbox-backdrop"
+    data-testid="chat-image-lightbox"
+    role="presentation"
+    onclick={(event) => dismissBackdrop(event, () => (lightboxAttachment = null))}
+  >
+    <div class="chat-lightbox-dialog" role="dialog" aria-modal="true" aria-label={lightboxAttachment.filename} tabindex="-1">
+      <div class="chat-lightbox-header">
+        <div class="chat-lightbox-title-wrap">
+          <span class="chat-lightbox-title">{lightboxAttachment.filename}</span>
+          {#if lightboxAttachment.sizeLabel}
+            <span class="chat-lightbox-size">{lightboxAttachment.sizeLabel}</span>
+          {/if}
+        </div>
+        <div class="chat-lightbox-actions">
+          <a
+            href={lightboxAttachment.previewUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="chat-lightbox-btn"
+          >
+            <ExternalLink size={14} />
+            <span>Original</span>
+          </a>
+          <a
+            href={lightboxAttachment.downloadUrl}
+            download={lightboxAttachment.filename}
+            class="chat-lightbox-btn primary"
+          >
+            <Download size={14} />
+            <span>Baixar</span>
+          </a>
+          <button
+            type="button"
+            class="btn-icon-xs"
+            aria-label="Fechar visualização"
+            onclick={() => (lightboxAttachment = null)}
+          >
+            <X size={18} />
+          </button>
+        </div>
+      </div>
+      <div class="chat-lightbox-body">
+        <img
+          src={lightboxAttachment.previewUrl}
+          alt={lightboxAttachment.filename}
+          class="chat-lightbox-img"
+        />
+      </div>
     </div>
   </div>
 {/if}
@@ -1621,7 +3378,17 @@
   }
 
   .channel-order-controls {
-    display: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    flex-shrink: 0;
+  }
+
+  .channel-nav-item-wrapper:hover .channel-order-controls,
+  .channel-nav-item-wrapper:focus-within .channel-order-controls {
+    opacity: 1;
   }
 
   .btn-order-arrow {
@@ -1789,11 +3556,48 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    padding: 0.35rem 0.65rem;
-    border-radius: 8px;
+    padding: 0.45rem 0.7rem;
+    border-radius: 10px;
     transition: background 0.15s ease;
     user-select: text;
     -webkit-user-select: text;
+    border: 1px solid transparent;
+  }
+
+  .message-card:not(.is-grouped) {
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+  }
+
+  .message-card.has-comment-banner {
+    border-color: rgba(139, 92, 246, 0.24);
+    margin: 2px 0;
+    padding: 0.65rem 0.85rem;
+  }
+
+  .chat-banner-backdrop-wrap {
+    position: absolute;
+    inset: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .chat-comment-banner-bg {
+    position: absolute;
+    inset: 0;
+    background-size: cover !important;
+    background-position: center !important;
+    opacity: 0.22;
+    pointer-events: none;
+  }
+
+  .chat-comment-banner-mask {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(180deg, rgba(12, 14, 24, 0.36) 0%, rgba(12, 14, 24, 0.9) 100%);
+    pointer-events: none;
   }
 
   .message-card.is-grouped {
@@ -1803,6 +3607,10 @@
 
   .message-card:hover {
     background: #111115;
+  }
+
+  .message-card.has-comment-banner:hover {
+    border-color: rgba(168, 85, 247, 0.42);
   }
 
   .message-card.pinned {
@@ -1822,10 +3630,12 @@
 
   /* Quoted Reply Row */
   .reply-quote-row {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     gap: 0.45rem;
-    margin-left: 32px;
+    margin-left: 38px;
     margin-bottom: 3px;
     padding: 2px 6px;
     border: none;
@@ -1866,17 +3676,28 @@
 
   .message-card-inner {
     display: flex;
-    gap: 0.875rem;
+    gap: 0.8rem;
     width: 100%;
     position: relative;
+    z-index: 1;
   }
 
   .message-avatar-col {
     flex-shrink: 0;
-    width: 36px;
+    width: 44px;
+    padding-top: 2px;
     display: flex;
     align-items: flex-start;
     justify-content: center;
+    overflow: visible;
+  }
+
+  .chat-author-avatar-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: visible;
+    text-decoration: none;
   }
 
   .grouped-hover-time {
@@ -2546,7 +4367,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 100;
+    z-index: 1000;
   }
 
   .modal-card-sm {
@@ -2654,7 +4475,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.7);
-    z-index: 200;
+    z-index: 1100;
     display: flex;
     align-items: flex-end;
   }
@@ -2788,7 +4609,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.75);
-    z-index: 350;
+    z-index: 1200;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -2914,12 +4735,266 @@
     cursor: not-allowed;
   }
 
+  .btn-jump-new-messages {
+    position: sticky;
+    top: 8px;
+    align-self: center;
+    z-index: 25;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: #7c3aed;
+    border: 1px solid rgba(221, 214, 254, 0.45);
+    color: #ffffff;
+    font-size: 0.76rem;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  }
+
+  .chat-author-avatar-link {
+    display: inline-flex;
+    text-decoration: none;
+  }
+
+  .author-name-link {
+    text-decoration: none;
+    color: #f4f4f5;
+  }
+
+  .author-name-link:hover {
+    color: #c4b5fd;
+    text-decoration: underline;
+  }
+
+  .mention-user-link {
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .mention-user-link:hover {
+    text-decoration: underline;
+  }
+
+  .mention-role-pill {
+    cursor: default;
+  }
+
+  .channels-sidebar-admin-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .category-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    padding: 0.35rem 0.4rem 0.2rem;
+  }
+
+  .category-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    background: transparent;
+    border: none;
+    color: #9ca3af;
+    cursor: pointer;
+    padding: 0;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .category-toggle-btn:hover {
+    color: #e4e4e7;
+  }
+
+  .btn-cat-add-ch {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border: none;
+    background: transparent;
+    color: #9ca3af;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .btn-cat-add-ch:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #f4f4f5;
+  }
+
+  .desktop-context-menu {
+    position: fixed;
+    z-index: 1100;
+    min-width: 210px;
+    max-width: 240px;
+    padding: 0.35rem;
+    border-radius: 10px;
+    background: #141418;
+    border: 1px solid #27272a;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    outline: none;
+  }
+
+  .context-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.45rem 0.65rem;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #e4e4e7;
+    font-size: 0.84rem;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .context-menu-item:hover,
+  .context-menu-item:focus-visible {
+    background: rgba(139, 92, 246, 0.2);
+    color: #ffffff;
+    outline: none;
+  }
+
+  .context-menu-item.danger {
+    color: #fca5a5;
+  }
+
+  .context-menu-item.danger:hover,
+  .context-menu-item.danger:focus-visible {
+    background: rgba(239, 68, 68, 0.2);
+    color: #fecaca;
+  }
+
+  .context-menu-divider {
+    height: 1px;
+    background: #27272a;
+    margin: 0.2rem 0.35rem;
+  }
+
+  .form-error-inline {
+    margin: 0;
+    padding: 0.5rem 0.65rem;
+    border-radius: 7px;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fecaca;
+    font-size: 0.8rem;
+  }
+
+  .mobile-msg-menu {
+    max-height: 75dvh;
+    overflow-y: auto;
+  }
+
+  .btn-mobile-channels {
+    display: none;
+  }
+
+  .modal-card-wide {
+    width: min(560px, 94vw);
+  }
+
+  .modal-scroll-body {
+    max-height: 76dvh;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+  }
+
+  .inherit-toggle-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+    color: #e4e4e7;
+    cursor: pointer;
+  }
+
+  .delete-warning-text {
+    margin: 0;
+    font-size: 0.82rem;
+    color: #d4d4d8;
+    line-height: 1.45;
+  }
+
+  .btn-danger {
+    background: #dc2626;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 0.45rem 0.9rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-danger:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .drawer-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .drawer-sections-scroll {
+    max-height: 68dvh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .drawer-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.2rem 0.25rem;
+  }
+
+  .drawer-section-title {
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #a1a1aa;
+  }
+
+  .drawer-channel-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .drawer-channel-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
   @media (max-width: 768px) {
+    .btn-mobile-channels {
+      display: inline-flex;
+    }
     .chat-module-root {
       flex-direction: column;
-      height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px));
+      height: var(--chat-mobile-height, calc(100dvh - 108px - env(safe-area-inset-bottom, 0px)));
       min-height: 0;
-      max-height: calc(100dvh - 132px - env(safe-area-inset-bottom, 0px));
+      max-height: var(--chat-mobile-height, calc(100dvh - 108px - env(safe-area-inset-bottom, 0px)));
     }
     .chat-channels-sidebar {
       width: 100%;
@@ -2957,6 +5032,7 @@
       align-items: center;
       flex-shrink: 0;
     }
+    .category-header-row,
     .category-name {
       display: none;
     }
@@ -2992,5 +5068,214 @@
     .chat-thread-drawer {
       display: none;
     }
+    .chat-image-attachment-card,
+    .chat-file-attachment-card {
+      max-width: 100%;
+    }
+    .chat-img-thumb {
+      max-height: 220px;
+    }
+  }
+
+  /* Inline Image & File Attachments (Discord-like) */
+  .chat-image-attachment-card {
+    margin-top: 0.4rem;
+    display: inline-flex;
+    flex-direction: column;
+    max-width: min(360px, 100%);
+    border-radius: 10px;
+    overflow: hidden;
+    background: #141418;
+    border: 1px solid #27272a;
+  }
+
+  .chat-img-thumb-btn {
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: #09090b;
+    cursor: zoom-in;
+    display: block;
+    line-height: 0;
+  }
+
+  .chat-img-thumb {
+    display: block;
+    width: auto;
+    max-width: min(360px, 100%);
+    max-height: 300px;
+    object-fit: contain;
+    margin: 0 auto;
+  }
+
+  .chat-img-meta-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.6rem;
+    background: #18181c;
+    border-top: 1px solid #27272a;
+    font-size: 0.72rem;
+  }
+
+  .chat-file-attachment-card {
+    margin-top: 0.4rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    max-width: min(380px, 100%);
+    padding: 0.55rem 0.75rem;
+    border-radius: 10px;
+    background: #141418;
+    border: 1px solid #27272a;
+  }
+
+  :global(.chat-file-ico) {
+    color: #818cf8;
+    flex-shrink: 0;
+  }
+
+  .chat-file-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .chat-att-name {
+    color: #e4e4e7;
+    font-weight: 600;
+    font-size: 0.78rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chat-att-size {
+    color: #71717a;
+    font-size: 0.68rem;
+    white-space: nowrap;
+  }
+
+  .chat-att-download-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.22rem 0.5rem;
+    border-radius: 6px;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    color: #c7d2fe;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .chat-att-download-link:hover {
+    background: rgba(99, 102, 241, 0.28);
+    color: #ffffff;
+  }
+
+  /* Lightbox */
+  .chat-lightbox-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.88);
+    backdrop-filter: blur(4px);
+    z-index: 1250;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+  }
+
+  .chat-lightbox-dialog {
+    display: flex;
+    flex-direction: column;
+    max-width: 94vw;
+    max-height: 92dvh;
+    background: #111115;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+  }
+
+  .chat-lightbox-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.65rem 0.9rem;
+    background: #18181c;
+    border-bottom: 1px solid #27272a;
+  }
+
+  .chat-lightbox-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .chat-lightbox-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: #f4f4f5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-lightbox-size {
+    font-size: 0.72rem;
+    color: #9ca3af;
+    white-space: nowrap;
+  }
+
+  .chat-lightbox-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .chat-lightbox-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.35rem 0.65rem;
+    border-radius: 7px;
+    background: #27272a;
+    color: #e4e4e7;
+    font-size: 0.76rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .chat-lightbox-btn.primary {
+    background: #4f46e5;
+    color: #ffffff;
+  }
+
+  .chat-lightbox-body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.75rem;
+    background: #09090b;
+    overflow: auto;
+  }
+
+  .chat-lightbox-img {
+    display: block;
+    max-width: 88vw;
+    max-height: 78dvh;
+    object-fit: contain;
+    border-radius: 6px;
   }
 </style>

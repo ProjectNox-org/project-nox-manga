@@ -192,3 +192,33 @@ describe('checkEmailChangeAbuse', () => {
     expect(state.calls).toHaveLength(0);
   });
 });
+
+describe('auth attempt fallback (Node/VPS behind cloudflared + nginx)', () => {
+  it('reads cf-connecting-ip only when the socket peer is loopback', () => {
+    expect(trustedClientIp(event('127.0.0.1', { 'cf-connecting-ip': '198.51.100.9' }))).toBe('198.51.100.9');
+    expect(trustedClientIp(event('::1', { 'cf-connecting-ip': '198.51.100.9' }))).toBe('198.51.100.9');
+    expect(trustedClientIp(event('127.0.0.1'))).toBeNull();
+    expect(trustedClientIp(event('127.0.0.1', { 'cf-connecting-ip': '1.1.1.1, 2.2.2.2' }))).toBeNull();
+    expect(trustedClientIp(event('203.0.113.7', { 'cf-connecting-ip': '198.51.100.9' }))).toBe('203.0.113.7');
+  });
+
+  it('limits per origin+account, keys only digests, fails closed on database error', async () => {
+    const { checkAuthAttemptAbuse, AUTH_ATTEMPT_LIMITS } = await import('../src/lib/server/auth-abuse-limit');
+    const ev = event('127.0.0.1', { 'cf-connecting-ip': '198.51.100.9' });
+    const call = (subject = 'Reader@Example.invalid') => checkAuthAttemptAbuse({ event: ev, env: {}, mode: 'entrar', subject, now: 1_000 });
+    state.hits = [1, 1, AUTH_ATTEMPT_LIMITS.subject];
+    expect(await call()).toBe('allowed');
+    expect(bumpCalls().map((c) => c.params[0])).toEqual(['auth:entrar:account', 'auth:origin', 'auth:entrar:subject']);
+    expect(JSON.stringify(state.calls)).not.toMatch(/198\.51|example/i);
+    state.hits = [1, 1, AUTH_ATTEMPT_LIMITS.subject + 1];
+    expect(await call()).toBe('limited');
+    state.hits = [AUTH_ATTEMPT_LIMITS.account + 1, 1, 1];
+    expect(await call()).toBe('limited');
+    state.calls = [];
+    state.hits = [1];
+    expect(await checkAuthAttemptAbuse({ event: event('127.0.0.1'), env: {}, mode: 'entrar', subject: '', now: 1_000 })).toBe('allowed');
+    expect(bumpCalls()).toHaveLength(0);
+    state.failure = new Error('db down');
+    expect(await call()).toBe('unavailable');
+  });
+});

@@ -204,7 +204,8 @@ async function run() {
     const { data: outboxRow } = await db.from('scan_email_outbox').select('*').eq('id', item.outboxId).single();
 
     console.log(`\nEnviando [${item.tipo}] para ${outboxRow.recipient_email}...`);
-    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    const brevoEndpoint = process.env.BREVO_SINK_URL || (() => { throw new Error('Disparo real de teste para api.brevo.com bloqueado permanentemente; defina BREVO_SINK_URL para usar o sink local.'); })();
+    const res = await fetch(brevoEndpoint, {
       method: 'POST',
       headers: {
         'accept': 'application/json',

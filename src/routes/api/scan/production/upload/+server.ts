@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { deleteTelegramObject } from '$lib/server/storage-router';
+import { checkScanUploadsBlocked } from '$lib/server/scan-maintenance';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import {
   assembleChunkSession,
@@ -299,7 +300,7 @@ export const POST = async ({ locals, request, platform }) => {
     } catch {
       return json({ error: 'Payload JSON inválido' }, { status: 400 });
     }
-    const mode = String(body?.mode || '');
+    const mode = String(body?.mode || body?.action || '');
     const scanId = String(body?.scan_id || '');
     const productionChapterId = String(body?.production_chapter_id || '');
     const stageId = String(body?.stage_id || '');
@@ -317,6 +318,13 @@ export const POST = async ({ locals, request, platform }) => {
       isGlobalAdmin
     });
     if (!check.ok) return json({ error: check.error }, { status: check.status });
+
+    if (mode !== 'abort') {
+      const uploadBlock = await checkScanUploadsBlocked(scanId, platform?.env);
+      if (uploadBlock.blocked) {
+        return json({ error: uploadBlock.message, code: uploadBlock.code }, { status: uploadBlock.status });
+      }
+    }
 
     if (mode === 'init') {
       const fileName = String(body?.file_name || 'arquivo');
@@ -389,7 +397,7 @@ export const POST = async ({ locals, request, platform }) => {
 
   // Standard multipart/form-data (single file OR single chunk part)
   const formData = await request.formData();
-  const mode = formData.get('mode')?.toString() || 'single';
+  const mode = formData.get('mode')?.toString() || formData.get('action')?.toString() || 'single';
   const scanId = formData.get('scan_id')?.toString();
   const productionChapterId = formData.get('production_chapter_id')?.toString();
   const stageId = formData.get('stage_id')?.toString();
@@ -414,6 +422,11 @@ export const POST = async ({ locals, request, platform }) => {
     isGlobalAdmin
   });
   if (!check.ok) return json({ error: check.error }, { status: check.status });
+
+  const uploadBlock = await checkScanUploadsBlocked(scanId, platform?.env);
+  if (uploadBlock.blocked) {
+    return json({ error: uploadBlock.message, code: uploadBlock.code }, { status: uploadBlock.status });
+  }
 
   if (!file || !(file instanceof Blob)) {
     return json({ error: 'Nenhum arquivo enviado' }, { status: 400 });

@@ -1,5 +1,6 @@
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { createScanNotification } from './scan-notifications';
+import { isScanLeaderRole, resolveEffectiveChannelPermissions } from './scan-chat-admin';
 
 export interface StructuredScanMention {
   type: 'user' | 'position' | 'all' | 'USER' | 'ROLE' | 'ALL';
@@ -115,27 +116,80 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
 
   let resolvedChannelName = params.channelName?.trim() || null;
   if (params.channelId && targets.size) {
-    const channel = await executeYugabyteSql<{ is_private: boolean; allowed_roles?: string[] | null; name?: string | null }>(
-      'SELECT is_private, allowed_roles, name FROM public.scan_channels WHERE id=$1 AND scan_id=$2 LIMIT 1',
+    const channel = await executeYugabyteSql<{
+      is_private: boolean;
+      allowed_roles?: string[] | null;
+      allowed_position_ids?: string[] | null;
+      allowed_user_ids?: string[] | null;
+      denied_user_ids?: string[] | null;
+      inherit_category_permissions?: boolean | null;
+      category_id?: string | null;
+      name?: string | null;
+    }>(
+      'SELECT is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids, inherit_category_permissions, category_id, name FROM public.scan_channels WHERE id=$1 AND scan_id=$2 LIMIT 1',
       [params.channelId, params.scanId],
       platformEnv
     );
-    if (!resolvedChannelName && channel.rows[0]?.name) {
-      resolvedChannelName = String(channel.rows[0].name).trim() || null;
+    const chRow = channel.rows[0] || null;
+    if (!resolvedChannelName && chRow?.name) {
+      resolvedChannelName = String(chRow.name).trim() || null;
     }
-    if (channel.rows[0]?.is_private) {
-      const rawRoles = channel.rows[0]?.allowed_roles;
+    let catRow: any = null;
+    if (chRow && chRow.inherit_category_permissions !== false && chRow.category_id) {
+      const catRes = await executeYugabyteSql<any>(
+        'SELECT * FROM public.scan_chat_categories WHERE id=$1 AND scan_id=$2 LIMIT 1',
+        [chRow.category_id, params.scanId],
+        platformEnv
+      ).catch(() => ({ rows: [] as any[] }));
+      catRow = catRes.rows[0] || null;
+    }
+    const effective = chRow ? resolveEffectiveChannelPermissions(chRow, catRow) : null;
+    if (effective?.is_private) {
+      const rawRoles = effective.allowed_roles;
       const allowedRoles = Array.isArray(rawRoles) && rawRoles.length > 0
-        ? rawRoles.map((r: unknown) => String(r))
-        : ['OWNER', 'ADMIN'];
+        ? Array.from(new Set([...rawRoles.map((r: unknown) => String(r).toUpperCase()), 'OWNER', 'ADMIN', 'MANAGER']))
+        : ['OWNER', 'ADMIN', 'MANAGER'];
+      const allowedPositionIds = (effective.allowed_position_ids || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+      const allowedUserIds = (effective.allowed_user_ids || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+      const deniedUserIds = (effective.denied_user_ids || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
       const allowed = await executeYugabyteSql<{ user_id: string }>(
-        `SELECT user_id FROM public.scan_members
-         WHERE scan_id=$1 AND user_id = ANY($2::uuid[]) AND COALESCE(hidden_by_admin,false)=false AND role = ANY($3::text[])`,
-        [params.scanId, Array.from(targets.keys()), allowedRoles],
+        `SELECT DISTINCT sm.user_id
+         FROM public.scan_members sm
+         LEFT JOIN public.scan_member_positions smp
+           ON smp.scan_id = sm.scan_id AND smp.user_id = sm.user_id AND COALESCE(smp.hidden_by_admin, false) = false
+         WHERE sm.scan_id = $1
+           AND sm.user_id = ANY($2::uuid[])
+           AND COALESCE(sm.hidden_by_admin, false) = false
+           AND (
+             sm.role IN ('OWNER', 'ADMIN', 'MANAGER')
+             OR (
+               NOT (sm.user_id = ANY($6::uuid[]))
+               AND (
+                 sm.role = ANY($3::text[])
+                 OR (cardinality($4::uuid[]) > 0 AND smp.position_id = ANY($4::uuid[]))
+                 OR (cardinality($5::uuid[]) > 0 AND sm.user_id = ANY($5::uuid[]))
+               )
+             )
+           )`,
+        [params.scanId, Array.from(targets.keys()), allowedRoles, allowedPositionIds, allowedUserIds, deniedUserIds],
         platformEnv
       );
       const allowedIds = new Set(allowed.rows.map((row: { user_id: string }) => row.user_id));
       for (const userId of targets.keys()) if (!allowedIds.has(userId)) targets.delete(userId);
+    } else if (effective && (effective.denied_user_ids?.length || 0) > 0) {
+      const deniedSet = new Set(effective.denied_user_ids);
+      const candidateDenied = Array.from(targets.keys()).filter((uid) => deniedSet.has(uid));
+      if (candidateDenied.length > 0) {
+        const deniedRoles = await executeYugabyteSql<{ user_id: string; role: string }>(
+          `SELECT user_id, role FROM public.scan_members WHERE scan_id = $1 AND user_id = ANY($2::uuid[])`,
+          [params.scanId, candidateDenied],
+          platformEnv
+        ).catch(() => ({ rows: [] as Array<{ user_id: string; role: string }> }));
+        const roleById = new Map(deniedRoles.rows.map((r) => [String(r.user_id), String(r.role)]));
+        for (const uid of candidateDenied) {
+          if (!isScanLeaderRole(roleById.get(uid))) targets.delete(uid);
+        }
+      }
     }
   }
 
@@ -178,8 +232,8 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     const title = target.mentionType === 'ROLE'
       ? `Você foi mencionado pelo cargo @${target.username}`
       : (params.title || `${authorName} mencionou você no ${params.contextType === 'MURAL' ? 'Mural' : params.contextType === 'CHAPTER_CHAT' ? 'chat do capítulo' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
-    // E-mail habilitado exclusivamente para menção direta (@usuário) nos chats INTERNOS da Scan (canais ou chat de capítulo).
-    const shouldSendEmail = isInternalChat && target.mentionType === 'USER';
+    // E-mail habilitado para menções (@usuário ou @cargo) nos chats INTERNOS da Scan (canais ou chat de capítulo).
+    const shouldSendEmail = isInternalChat && (target.mentionType === 'USER' || target.mentionType === 'ROLE');
     const result = await createScanNotification({
       recipientUserId: userId,
       actorUserId: params.authorId,

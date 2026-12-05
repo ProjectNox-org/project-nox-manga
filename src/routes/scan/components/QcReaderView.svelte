@@ -94,7 +94,7 @@
     const targetId = chapter?.id || chapterId;
     const currentKey = manifest?.typesetFileKey || manifest?.typesetPackage?.file_key || 'v2';
     const currentVer = manifest?.typesetPackage?.version || 2;
-    const confirmedByName = userRole === 'OWNER' ? 'Dono' : (userRole === 'ADMIN' ? 'Administrador' : 'Gerente');
+    const confirmedByName = userRole === 'OWNER' ? 'Dono' : 'Gerente';
     const record = {
       chapterId: targetId,
       confirmedAt: new Date().toISOString(),
@@ -645,7 +645,7 @@
       {:else if manifest && manifest.pages && manifest.pages.length > 0}
         <div class="qc-scroll-strip" class:fit-width={fitMode === 'fit'} class:original-width={fitMode === 'original'}>
           {#each manifest.pages as page, idx (page.index)}
-            {@const pageIssues = chapterQcIssues.filter((q: any) => q.page_number === page.index)}
+            {@const pageIssues = chapterQcIssues.filter((q: any) => q.page_number === page.index && q.status !== 'RESOLVED')}
             <div
               id="qc-page-wrap-{page.index}"
               class="qc-page-wrapper"
@@ -859,9 +859,12 @@
                   <!-- Actions for this issue -->
                   <div class="qc-issue-card-actions">
                     <form method="POST" action="?/updateQcStatus" use:enhance={() => {
-                      return async ({ update }) => {
+                      const wasOpen = issue.status === 'OPEN';
+                      return async ({ result, update }) => {
                         await update();
-                        showToast(issue.status === 'OPEN' ? 'Apontamento marcado como resolvido.' : 'Apontamento reaberto.');
+                        if (result.type !== 'failure' && result.type !== 'error') {
+                          showToast(wasOpen ? 'Apontamento marcado como resolvido.' : 'Apontamento reaberto.');
+                        }
                       };
                     }}>
                       <input type="hidden" name="issueId" value={issue.id} />
@@ -957,11 +960,14 @@
           action="?/createQcIssue"
           use:enhance={() => {
             submittingAction = true;
-            return async ({ update }) => {
+            const reportedPage = issuePageNumber ?? currentPage ?? 1;
+            return async ({ result, update }) => {
               submittingAction = false;
               showIssueModal = false;
               await update();
-              showToast(`Problema apontado na página ${issuePageNumber}.`);
+              if (result.type !== 'failure' && result.type !== 'error') {
+                showToast(`Problema apontado na página ${reportedPage}.`);
+              }
             };
           }}
           class="qc-issue-form"

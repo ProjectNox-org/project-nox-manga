@@ -113,12 +113,12 @@ export function formatScanRoleTitle(
     return `${positionName.trim()} ${prep} ${scanName}`;
   }
   if (role === "ADMIN") {
-    return `Administrador ${prep} ${scanName}`;
+    return `Gerente ${prep} ${scanName}`;
   }
   if (role === "UPLOADER") {
-    return `Uploader ${prep} ${scanName}`;
+    return `Staff ${prep} ${scanName}`;
   }
-  return `Membro ${prep} ${scanName}`;
+  return `Staff ${prep} ${scanName}`;
 }
 
 export function formatScanBadgeText(
@@ -133,9 +133,9 @@ export function formatScanBadgeText(
     return `${positionName.trim()} · ${scanName}`;
   }
   if (role === "ADMIN") {
-    return `Admin · ${scanName}`;
+    return `Gerente · ${scanName}`;
   }
-  return `${role === "UPLOADER" ? "Uploader" : "Staff"} · ${scanName}`;
+  return `Staff · ${scanName}`;
 }
 
 export interface ScanComment {
@@ -237,7 +237,9 @@ export function parsePartnerRequestMeta(sampleLinksRaw: string | null | undefine
         sample_links: parsed.sample_links || ''
       };
     }
-  } catch {}
+  } catch {
+    // Fallback below when sample_links is raw text instead of JSON
+  }
   return {
     logo_id: null,
     banner_id: null,

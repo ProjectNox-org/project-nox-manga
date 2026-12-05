@@ -162,13 +162,14 @@
 <style>
   .ach-toast-layer {
     position: fixed;
-    top: calc(86px + env(safe-area-inset-top));
-    right: 20px;
-    left: auto;
+    top: calc(12px + env(safe-area-inset-top));
+    right: auto;
+    left: 50%;
     bottom: auto;
+    transform: translateX(-50%);
     z-index: 9999;
     display: flex;
-    justify-content: flex-end;
+    justify-content: center;
     pointer-events: none;
     user-select: none;
   }
@@ -278,10 +279,11 @@
 
   @media (max-width: 1024px) {
     .ach-toast-layer {
-      top: auto;
-      bottom: calc(82px + env(safe-area-inset-bottom));
+      top: calc(10px + env(safe-area-inset-top));
+      bottom: auto;
       right: 12px;
       left: 12px;
+      transform: none;
       justify-content: center;
     }
 

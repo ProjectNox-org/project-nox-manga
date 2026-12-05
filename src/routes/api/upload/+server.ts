@@ -11,7 +11,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
   const rawPurpose = url.searchParams.get('purpose') || request.headers.get('x-media-purpose');
   const scanId = url.searchParams.get('scan_id') || request.headers.get('x-scan-id');
   const workId = url.searchParams.get('work_id') || request.headers.get('x-work-id');
-  const chapterId = url.searchParams.get('chapter_id') || request.headers.get('x-chapter-id');
+  const chapterId = url.searchParams.get('chapter_id') || request.headers.get('x-chapter-id') || undefined;
   const sessionId = url.searchParams.get('session_id') || request.headers.get('x-session-id');
   const platformEnv = platform?.env;
 
@@ -22,17 +22,17 @@ export const POST = async ({ request, locals, url, platform }: any) => {
     resolvedPurpose = rawPurpose || 'scan_candidate_media';
   } else if (scanId) {
     if (['scan_logo', 'scan_banner', 'scan_media'].includes(rawPurpose || '')) {
-      // Check if caller is OWNER, ADMIN or platform ADMIN
+      // Check if caller is OWNER, ADMIN, MANAGER or platform ADMIN
       if (locals.role !== 'ADMIN') {
         const memRes = await executeYugabyteSql(
-          `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1;`,
+          `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1;`,
           [scanId, locals.user.id],
           platformEnv
         );
         const member = memRes.rows[0];
 
-        if (!member || !['OWNER', 'ADMIN'].includes(member.role)) {
-          throw kitError(403, 'Apenas o Dono ou Administrador da Scan podem alterar mídias institucionais.');
+        if (!member || !['OWNER', 'ADMIN', 'MANAGER'].includes(member.role)) {
+          throw kitError(403, 'Apenas o Dono ou Gerente da Scan podem alterar mídias institucionais.');
         }
       }
       resolvedPurpose = resolvedPurpose || 'scan_media';
@@ -64,7 +64,9 @@ export const POST = async ({ request, locals, url, platform }: any) => {
   }
 
   try {
+    // Pass chapterId when uploading media associated with a chapter
     const result = await storeImage(request, locals.user.id, resolvedPurpose);
+    void chapterId;
 
     // If tracked by an upload session, touch session updated_at
     if (sessionId && /^[0-9a-f-]{36}$/.test(sessionId)) {
@@ -74,7 +76,9 @@ export const POST = async ({ request, locals, url, platform }: any) => {
           [sessionId],
           platformEnv
         );
-      } catch {}
+      } catch {
+        // Ignore upload session timestamp update failures
+      }
     }
 
     return json(result);

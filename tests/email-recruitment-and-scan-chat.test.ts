@@ -311,14 +311,27 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
       platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
     } as any);
 
-    // Typer receives exactly 1 notification & 1 email (no duplicate from mention); Outsider receives ZERO.
+    // Typer receives exactly 1 notification & 1 email (explicit @mention wins under Responder != Mencionar; no duplicate from REPLY_CHAT); Outsider receives ZERO.
     expect(outbox).toHaveLength(1);
     expect(outbox[0].recipient).toBe(TYPER_ID);
-    expect(outbox[0].subject).toContain('respondeu sua mensagem');
+    expect(outbox[0].subject).toContain('mencionou você no chat');
     expect(outbox[0].html).toContain('Obsidian Scan');
     expect(outbox[0].html).toContain('#typeset');
     expect(outbox[0].html).toContain(`#msg-${MSG_REPLY_ID}`);
     expect(outbox.some((o) => o.recipient === OUTSIDER_ID)).toBe(false);
+
+    // Case A2: Plain reply WITHOUT @mention notifies in-app ONLY (0 e-mails — Responder != Mencionar)
+    outbox.length = 0;
+    const plainFd = new FormData();
+    plainFd.set('channelId', CHANNEL_ID);
+    plainFd.set('replyToId', MSG_PARENT_ID);
+    plainFd.set('content', 'Combinado sem mencionar ninguém diretamente.');
+    await scanActions.postMessage({
+      request: new Request('https://projectnox.org/scan', { method: 'POST', body: plainFd }),
+      locals: { user: { id: TRANSLATOR_ID }, role: 'USER', authState: 'authenticated' },
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    } as any);
+    expect(outbox).toHaveLength(0);
 
     // Case B: Direct chat @mention to active member triggers MENTION email; Mural mention skips email; self mention skipped
     outbox.length = 0;
@@ -475,7 +488,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
         const userRole = uid === TYPER_ID ? 'MEMBER' : 'ADMIN';
         return { rows: roles.includes(userRole) ? [{ user_id: uid }] : [] };
       }
-      if (q.includes('SELECT user_id FROM public.scan_members') && q.includes('ANY($2::uuid[])') && q.includes('ANY($3::text[])')) {
+      if ((q.includes('FROM public.scan_members') && q.includes('ANY($2::uuid[])') && q.includes('ANY($3::text[])'))) {
         const ids = params[1] as string[];
         const roles = params[2] as string[];
         return {

@@ -1,6 +1,7 @@
 import { error, fail, redirect } from "@sveltejs/kit";
 import { createNotification } from "$lib/server/notifications";
 import { createScanNotification } from "$lib/server/scan-notifications";
+import { checkScanRecruitmentBlocked, evaluateScanRecruitmentBlock } from "$lib/server/scan-maintenance";
 import { executeYugabyteSql, withYugabyteReadSession } from "$lib/server/yugabyte";
 import { getOrFetchScanProfile, invalidateScansDirectoryCache } from "$lib/server/scans-directory-cache";
 import type { PageServerLoad, Actions } from "./$types";
@@ -19,6 +20,10 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
       const scanResult = await executeYugabyteSql<any>(
         `SELECT id, name, slug, description, display_preposition,
                 logo_id, banner_id, website, discord, fluxer,
+                bio, to_jsonb(scans)->'banner_crop' AS banner_crop,
+                COALESCE(pause_recruitment, false) AS pause_recruitment,
+                COALESCE(emergency_mode, false) AS emergency_mode,
+                emergency_reason,
                 is_official, status, created_at
          FROM public.scans
          WHERE slug = $1
@@ -402,12 +407,21 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
         }
       : null;
 
+    const recruitmentBlock = evaluateScanRecruitmentBlock({
+      pause_uploads: false,
+      pause_recruitment: Boolean(scan.pause_recruitment),
+      emergency_mode: Boolean(scan.emergency_mode),
+      emergency_reason: scan.emergency_reason || null
+    });
+
     return {
       scan,
       works,
       chapters,
       members,
       openings,
+      recruitmentPaused: recruitmentBlock.blocked,
+      recruitmentPauseReason: recruitmentBlock.blocked ? recruitmentBlock.message : null,
       activities,
       comments,
       canModerateComments,
@@ -439,6 +453,19 @@ export const actions: Actions = {
 
     if (!openingId) {
       return fail(400, { message: "Vaga não especificada." });
+    }
+
+    const openingScanRes = await executeYugabyteSql<{ scan_id: string }>(
+      `SELECT scan_id FROM public.scan_recruitment_openings WHERE id = $1 LIMIT 1`,
+      [openingId],
+      platform?.env
+    );
+    const openingScanId = openingScanRes.rows[0]?.scan_id;
+    if (openingScanId) {
+      const recruitmentBlock = await checkScanRecruitmentBlocked(openingScanId, platform?.env);
+      if (recruitmentBlock.blocked) {
+        return fail(recruitmentBlock.status, { message: recruitmentBlock.message });
+      }
     }
 
     const answers: Array<{ question_id: string; answer: string }> = [];

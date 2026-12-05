@@ -1,4 +1,5 @@
 import { sendBrevoEmail } from './brevo';
+import { isAutomatedTestRuntime, isBrevoSinkEnabled, isTestOrSyntheticPayload } from './brevo-guard';
 import { generateEmailHtml } from './email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
 import { resolveRecipientContact } from './recipient-identity';
@@ -371,7 +372,14 @@ export async function createNotification(
 
       const emailIdempotencyKey = `email:${notificationId}`;
 
-      try {
+      if (
+        !isAutomatedTestRuntime() &&
+        !isBrevoSinkEnabled(platform?.env) &&
+        isTestOrSyntheticPayload({ toEmail: recipientEmail, subject: subject || title })
+      ) {
+        console.warn('[NOTIF_OUTBOX_SKIPPED_SYNTHETIC]');
+      } else {
+        try {
         let outboxRes: { rows: Array<{ id: string }> };
         try {
           outboxRes = await executeYugabyteSql<{ id: string }>(
@@ -428,6 +436,7 @@ export async function createNotification(
         }
       } catch (outboxErr: any) {
         console.warn('[NOTIF] Erro ao inserir scan_email_outbox_ysql em YugabyteDB:', outboxErr?.message);
+      }
       }
 
       // 6. Processamento da outbox: no ambiente Cloudflare Workers/Hyperdrive,

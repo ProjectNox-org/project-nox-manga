@@ -9,6 +9,12 @@ const lim = (v, def, max) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : def;
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Same rule as the SvelteKit Mihon API: adult works only for a token whose member is ADULT.
+const allowAdult = (u) => u?.age_status === 'ADULT';
+// Adult-visible payloads depend on the token: never let a shared cache keep them.
+const cacheFor = (u, pub) => (allowAdult(u) ? 'private, no-store' : pub);
+
 const first = (v, def) => (v ? String(v).split(',')[0].trim() : def);
 const base = (req) => {
   const proto = first(req.headers['x-forwarded-proto'], 'http').replace(/[^a-z]/gi, '') || 'http';
@@ -21,8 +27,8 @@ async function usuarioToken(req, pool) {
   if (!m) return null;
   const hash = crypto.createHash('sha256').update(m[1]).digest('hex');
   const { rows } = await pool.query(
-    `SELECT t.user_id, t.expires_at, t.revoked, u.email
-       FROM public.mihon_tokens t JOIN auth.users u ON u.id = t.user_id
+    `SELECT t.user_id, t.expires_at, t.revoked, m.age_status
+       FROM public.mihon_tokens t JOIN public.members m ON m.id = t.user_id
       WHERE t.token_hash = $1 LIMIT 1`,
     [hash]
   );
@@ -39,7 +45,9 @@ export default async function mihonRoutes(app, pool) {
     const q = (req.query.query ?? req.query.search ?? '').trim();
     const status = (req.query.status ?? '').toUpperCase() || null;
 
+    const u = await usuarioToken(req, pool);
     const cond = ['w.published IS NOT FALSE'];
+    if (!allowAdult(u)) cond.push("w.content_rating::text <> 'ADULT_18'");
     const args = [];
     if (q) {
       const s = buildWorkSearchCondition('w.', q, args.length + 1);
@@ -67,7 +75,7 @@ export default async function mihonRoutes(app, pool) {
       synopsis: w.synopsis, cover_url: w.cover_id ? `${b}/midia/${w.cover_id}` : null,
       updated_at: w.updated_at,
     }));
-    reply.header('cache-control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
+    reply.header('cache-control', cacheFor(u, 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'));
     return { page, limit, total, has_more: offset + works.length < total, works };
   });
 
@@ -75,11 +83,12 @@ export default async function mihonRoutes(app, pool) {
     const { rows } = await pool.query(
       `SELECT id, title, slug, kind::text AS kind, status::text AS status,
               content_rating::text AS content_rating, synopsis, author, artist, cover_id, updated_at
-         FROM public.works WHERE slug = $1 LIMIT 1`,
+         FROM public.works WHERE slug = $1 AND published IS NOT FALSE LIMIT 1`,
       [req.params.slug]
     );
+    const u = await usuarioToken(req, pool);
     const w = rows[0];
-    if (!w) return reply.code(404).send({ error: 'Obra não encontrada' });
+    if (!w || (w.content_rating === 'ADULT_18' && !allowAdult(u))) return reply.code(404).send({ error: 'Obra não encontrada' });
 
     const caps = await pool.query(
       `SELECT id, number, display_number, title, language, published_at, canonical_chapter_key, chapter_order_key
@@ -97,10 +106,10 @@ export default async function mihonRoutes(app, pool) {
     const b = base(req);
 
     if (req.headers['if-none-match'] === etag) {
-      reply.header('etag', etag).header('cache-control', 'public, max-age=300, s-maxage=3600');
+      reply.header('etag', etag).header('cache-control', cacheFor(u, 'public, max-age=300, s-maxage=3600'));
       return reply.code(304).send();
     }
-    reply.header('etag', etag).header('cache-control', 'public, max-age=300, s-maxage=3600');
+    reply.header('etag', etag).header('cache-control', cacheFor(u, 'public, max-age=300, s-maxage=3600'));
     return {
       id: w.id, title: w.title, slug: w.slug, kind: w.kind, status: w.status,
       content_rating: w.content_rating || 'GENERAL', synopsis: w.synopsis,
@@ -115,13 +124,16 @@ export default async function mihonRoutes(app, pool) {
   });
 
   app.get('/api/mihon/chapter/:id/pages', async (req, reply) => {
+    if (!UUID.test(req.params.id)) return reply.code(404).send({ error: 'Capítulo não encontrado' });
     const cap = await pool.query(
-      `SELECT c.id, c.number, c.display_number, c.title, c.language, c.published_at
-         FROM public.chapters c WHERE c.id = $1 LIMIT 1`,
+      `SELECT c.id, c.number, c.display_number, c.title, c.language, c.published_at, w.content_rating::text AS content_rating
+         FROM public.chapters c JOIN public.works w ON w.id = c.work_id
+        WHERE c.id = $1 AND c.published_at IS NOT NULL AND w.published IS NOT FALSE LIMIT 1`,
       [req.params.id]
     );
+    const u = await usuarioToken(req, pool);
     const c = cap.rows[0];
-    if (!c) return reply.code(404).send({ error: 'Capítulo não encontrado' });
+    if (!c || (c.content_rating === 'ADULT_18' && !allowAdult(u))) return reply.code(404).send({ error: 'Capítulo não encontrado' });
 
     const { rows } = await pool.query(
       `SELECT p.position, p.media_id, p.width, p.height, m.mime, m.bytes
@@ -131,11 +143,11 @@ export default async function mihonRoutes(app, pool) {
     );
     const etag = `"${c.id}-${rows.length}-${rows.reduce((a, p) => a + (p.bytes || 0), 0)}"`;
     if (req.headers['if-none-match'] === etag) {
-      reply.header('etag', etag).header('cache-control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=3600');
+      reply.header('etag', etag).header('cache-control', cacheFor(u, 'public, max-age=300, s-maxage=3600, stale-while-revalidate=3600'));
       return reply.code(304).send();
     }
     const b = base(req);
-    reply.header('etag', etag).header('cache-control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=3600');
+    reply.header('etag', etag).header('cache-control', cacheFor(u, 'public, max-age=300, s-maxage=3600, stale-while-revalidate=3600'));
     return {
       chapter_id: c.id,
       chapter_number: c.number,
@@ -155,9 +167,15 @@ export default async function mihonRoutes(app, pool) {
     const body = req.body || {};
     const capId = body.chapter_id;
     const page = Number.isInteger(body.page) ? body.page : 1;
-    if (!capId || page < 1) return reply.code(400).send({ error: 'Dados de progresso inválidos.' });
+    if (page < 1) return reply.code(400).send({ error: 'Dados de progresso inválidos.' });
 
-    const cap = await pool.query('SELECT id, work_id FROM public.chapters WHERE id = $1 LIMIT 1', [capId]);
+    if (typeof capId !== 'string' || !UUID.test(capId)) return reply.code(400).send({ error: 'Dados de progresso inválidos.' });
+    const cap = await pool.query(
+      `SELECT c.id FROM public.chapters c JOIN public.works w ON w.id = c.work_id
+        WHERE c.id = $1 AND c.published_at IS NOT NULL AND w.published IS NOT FALSE
+          AND (w.content_rating::text <> 'ADULT_18' OR $2) LIMIT 1`,
+      [capId, allowAdult(u)]
+    );
     if (!cap.rows[0]) return reply.code(404).send({ error: 'Capítulo não encontrado' });
     const total = await pool.query('SELECT count(*)::int AS n FROM public.pages WHERE chapter_id = $1', [capId]);
     const n = total.rows[0]?.n || 0;

@@ -1,4 +1,5 @@
 import { json } from '@sveltejs/kit';
+import { enrichInvitesWithPositions } from '$lib/server/scan-invites';
 import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
 import type { RequestHandler } from './$types';
 
@@ -28,7 +29,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   }
 
   const userRole = memberRes.rows[0].role;
-  const isScanLeader = ['OWNER', 'ADMIN'].includes(userRole);
+  const isScanLeader = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
   const isGlobalEditor = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
   const canReadAllApplicationAnswers = isScanLeader || locals.role === 'ADMIN';
@@ -257,13 +258,23 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       if (!isScanLeader) {
         return json({ error: 'Forbidden' }, { status: 403 });
       }
-      const [channelsRes, posRes] = await Promise.all([
+      const [categoriesRes, channelsRes, posRes, membersRes] = await Promise.all([
         executeYugabyteSql(
-          `SELECT c.*,
+          `SELECT cat.*,
+             (SELECT count(*)::int FROM public.scan_channels ch WHERE ch.category_id = cat.id AND COALESCE(ch.is_archived, false) = false) AS channel_count
+           FROM public.scan_chat_categories cat
+           WHERE cat.scan_id = $1
+           ORDER BY cat.display_order ASC, cat.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ).catch(() => ({ rows: [] as any[] })),
+        executeYugabyteSql(
+          `SELECT c.*, cat.name AS category_name, cat.display_order AS category_order,
              (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
            FROM public.scan_channels c
+           LEFT JOIN public.scan_chat_categories cat ON cat.id = c.category_id
            WHERE c.scan_id = $1
-           ORDER BY c.display_order ASC, c.created_at ASC`,
+           ORDER BY COALESCE(cat.display_order, 999999) ASC, c.display_order ASC, c.created_at ASC`,
           [scanId],
           sessionEnv
         ),
@@ -273,11 +284,22 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
            ORDER BY position.display_order ASC, position.name ASC`,
           [scanId],
           sessionEnv
-        )
+        ),
+        executeYugabyteSql(
+          `SELECT sm.user_id AS id, sm.role, m.username, m.display_name
+           FROM public.scan_members sm
+           JOIN public.members m ON m.id = sm.user_id
+           WHERE sm.scan_id = $1 AND COALESCE(sm.hidden_by_admin, false) = false
+           ORDER BY COALESCE(m.display_name, m.username) ASC`,
+          [scanId],
+          sessionEnv
+        ).catch(() => ({ rows: [] as any[] }))
       ]);
       return json({
+        adminCategories: categoriesRes.rows,
         adminChannels: channelsRes.rows,
-        positions: posRes.rows
+        positions: posRes.rows,
+        adminMembers: membersRes.rows
       });
     }
 
@@ -327,15 +349,35 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'team_invites': {
-      const res = await executeYugabyteSql(
-        `SELECT invite.* FROM public.scan_invites invite
-         WHERE invite.scan_id = $1 AND invite.revoked = false
-           AND invite.used_at IS NULL AND invite.expires_at > now()
-         ORDER BY invite.created_at DESC`,
-        [scanId],
-        sessionEnv
-      );
-      return json({ invites: res.rows });
+      const [invitesRes, posRes] = await Promise.all([
+        executeYugabyteSql<any>(
+          `SELECT invite.* FROM public.scan_invites invite
+           WHERE invite.scan_id = $1 AND invite.revoked = false
+             AND invite.used_at IS NULL AND invite.expires_at > now()
+           ORDER BY invite.created_at DESC`,
+          [scanId],
+          sessionEnv
+        ),
+        executeYugabyteSql<{
+          id: string;
+          name: string;
+          description: string | null;
+          display_order: number | null;
+          is_active: boolean | null;
+        }>(
+          `SELECT position.id, position.name, position.description, position.display_order, position.is_active
+           FROM public.scan_positions position
+           WHERE position.scan_id = $1
+           ORDER BY position.display_order ASC`,
+          [scanId],
+          sessionEnv
+        )
+      ]);
+      const positions = posRes.rows || [];
+      return json({
+        invites: enrichInvitesWithPositions(invitesRes.rows || [], positions),
+        positions
+      });
     }
 
     case 'obras_metadata': {
@@ -449,7 +491,14 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
         ),
         executeYugabyteSql(
           `SELECT n.*,
-                  jsonb_build_object('id', a.id, 'username', a.username, 'display_name', a.display_name, 'avatar_id', a.avatar_id) AS author
+                  jsonb_build_object(
+                    'id', a.id, 'username', a.username, 'display_name', a.display_name,
+                    'avatar_id', a.avatar_id, 'avatar_crop', a.avatar_crop,
+                    'avatar_frame_id', a.avatar_frame_id,
+                    'equipped_comment_banner_id', a.equipped_comment_banner_id,
+                    'name_color', a.name_color,
+                    'privacy_show_cosmetics', a.privacy_show_cosmetics
+                  ) AS author
            FROM public.scan_chapter_notes n
            LEFT JOIN public.members a ON a.id = n.author_id
            WHERE n.scan_id = $1 AND n.deleted_at IS NULL

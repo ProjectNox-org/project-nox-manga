@@ -42,6 +42,7 @@
 
   // Modals state
   let showCreateModal = $state(false);
+  let showDiscardConfirm = $state(false);
   let deleteTutorialModal = $state<any>(null);
   let editTutorialId = $state<string | null>(null);
   let tutorialTitle = $state('');
@@ -49,7 +50,21 @@
   let tutorialContent = $state('');
   let tutorialStatus = $state<'PUBLISHED' | 'DRAFT' | 'ARCHIVED'>('PUBLISHED');
   let tutorialPositionId = $state('');
+  let initialDraftTitle = $state('');
+  let initialDraftCategory = $state('Tradução');
+  let initialDraftContent = $state('');
+  let initialDraftStatus = $state<'PUBLISHED' | 'DRAFT' | 'ARCHIVED'>('PUBLISHED');
+  let initialDraftPositionId = $state('');
   let editorTextarea = $state<HTMLTextAreaElement | null>(null);
+
+  let isDraftDirty = $derived(
+    showCreateModal &&
+      (tutorialTitle !== initialDraftTitle ||
+        tutorialCategory !== initialDraftCategory ||
+        tutorialContent !== initialDraftContent ||
+        tutorialStatus !== initialDraftStatus ||
+        tutorialPositionId !== initialDraftPositionId)
+  );
 
   // Attachments upload state
   let isUploadingAttachment = $state(false);
@@ -93,6 +108,12 @@
     tutorialContent = '';
     tutorialStatus = 'PUBLISHED';
     tutorialPositionId = '';
+    initialDraftTitle = '';
+    initialDraftCategory = 'Tradução';
+    initialDraftContent = '';
+    initialDraftStatus = 'PUBLISHED';
+    initialDraftPositionId = '';
+    showDiscardConfirm = false;
     showCreateModal = true;
   }
 
@@ -103,7 +124,34 @@
     tutorialContent = tut.content;
     tutorialStatus = tut.status || (tut.is_published === false ? 'DRAFT' : 'PUBLISHED');
     tutorialPositionId = tut.target_position_id || '';
+    initialDraftTitle = tutorialTitle;
+    initialDraftCategory = tutorialCategory;
+    initialDraftContent = tutorialContent;
+    initialDraftStatus = tutorialStatus;
+    initialDraftPositionId = tutorialPositionId;
+    showDiscardConfirm = false;
     showCreateModal = true;
+  }
+
+  function requestCloseCreateModal() {
+    if (isDraftDirty) {
+      showDiscardConfirm = true;
+      return;
+    }
+    showDiscardConfirm = false;
+    showCreateModal = false;
+  }
+
+  function confirmDiscardDraft() {
+    showDiscardConfirm = false;
+    showCreateModal = false;
+  }
+
+  function handleWindowBeforeUnload(event: BeforeUnloadEvent) {
+    if (showCreateModal && isDraftDirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
   }
 
   function insertFormat(prefix: string, suffix: string = '', defaultText: string = 'texto') {
@@ -548,12 +596,14 @@
 </div>
 
 <!-- Modal: Criar / Editar Tutorial -->
+<svelte:window onbeforeunload={handleWindowBeforeUnload} />
+
 {#if showCreateModal}
-  <div class="modal-backdrop" onclick={() => (showCreateModal = false)}>
+  <div class="modal-backdrop" onclick={requestCloseCreateModal}>
     <div class="modal-card-lg" onclick={(e) => e.stopPropagation()}>
       <div class="modal-header">
         <h3 class="modal-title">{editTutorialId ? 'Editar Tutorial' : 'Novo Guia de Treinamento'}</h3>
-        <button type="button" class="btn-icon-xs" onclick={() => (showCreateModal = false)}>
+        <button type="button" class="btn-icon-xs" onclick={requestCloseCreateModal} aria-label="Fechar editor do tutorial">
           <X size={16} />
         </button>
       </div>
@@ -661,8 +711,26 @@
           ></textarea>
         </div>
 
+        {#if showDiscardConfirm}
+          <div class="warning-alert-box" role="alert">
+            <AlertTriangle size={18} />
+            <div style="flex:1">
+              <strong>Alterações não salvas</strong>
+              <p style="margin:0.2rem 0 0">Você tem alterações não salvas neste tutorial. Deseja descartá-las mesmo assim?</p>
+            </div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+              <button type="button" class="btn-secondary sm" onclick={() => (showDiscardConfirm = false)}>
+                Continuar editando
+              </button>
+              <button type="button" class="btn-danger-confirm" onclick={confirmDiscardDraft}>
+                Descartar rascunho
+              </button>
+            </div>
+          </div>
+        {/if}
+
         <div class="modal-footer-actions">
-          <button type="button" class="btn-secondary" onclick={() => (showCreateModal = false)}>
+          <button type="button" class="btn-secondary" onclick={requestCloseCreateModal}>
             Cancelar
           </button>
           <button type="submit" class="btn-primary" disabled={!tutorialTitle.trim() || !tutorialContent.trim()}>

@@ -18,9 +18,21 @@
     Search,
     ShieldAlert,
     ShieldCheck,
+    Trash2,
     X
   } from '@lucide/svelte';
   import WorkCover from './WorkCover.svelte';
+  import DeleteChapterModal from './DeleteChapterModal.svelte';
+  import { submitScanAction } from '$lib/scan-actions';
+
+  function portalToBody(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      }
+    };
+  }
 
   interface Props {
     stages?: any[];
@@ -76,6 +88,30 @@
   let canPublish = $derived(
     isOwnerOrAdminProp || userRole === 'OWNER' || userRole === 'ADMIN'
   );
+
+  let deleteTargetItem = $state<any>(null);
+  let deleteBusy = $state(false);
+  let deleteError = $state<string | null>(null);
+
+  async function handleConfirmDeletePipeline(payload: {
+    productionChapterId: string;
+    confirmation: string;
+    reason: string;
+  }) {
+    deleteBusy = true;
+    deleteError = null;
+    const res = await submitScanAction('deleteProductionChapter', {
+      production_chapter_id: payload.productionChapterId,
+      confirmation: payload.confirmation,
+      reason: payload.reason
+    });
+    deleteBusy = false;
+    if (!res.ok) {
+      deleteError = res.message || 'Não foi possível excluir o capítulo da pipeline.';
+      return;
+    }
+    deleteTargetItem = null;
+  }
 
   // Canonical stages in strict editorial order
   const CANONICAL_STAGES = [
@@ -351,8 +387,9 @@
       return cId === chId && matchesStageSlug(slug, 'typeset') && f.is_current;
     });
     if (!typesetFile) return true;
-    const size = typesetFile.byte_size || typesetFile.file_size || 0;
-    if (size < 50_000) return true;
+    const size = typesetFile.byte_size ?? typesetFile.file_size;
+    if (typeof size === 'number' && size <= 0) return true;
+    if (typesetFile.is_invalid) return true;
     if (typesetFile.file_key === 'prod_type_85_v2_1789173310574') return true;
     if (typesetFile.note && (typesetFile.note.includes('sem falas diagramadas') || typesetFile.note.includes('balões em branco'))) return true;
     return false;
@@ -360,6 +397,8 @@
 
   let publishingPrimaryFile = $derived(publishingItem ? getPrimaryPackage(publishingItem.ch.id) : null);
   let publishingMaterialIncomplete = $derived(publishingItem ? isItemIncomplete(publishingItem) : false);
+  let selectedTargetWork = $derived(works.find((w: any) => w.id === publishTargetWorkId) || publishingItem?.work || null);
+  let isSelectedWorkUnpublished = $derived(selectedTargetWork?.published === false);
 
   // Auto-dismiss success feedback after 6 seconds
   $effect(() => {
@@ -681,6 +720,20 @@
                     <span>Aguardando Dono/Gerente</span>
                   </span>
                 {/if}
+                {#if canPublish && item.ch?.id}
+                  <button
+                    type="button"
+                    class="btn-action-delete-pipeline"
+                    title="Excluir capítulo da pipeline interna"
+                    onclick={() => {
+                      deleteError = null;
+                      deleteTargetItem = item;
+                    }}
+                  >
+                    <Trash2 size={13} />
+                    <span>Excluir</span>
+                  </button>
+                {/if}
               </div>
             </div>
 
@@ -835,7 +888,7 @@
 
   <!-- 4. MODAL / BOTTOM SHEET DE PUBLICAÇÃO -->
   {#if publishModalOpen && publishingItem}
-    <div class="modal-backdrop" onclick={closePublishModal} role="presentation">
+    <div class="modal-backdrop" use:portalToBody onclick={closePublishModal} role="presentation">
       <div
         class="publish-modal-card"
         onclick={(e) => e.stopPropagation()}
@@ -883,7 +936,9 @@
                   type: 'success',
                   message: isSim
                     ? `${workTitle} — Capítulo #${chapterNum}: Publicação simulada com sucesso! Nenhuma alteração foi realizada no catálogo oficial.`
-                    : `${workTitle} — Capítulo #${chapterNum} publicado com sucesso no catálogo oficial!`
+                    : targetWork?.published === false
+                      ? `${workTitle} — Capítulo #${chapterNum} processado e salvo em rascunho. A obra ainda não foi publicada no catálogo oficial (/obra/ permanece oculta até a publicação da obra).`
+                      : `${workTitle} — Capítulo #${chapterNum} publicado com sucesso no catálogo oficial!`
                 };
               } else {
                 const msg = (result as any).data?.message || 'Falha ao processar publicação. Tente novamente ou revise as permissões.';
@@ -1109,6 +1164,18 @@
                 </div>
               {/if}
 
+              {#if isSelectedWorkUnpublished && !isSimulationMode}
+                <div class="security-alert-box is-warning" data-testid="unpublished-work-warning">
+                  <div class="alert-header">
+                    <AlertTriangle size={18} class="text-amber" />
+                    <h5 class="alert-title">Obra ainda não publicada no catálogo público</h5>
+                  </div>
+                  <p class="alert-desc">
+                    Esta obra está marcada como rascunho (<code>published = false</code>). Publicar o capítulo conclui a etapa na Scan, mas a página pública da obra (<code>/obra/</code>) continuará indisponível (HTTP 404) até que a obra seja publicada separadamente no catálogo.
+                  </p>
+                </div>
+              {/if}
+
               <!-- Modo de Simulação Segura (Homologação) -->
               <div class="simulation-toggle-card" class:is-active={isSimulationMode}>
                 <label class="simulation-toggle-label">
@@ -1185,9 +1252,42 @@
       </div>
     </div>
   {/if}
+
+  <DeleteChapterModal
+    open={Boolean(deleteTargetItem)}
+    productionChapterId={deleteTargetItem?.ch?.id || ''}
+    workTitle={deleteTargetItem?.work?.title || 'Obra'}
+    chapterNumber={deleteTargetItem?.ch?.chapter_number ?? ''}
+    chapterLabel={deleteTargetItem?.ch?.chapter_label || null}
+    chapterStatus={deleteTargetItem?.ch?.status || null}
+    busy={deleteBusy}
+    errorMessage={deleteError}
+    onCancel={() => { if (!deleteBusy) { deleteTargetItem = null; deleteError = null; } }}
+    onConfirm={handleConfirmDeletePipeline}
+  />
 </div>
 
 <style>
+  .btn-action-delete-pipeline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0.5rem 0.8rem;
+    border-radius: 9px;
+    border: 1px solid rgba(239, 68, 68, 0.38);
+    background: rgba(239, 68, 68, 0.12);
+    color: #fca5a5;
+    font-size: 0.78rem;
+    font-weight: 700;
+    cursor: pointer;
+    min-height: 36px;
+    white-space: nowrap;
+  }
+
+  .btn-action-delete-pipeline:hover {
+    background: rgba(239, 68, 68, 0.22);
+    color: #ffffff;
+  }
   /* =====================================================================
      BASE ROOT & TOKENS
      ===================================================================== */
@@ -2301,7 +2401,7 @@
     to { opacity: 1; transform: translateY(0); }
   }
   @keyframes modalPop {
-    from { opacity: 0; transform: scale(0.97); }
+    from { opacity: 1; transform: scale(0.985); }
     to { opacity: 1; transform: scale(1); }
   }
   @keyframes sheetSlideUp {
