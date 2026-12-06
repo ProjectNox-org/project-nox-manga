@@ -17,7 +17,7 @@
   import { humanizeImporterError } from '$lib/importer-errors';
   import { formatDynamicQueuePosition } from '$lib/importer-priority';
 
-  let { onChanged }: { onChanged?: () => void } = $props();
+  let { onChanged, onActiveCountChange }: { onChanged?: () => void; onActiveCountChange?: (count: number) => void } = $props();
 
   let q = $state('');
   let results = $state<any>(null);
@@ -65,7 +65,10 @@
         listError = body.error || `Falha ao carregar as prioridades (HTTP ${res.status}).`;
         return;
       }
-      list = body;
+      const activeList = body.active || [];
+      const visibleHistory = (body.history || []).filter((r: any) => r.status !== 'CANCELLED');
+      list = { ...body, active: activeList, history: visibleHistory };
+      onActiveCountChange?.(activeList.length);
       listError = '';
     } catch {
       listError = 'Sem conexão com o servidor. A lista pode estar desatualizada.';
@@ -181,13 +184,18 @@
       } else if (result.type === 'success') {
         notice = { ok: true, text: result.data?.message || 'Feito.' };
         onSuccess?.(result.data);
-        onChanged?.();
       } else if (result.type === 'failure') {
         notice = { ok: false, text: result.data?.error || 'Não foi possível concluir.' };
       } else {
         notice = { ok: false, text: 'Sem conexão com o servidor. Nada foi alterado; tente novamente.' };
       }
       await loadList();
+      if (result.type === 'success') {
+        if (key.startsWith('cancel-') || key.startsWith('done-')) {
+          onActiveCountChange?.(0);
+        }
+        onChanged?.();
+      }
     };
   };
   const afterPrioritize = () => {
@@ -323,7 +331,7 @@
   {#if conflict}
     <div class="pr-conflict" role="alertdialog" aria-labelledby="pr-conflict-title">
       <h4 id="pr-conflict-title">Substituir a prioridade atual?</h4>
-      <p>{conflict.message} A atual ("{conflict.activeWorkTitle}") será cancelada e registrada no histórico sem apagar nenhum capítulo publicado.</p>
+      <p>{conflict.message} A atual ("{conflict.activeWorkTitle}") será substituída e registrada apenas na auditoria interna, sem apagar nenhum capítulo publicado.</p>
       <form method="POST" action="?/prioritize&tab=prioridades" use:enhance={submit('replace', afterPrioritize)}>
         <input type="hidden" name="work_id" value={conflict.workId} />
         <input type="hidden" name="reason" value={reason} />
@@ -557,17 +565,18 @@
       {/each}
     </ul>
 
+    {@const visibleHistory = (list.history || []).filter((r: any) => r.status !== 'CANCELLED')}
     <h4 class="pr-sub">Histórico de prioridades</h4>
-    {#if list.history.length === 0}<p class="pr-muted">Nenhum pedido anterior.</p>{/if}
+    {#if visibleHistory.length === 0}<p class="pr-muted">Nenhuma prioridade concluída recentemente.</p>{/if}
     <ul class="pr-list">
-      {#each list.history as r (r.id)}
+      {#each visibleHistory as r (r.id)}
         <li class="pr-hist">
           <div class="pr-hist-top">
             <strong>{r.title || 'Obra removida'}</strong>
             <span class="pr-hist-status st-{String(r.status || '').toLowerCase()}">{STATUS[r.status] || r.status}</span>
           </div>
           <span class="pr-muted">
-            Pedida em {when(r.created_at)} por @{r.requester || 'staff'} · {r.status === 'COMPLETED' ? 'encerrada' : 'cancelada'} em {when(r.cancelled_at)}{r.closer ? ` por @${r.closer}` : ''}{r.cancel_reason ? ` · ${r.cancel_reason}` : ''}
+            Pedida em {when(r.created_at)} por @{r.requester || 'staff'} · concluída em {when(r.cancelled_at || r.updated_at)}{r.closer ? ` por @${r.closer}` : ''}{r.cancel_reason ? ` · ${r.cancel_reason}` : ''}
           </span>
         </li>
       {/each}

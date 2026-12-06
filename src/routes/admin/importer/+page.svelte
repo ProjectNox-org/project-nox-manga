@@ -80,7 +80,17 @@
       });
     }
   });
+  const ACTIVE_PRIORITY_STATUSES = new Set(['QUEUED', 'IMPORTING', 'RETRYING', 'BLOCKED']);
+  let liveActivePriorityCount = $state<number | null>(null);
+  const activePriorityCount = $derived(
+    liveActivePriorityCount !== null
+      ? liveActivePriorityCount
+      : typeof data.activePrioritiesCount === 'number'
+        ? data.activePrioritiesCount
+        : (data.staffRequests || []).filter((r: any) => ACTIVE_PRIORITY_STATUSES.has(r.status)).length
+  );
   let snapshotRefreshing = $state(false);
+  let pendingForceRefresh = false;
   // Real gaps come from Importer V3 lite tasks; loaded only when the tab is opened (heavy query).
   let liteGaps = $state<any>(null);
   let liteGapsError = $state('');
@@ -177,7 +187,10 @@
   }
 
   async function refreshSnapshot(force = false) {
-    if (snapshotRefreshing) return;
+    if (snapshotRefreshing) {
+      if (force) pendingForceRefresh = true;
+      return;
+    }
     snapshotRefreshing = true;
     try {
       const endpoint = force
@@ -187,6 +200,7 @@
       const body = res.ok ? await res.json().catch(() => null) : null;
       if (body?.success && body.data) {
         data = body.data;
+        liveActivePriorityCount = null;
         snapshotUpdatedAt = Date.now();
         snapshotError = '';
       } else snapshotError = `Falha ao atualizar (HTTP ${res.status}); exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
@@ -195,6 +209,10 @@
       snapshotError = `Sem conexão; exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
     } finally {
       snapshotRefreshing = false;
+      if (pendingForceRefresh) {
+        pendingForceRefresh = false;
+        void refreshSnapshot(true);
+      }
     }
   }
 
@@ -559,8 +577,8 @@
     <button type="button" role="tab" aria-selected={currentTab === 'prioridades'} data-importer-tab="prioridades" class="importer-tab-link" class:active={currentTab === 'prioridades'} onclick={() => selectTab('prioridades')}>
       <Flame size={15} />
       <span>Prioridades</span>
-      {#if (data.staffRequests || []).length > 0}
-        <span class="tab-badge gold">{(data.staffRequests || []).length}</span>
+      {#if activePriorityCount > 0}
+        <span class="tab-badge gold" data-testid="prioridades-tab-badge">{activePriorityCount}</span>
       {/if}
     </button>
     <button type="button" role="tab" aria-selected={currentTab === 'capitulos-faltando'} data-importer-tab="capitulos-faltando" class="importer-tab-link" class:active={currentTab === 'capitulos-faltando'} onclick={() => selectTab('capitulos-faltando')}>
@@ -789,7 +807,12 @@
 
   {#if currentTab === 'prioridades'}
     <!-- M16: search by title/alias/typo or link, confirmation with cover and ID, active request with its queue, history -->
-    <section class="panel-card" style="margin-top: 24px;"><ImporterPriorityPanel onChanged={() => refreshSnapshot(true)} /></section>
+    <section class="panel-card" style="margin-top: 24px;">
+      <ImporterPriorityPanel
+        onActiveCountChange={(count) => (liveActivePriorityCount = count)}
+        onChanged={() => refreshSnapshot(true)}
+      />
+    </section>
   {/if}
   {#if currentTab === 'resumo' || currentTab === ''}
   <!-- Hero: Prioridade Absoluta Ativa (Modo Foco) -->
@@ -1575,7 +1598,14 @@
 
                       {#if (job.payload as any)?.workId}
                         <div class="dropdown-divider"></div>
-                        <form method="POST" action="?/prioritize" use:enhance={() => { activeMenuJobId = null; }}>
+                        <form method="POST" action="?/prioritize" use:enhance={() => {
+                          activeMenuJobId = null;
+                          return async ({ update }) => {
+                            await update();
+                            liveActivePriorityCount = null;
+                            await refreshSnapshot(true);
+                          };
+                        }}>
                           <input type="hidden" name="work_id" value={(job.payload as any).workId} />
                           <button type="submit" class="dropdown-item">
                             <Flame size={13} class="icon-flame" />
@@ -1757,7 +1787,14 @@
 
                         {#if (job.payload as any)?.workId}
                           <div class="dropdown-divider"></div>
-                          <form method="POST" action="?/prioritize" use:enhance={() => { activeMenuJobId = null; }}>
+                          <form method="POST" action="?/prioritize" use:enhance={() => {
+                            activeMenuJobId = null;
+                            return async ({ update }) => {
+                              await update();
+                              liveActivePriorityCount = null;
+                              await refreshSnapshot(true);
+                            };
+                          }}>
                             <input type="hidden" name="work_id" value={(job.payload as any).workId} />
                             <button type="submit" class="dropdown-item">
                               <Flame size={13} class="icon-flame" />
@@ -2403,7 +2440,9 @@
           return async ({ update }) => {
             submitting = false;
             showCancelConfirmModal = false;
+            liveActivePriorityCount = 0;
             await update();
+            await refreshSnapshot(true);
           };
         }}>
           <input type="hidden" name="request_id" value={data.activeFocus.id} />

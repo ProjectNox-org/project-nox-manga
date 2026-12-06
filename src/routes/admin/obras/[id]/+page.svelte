@@ -2420,6 +2420,10 @@
       gap: 14px;
     }
 
+    .btn-copy {
+      margin-left: 0;
+    }
+
     .header-actions {
       width: 100%;
       display: flex;

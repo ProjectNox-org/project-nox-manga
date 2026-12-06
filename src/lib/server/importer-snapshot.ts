@@ -362,6 +362,7 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
            LEFT JOIN public.works w ON w.id = r.work_id
            LEFT JOIN public.members req ON req.id = r.requested_by
            LEFT JOIN public.members can ON can.id = r.cancelled_by
+           WHERE r.status <> 'CANCELLED'
            ORDER BY r.created_at DESC
            LIMIT 12;`,
           [],
@@ -835,7 +836,14 @@ async function buildSnapshot(
         queuedJobs.length,
     );
 
-    const staffRequests = auxMeta.staffRequests || [];
+    const staffRequests = (auxMeta.staffRequests || []).filter((r: any) => r.status !== 'CANCELLED');
+    const activePrioritiesCount = staffRequests.filter(
+      (r: any) =>
+        r.status === 'QUEUED' ||
+        r.status === 'IMPORTING' ||
+        r.status === 'RETRYING' ||
+        r.status === 'BLOCKED',
+    ).length;
     const activeFocus =
       staffRequests.find(
         (r: any) =>
@@ -1069,6 +1077,7 @@ async function buildSnapshot(
         work: j.payload?.workId ? worksMap[j.payload.workId] || null : null,
       })),
       staffRequests,
+      activePrioritiesCount,
       queuedJobs: queuedJobs.map((j: any) => ({
         ...j,
         work: j.payload?.workId ? worksMap[j.payload.workId] || null : null,
