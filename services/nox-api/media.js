@@ -1,0 +1,547 @@
+import pg from 'pg';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+const CACHE_DIR = process.env.NOX_MEDIA_CACHE || '/srv/project-nox/shared/cache/media';
+const CACHE_MAX = Number(process.env.NOX_MEDIA_CACHE_BYTES || 2 * 1024 * 1024 * 1024);
+const CONCURRENCY = Number(process.env.NOX_MEDIA_CONCURRENCY || 8);
+const TOKEN_FILE = process.env.NOX_MEDIA_BOTS || '/etc/nox/media-bots.conf';
+const TIMEOUT_MS = 12000;
+
+// variantes otimizadas (webp) geradas sob demanda a partir do original
+const VARIANT_DIR = process.env.NOX_MEDIA_VARIANTS || '/srv/project-nox/releases/api-01/var/media-variants';
+const VARIANT_WIDTHS = new Set([325, 650, 750, 900]);
+const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 2 * 1024 * 1024 * 1024);
+
+let sharpLib = null;
+let sharpFailed = false;
+async function getSharp() {
+  if (sharpLib || sharpFailed) return sharpLib;
+  try {
+    const { createRequire } = await import('node:module');
+    const req = createRequire('/srv/project-nox/shared/media-opt/');
+    sharpLib = req('sharp');
+  } catch (err) {
+    sharpFailed = true;
+    console.warn('[MEDIA_VARIANT] sharp indisponivel:', err?.message || err);
+  }
+  return sharpLib;
+}
+
+function variantWidthFor(query, mime) {
+  if (!String(mime || '').startsWith('image/')) return 0;
+  const w = Number(query?.w || 0);
+  return VARIANT_WIDTHS.has(w) ? w : 0;
+}
+
+function variantPath(id, sha, width) {
+  const key = `${id}-${(sha || 'nosha').slice(0, 16)}-w${width}.webp`;
+  return path.join(VARIANT_DIR, key.slice(0, 2), key);
+}
+
+async function variantBytesSweep() {
+  try {
+    const dirs = await fsp.readdir(VARIANT_DIR).catch(() => []);
+    const stats = [];
+    let total = 0;
+    for (const d of dirs) {
+      const files = await fsp.readdir(path.join(VARIANT_DIR, d)).catch(() => []);
+      for (const f of files) {
+        const fp = path.join(VARIANT_DIR, d, f);
+        try {
+          const s = await fsp.stat(fp);
+          stats.push({ fp, size: s.size, at: s.mtimeMs });
+          total += s.size;
+        } catch {}
+      }
+    }
+    if (total <= VARIANT_MAX_BYTES) return;
+    stats.sort((a, b) => a.at - b.at);
+    for (const e of stats) {
+      if (total <= VARIANT_MAX_BYTES) break;
+      await fsp.unlink(e.fp).catch(() => {});
+      total -= e.size;
+    }
+  } catch {}
+}
+
+let variantActive = 0;
+const variantWaiters = [];
+async function withVariantSlot(fn) {
+  if (variantActive >= 2) await new Promise((r) => variantWaiters.push(r));
+  variantActive++;
+  try {
+    return await fn();
+  } finally {
+    variantActive--;
+    const next = variantWaiters.shift();
+    if (next) next();
+  }
+}
+
+const variantInflight = new Map();
+
+async function sendVariant(reply, id, sha, width, originalPath, buffer) {
+  const sharp = await getSharp();
+  if (!sharp) return false;
+  const out = variantPath(id, sha, width);
+  try {
+    const cached = await fsp.readFile(out);
+    await fsp.utimes(out, new Date(), new Date()).catch(() => {});
+    reply.header('content-length', String(cached.length));
+    reply.header('x-nox-cache', 'HIT');
+    reply.header('x-nox-opt', 'webp');
+    reply.send(cached);
+    return true;
+  } catch {}
+
+  const key = `${id}:${sha || 'nosha'}:${width}`;
+  try {
+    let p = variantInflight.get(key);
+    if (!p) {
+      p = withVariantSlot(async () => {
+        const src = buffer || (originalPath ? await fsp.readFile(originalPath) : null);
+        if (!src || !src.length) throw new Error('origem_ausente');
+        const encoded = await sharp(src)
+          .rotate()
+          .resize({ width, withoutEnlargement: true, fit: 'inside' })
+          .webp({ quality: 72, effort: 4 })
+          .toBuffer();
+        await fsp.mkdir(path.dirname(out), { recursive: true }).catch((e) => console.warn('[MEDIA_VARIANT_MKDIR]', e?.code, e?.message));
+        const tmp = `${out}.${process.pid}.tmp`;
+        await fsp.writeFile(tmp, encoded).catch((e) => console.warn('[MEDIA_VARIANT_WRITE]', e?.code, e?.message));
+        await fsp.rename(tmp, out).catch((e) => console.warn('[MEDIA_VARIANT_RENAME]', e?.code, e?.message));
+        variantBytesSweep().catch(() => {});
+        return encoded;
+      });
+      variantInflight.set(key, p);
+      p.finally(() => variantInflight.delete(key)).catch(() => {});
+    }
+    const encoded = await p;
+    reply.header('content-length', String(encoded.length));
+    reply.header('x-nox-cache', 'MISS');
+    reply.header('x-nox-opt', 'webp');
+    reply.send(encoded);
+    return true;
+  } catch (err) {
+    console.warn('[MEDIA_VARIANT] falha:', err?.message || err);
+    return false;
+  }
+}
+
+function resetVariantHeaders(reply, row, id) {
+  reply.header('content-type', row.mime || 'application/octet-stream');
+  reply.header('cache-control', 'public, max-age=31536000, immutable');
+  reply.header('etag', row.sha256 ? `"${row.sha256}"` : `"${id}"`);
+}
+
+// recuperacao sob demanda (forward de midia com file_id invalido)
+const RECOVERY_TIMEOUT_MS = 30000;
+const RECOVERY_SRC_TOKEN = 'MANGA_STORAGE_01';
+const RECOVERY_MAX = 2;
+// canais com can_post_messages=true; origem nunca entra
+const RECOVERY_DESTS = [
+  3525800137, 4353931378, 4382627509, 4400799763, 3889300195, 4337541258,
+  4413066858, 3979364862, 3948859445, 3631700705, 3596443728, 4365804735,
+  3485897860, 4371483636, 3716637832, 3942674189, 4438265407, 3947396569, 4351618982
+];
+
+let tokens = {};
+let tokensMtime = 0;
+function loadTokens() {
+  try {
+    const st = fs.statSync(TOKEN_FILE);
+    if (st.mtimeMs === tokensMtime) return;
+    const map = {};
+    for (const line of fs.readFileSync(TOKEN_FILE, 'utf8').split('\n')) {
+      const t = line.trim();
+      if (!t || t.startsWith('#')) continue;
+      const i = t.indexOf('=');
+      if (i < 1) continue;
+      const name = t.slice(0, i).trim();
+      const value = t.slice(i + 1).trim();
+      if (name && value) map[name] = value;
+    }
+    tokens = map;
+    tokensMtime = st.mtimeMs;
+  } catch {
+    tokens = {};
+  }
+}
+
+// cache em disco com limite e LRU
+let cacheBytes = 0;
+async function cacheSweep() {
+  try {
+    const names = await fsp.readdir(CACHE_DIR);
+    const stats = [];
+    let total = 0;
+    for (const n of names) {
+      try {
+        const s = await fsp.stat(path.join(CACHE_DIR, n));
+        stats.push({ n, size: s.size, at: s.mtimeMs });
+        total += s.size;
+      } catch {}
+    }
+    cacheBytes = total;
+    if (total <= CACHE_MAX) return;
+    stats.sort((a, b) => a.at - b.at);
+    for (const e of stats) {
+      if (total <= CACHE_MAX) break;
+      await fsp.unlink(path.join(CACHE_DIR, e.n)).catch(() => {});
+      total -= e.size;
+    }
+    cacheBytes = total;
+  } catch {}
+}
+
+let active = 0;
+const waiters = [];
+async function withSlot(fn) {
+  if (active >= CONCURRENCY) await new Promise((r) => waiters.push(r));
+  active++;
+  try {
+    return await fn();
+  } finally {
+    active--;
+    const next = waiters.shift();
+    if (next) next();
+  }
+}
+
+const inflight = new Map();
+const pathCache = new Map(); // mediaId -> file_path
+const negative = new Map(); // mediaId -> expiresAt
+
+async function tg(token, method, body) {
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(TIMEOUT_MS)
+  });
+  const json = await res.json().catch(() => null);
+  if (!json || !json.ok) {
+    const err = new Error('telegram');
+    err.status = res.status;
+    err.code = json?.description || '';
+    err.retry_after = json?.parameters?.retry_after;
+    throw err;
+  }
+  return json.result;
+}
+
+async function download(token, filePath, timeoutMs = TIMEOUT_MS) {
+  for (let tent = 1; ; tent++) {
+    try {
+      return await baixarUma(token, filePath, timeoutMs);
+    } catch (err) {
+      // ECONNRESET/timeout do Telegram: ate 2 novas tentativas com espera curta
+      if (tent >= 3) throw err;
+      await new Promise((r) => setTimeout(r, 300 * tent));
+    }
+  }
+}
+
+async function baixarUma(token, filePath, timeoutMs = TIMEOUT_MS) {
+  const res = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  if (!res.ok) {
+    const err = new Error('telegram_file');
+    err.status = res.status;
+    throw err;
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// um retry em 429 respeitando retry_after (limite curto para nao segurar a requisicao)
+async function tgRetry(token, method, body, retryMs = RECOVERY_TIMEOUT_MS) {
+  try {
+    return await tg(token, method, body);
+  } catch (err) {
+    if (err.status === 429 || err.retry_after) {
+      const wait = Math.min(Number(err.retry_after) || 3, 5) * 1000;
+      await new Promise((r) => setTimeout(r, wait));
+      return await tg(token, method, body);
+    }
+    throw err;
+  }
+}
+
+function isRecoverable(err) {
+  if (!err) return false;
+  const txt = `${err.code || ''} ${err.description || ''} ${err.message || ''}`;
+  return /wrong file[_ ]?id|file_id_invalid|file_reference|file id|telegram_file|timeout|aborted|TimeoutError|23/i.test(txt);
+}
+
+const recoveryActive = { n: 0 };
+const recoveryWaiters = [];
+async function withRecoverySlot(fn) {
+  if (recoveryActive.n >= RECOVERY_MAX) await new Promise((r) => recoveryWaiters.push(r));
+  recoveryActive.n++;
+  try {
+    return await fn();
+  } finally {
+    recoveryActive.n--;
+    const next = recoveryWaiters.shift();
+    if (next) next();
+  }
+}
+
+const toChat = (id) => Number(`-100${id}`);
+
+export default async function mediaRoutes(app, opts) {
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  await fsp.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
+  await cacheSweep();
+  app.log.info({ cache: CACHE_DIR, max: CACHE_MAX, bots: Object.keys(tokens).length }, 'media gateway');
+
+  // encaminha a midia para um canal de destino e devolve buffer + file_id novo.
+  // reaproveita media_recovery quando existir: nao encaminha de novo.
+  async function recoverMedia(mediaId, row, log) {
+    const known = await pool.query(
+      'select dest_chat, dest_message_id, file_id, bytes, sha_ok from media_recovery where media_id = $1',
+      [mediaId]
+    );
+    const token = tokens[RECOVERY_SRC_TOKEN];
+    if (!token) throw new Error('sem_token_recuperacao');
+
+    let fileId = known.rows[0]?.file_id || null;
+    let destChat = known.rows[0]?.dest_chat || null;
+    let destMsg = known.rows[0]?.dest_message_id || null;
+    let shaOk = known.rows[0]?.sha_ok ?? null;
+
+    if (!fileId) {
+      const idx = await pool.query('select chat_id, message_id, provider_key, bot_ref from media_index where media_id = $1', [mediaId]);
+      const src = idx.rows[0];
+      if (!src) {
+        log?.info({ id: mediaId }, 'recuperacao: sem indice');
+        return null;
+      }
+      if (src.provider_key && src.bot_ref && tokens[src.bot_ref]) {
+        try {
+          const tk = tokens[src.bot_ref];
+          const g2 = await tgRetry(tk, 'getFile', { file_id: src.provider_key });
+          const b2 = await download(tk, g2.file_path, RECOVERY_TIMEOUT_MS);
+          if (b2 && b2.length) {
+            const s2 = crypto.createHash('sha256').update(b2).digest('hex');
+            if (!row.sha256 || s2 === row.sha256) {
+              log?.info({ id: mediaId, bot: src.bot_ref }, 'midia servida por file_id do indice');
+              return b2;
+            }
+            log?.warn({ id: mediaId }, 'indice pk sha divergente');
+          }
+        } catch (e) {
+          log?.warn({ id: mediaId, bot: src.bot_ref, err: String(e && e.message) }, 'indice pk falhou, encaminhando');
+        }
+      }
+      const dest = await pool.query(
+        `select d.chat as chat, count(r.media_id) as n
+           from unnest($1::bigint[]) as d(chat)
+           left join media_recovery r
+             on r.dest_chat = d.chat and r.created_at >= date_trunc('day', now())
+          where d.chat <> $2
+          group by 1 order by n asc, random() limit 1`,
+        [RECOVERY_DESTS, src.chat_id]
+      );
+      if (!dest.rows[0]) return null;
+      destChat = Number(dest.rows[0].chat);
+      const fwd = await tgRetry(token, 'forwardMessage', {
+        chat_id: toChat(destChat),
+        from_chat_id: toChat(Number(src.chat_id)),
+        message_id: Number(src.message_id)
+      });
+      fileId = fwd?.document?.file_id || null;
+      destMsg = fwd?.message_id || null;
+      if (!fileId) {
+        log?.warn({ id: mediaId, dest: destChat }, 'recuperacao: forward sem documento');
+        return null;
+      }
+      log?.info({ id: mediaId, dest: destChat, msg: fwd.message_id }, 'recuperacao: encaminhado');
+    } else {
+      log?.info({ id: mediaId, dest: destChat }, 'recuperacao: file_id reaproveitado');
+    }
+
+    const got = await tgRetry(token, 'getFile', { file_id: fileId });
+    const buffer = await download(token, got.file_path, RECOVERY_TIMEOUT_MS);
+    if (!buffer || buffer.length === 0) throw new Error('vazio');
+    const sha = crypto.createHash('sha256').update(buffer).digest('hex');
+    const ok = !row.sha256 || sha === row.sha256;
+    if (!known.rows[0]) {
+      await pool.query(
+        `insert into media_recovery (media_id, dest_chat, dest_message_id, file_id, bytes, sha_ok)
+         values ($1, $2, $3, $4, $5, $6) on conflict (media_id) do nothing`,
+        [mediaId, destChat, destMsg, fileId, buffer.length, ok]
+      );
+    } else if (known.rows[0].sha_ok !== ok) {
+      await pool.query('update media_recovery set sha_ok = $2 where media_id = $1', [mediaId, ok]);
+    }
+    shaOk = ok;
+    if (!ok) {
+      const err = new Error('sha256_divergente');
+      err.shaOk = false;
+      throw err;
+    }
+    await pool.query('update media set provider_key = , bot_reference =  where id = ', [mediaId, fileId, RECOVERY_SRC_TOKEN]).catch(() => {});
+    return buffer;
+  }
+
+function sendNoStoreError(reply, code, payload) {
+  reply.removeHeader('etag');
+  reply.header('content-type', 'application/json; charset=utf-8');
+  reply.header('cache-control', 'no-store, no-cache, must-revalidate');
+  reply.header('cdn-cache-control', 'no-store');
+  reply.header('cloudflare-cdn-cache-control', 'no-store');
+  return reply.code(code).send(payload);
+}
+
+function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
+  reply.header('content-type', variantWidth ? 'image/webp' : (row.mime || 'application/octet-stream'));
+  reply.header('cache-control', variantWidth
+    ? 'public, max-age=86400, stale-while-revalidate=604800'
+    : 'public, max-age=31536000, immutable');
+  reply.header('etag', etag);
+  reply.header('x-content-type-options', 'nosniff');
+}
+
+  app.get('/midia/:id', async (req, reply) => {
+    const id = String(req.params.id || '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      return sendNoStoreError(reply, 400, { erro: 'id_invalido' });
+    }
+    const neg = negative.get(id);
+    if (neg && neg > Date.now()) return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
+
+    let row;
+    try {
+      const q = await pool.query(
+        'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, storage_ready from media where id = $1',
+        [id]
+      );
+      row = q.rows[0];
+    } catch {
+      return sendNoStoreError(reply, 503, { erro: 'banco_indisponivel' });
+    }
+    if (!row || !row.provider_key) {
+      negative.set(id, Date.now() + 60000);
+      return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
+    }
+    if (row.access_class && row.access_class !== 'PUBLIC') {
+      return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
+    }
+
+    const variantWidth = variantWidthFor(req.query, row.mime);
+    const etag = variantWidth
+      ? `"${row.sha256 || id}-w${variantWidth}"`
+      : row.sha256 ? `"${row.sha256}"` : `"${id}"`;
+
+    const cachePath = path.join(CACHE_DIR, id);
+    try {
+      const st = await fsp.stat(cachePath);
+      const now = new Date();
+      await fsp.utimes(cachePath, now, now).catch(() => {});
+      setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
+      if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+      if (variantWidth) {
+        const sent = await sendVariant(reply, id, row.sha256, variantWidth, cachePath, null);
+        if (sent) return;
+        resetVariantHeaders(reply, row, id);
+      }
+      reply.header('content-length', String(st.size));
+      reply.header('x-nox-cache', 'HIT');
+      return reply.send(fs.createReadStream(cachePath));
+    } catch {}
+
+    loadTokens();
+    let token = tokens[row.bot_reference];
+    if (!token) {
+      for (const tk of Object.values(tokens)) { // BOT_QUALQUER: bot_reference legado sem token
+        if (!tk) continue;
+        try {
+          const chk = await tgRetry(tk, 'getFile', { file_id: row.provider_key });
+          if (chk && chk.file_path) { token = tk; break; }
+        } catch (e) {}
+      }
+    }
+    if (!token) {
+      return sendNoStoreError(reply, 503, { erro: 'midia_sem_credencial', bot: row.bot_reference });
+    }
+
+    const recoveryToken = tokens[RECOVERY_SRC_TOKEN];
+    let buffer;
+    try {
+      buffer = await inflight.get(id);
+      if (!buffer) {
+        const p = withSlot(async () => {
+          const cachedPath = pathCache.get(id);
+          try {
+            const filePath = cachedPath || (await tg(token, 'getFile', { file_id: row.provider_key })).file_path;
+            pathCache.set(id, filePath);
+            try {
+              return await download(token, filePath);
+            } catch (dlErr) {
+              if (cachedPath) {
+                pathCache.delete(id);
+                const freshPath = (await tg(token, 'getFile', { file_id: row.provider_key })).file_path;
+                pathCache.set(id, freshPath);
+                return await download(token, freshPath);
+              }
+              throw dlErr;
+            }
+          } catch (err) {
+            pathCache.delete(id);
+            if (!isRecoverable(err) || !recoveryToken) throw err;
+            // no maximo 1 encaminhamento por requisicao, no maximo 2 recuperacoes simultaneas
+            return await withRecoverySlot(() => recoverMedia(id, row, req.log));
+          }
+        });
+        const tracked = p.finally(() => inflight.delete(id));
+        tracked.catch(() => {});
+        inflight.set(id, tracked);
+        buffer = await tracked;
+      }
+      if (!buffer || buffer.length === 0) throw new Error('vazio');
+    } catch (err) {
+      req.log.warn({ id, bot: row.bot_reference, status: err?.status, code: err?.code, desc: err?.desc, recovery: err?.shaOk }, 'falha ao buscar midia');
+      return sendNoStoreError(reply, 502, { erro: 'midia_indisponivel', detalhe: err?.shaOk === false ? 'sha256_divergente' : (err?.desc || err?.message || null) });
+    }
+
+    const tmp = `${cachePath}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, buffer).catch(() => {});
+    await fsp.rename(tmp, cachePath).catch(() => {});
+    cacheBytes += buffer.length;
+    if (cacheBytes > CACHE_MAX) cacheSweep().catch(() => {});
+
+    setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    if (variantWidth) {
+      const sent = await sendVariant(reply, id, row.sha256, variantWidth, null, buffer);
+      if (sent) return;
+      resetVariantHeaders(reply, row, id);
+    }
+    reply.header('content-length', String(buffer.length));
+    reply.header('x-nox-cache', 'MISS');
+    return reply.send(buffer);
+  });
+
+  app.get('/midia/status', async () => {
+    loadTokens();
+    let recuperacoes = null;
+    try {
+      const q = await pool.query('select count(*)::int as total, count(*) filter (where created_at >= date_trunc(\'day\', now()))::int as hoje from media_recovery');
+      recuperacoes = q.rows[0];
+    } catch {}
+    return {
+      bots_configurados: Object.keys(tokens).length,
+      bots: Object.keys(tokens).sort(),
+      cache_dir: CACHE_DIR,
+      cache_bytes: cacheBytes,
+      cache_max: CACHE_MAX,
+      concorrencia: CONCURRENCY,
+      recuperacoes
+    };
+  });
+}
