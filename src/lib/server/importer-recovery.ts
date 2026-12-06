@@ -149,7 +149,20 @@ export async function triggerRecoveryRun(
   if (triggerType === 'MANUAL_GLOBAL') {
     const active = await executeYugabyteSql<{ id: string }>(
       `SELECT id::text AS id FROM public.importer_recovery_runs
-        WHERE trigger_type = 'MANUAL_GLOBAL' AND status IN ('PENDING', 'RUNNING')
+        WHERE trigger_type = 'MANUAL_GLOBAL'
+          AND (
+            status IN ('PENDING', 'RUNNING')
+            OR (
+              status = 'DISPATCHED'
+              AND dispatched_at > now() - interval '60 seconds'
+              AND EXISTS (
+                SELECT 1
+                FROM unnest(tracked_task_ids) AS tid
+                JOIN public.importer_lite_tasks t ON t.id = tid
+                WHERE t.state IN ('READY', 'RUNNING', 'RETRY_WAIT')
+              )
+            )
+          )
         ORDER BY created_at DESC LIMIT 1;`,
       [],
       env,
@@ -180,7 +193,7 @@ export async function triggerRecoveryRun(
   }
 
   try {
-    const stats = await withYugabyteTransaction(async (client) => {
+    const stats = await withYugabyteTransaction(env, async (client) => {
       const scopeSource = scope.source?.trim() || null;
       const scopeWorkId = scope.workId?.trim() || null;
       const scopeEstado = scope.estado?.trim() || null;
@@ -465,7 +478,7 @@ export async function triggerRecoveryRun(
       );
 
       return { runId };
-    }, env);
+    });
     void stats;
 
     // Outside TX: refresh importer_lite_ready_works for every touched work
