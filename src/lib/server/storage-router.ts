@@ -353,6 +353,7 @@ type CachedShardRow = {
   display_name: string;
   write_status: string;
   is_overflow: boolean;
+  reserved?: boolean;
   owner_scan_id?: string | null;
   recent_writes?: number;
 };
@@ -448,7 +449,10 @@ export async function flushPendingShardStats(): Promise<void> {
   try {
     await executeYugabyteSql(
       `UPDATE public.storage_shards s
-       SET recent_successes = COALESCE(s.recent_successes, 0) + u.writes,
+       SET write_status = 'HEALTHY',
+           cooldown_until = NULL,
+           recent_failures = 0,
+           recent_successes = COALESCE(s.recent_successes, 0) + u.writes,
            recent_writes = COALESCE(s.recent_writes, 0) + u.writes,
            recent_bytes = COALESCE(s.recent_bytes, 0) + u.bytes,
            latency_ms = u.latency_ms,
@@ -503,6 +507,7 @@ async function getCachedHealthyPoolShards(poolKey: StoragePoolKey): Promise<Cach
        s.display_name,
        s.write_status,
        (sp.key = 'OVERFLOW_STORAGE') AS is_overflow,
+       COALESCE(s.reserved, false) AS reserved,
        s.owner_scan_id,
        COALESCE(s.recent_writes, 0)::int AS recent_writes
      FROM public.storage_shards s
@@ -544,7 +549,9 @@ async function acquireOptimalCachedShard(
 
   for (const s of pool) {
     const wait = shardWaitMs(s, now);
-    const load = (localShardInFlight.get(s.shard_id) || 0) * 100 + (localShardVirtualWrites.get(s.shard_id) || 0) + (s.recent_writes || 0);
+    const botKey = normalizeBotReference(s.bot_reference || 'primary');
+    const dedicatedBias = poolKey === 'STAFF_STORAGE' && (s.reserved || !botKey.startsWith('MANGA_STORAGE')) ? -20 : 0;
+    const load = (localShardInFlight.get(s.shard_id) || 0) * 100 + (localShardVirtualWrites.get(s.shard_id) || 0) + (s.recent_writes || 0) + dedicatedBias;
     if (wait < bestWait || (wait === bestWait && load < bestLoad)) {
       best = s;
       bestWait = wait;
@@ -897,7 +904,7 @@ export async function uploadBatchPageToTelegram(
   const poolKey = resolveStoragePoolForPurpose(purpose);
   const attemptedShardIds: string[] = [];
   const rateLimitedBotRefs: string[] = [];
-  const maxAttempts = isTestRuntimeEnv() ? 5 : 14;
+  const maxAttempts = isTestRuntimeEnv() ? 5 : 20;
   let lastRetryAfter = 15;
   let lastError: unknown = null;
 

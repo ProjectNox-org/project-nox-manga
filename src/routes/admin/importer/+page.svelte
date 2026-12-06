@@ -2430,6 +2430,12 @@
 
   @media (max-width: 640px) {
     /* One swipeable row inside ScrollableTabsRow with arrow chevrons and scroll-snap */
+    :global(.importer-tabs-scroll) {
+      margin-bottom: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
     .importer-tabs-nav {
       flex-wrap: nowrap;
       overflow: visible;
@@ -2437,8 +2443,9 @@
       min-width: 100%;
       scroll-snap-type: x proximity;
       gap: 8px;
-      margin: 0 0 20px;
-      padding: 0 2px 10px;
+      margin: 0;
+      padding: 2px;
+      border-bottom: none;
     }
 
     .importer-tab-link {

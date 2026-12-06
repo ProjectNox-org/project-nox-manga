@@ -261,4 +261,119 @@ describe('Onda 5C: Multi-Shard Intra-Request 429 Failover', () => {
     expect(stored.botReference).toBe('MANGA_STORAGE_03');
     expect(stored.shardId).toBe('s-4');
   });
+
+  it('prefers dedicated shards for STAFF_STORAGE and clears cooldown state on flushPendingShardStats', async () => {
+    vi.resetModules();
+
+    const executedSql: Array<{ sql: string; params: any[] }> = [];
+    const uploadTokens: string[] = [];
+
+    vi.doMock('$env/dynamic/private', () => ({
+      env: {
+        TELEGRAM_BOT_TOKEN: 'tok-staff',
+        TELEGRAM_CHAT_STAFF_STORAGE: '-1001',
+        TELEGRAM_BOT_MANGA_STORAGE_03: 'tok-m3',
+        TELEGRAM_CHAT_MANGA_STORAGE_03: '-1003'
+      }
+    }));
+
+    vi.doMock('$lib/server/dev-telegram', () => ({
+      devFakeTelegramEnabled: () => false,
+      devTelegramTransport: fetch
+    }));
+
+    vi.doMock('$lib/server/telegram', () => {
+      class TelegramStorageError extends Error {}
+      return {
+        TelegramStorageError,
+        telegramStorage: (token: string) => ({
+          async upload() {
+            uploadTokens.push(token);
+            return {
+              fileId: 'file-dedicated-1',
+              messageId: '777',
+              chatId: '-1001',
+              uniqueFileId: 'uniq-dedicated-1'
+            };
+          },
+          async deleteMessage() {
+            return true;
+          }
+        })
+      };
+    });
+
+    vi.doMock('$lib/server/yugabyte', () => ({
+      executeYugabyteSql: vi.fn(async (sql: string, params: any[] = []) => {
+        executedSql.push({ sql, params });
+        if (sql.includes('select_optimal_storage_shard')) {
+          return {
+            rows: [
+              {
+                shard_id: 's-dedicated-one',
+                pool_id: 'p-staff',
+                backend: 'TELEGRAM',
+                bot_reference: 'STAFF_STORAGE',
+                channel_id: '-1001',
+                display_name: 'Nox Staff Dedicated 01',
+                write_status: 'HEALTHY',
+                is_overflow: false
+              }
+            ]
+          };
+        }
+        if (sql.includes('FROM public.storage_shards s') && sql.includes('JOIN public.storage_pools p')) {
+          return {
+            rows: [
+              {
+                shard_id: 's-shared-zero',
+                pool_id: 'p-staff',
+                backend: 'TELEGRAM',
+                bot_reference: 'MANGA_STORAGE_03',
+                channel_id: '-1003',
+                display_name: 'Nox Staff Shared 003',
+                write_status: 'HEALTHY',
+                reserved: false,
+                active_uploads: 0,
+                weight: 100,
+                is_overflow: false
+              },
+              {
+                shard_id: 's-dedicated-one',
+                pool_id: 'p-staff',
+                backend: 'TELEGRAM',
+                bot_reference: 'STAFF_STORAGE',
+                channel_id: '-1001',
+                display_name: 'Nox Staff Dedicated 01',
+                write_status: 'HEALTHY',
+                reserved: true,
+                active_uploads: 0,
+                weight: 120,
+                is_overflow: false
+              }
+            ]
+          };
+        }
+        return { rows: [] };
+      })
+    }));
+
+    const { uploadBatchPageToTelegram, flushPendingShardStats } = await import('$lib/server/storage-router');
+    const webpRes = await ensureChapterPageWebp(makeSamplePng());
+    const stored = await uploadBatchPageToTelegram({
+      bytes: webpRes.pages[0].bytes,
+      mime: 'image/webp',
+      purpose: 'staff_manual'
+    });
+
+    await flushPendingShardStats();
+
+    expect(stored.shardId).toBe('s-dedicated-one');
+    expect(uploadTokens).toEqual(['tok-staff']);
+    const flushUpdate = executedSql.find((entry) => entry.sql.includes('UPDATE public.storage_shards'));
+    expect(flushUpdate).toBeTruthy();
+    expect(flushUpdate!.sql).toContain("write_status = 'HEALTHY'");
+    expect(flushUpdate!.sql).toContain('cooldown_until = NULL');
+    expect(flushUpdate!.sql).toContain('recent_failures = 0');
+  });
 });
