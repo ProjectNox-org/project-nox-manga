@@ -398,6 +398,9 @@
                 {#if r.work_status}<span class="pr-meta-pill">{WORK_STATUS[r.work_status] || r.work_status}</span>{/if}
                 {#if r.year}<span class="pr-meta-pill">{r.year}</span>{/if}
                 {#if r.age_rating >= 18}<span class="pr-meta-pill warn">18+</span>{/if}
+                {#each (r.genres || []).slice(0, 3) as genre (genre)}
+                  <span class="pr-meta-pill">{genre}</span>
+                {/each}
                 <span class="pr-meta-pill">Solicitada por @{r.requester || 'staff'} em {when(r.created_at)}</span>
                 {#if r.reason}<span class="pr-meta-pill reason">Motivo: {r.reason}</span>{/if}
               </div>

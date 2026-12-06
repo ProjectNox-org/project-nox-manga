@@ -58,6 +58,53 @@
   let busy = $state(false);
   let uploading = $state(false);
   let showBatchModal = $state(false);
+  let manualJobs = $state<any[]>([]);
+  let jobPollHandle: ReturnType<typeof setInterval> | null = null;
+  let hadActiveJob = false;
+
+  async function refreshUploadJobs() {
+    if (!data.work?.id) return;
+    const res = await fetch(`/api/admin/uploads/jobs?workId=${data.work.id}`).catch(() => null);
+    if (!res?.ok) return;
+    const body = await res.json().catch(() => null);
+    const list = body?.jobs || [];
+    manualJobs = list;
+    const hasActive = list.some((j: any) => ['UPLOADING', 'PLANNING', 'QUEUED', 'PROCESSING'].includes(j.status));
+    if (hasActive) {
+      hadActiveJob = true;
+      if (!jobPollHandle) {
+        jobPollHandle = setInterval(() => {
+          void refreshUploadJobs();
+        }, 2500);
+      }
+    } else {
+      if (jobPollHandle) {
+        clearInterval(jobPollHandle);
+        jobPollHandle = null;
+      }
+      if (hadActiveJob) {
+        hadActiveJob = false;
+        await invalidateAll();
+      }
+    }
+  }
+
+  async function cancelManualJob(jobId: string) {
+    await fetch(`/api/admin/uploads/jobs/${jobId}/cancel`, { method: 'POST' }).catch(() => {});
+    await refreshUploadJobs();
+  }
+
+  $effect(() => {
+    const wid = data.work?.id;
+    if (!wid) return;
+    void refreshUploadJobs();
+    return () => {
+      if (jobPollHandle) {
+        clearInterval(jobPollHandle);
+        jobPollHandle = null;
+      }
+    };
+  });
   let saveState = $state<'idle' | 'saving' | 'saved' | 'error'>('idle');
   let selected = $state<string[]>(initial.selected);
   // ~9k tags in production: show selected chips plus a bounded search instead of every checkbox (B-014).
@@ -878,6 +925,41 @@
         </div>
       </div>
 
+      {#if manualJobs.length > 0}
+        {@const visibleJobs = manualJobs.filter((j) => ['UPLOADING', 'PLANNING', 'AWAITING_CONFIRM', 'QUEUED', 'PROCESSING'].includes(j.status) || Date.now() - new Date(j.finished_at || j.updated_at).getTime() < 300_000)}
+        {#each visibleJobs.slice(0, 2) as job (job.id)}
+          {@const isActive = ['UPLOADING', 'PLANNING', 'QUEUED', 'PROCESSING'].includes(job.status)}
+          {@const pct = job.total_chapters > 0 ? Math.min(100, Math.round((Number(job.processed_chapters || 0) / Number(job.total_chapters)) * 100)) : 0}
+          <div class="bg-job-banner" class:is-active={isActive} data-testid="manual-upload-job-banner">
+            <div class="bg-job-head">
+              <div>
+                <strong>
+                  {#if isActive}
+                    Envio em segundo plano ({job.source_filename || 'lote.zip'}) — {job.processed_chapters}/{job.total_chapters} cap(s) ({pct}%)
+                  {:else if job.status === 'COMPLETED'}
+                    Lote concluído ({job.source_filename || 'lote.zip'}): {job.published_chapters} publicado(s), {job.replaced_chapters} substituído(s), {job.skipped_chapters} ignorado(s)
+                  {:else if job.status === 'CANCELED'}
+                    Lote cancelado ({job.source_filename || 'lote.zip'})
+                  {:else}
+                    Lote finalizado com observações ({job.source_filename || 'lote.zip'}): {job.failed_chapters} falha(s)
+                  {/if}
+                </strong>
+                <span class="bg-job-sub">
+                  {job.processed_pages}/{job.total_pages} páginas · {job.converted_webp_pages} em WebP
+                  {#if isActive} · Pode sair desta página que o servidor continua automaticamente{/if}
+                </span>
+              </div>
+              {#if isActive}
+                <button type="button" class="btn-cancel-bg-job" onclick={() => cancelManualJob(job.id)}>Cancelar</button>
+              {/if}
+            </div>
+            {#if isActive}
+              <div class="bg-job-bar"><div class="bg-job-bar-fill" style="width: {pct}%"></div></div>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+
       {#if data.chapters.length > 0}
         <div class="chapter-search-row">
           <input
@@ -1033,8 +1115,10 @@
       work={data.work}
       existingChapters={data.chapters}
       onClose={() => (showBatchModal = false)}
+      onBackgroundStarted={() => void refreshUploadJobs()}
       onSuccess={async () => {
         showBatchModal = false;
+        await refreshUploadJobs();
         await invalidateAll();
       }}
     />
@@ -2340,6 +2424,56 @@
   .field-optional {
     font-weight: 400;
     color: #98a2b8;
+  }
+  .bg-job-banner {
+    margin-bottom: 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(15, 20, 34, 0.9);
+    border: 1px solid rgba(181, 154, 245, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .bg-job-banner.is-active {
+    border-color: rgba(139, 92, 246, 0.55);
+    background: rgba(139, 92, 246, 0.08);
+  }
+  .bg-job-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.86rem;
+    color: #f1f5f9;
+  }
+  .bg-job-sub {
+    display: block;
+    font-size: 0.78rem;
+    color: #94a3b8;
+    margin-top: 2px;
+  }
+  .btn-cancel-bg-job {
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    background: rgba(248, 113, 113, 0.12);
+    color: #fecaca;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .bg-job-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .bg-job-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #8b5cf6, #34d399);
+    transition: width 0.3s ease;
   }
   @media (max-width: 300px) {
     .btn-apply-chapters,

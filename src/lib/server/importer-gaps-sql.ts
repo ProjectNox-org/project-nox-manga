@@ -6,7 +6,7 @@
 // sources ("cap. 12" × "capitulo%2012") and legacy keys, the numeric part does not.
 const POS = (k: string) => `(split_part(${k}, '|', 1) || '|' || split_part(${k}, '|', 2) || '|' || split_part(${k}, '|', 3))`;
 const POS_TO_NUM = (p: string) =>
-  `(split_part(${p}, '|', 2)::bigint + (split_part(${p}, '|', 3)::numeric / 1000000000))`;
+  `(CASE WHEN ${p} ~ '^n\\|[0-9]+\\|[0-9]+$' THEN split_part(${p}, '|', 2)::bigint + (split_part(${p}, '|', 3)::numeric / 1000000000) END)`;
 
 // $1 = one work id, or NULL for every work
 const READABLE = `

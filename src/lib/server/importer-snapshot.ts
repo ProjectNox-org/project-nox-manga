@@ -2,6 +2,40 @@ import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyt
 import { classifyEnabledSource } from '$lib/importer-sources';
 import { computePriorityProgress, type PriorityProgressStats } from '$lib/importer-priority';
 
+export function formatReadableChapterLabel(raw: string | null | undefined): string | null {
+  const val = (raw || '').trim();
+  if (!val) return null;
+  if (val.includes('|')) {
+    const parts = val.split('|');
+    if (parts[0] === 'n' && /^\d+$/.test(parts[1] || '')) {
+      const whole = String(Number(parts[1]));
+      let fracRaw = '';
+      if (parts[3]) {
+        try {
+          fracRaw = decodeURIComponent(parts[3]);
+        } catch {
+          fracRaw = parts[3];
+        }
+      }
+      const frac =
+        fracRaw ||
+        (parts[2] && /^\d+$/.test(parts[2]) && Number(parts[2]) > 0 ? parts[2].replace(/0+$/, '') : '');
+      return frac ? `${whole}.${frac}` : whole;
+    }
+    const last = parts.filter(Boolean).pop() || val;
+    try {
+      return decodeURIComponent(last);
+    } catch {
+      return last;
+    }
+  }
+  try {
+    return decodeURIComponent(val);
+  } catch {
+    return val;
+  }
+}
+
 export interface PublicationRateTelemetry {
   rate1m: number;
   rate5m: number;
@@ -831,7 +865,7 @@ async function buildSnapshot(
       let taskRunning = 0;
       let taskRetryWait = 0;
       let taskBlocked = 0;
-      let runningChapter: string | null = currentFocusJob?.chapter_sort_key ?? null;
+      let runningChapter: string | null = formatReadableChapterLabel(currentFocusJob?.chapter_sort_key);
       let taskErrorRow: any = null;
 
       try {
@@ -880,7 +914,7 @@ async function buildSnapshot(
           taskRunning = Number(tr.running || 0);
           taskRetryWait = Number(tr.retry_wait || 0);
           taskBlocked = Number(tr.blocked || 0);
-          if (!runningChapter && tr.running_ch) runningChapter = String(tr.running_ch);
+          if (tr.running_ch) runningChapter = formatReadableChapterLabel(String(tr.running_ch)) || runningChapter;
           if (tr.latest_err) taskErrorRow = tr.latest_err;
         }
       } catch {

@@ -40,8 +40,8 @@ async function encodeWebp(bitmap: ImageBitmap, top: number, height: number): Pro
         quality
       )
     );
-  let blob = await encode(1);
-  if (blob.size > LOSSLESS_MAX_BYTES) blob = await encode(0.95);
+  let blob = await encode(0.88);
+  if (blob.size > LOSSLESS_MAX_BYTES) blob = await encode(0.8);
   canvas.width = 1;
   canvas.height = 1;
   return blob;
@@ -163,8 +163,8 @@ export async function preparePage(file: File, optimize: boolean): Promise<Prepar
       else {
         const slices = await encodeSlices(bitmap).catch(() => null);
         const size = slices ? slices.reduce((n, blob) => n + blob.size, 0) : 0;
-        if (!slices) page = original('falha na conversão para WebP');
-        else page = size <= bytes.length * 0.95 ? { blobs: slices, originalBytes: bytes.length, finalBytes: size, converted: true } : original();
+        if (!slices || slices.length === 0) page = original('falha na conversão para WebP');
+        else page = { blobs: slices, originalBytes: bytes.length, finalBytes: size, converted: true };
       }
     } finally {
       bitmap.close();
