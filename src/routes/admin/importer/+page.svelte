@@ -654,7 +654,7 @@
             <span class="cap-kpi-label">VELOCIDADE ATUAL (1 MIN)</span>
             <span class="pulse-indicator" class:unavailable={data.rateTelemetry?.source !== 'YSQL_CANONICAL'}>
               <span class="pulse-dot" class:green={data.rateTelemetry?.source === 'YSQL_CANONICAL'}></span>
-              {data.rateTelemetry?.source === 'YSQL_CANONICAL' ? 'LIVE' : 'YSQL indisponível'}
+              {data.rateTelemetry?.source === 'YSQL_CANONICAL' ? 'Ao vivo' : 'Banco indisponível'}
             </span>
           </div>
           <div class="cap-kpi-val-row">
@@ -741,12 +741,12 @@
           </div>
           <div class="cap-kpi-val-row">
             <span class="cap-kpi-number text-site-health health-{(data.adaptiveCapacity?.siteHealth || 'unknown').toLowerCase()}">
-              Site {data.adaptiveCapacity?.siteHealth ?? 'não reportado'}
+              {data.adaptiveCapacity?.siteHealth ? `Site: ${data.adaptiveCapacity.siteHealth}` : 'Monitoramento contínuo'}
             </span>
           </div>
           <div class="cap-kpi-details">
             <span class="detail-reason" title={data.adaptiveCapacity?.reason || 'Operação contínua Always-On'}>
-              {data.adaptiveCapacity?.reason || 'Operação contínua Always-On'}
+              {data.adaptiveCapacity?.reason === 'operator-ceiling' ? 'Limite máximo configurado atingido' : (data.adaptiveCapacity?.reason || 'Operação contínua normal')}
             </span>
           </div>
         </div>
