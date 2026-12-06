@@ -21,7 +21,8 @@ export default async function catalog(app, pool) {
     const sort = ['recentes', 'populares', 'az'].includes(String(req.query.sort)) ? String(req.query.sort) : 'recentes';
 
     // placeholders da lista começam em $3 (1 = limit, 2 = offset)
-    const cond = [];
+    // Unpublished works/chapters never leave this public API (B-064, same rule as mihon.js / B-029).
+    const cond = ['w.published IS NOT FALSE'];
     const fp = [];
     if (q) {
       const s = buildWorkSearchCondition('w.', q, fp.length + 3);
@@ -46,7 +47,7 @@ export default async function catalog(app, pool) {
     const { rows } = await pool.query(
       `SELECT w.id, w.slug, w.title, w.kind, w.status, w.year, w.cover_id,
               w.latest_chapter_published_at, w.views_total,
-              (SELECT count(*) FROM chapters c WHERE c.work_id = w.id) AS capitulos
+              (SELECT count(*) FROM chapters c WHERE c.work_id = w.id AND c.published_at IS NOT NULL) AS capitulos
          FROM works w
          ${filtro}
         ORDER BY ${ordemFinal}
@@ -62,10 +63,10 @@ export default async function catalog(app, pool) {
 
   app.get('/api/filtros', async () => {
     const kinds = await pool.query(
-      "SELECT kind AS valor, count(*)::int AS n FROM works WHERE kind IS NOT NULL AND kind <> '' GROUP BY kind ORDER BY n DESC"
+      "SELECT kind AS valor, count(*)::int AS n FROM works WHERE published IS NOT FALSE AND kind IS NOT NULL AND kind <> '' GROUP BY kind ORDER BY n DESC"
     );
     const status = await pool.query(
-      "SELECT status AS valor, count(*)::int AS n FROM works WHERE status IS NOT NULL AND status <> '' GROUP BY status ORDER BY n DESC"
+      "SELECT status AS valor, count(*)::int AS n FROM works WHERE published IS NOT FALSE AND status IS NOT NULL AND status <> '' GROUP BY status ORDER BY n DESC"
     );
     return { kinds: kinds.rows, status: status.rows };
   });
@@ -75,8 +76,8 @@ export default async function catalog(app, pool) {
       `SELECT w.id, w.slug, w.title, w.aliases, w.synopsis, w.description, w.author, w.artist,
               w.kind, w.status, w.year, w.age_rating, w.published, w.cover_id, w.views_total,
               w.latest_chapter_published_at,
-              (SELECT count(*) FROM chapters c WHERE c.work_id = w.id) AS capitulos
-         FROM works w WHERE w.slug = $1 LIMIT 1`,
+              (SELECT count(*) FROM chapters c WHERE c.work_id = w.id AND c.published_at IS NOT NULL) AS capitulos
+         FROM works w WHERE w.slug = $1 AND w.published IS NOT FALSE LIMIT 1`,
       [req.params.slug]
     );
     if (!rows[0]) return reply.code(404).send({ error: 'obra_nao_encontrada' });
@@ -87,7 +88,7 @@ export default async function catalog(app, pool) {
   app.get('/api/obras/:slug/capitulos', async (req, reply) => {
     const limit = intOr(req.query.limit, 50, 1, LIM_MAX);
     const offset = intOr(req.query.offset, 0, 0, 1_000_000);
-    const obra = await pool.query('SELECT id FROM works WHERE slug = $1 LIMIT 1', [req.params.slug]);
+    const obra = await pool.query('SELECT id FROM works WHERE slug = $1 AND published IS NOT FALSE LIMIT 1', [req.params.slug]);
     if (!obra.rows[0]) return reply.code(404).send({ error: 'obra_nao_encontrada' });
     const { rows } = await pool.query(
       `SELECT c.id, c.number, c.display_number, c.title, c.published_at, c.views_total,
@@ -116,7 +117,7 @@ export default async function catalog(app, pool) {
                   AND c2.number > c.number
                 ORDER BY c2.number ASC LIMIT 1) AS next_id
          FROM chapters c JOIN works w ON w.id = c.work_id
-        WHERE c.id = $1 LIMIT 1`,
+        WHERE c.id = $1 AND c.published_at IS NOT NULL AND w.published IS NOT FALSE LIMIT 1`,
       [req.params.id]
     );
     if (!rows[0]) return reply.code(404).send({ error: 'capitulo_nao_encontrado' });
@@ -125,7 +126,8 @@ export default async function catalog(app, pool) {
 
   // páginas na ordem de leitura, com metadados de mídia (a mídia em si vem pelo gateway)
   app.get('/api/capitulos/:id/paginas', async (req, reply) => {
-    const cap = await pool.query('SELECT id FROM chapters WHERE id = $1 LIMIT 1', [req.params.id]);
+    const cap = await pool.query(`SELECT c.id FROM chapters c JOIN works w ON w.id = c.work_id
+        WHERE c.id = $1 AND c.published_at IS NOT NULL AND w.published IS NOT FALSE LIMIT 1`, [req.params.id]);
     if (!cap.rows[0]) return reply.code(404).send({ error: 'capitulo_nao_encontrado' });
     const { rows } = await pool.query(
       `SELECT p.position, p.media_id, p.width, p.height,
