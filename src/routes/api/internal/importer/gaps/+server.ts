@@ -62,12 +62,18 @@ async function checkImages(fetch: typeof globalThis.fetch, workId: string, from:
   return { total: rows.length, desde: from, verificadas: batch.length, proximo: done < rows.length ? done : null, quebradas };
 }
 
+const YUGABYTE_BASE_ENV_SYMBOL = Symbol.for('nox.yugabyte.baseEnv');
+function detachEnv(env: any): any {
+  return env?.[YUGABYTE_BASE_ENV_SYMBOL] ?? env;
+}
+
 function triggerBackgroundRefresh(env: any) {
   if (backgroundRefresh || Date.now() - lastRefreshAttemptAt < REFRESH_COOLDOWN_MS) return;
   lastRefreshAttemptAt = Date.now();
+  const detached = detachEnv(env);
   backgroundRefresh = (async () => {
     try {
-      await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
+      await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], detached, undefined, { queryTimeoutMs: 40_000 });
       store.delete('gaps');
     } catch (err: any) {
       console.warn('[IMPORTER_GAPS_BG_REFRESH_FAIL]', err?.message || err);

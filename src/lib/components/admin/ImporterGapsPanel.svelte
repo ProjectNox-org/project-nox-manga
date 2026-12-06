@@ -13,6 +13,7 @@
     irresolviveis: 'Aguardando recuperação'
   };
 
+  let { onSummaryChange }: { onSummaryChange?: (summary: any) => void } = $props();
   let filtro = $state<GapFilter>('lacunas');
   let q = $state('');
   let busca = $state('');
@@ -48,6 +49,7 @@
       }
       error = '';
       data = body;
+      onSummaryChange?.(body);
       const u = new URL(window.location.href);
       u.searchParams.set('filtro', filtro);
       if (q) u.searchParams.set('q', q);

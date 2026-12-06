@@ -16,27 +16,37 @@ pub AS (
   FROM public.chapters c, bounds
   WHERE c.published_at >= bounds.start AND c.published_at <= now() AND lower(c.origin) = 'importer' AND ($3::uuid IS NULL OR c.work_id = $3)
 ),
-done_tasks AS (
-  SELECT DISTINCT ON (t.work_id, t.chapter_key)
-         t.id, t.work_id, t.chapter_key, t.priority, t.checkpoint->>'selectedSource' AS source, t.updated_at AS done_at
-  FROM public.importer_lite_tasks t, bounds
-  WHERE t.state = 'DONE'
-    AND t.task_type = 'IMPORT_CHAPTER'
-    AND t.work_id IS NOT NULL
-    AND t.chapter_key IS NOT NULL
-    AND t.updated_at >= bounds.start - interval '24 hours'
-    AND t.updated_at <= now()
-    AND ($3::uuid IS NULL OR t.work_id = $3)
-  ORDER BY t.work_id, t.chapter_key, t.updated_at DESC
-),
 m AS (
   SELECT p.*, dt.id AS task_id, dt.priority, dt.source, dt.done_at
   FROM pub p
-  LEFT JOIN done_tasks dt ON dt.work_id = p.work_id AND dt.chapter_key = p.canonical_chapter_key
+  LEFT JOIN LATERAL (
+    SELECT t.id, t.priority, t.checkpoint->>'selectedSource' AS source, t.updated_at AS done_at
+    FROM public.importer_lite_tasks t
+    WHERE t.work_id = p.work_id
+      AND t.chapter_key = p.canonical_chapter_key
+      AND t.state = 'DONE'
+      AND t.task_type = 'IMPORT_CHAPTER'
+    ORDER BY t.updated_at DESC
+    LIMIT 1
+  ) dt ON true
+),
+sample_tasks AS (
+  SELECT task_id, done_at
+  FROM m
+  WHERE task_id IS NOT NULL
+  ORDER BY published_at DESC
+  LIMIT 500
+),
+upload_mins AS (
+  SELECT u.task_id, min(u.created_at) AS first_upload_at
+  FROM public.importer_lite_uploads u
+  WHERE u.task_id IN (SELECT task_id FROM sample_tasks)
+  GROUP BY u.task_id
 ),
 dur AS (
-  SELECT extract(epoch FROM s.done_at - (SELECT min(u.created_at) FROM public.importer_lite_uploads u WHERE u.task_id = s.task_id)) AS sec
-  FROM (SELECT task_id, done_at FROM m WHERE task_id IS NOT NULL ORDER BY published_at DESC LIMIT 5000) s
+  SELECT extract(epoch FROM s.done_at - um.first_upload_at) AS sec
+  FROM sample_tasks s
+  JOIN upload_mins um ON um.task_id = s.task_id
 )
 SELECT
   (SELECT count(*)::int FROM pub WHERE published_at >= now() - interval '5 minutes') AS recent5,
@@ -49,8 +59,16 @@ SELECT
      SELECT m.work_id, w.title, count(*)::int AS n FROM m LEFT JOIN public.works w ON w.id = m.work_id GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20) s) AS by_work,
   (SELECT json_build_object('n', count(*), 'matched', (SELECT count(*) FROM m WHERE task_id IS NOT NULL),
      'p', percentile_cont(array[0.5, 0.95, 0.99]) WITHIN GROUP (ORDER BY sec)) FROM dur WHERE sec >= 0) AS durations,
-  (SELECT count(*)::int FROM public.importer_lite_tasks WHERE task_type = 'IMPORT_CHAPTER' AND state = 'READY' AND next_run_at <= now()
-     AND ($3::uuid IS NULL OR work_id = $3)) AS ready_due,
+  CASE
+    WHEN EXISTS (SELECT 1 FROM pub WHERE published_at >= now() - interval '5 minutes' LIMIT 1) THEN 1
+    WHEN EXISTS (
+      SELECT 1 FROM public.importer_lite_tasks
+      WHERE task_type = 'IMPORT_CHAPTER' AND state = 'READY' AND next_run_at <= now()
+        AND ($3::uuid IS NULL OR work_id = $3)
+      LIMIT 1
+    ) THEN 1
+    ELSE 0
+  END AS ready_due,
   (SELECT max(published_at) FROM public.chapters WHERE lower(origin) = 'importer' AND published_at <= now()
      AND ($3::uuid IS NULL OR work_id = $3)) AS last_published_at,
   now() AS computed_at`;
@@ -65,8 +83,8 @@ export const GET = async ({ locals, platform, url }: any) => {
   const obra = url.searchParams.get('obra') || null;
   if (obra && !UUID.test(obra)) return json({ error: 'Obra inválida.' }, { status: 400 });
   try {
-    // 15 s: a fresh tick on each auto refresh (30 s) without re-running the 7-day query for every open tab
-    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, `vazao:${key}|${obra}`, 15_000, async () => {
+    // 30 s single-flight cache so auto-refresh and warmer keep sub-millisecond reads without DB churn
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, `vazao:${key}|${obra}`, 30_000, async () => {
       const { rows } = await executeYugabyteSql(SQL, [win.interval, win.step, obra], platform?.env);
       return summarizeThroughput(key as keyof typeof THROUGHPUT_WINDOWS, rows[0] || {});
     });

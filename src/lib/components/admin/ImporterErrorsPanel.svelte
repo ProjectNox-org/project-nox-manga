@@ -15,6 +15,7 @@
     limite: 'Limite da fonte (429)'
   };
 
+  let { onErrorsMutated }: { onErrorsMutated?: (summary: { total: number; blocked: number; retry: number }) => void } = $props();
   let filters = $state({ estado: '', tipo: '', fonte: '', padrao: '' });
   let data = $state<any>(null);
   let items = $state<any[]>([]);
@@ -63,13 +64,15 @@
       }
       recoveryRun = body.run || recoveryRun;
       if (body.alreadyRunning) {
-        notice = { ok: true, text: 'Já existe uma recuperação global em andamento; acompanhando o progresso real.' };
+        notice = { ok: true, text: 'Já existe uma recuperação global contínua em andamento — acompanhe o funil real abaixo.' };
       } else {
         const dispatched = Number(body.run?.dispatched_count || 0);
         const closed = Number(body.run?.closed_resolved_count || 0);
         notice = {
           ok: true,
-          text: `Reavaliação concluída: ${dispatched} tarefa(s) encaminhada(s) para processamento e ${closed} erro(s) já resolvido(s) encerrado(s).`,
+          text: contextual
+            ? `Lote do filtro encaminhado para reprocessamento: ${dispatched} tarefa(s) na fila e ${closed} obsoleto(s) encerrado(s).`
+            : `Recuperação contínua iniciada em segundo plano (${dispatched} tarefa(s) no 1º lote, ${closed} encerrado(s)); acompanhe o progresso real no funil.`,
         };
       }
       await load();
@@ -114,6 +117,13 @@
       data = body;
       items = more ? [...items, ...body.items] : body.items;
       next = body.next;
+      if (onErrorsMutated && !filters.estado && !filters.tipo && !filters.fonte && !filters.padrao && body.totals) {
+        onErrorsMutated({
+          total: Number(body.totals.total || 0),
+          blocked: Number(body.totals.blocked || 0),
+          retry: Number(body.totals.retry || 0),
+        });
+      }
       if (scrollOnNextLoad && !more) {
         scrollOnNextLoad = false;
         requestAnimationFrame(() => listHeadingEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -194,16 +204,23 @@
       <p class="err-recovery-metrics">
         <span><strong>{n(recoveryRun.analyzed_count)}</strong> analisados</span> ·
         <span><strong>{n(recoveryRun.eligible_count)}</strong> elegíveis</span> ·
-        <span><strong>{n(recoveryRun.dispatched_count)}</strong> encaminhados</span> ·
+        <span><strong>{n(recoveryRun.dispatched_count)}</strong> despachados</span> ·
+        <span><strong>{n(recoveryRun.executed_count)}</strong> executados</span> ·
         {#if recoveryRun.continuous}
           <span><strong>{n(recoveryRun.batches_dispatched || 1)}</strong> lote(s)</span> ·
-          <span><strong>{n(recoveryRun.executed_count)}</strong> executados</span> ·
         {/if}
         <span><strong>{n(recoveryRun.in_processing_count)}</strong> em processamento</span> ·
-        <span><strong>{n(recoveryRun.completed_recovered_count)}</strong> efetivamente recuperados</span> ·
+        {#if (recoveryRun.retrying_count || 0) > 0}
+          <span><strong>{n(recoveryRun.retrying_count)}</strong> em nova tentativa</span> ·
+        {/if}
+        <span><strong>{n(recoveryRun.completed_recovered_count)}</strong> publicados / recuperados</span> ·
         <span><strong>{n(recoveryRun.closed_resolved_count)}</strong> obsoletos encerrados</span> ·
+        {#if (recoveryRun.recurring_blocked_count || 0) > 0}
+          <span><strong>{n(recoveryRun.recurring_blocked_count)}</strong> reincidentes bloqueados</span> ·
+        {/if}
+        <span><strong>{n(recoveryRun.new_routes_discovered)}</strong> novas rotas descobertas</span> ·
         <span><strong>{n(recoveryRun.human_review_count)}</strong> revisão de vínculo</span> ·
-        <span><strong>{n(recoveryRun.temporary_external_count ?? recoveryRun.external_blocked_count)}</strong> impedimento temporário</span>
+        <span><strong>{n(recoveryRun.temporary_external_count ?? recoveryRun.external_blocked_count)}</strong> impedimento externo/editorial</span>
       </p>
     </div>
   {/if}
@@ -221,8 +238,12 @@
       {n(data.totals?.limite)} por limite de requisições · {n(data.totals?.unsafe)} exigem correção manual ·
       dados de {when(data.computedAt)}
     </p>
-    {#if data.resolved}
-      <p class="err-muted">{n(data.resolved)} erros já resolvidos (o capítulo foi publicado por outra tarefa ou fonte) não aparecem na lista.</p>
+    {#if data.resolved || data.recovery_in_flight}
+      <p class="err-muted">
+        {#if data.resolved}{n(data.resolved)} erros já resolvidos (capítulo publicado) não aparecem na lista.{/if}
+        {#if data.resolved && data.recovery_in_flight} · {/if}
+        {#if data.recovery_in_flight}<strong>{n(data.recovery_in_flight)}</strong> tarefa(s) de recuperação estão ativamente na fila para execução (fora dos bloqueados).{/if}
+      </p>
     {/if}
 
     <div class="err-filters">

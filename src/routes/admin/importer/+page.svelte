@@ -80,14 +80,25 @@
       });
     }
   });
-  const ACTIVE_PRIORITY_STATUSES = new Set(['QUEUED', 'IMPORTING', 'RETRYING', 'BLOCKED']);
+  const ACTIVE_PRIORITY_STATUSES = new Set(['QUEUED', 'IMPORTING', 'RETRYING', 'ACTIVE', 'BLOCKED']);
   let liveActivePriorityCount = $state<number | null>(null);
+  let liveErrorsSummary = $state<{ total: number; blocked: number; retry: number } | null>(null);
   const activePriorityCount = $derived(
     liveActivePriorityCount !== null
       ? liveActivePriorityCount
       : typeof data.activePrioritiesCount === 'number'
         ? data.activePrioritiesCount
         : (data.staffRequests || []).filter((r: any) => ACTIVE_PRIORITY_STATUSES.has(r.status)).length
+  );
+  const worksWithGapsCount = $derived(
+    liteGaps?.worksWithGaps ?? data.gapsMeta?.worksWithGaps ?? 0
+  );
+  const activeErrorsBadgeCount = $derived(
+    liveErrorsSummary !== null
+      ? liveErrorsSummary.total
+      : data.counts?.retry != null || data.counts?.failed != null
+        ? (data.counts?.retry ?? 0) + (data.counts?.failed ?? 0)
+        : null
   );
   let snapshotRefreshing = $state(false);
   let pendingForceRefresh = false;
@@ -162,6 +173,7 @@
     pending_new_works: 'novas obras na fila',
     pending_new_works_total: 'total de novas obras na fila',
     task_counts: 'contadores de tarefas',
+    gaps_meta: 'resumo de lacunas',
   };
 
   /**
@@ -202,8 +214,46 @@
       const res = await fetch(endpoint);
       const body = res.ok ? await res.json().catch(() => null) : null;
       if (body?.success && body.data) {
-        data = body.data;
-        liveActivePriorityCount = null;
+        const nextUnavailable = new Set<string>(Array.isArray(body.data.unavailableParts) ? body.data.unavailableParts : []);
+        const prev = data;
+        const merged = { ...prev, ...body.data };
+        if (nextUnavailable.has('staff_aux') && Array.isArray(prev?.staffRequests)) {
+          merged.staffRequests = prev.staffRequests;
+          merged.activePrioritiesCount = prev.activePrioritiesCount;
+          merged.activeFocus = prev.activeFocus;
+        } else {
+          liveActivePriorityCount = null;
+        }
+        if (nextUnavailable.has('task_counts') && prev?.counts?.retry != null) {
+          merged.counts = {
+            ...(merged.counts || {}),
+            retry: prev.counts.retry,
+            failed: prev.counts.failed,
+            failed1h: prev.counts.failed1h,
+            failed24h: prev.counts.failed24h,
+          };
+        } else {
+          liveErrorsSummary = null;
+        }
+        if (nextUnavailable.has('heartbeat') && prev?.telemetry) {
+          merged.telemetry = prev.telemetry;
+          merged.workerActive = prev.workerActive;
+          merged.counts = {
+            ...(merged.counts || {}),
+            queued: prev.counts?.queued ?? merged.counts?.queued,
+            importing: prev.counts?.importing ?? merged.counts?.importing,
+          };
+        }
+        if (nextUnavailable.has('cap_min') && prev?.rateTelemetry) {
+          merged.rateTelemetry = prev.rateTelemetry;
+        }
+        if (nextUnavailable.has('gaps_meta') && prev?.gapsMeta) {
+          merged.gapsMeta = prev.gapsMeta;
+        }
+        data = merged;
+        if (force && (liteGapsError || currentTab === 'resumo')) {
+          void loadLiteGaps();
+        }
         snapshotUpdatedAt = Date.now();
         snapshotError = '';
       } else snapshotError = `Falha ao atualizar (HTTP ${res.status}); exibindo dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}.`;
@@ -506,11 +556,12 @@
     };
   });
 
-  // Calculate worker health
+  // Calculate worker health (prefer server-side comparison to avoid cache/clock skew)
   let isWorkerActive = $derived(() => {
+    if (typeof data.workerActive === 'boolean') return data.workerActive;
     if (!data.telemetry?.created_at) return false;
     const diffMs = Date.now() - new Date(data.telemetry.created_at).getTime();
-    return diffMs < 180_000; // < 3 minutes
+    return diffMs < 300_000;
   });
 </script>
 
@@ -523,6 +574,10 @@
     <p class="snapshot-partial-alert" role="alert">
       Dados parciais: não foi possível ler {data.unavailableParts.map((part: string) => UNAVAILABLE_PART_LABELS[part] ?? part).join(', ')}.
       Os números dessas áreas podem aparecer zerados ou vazios sem refletir a realidade.
+    </p>
+  {:else if (data.staleParts?.length ?? 0) > 0 && data.lastHealthyAt}
+    <p class="snapshot-partial-alert" style="opacity: 0.85;" role="status">
+      Mantendo últimos valores válidos de {formatPublishedAt(data.lastHealthyAt)} para {data.staleParts.map((part: string) => UNAVAILABLE_PART_LABELS[part] ?? part).join(', ')} enquanto a consulta é atualizada.
     </p>
   {/if}
   <!-- Header: Plain-language Worker Status & Action -->
@@ -587,8 +642,8 @@
     <button type="button" role="tab" aria-selected={currentTab === 'capitulos-faltando'} data-importer-tab="capitulos-faltando" class="importer-tab-link" class:active={currentTab === 'capitulos-faltando'} onclick={() => selectTab('capitulos-faltando')}>
       <AlertTriangle size={15} />
       <span>Capítulos Faltando</span>
-      {#if (liteGaps?.worksWithGaps ?? 0) > 0}
-        <span class="tab-badge alert">{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</span>
+      {#if worksWithGapsCount > 0}
+        <span class="tab-badge alert">{worksWithGapsCount.toLocaleString('pt-BR')}</span>
       {/if}
     </button>
     <button type="button" role="tab" aria-selected={currentTab === 'proximas-obras'} data-importer-tab="proximas-obras" class="importer-tab-link" class:active={currentTab === 'proximas-obras'} onclick={() => selectTab('proximas-obras')}>
@@ -605,8 +660,8 @@
     <button type="button" role="tab" aria-selected={currentTab === 'erros'} data-importer-tab="erros" class="importer-tab-link" class:active={currentTab === 'erros'} onclick={() => selectTab('erros')}>
       <AlertOctagon size={15} />
       <span>Erros</span>
-      {#if (data.counts?.retry ?? 0) + (data.counts?.failed ?? 0) > 0}
-        <span class="tab-badge warning">{((data.counts?.retry ?? 0) + (data.counts?.failed ?? 0)).toLocaleString('pt-BR')}</span>
+      {#if activeErrorsBadgeCount !== null && activeErrorsBadgeCount > 0}
+        <span class="tab-badge warning">{activeErrorsBadgeCount.toLocaleString('pt-BR')}</span>
       {/if}
     </button>
     <button type="button" role="tab" aria-selected={currentTab === 'fontes'} data-importer-tab="fontes" class="importer-tab-link" class:active={currentTab === 'fontes'} onclick={() => selectTab('fontes')}>
@@ -1071,7 +1126,7 @@
 
   <!-- 3. Saúde do Catálogo & Reconciliação Multi-Fonte -->
   {#if currentTab === 'capitulos-faltando'}
-    <ImporterGapsPanel />
+    <ImporterGapsPanel onSummaryChange={(summary) => (liteGaps = summary)} />
   {/if}
 
   {#if currentTab === 'resumo' || currentTab === ''}
@@ -1637,7 +1692,7 @@
       {/if}
       {#if currentTab === 'erros'}
         <!-- M14: every V3 error (filters, patterns, paging) with retries that follow the Importer's own rules -->
-        <section class="panel-card"><ImporterErrorsPanel /></section>
+        <section class="panel-card"><ImporterErrorsPanel onErrorsMutated={(summary) => { liveErrorsSummary = summary; }} /></section>
       {/if}
 
       <!-- Jobs Pausados pela Staff -->
