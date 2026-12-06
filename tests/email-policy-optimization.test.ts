@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   executeYugabyteSql: vi.fn(),
-  sendBrevoEmail: vi.fn()
+  sendBrevoEmail: vi.fn(),
+  sendSenderEmail: vi.fn()
 }));
 
 vi.mock('$lib/server/yugabyte', () => ({
@@ -15,6 +16,10 @@ vi.mock('$lib/server/yugabyte', () => ({
 
 vi.mock('$lib/server/brevo', () => ({
   sendBrevoEmail: mocks.sendBrevoEmail
+}));
+
+vi.mock('$lib/server/providers/sender', () => ({
+  sendSenderEmail: mocks.sendSenderEmail
 }));
 
 vi.mock('$env/dynamic/private', () => ({
@@ -114,6 +119,7 @@ describe('Project Nox email audit & quota optimization policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.sendBrevoEmail.mockResolvedValue({ success: true, status: 201, messageId: 'brevo-msg-1' });
+    mocks.sendSenderEmail.mockResolvedValue({ success: true, status: 201, provider: 'sender', messageId: 'sender-msg-1' });
   });
 
   it('keeps reader chapter, work, reply, and social notifications in-app only with zero emails', async () => {
@@ -293,7 +299,8 @@ describe('Project Nox email audit & quota optimization policy', () => {
     expect(outbox).toHaveLength(1);
     const drained = await processPendingEmailOutbox(10, undefined, { HYPERDRIVE: { connectionString: 'postgres://isolated' } });
     expect(drained).toMatchObject({ processed: 1, sent: 1, failed: 0 });
-    expect(mocks.sendBrevoEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendSenderEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
   });
 
   it('preserves all Account and Security emails', async () => {

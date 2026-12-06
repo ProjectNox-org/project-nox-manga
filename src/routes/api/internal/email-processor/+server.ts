@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
-import { getBrevoAccountQuota } from '$lib/server/brevo';
+import { getAllEmailProvidersHealth } from '$lib/server/email-service';
 import { processPendingEmailOutbox, reconcileUncertainEmailOutbox, countFailedScanEmailOutbox, countChapterEmailStates, countChapterEmailRelayHealth } from '$lib/server/notifications';
 import { dispatchStaleTaskReminders } from '$lib/server/pipeline-reminders';
 import { runAccountOutboxIsolated, countOutstandingAccountEmailFailures } from '$lib/server/account-email-outbox';
@@ -117,16 +117,34 @@ async function composeEmailProcessor(url: URL, platform: App.Platform | undefine
     // function is SECURITY DEFINER because notifications is per-user RLS.
     countChapterEmailStates(platform?.env)
   ]);
-  const [chapterEmailRelay, brevoQuota] = await Promise.all([
+  const [chapterEmailRelay, providersHealth] = await Promise.all([
     countChapterEmailRelayHealth(platform?.env),
-    getBrevoAccountQuota({ platformEnv: platform?.env }).catch(() => ({
-      ok: false,
-      credits: null,
-      planType: null,
-      resetWindowUtc: '00:00 UTC (21:00 BRT)',
-      checkedAt: new Date().toISOString()
+    getAllEmailProvidersHealth(platform?.env).catch(() => ({
+      brevo: {
+        ok: false,
+        credits: null,
+        planType: null,
+        resetWindowUtc: '00:00 UTC (21:00 BRT)',
+        checkedAt: new Date().toISOString()
+      },
+      sender: {
+        ok: false,
+        configured: false,
+        domainVerified: false,
+        domainsCount: null,
+        rateLimitRemaining: null,
+        checkedAt: new Date().toISOString()
+      },
+      sendpulse: {
+        ok: false,
+        configured: false,
+        domainVerified: false,
+        sendersCount: null,
+        checkedAt: new Date().toISOString()
+      }
     }))
   ]);
+  const brevoQuota = providersHealth.brevo;
 
   // Counts only; no address ever leaves these queries.
   const outstandingFailures = {
@@ -165,6 +183,7 @@ async function composeEmailProcessor(url: URL, platform: App.Platform | undefine
         since: chapterEmailRelay.since
       },
       brevoQuota,
+      providers: providersHealth,
       outstandingFailures
     },
     // A degraded queue must not look like a healthy 200: the cron and the

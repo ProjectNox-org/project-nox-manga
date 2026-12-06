@@ -30,7 +30,7 @@ globalThis.fetch = async (input, init) => {
   } catch {
     parsed = null;
   }
-  if (parsed && parsed.protocol === 'https:' && parsed.hostname === 'api.brevo.com') {
+  if (parsed && parsed.protocol === 'https:' && ['api.brevo.com', 'api.sender.net', 'api.sendpulse.com'].includes(parsed.hostname)) {
     parsed.protocol = 'http:';
     parsed.hostname = '127.0.0.1';
     parsed.port = String(actualPort);

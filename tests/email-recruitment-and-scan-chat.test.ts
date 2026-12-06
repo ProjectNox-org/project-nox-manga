@@ -608,7 +608,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
       if (q.includes('FROM public.members WHERE id')) return { rows: [{ display_name: 'Nox', username: 'nox' }] };
       if (q.includes('FROM auth.users WHERE id')) return { rows: [{ email: 'nox@scan.test' }] };
       if (q.includes('INSERT INTO public.scan_email_outbox_ysql')) {
-        outboxKeys.push(params[params.length - 1]);
+        outboxKeys.push(params[7]);
         return { rows: [{ id: `out-${outboxKeys.length}` }] };
       }
       return { rows: [] };

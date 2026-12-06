@@ -1,13 +1,14 @@
 import { env as privateEnv } from '$env/dynamic/private';
 import {
-  getBrevoSinkUrl,
+  dispatchToIsolatedEmailSink,
+  evaluateOutboundEmailGuard,
+  getEnvValue,
   isAutomatedTestRuntime,
-  isBrevoSinkEnabled,
-  isExampleReservedDomain,
+  isEmailSinkEnabled,
   isFetchMocked,
-  isTestOrSyntheticPayload,
-  recordCapturedSinkEmail
-} from './brevo-guard';
+  type EmailDeliveryStage,
+  type ProviderSendResult
+} from './email-guard';
 
 export interface SendBrevoEmailParams {
   toEmail: string;
@@ -19,21 +20,16 @@ export interface SendBrevoEmailParams {
   fromName?: string;
   customHeaders?: Record<string, string>;
   tags?: string[];
+  eventType?: string;
 }
 
-export type BrevoDeliveryStage = 'PROVIDER_ACCEPTED' | 'SINK_CAPTURED' | 'BLOCKED' | 'FAILED' | 'RETRYABLE';
+export type BrevoDeliveryStage = Extract<
+  EmailDeliveryStage,
+  'PROVIDER_ACCEPTED' | 'SINK_CAPTURED' | 'BLOCKED' | 'FAILED' | 'RETRYABLE'
+>;
 
-export interface SendBrevoEmailResult {
-  success: boolean;
-  status: number;
-  messageId?: string;
-  error?: string;
-  isRateLimit?: boolean;
-  isQuotaExhausted?: boolean;
-  retryAfterSeconds?: number;
-  isPermanentFailure?: boolean;
-  blockedReason?: string;
-  deliveryStage?: BrevoDeliveryStage;
+export interface SendBrevoEmailResult extends ProviderSendResult {
+  deliveryStage?: EmailDeliveryStage;
 }
 
 export interface BrevoAccountQuotaSnapshot {
@@ -74,11 +70,11 @@ export async function getBrevoAccountQuota({
     ...partial
   });
 
-  if (isBrevoSinkEnabled(platformEnv) || (isAutomatedTestRuntime() && !isFetchMocked())) {
+  if (isEmailSinkEnabled(platformEnv) || (isAutomatedTestRuntime() && !isFetchMocked())) {
     return baseSnapshot({ ok: true, credits: null, planType: 'sink', status: 200 });
   }
 
-  const apiKey = platformEnv?.BREVO_API_KEY || privateEnv.BREVO_API_KEY || process.env.BREVO_API_KEY;
+  const apiKey = getEnvValue(platformEnv, 'BREVO_API_KEY') || privateEnv.BREVO_API_KEY;
   if (!apiKey) {
     return baseSnapshot({ ok: false, status: 500 });
   }
@@ -114,57 +110,38 @@ export async function getBrevoAccountQuota({
   }
 }
 
-export async function sendBrevoEmail({
-  toEmail,
-  toName,
-  subject,
-  htmlContent,
-  textContent,
-  fromEmail,
-  fromName,
-  customHeaders,
-  tags
-}: SendBrevoEmailParams): Promise<SendBrevoEmailResult> {
-  const apiKey = privateEnv.BREVO_API_KEY || process.env.BREVO_API_KEY;
-  const senderEmail = fromEmail || privateEnv.BREVO_FROM_EMAIL || process.env.BREVO_FROM_EMAIL || 'noreply@projectnox.org';
-  const senderName = fromName || privateEnv.BREVO_FROM_NAME || process.env.BREVO_FROM_NAME || 'Project Nox';
+export async function sendBrevoEmail(
+  {
+    toEmail,
+    toName,
+    subject,
+    htmlContent,
+    textContent,
+    fromEmail,
+    fromName,
+    customHeaders,
+    tags,
+    eventType
+  }: SendBrevoEmailParams,
+  platformEnv?: any
+): Promise<SendBrevoEmailResult> {
+  const apiKey = getEnvValue(platformEnv, 'BREVO_API_KEY') || privateEnv.BREVO_API_KEY;
+  const senderEmail =
+    fromEmail ||
+    getEnvValue(platformEnv, 'BREVO_FROM_EMAIL') ||
+    privateEnv.BREVO_FROM_EMAIL ||
+    'noreply@projectnox.org';
+  const senderName =
+    fromName ||
+    getEnvValue(platformEnv, 'BREVO_FROM_NAME') ||
+    privateEnv.BREVO_FROM_NAME ||
+    'Project Nox';
 
   // 1. Isolated mail sink mode (never hits api.brevo.com or spends credits)
-  if (isBrevoSinkEnabled()) {
-    const sinkUrl = getBrevoSinkUrl();
-    if (sinkUrl) {
-      try {
-        const res = await fetch(sinkUrl, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-nox-mail-sink': '1' },
-          body: JSON.stringify({
-            sender: { name: senderName, email: senderEmail },
-            to: [{ email: toEmail, name: toName || toEmail }],
-            subject,
-            htmlContent,
-            ...(textContent?.trim() ? { textContent } : {}),
-            ...(customHeaders ? { headers: customHeaders } : {}),
-            ...(tags?.length ? { tags } : {})
-          })
-        });
-        const data: any = await res.json().catch(() => ({}));
-        return {
-          success: res.ok,
-          status: res.status,
-          messageId: data?.messageId || `local-http-sink-${Date.now()}`,
-          deliveryStage: 'SINK_CAPTURED'
-        };
-      } catch {
-        return {
-          success: false,
-          status: 500,
-          error: 'Falha ao enviar para o mail sink local',
-          deliveryStage: 'FAILED'
-        };
-      }
-    }
-
-    const captured = recordCapturedSinkEmail({
+  if (isEmailSinkEnabled(platformEnv)) {
+    return dispatchToIsolatedEmailSink({
+      provider: 'brevo',
+      eventType,
       toEmail,
       toName,
       subject,
@@ -173,50 +150,31 @@ export async function sendBrevoEmail({
       fromEmail: senderEmail,
       fromName: senderName,
       tags,
-      customHeaders
+      customHeaders,
+      platformEnv
     });
-    return {
-      success: true,
-      status: 201,
-      messageId: captured.messageId,
-      deliveryStage: 'SINK_CAPTURED'
-    };
   }
 
-  const fetchMocked = isFetchMocked();
-
-  // 2. Hard block unmocked real Brevo calls from test/CI runners
-  if (isAutomatedTestRuntime() && !fetchMocked) {
-    console.warn('[BREVO_BLOCKED_TEST_RUNTIME]');
-    return {
-      success: false,
-      status: 403,
-      error: 'Envio real para Brevo bloqueado em ambiente de teste',
-      isPermanentFailure: true,
-      blockedReason: 'test_runtime_brevo_blocked',
-      deliveryStage: 'BLOCKED'
-    };
-  }
-
-  // 3. Block synthetic / unroutable RFC 2606 / QA addresses & payloads before network
-  if (
-    isTestOrSyntheticPayload({ toEmail, subject, tags, customHeaders }) ||
-    (!fetchMocked && isExampleReservedDomain(toEmail))
-  ) {
-    console.warn('[BREVO_BLOCKED_SYNTHETIC]');
-    return {
-      success: false,
-      status: 400,
-      error: 'Destinatário ou payload sintético/de teste bloqueado antes da API Brevo',
-      isPermanentFailure: true,
-      blockedReason: 'synthetic_or_test_recipient_blocked',
-      deliveryStage: 'BLOCKED'
-    };
-  }
+  // 2. Hard block unmocked test runtime & synthetic QA payloads before network
+  const guardBlock = evaluateOutboundEmailGuard({
+    provider: 'brevo',
+    toEmail,
+    subject,
+    tags,
+    customHeaders
+  });
+  if (guardBlock) return guardBlock;
 
   if (!apiKey) {
     console.error('[BREVO] BREVO_API_KEY não configurada no ambiente.');
-    return { success: false, status: 500, error: 'Chave API da Brevo ausente', isPermanentFailure: false, deliveryStage: 'FAILED' };
+    return {
+      success: false,
+      status: 500,
+      provider: 'brevo',
+      error: 'Chave API da Brevo ausente',
+      isPermanentFailure: false,
+      deliveryStage: 'FAILED'
+    };
   }
 
   const payload: any = {
@@ -236,6 +194,7 @@ export async function sendBrevoEmail({
     payload.tags = tags;
   }
 
+  const startedAt = Date.now();
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
@@ -243,7 +202,7 @@ export async function sendBrevoEmail({
     const res = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {
-        'accept': 'application/json',
+        accept: 'application/json',
         'api-key': apiKey,
         'content-type': 'application/json'
       },
@@ -252,6 +211,7 @@ export async function sendBrevoEmail({
     });
 
     clearTimeout(timeout);
+    const latencyMs = Date.now() - startedAt;
 
     const data: any = await res.json().catch(() => ({}));
 
@@ -259,9 +219,11 @@ export async function sendBrevoEmail({
       return {
         success: true,
         status: res.status,
+        provider: 'brevo',
         messageId: data?.messageId || undefined,
         // HTTP 201 proves provider acceptance only, never final inbox delivery.
-        deliveryStage: 'PROVIDER_ACCEPTED'
+        deliveryStage: 'PROVIDER_ACCEPTED',
+        latencyMs
       };
     } else if (res.status === 402) {
       console.warn('[BREVO_402_QUOTA_EXHAUSTED]');
@@ -269,12 +231,14 @@ export async function sendBrevoEmail({
       return {
         success: false,
         status: 402,
+        provider: 'brevo',
         error: 'Cota diária Brevo esgotada (HTTP 402)',
         isRateLimit: true,
         isQuotaExhausted: true,
         retryAfterSeconds: 900,
         isPermanentFailure: false,
-        deliveryStage: 'RETRYABLE'
+        deliveryStage: 'RETRYABLE',
+        latencyMs
       };
     } else if (res.status === 429) {
       const retryAfterHeader = res.headers.get('retry-after');
@@ -284,33 +248,41 @@ export async function sendBrevoEmail({
       return {
         success: false,
         status: 429,
+        provider: 'brevo',
         error: 'Rate limit temporário excedido na API da Brevo (HTTP 429)',
         isRateLimit: true,
         retryAfterSeconds: isNaN(retryAfterSeconds) ? 60 : retryAfterSeconds,
         isPermanentFailure: false,
-        deliveryStage: 'RETRYABLE'
+        deliveryStage: 'RETRYABLE',
+        latencyMs
       };
     } else {
       // Brevo echoes the rejected address in `message`: log the status only.
       console.error('[BREVO_ERROR]', { status: res.status });
-      // Status 400 (ex: email com formato inválido, blocked, unverified domain) são permanentes
       const isPermanent = res.status === 400 || res.status === 401;
       return {
         success: false,
         status: res.status,
+        provider: 'brevo',
         error: `Falha no envio pela Brevo (HTTP ${res.status})`,
         isPermanentFailure: isPermanent,
-        deliveryStage: isPermanent ? 'FAILED' : 'RETRYABLE'
+        deliveryStage: isPermanent ? 'FAILED' : 'RETRYABLE',
+        latencyMs
       };
     }
   } catch (err: any) {
+    const latencyMs = Date.now() - startedAt;
     // Exception text may carry the request URL (recipient/address): log the class only.
     const aborted = err?.name === 'AbortError';
     console.error('[BREVO_EXCEPTION]', aborted ? 'AbortError' : 'request_failed');
     return {
       success: false,
       status: 500,
-      error: aborted ? 'Timeout na conexão com a Brevo' : 'Falha de rede ao contatar a Brevo'
+      provider: 'brevo',
+      error: aborted ? 'Timeout na conexão com a Brevo' : 'Falha de rede ao contatar a Brevo',
+      isPermanentFailure: false,
+      deliveryStage: 'RETRYABLE',
+      latencyMs
     };
   }
 }
@@ -351,7 +323,7 @@ export async function queryBrevoEvents({
   try {
     const res = await fetch(`https://api.brevo.com/v3/smtp/statistics/events?${params.toString()}`, {
       headers: {
-        'accept': 'application/json',
+        accept: 'application/json',
         'api-key': apiKey
       }
     });
@@ -367,4 +339,3 @@ export async function queryBrevoEvents({
     return [];
   }
 }
-

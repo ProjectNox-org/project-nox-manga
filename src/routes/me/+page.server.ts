@@ -10,7 +10,7 @@ import { clearAllAuthCookies } from '$lib/server/yugabyte-auth';
 import { createNotification } from '$lib/server/notifications';
 import { maskEmail } from '$lib/server/account-email-outbox';
 import { generateTotpSecret, totpUri, verifyTotp } from '$lib/server/totp';
-import { sendBrevoEmail } from '$lib/server/brevo';
+import { sendTransactionalEmail } from '$lib/server/email-service';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName, invalidateRecipientContactCache } from '$lib/server/recipient-identity';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
@@ -480,7 +480,17 @@ export const actions: Actions = {
       ctaLabel: 'Confirmar Novo E-mail',
       securityNotice: 'Se você não solicitou esta alteração, ignore esta mensagem e mantenha seu e-mail atual.'
     });
-    const confirmation = await sendBrevoEmail({ toEmail: email, toName: recipientName, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
+    const confirmation = await sendTransactionalEmail({
+      eventType: 'AUTH_EMAIL_CHANGE',
+      toEmail: email,
+      toName: recipientName,
+      subject,
+      htmlContent: html,
+      textContent: text,
+      tags: ['email-change'],
+      expiresAt: Date.now() + 3600_000,
+      platformEnv: platform?.env
+    });
     if (!confirmation.success) {
       // Provider status only: never the target address, the token or the provider message.
       console.error('[EMAIL_CHANGE_SEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
@@ -544,7 +554,17 @@ export const actions: Actions = {
       ctaLabel: 'Confirmar Novo E-mail',
       securityNotice: 'Se você não solicitou esta alteração, cancele a solicitação pendente nas configurações da sua conta.'
     });
-    const confirmation = await sendBrevoEmail({ toEmail: newEmail, toName: recipientName, subject, htmlContent: html, textContent: text, tags: ['email-change'] });
+    const confirmation = await sendTransactionalEmail({
+      eventType: 'AUTH_EMAIL_CHANGE',
+      toEmail: newEmail,
+      toName: recipientName,
+      subject,
+      htmlContent: html,
+      textContent: text,
+      tags: ['email-change'],
+      expiresAt: Date.now() + 3600_000,
+      platformEnv: platform?.env
+    });
     if (!confirmation.success) {
       console.error('[EMAIL_CHANGE_RESEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
       return fail(confirmation.isRateLimit ? 429 : 503, { action: 'email', error: 'Não foi possível reenviar a confirmação agora. Tente novamente em instantes.' });

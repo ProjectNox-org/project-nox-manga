@@ -12,7 +12,8 @@
 // provider-side send. Brevo's /v3/smtp/email has no verified idempotency key, so
 // the custom header below is metadata only and delivery is at-least-once.
 
-import { sendBrevoEmail } from './brevo';
+import { type sendBrevoEmail } from './brevo';
+import { sendTransactionalEmail } from './email-service';
 import { withYugabyteTransaction } from './yugabyte';
 
 export const ACCOUNT_EMAIL_NOTICE_SUBJECT = 'Aviso de segurança: e-mail da sua conta foi alterado';
@@ -139,22 +140,60 @@ export async function claimAccountEmailOutbox(env: any, limit: number, workerId:
 // until its lease expires.
 export async function completeAccountEmailOutbox(
   env: any,
-  { id, leaseVersion, status, error, retryInSeconds }: { id: string; leaseVersion: number | string; status: 'SENT' | 'FAILED' | 'PENDING'; error?: string | null; retryInSeconds?: number | null }
+  {
+    id,
+    leaseVersion,
+    status,
+    error,
+    retryInSeconds,
+    provider,
+    providerMessageId,
+    providerLatencyMs
+  }: {
+    id: string;
+    leaseVersion: number | string;
+    status: 'SENT' | 'FAILED' | 'PENDING';
+    error?: string | null;
+    retryInSeconds?: number | null;
+    provider?: string | null;
+    providerMessageId?: string | null;
+    providerLatencyMs?: number | null;
+  }
 ): Promise<boolean> {
   return withYugabyteTransaction(env, async (client) => {
-    const res = await client.query(
-      `UPDATE public.account_email_outbox
-          SET status = $3,
-              sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
-              terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
-              last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
-              scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
-              lease_expires_at = NULL,
-              worker_id = NULL
-        WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
-      [id, leaseVersion, status, error ?? null, retryInSeconds ?? null]
-    );
-    return res.rowCount === 1;
+    try {
+      const res = await client.query(
+        `UPDATE public.account_email_outbox
+            SET status = $3,
+                sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
+                terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
+                last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
+                scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
+                provider = COALESCE($6::text, provider),
+                provider_message_id = COALESCE($7::text, provider_message_id),
+                provider_latency_ms = COALESCE($8::int, provider_latency_ms),
+                lease_expires_at = NULL,
+                worker_id = NULL
+          WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
+        [id, leaseVersion, status, error ?? null, retryInSeconds ?? null, provider ?? null, providerMessageId ?? null, providerLatencyMs ?? null]
+      );
+      return res.rowCount === 1;
+    } catch (colErr: any) {
+      if (colErr?.code !== '42703') throw colErr;
+      const res = await client.query(
+        `UPDATE public.account_email_outbox
+            SET status = $3,
+                sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
+                terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
+                last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
+                scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
+                lease_expires_at = NULL,
+                worker_id = NULL
+          WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
+        [id, leaseVersion, status, error ?? null, retryInSeconds ?? null]
+      );
+      return res.rowCount === 1;
+    }
   });
 }
 
@@ -204,7 +243,7 @@ export async function processAccountEmailOutbox({
   limit = 10,
   workerId,
   leaseSeconds = 120,
-  send = sendBrevoEmail
+  send
 }: {
   env?: any;
   limit?: number;
@@ -220,17 +259,34 @@ export async function processAccountEmailOutbox({
     let status: 'SENT' | 'FAILED' | 'PENDING';
     let error: string | null = null;
     let retryInSeconds: number | null = null;
+    let provider: string | null = null;
+    let providerMessageId: string | null = null;
+    let providerLatencyMs: number | null = null;
 
     try {
-      const result = await send({
-        toEmail: row.recipient_email,
-        subject: row.subject,
-        htmlContent: row.html_body,
-        // Omitted (undefined) for legacy NULL rows so Brevo keeps HTML-only.
-        textContent: row.text_body ?? undefined,
-        customHeaders: { 'X-Provider-Request-Key': `${row.id}:${row.lease_version}` },
-        tags: ['email-change-notice']
-      });
+      const result = send
+        ? await send({
+            toEmail: row.recipient_email,
+            subject: row.subject,
+            htmlContent: row.html_body,
+            textContent: row.text_body ?? undefined,
+            customHeaders: { 'X-Provider-Request-Key': `${row.id}:${row.lease_version}` },
+            tags: ['email-change-notice']
+          })
+        : await sendTransactionalEmail({
+            eventType: 'ACCOUNT_EMAIL_CHANGE_NOTICE',
+            toEmail: row.recipient_email,
+            subject: row.subject,
+            htmlContent: row.html_body,
+            textContent: row.text_body ?? undefined,
+            customHeaders: { 'X-Provider-Request-Key': `${row.id}:${row.lease_version}` },
+            tags: ['email-change-notice'],
+            outboxId: row.id,
+            platformEnv: env
+          });
+      provider = (result as any)?.provider || null;
+      providerMessageId = result.messageId || null;
+      providerLatencyMs = typeof (result as any)?.latencyMs === 'number' ? Math.round((result as any).latencyMs) : null;
       if (result.success) {
         status = 'SENT';
       } else if (result.isPermanentFailure) {
@@ -241,7 +297,7 @@ export async function processAccountEmailOutbox({
         error = result.error || 'attempts_exhausted';
       } else {
         status = 'PENDING';
-        retryInSeconds = nextRetrySeconds(Number(row.attempts));
+        retryInSeconds = result.retryAfterSeconds || nextRetrySeconds(Number(row.attempts));
         error = result.error || 'transient_failure';
       }
     } catch (err: any) {
@@ -259,7 +315,16 @@ export async function processAccountEmailOutbox({
     // the row, so this late result is neither a delivery nor a failure of the
     // stored row. Count it separately instead of inflating `sent`, and leave the
     // row (and any FAILED evidence) visible in the table.
-    const persisted = await completeAccountEmailOutbox(env, { id: row.id, leaseVersion: row.lease_version, status, error, retryInSeconds });
+    const persisted = await completeAccountEmailOutbox(env, {
+      id: row.id,
+      leaseVersion: row.lease_version,
+      status,
+      error,
+      retryInSeconds,
+      provider,
+      providerMessageId,
+      providerLatencyMs
+    });
     if (!persisted) {
       stats.skipped += 1;
       continue;

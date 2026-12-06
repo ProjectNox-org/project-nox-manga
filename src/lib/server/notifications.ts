@@ -1,5 +1,6 @@
-import { sendBrevoEmail } from './brevo';
-import { isAutomatedTestRuntime, isBrevoSinkEnabled, isTestOrSyntheticPayload } from './brevo-guard';
+import { sendTransactionalEmail } from './email-service';
+import { isAutomatedTestRuntime, isEmailSinkEnabled, isTestOrSyntheticPayload } from './email-guard';
+import { inferLegacyOutboxRouting, resolveEmailRoute } from './email-router';
 import { generateEmailHtml } from './email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
 import { resolveRecipientContact } from './recipient-identity';
@@ -371,10 +372,11 @@ export async function createNotification(
       ) ? 'HIGH' : 'NORMAL';
 
       const emailIdempotencyKey = `email:${notificationId}`;
+      const routeDecision = resolveEmailRoute(type, { scanId, entityType });
 
       if (
         !isAutomatedTestRuntime() &&
-        !isBrevoSinkEnabled(platform?.env) &&
+        !isEmailSinkEnabled(platform?.env) &&
         isTestOrSyntheticPayload({ toEmail: recipientEmail, subject: subject || title })
       ) {
         console.warn('[NOTIF_OUTBOX_SKIPPED_SYNTHETIC]');
@@ -384,9 +386,9 @@ export async function createNotification(
         try {
           outboxRes = await executeYugabyteSql<{ id: string }>(
             `INSERT INTO public.scan_email_outbox_ysql (
-               scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key
+               scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider
              ) VALUES (
-               $1, $2, $3, $4, $5, $6, $7, $8
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
              )
              ON CONFLICT (idempotency_key) DO NOTHING
              RETURNING id;`,
@@ -398,31 +400,60 @@ export async function createNotification(
               html,
               text || null,
               outboxPriority,
-              emailIdempotencyKey
+              emailIdempotencyKey,
+              routeDecision.eventType,
+              routeDecision.provider
             ],
             platform?.env
           );
         } catch (colErr: any) {
           if (colErr?.code === '42703') {
-            outboxRes = await executeYugabyteSql<{ id: string }>(
-              `INSERT INTO public.scan_email_outbox_ysql (
-                 scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key
-               ) VALUES (
-                 $1, $2, $3, $4, $5, $6, $7
-               )
-               ON CONFLICT (idempotency_key) DO NOTHING
-               RETURNING id;`,
-              [
-                scanId,
-                recipientUserId,
-                recipientEmail,
-                subject || title || 'Notificação Project Nox',
-                html,
-                outboxPriority,
-                emailIdempotencyKey
-              ],
-              platform?.env
-            );
+            try {
+              outboxRes = await executeYugabyteSql<{ id: string }>(
+                `INSERT INTO public.scan_email_outbox_ysql (
+                   scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key
+                 ) VALUES (
+                   $1, $2, $3, $4, $5, $6, $7, $8
+                 )
+                 ON CONFLICT (idempotency_key) DO NOTHING
+                 RETURNING id;`,
+                [
+                  scanId,
+                  recipientUserId,
+                  recipientEmail,
+                  subject || title || 'Notificação Project Nox',
+                  html,
+                  text || null,
+                  outboxPriority,
+                  emailIdempotencyKey
+                ],
+                platform?.env
+              );
+            } catch (legacyColErr: any) {
+              if (legacyColErr?.code === '42703') {
+                outboxRes = await executeYugabyteSql<{ id: string }>(
+                  `INSERT INTO public.scan_email_outbox_ysql (
+                     scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key
+                   ) VALUES (
+                     $1, $2, $3, $4, $5, $6, $7
+                   )
+                   ON CONFLICT (idempotency_key) DO NOTHING
+                   RETURNING id;`,
+                  [
+                    scanId,
+                    recipientUserId,
+                    recipientEmail,
+                    subject || title || 'Notificação Project Nox',
+                    html,
+                    outboxPriority,
+                    emailIdempotencyKey
+                  ],
+                  platform?.env
+                );
+              } else {
+                throw legacyColErr;
+              }
+            }
           } else {
             throw colErr;
           }
@@ -504,7 +535,10 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
   let sent = 0;
   let failed = 0;
   const details: any[] = [];
-  for (const item of claimed.rows) {
+  const rowsToProcess = claimed.rows || [];
+  const OUTBOX_WORKER_CONCURRENCY = 4;
+
+  const processItem = async (item: any) => {
     const requestKey = `${item.id}:${item.attempts || 1}`;
     await executeYugabyteSql(
       `UPDATE public.scan_email_outbox_ysql
@@ -513,41 +547,109 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
       [item.id, requestKey],
       platformEnv
     );
-    const result = await sendBrevoEmail({
+    const inferred = inferLegacyOutboxRouting(item);
+    const result = await sendTransactionalEmail({
+      eventType: inferred.eventType,
       toEmail: item.recipient_email,
       subject: item.subject,
       htmlContent: item.html_body,
       textContent: item.text_body || undefined,
       customHeaders: { 'X-Nox-Outbox-Id': item.id, 'X-Nox-Request-Key': requestKey },
-      tags: ['nox', 'scan', String(item.priority || 'normal').toLowerCase()]
+      tags: ['nox', inferred.provider, String(item.priority || 'normal').toLowerCase()],
+      scanId: item.scan_id ?? null,
+      preferredProvider: inferred.immutableSender ? 'sender' : inferred.provider,
+      outboxId: item.id,
+      platformEnv
     });
+    const usedProvider = result.provider || inferred.provider;
+    const latencyMs = typeof result.latencyMs === 'number' ? Math.round(result.latencyMs) : null;
+    const createdAtMs = item.created_at ? Date.parse(String(item.created_at)) : Number.NaN;
+    const enqueuedToSentMs = Number.isFinite(createdAtMs) ? Math.max(0, Date.now() - createdAtMs) : null;
+
     if (result.success && result.messageId) {
-      await executeYugabyteSql(
-        `UPDATE public.scan_email_outbox_ysql
-         SET status='SENT', delivery_status='ACCEPTED', provider_message_id=$2,
-             sent_at=now(), last_error=NULL, lease_expires_at=NULL
-         WHERE id=$1`,
-        [item.id, result.messageId],
-        platformEnv
-      );
+      try {
+        await executeYugabyteSql(
+          `UPDATE public.scan_email_outbox_ysql
+           SET status='SENT', delivery_status='ACCEPTED', provider_message_id=$2,
+               provider=$3, event_type=COALESCE(event_type, $4), provider_latency_ms=$5, enqueued_to_sent_ms=$6,
+               sent_at=now(), last_error=NULL, lease_expires_at=NULL
+           WHERE id=$1`,
+          [item.id, result.messageId, usedProvider, inferred.eventType, latencyMs, enqueuedToSentMs],
+          platformEnv
+        );
+      } catch (colErr: any) {
+        if (colErr?.code === '42703') {
+          await executeYugabyteSql(
+            `UPDATE public.scan_email_outbox_ysql
+             SET status='SENT', delivery_status='ACCEPTED', provider_message_id=$2,
+                 sent_at=now(), last_error=NULL, lease_expires_at=NULL
+             WHERE id=$1`,
+            [item.id, result.messageId],
+            platformEnv
+          );
+        } else {
+          throw colErr;
+        }
+      }
       sent++;
-      details.push({ id: item.id, status: 'SENT' });
+      details.push({ id: item.id, status: 'SENT', provider: usedProvider, latencyMs });
     } else {
-      const retryAfter = result.isRateLimit ? (result.retryAfterSeconds || 60) : Math.min(1800, Math.pow(2, Math.min(item.attempts || 1, 4)) * 60);
-      const permanent = !!result.isPermanentFailure || (item.attempts || 1) >= 5;
-      await executeYugabyteSql(
-        `UPDATE public.scan_email_outbox_ysql
-         SET status=$2, delivery_status=$3, last_error=$4,
-             scheduled_at=now() + ($5::text || ' seconds')::interval,
-             send_started_at=NULL, lease_expires_at=NULL
-         WHERE id=$1`,
-        [item.id, permanent ? 'FAILED' : 'PENDING', permanent ? 'FAILED' : 'RETRYING', result.error || 'Brevo delivery failed', retryAfter],
-        platformEnv
-      );
+      const retryAfter = result.retryAfterSeconds
+        ? result.retryAfterSeconds
+        : result.isRateLimit
+          ? 60
+          : Math.min(1800, Math.pow(2, Math.min(item.attempts || 1, 4)) * 60);
+      const permanent = !!result.isPermanentFailure || (!result.isDomainUnverified && (item.attempts || 1) >= 5);
+      try {
+        await executeYugabyteSql(
+          `UPDATE public.scan_email_outbox_ysql
+           SET status=$2, delivery_status=$3, last_error=$4,
+               scheduled_at=now() + ($5::text || ' seconds')::interval,
+               provider=$6, event_type=COALESCE(event_type, $7), provider_latency_ms=$8,
+               send_started_at=NULL, lease_expires_at=NULL
+           WHERE id=$1`,
+          [
+            item.id,
+            permanent ? 'FAILED' : 'PENDING',
+            permanent ? 'FAILED' : 'RETRYING',
+            result.error || `${usedProvider} delivery failed`,
+            retryAfter,
+            usedProvider,
+            inferred.eventType,
+            latencyMs
+          ],
+          platformEnv
+        );
+      } catch (colErr: any) {
+        if (colErr?.code === '42703') {
+          await executeYugabyteSql(
+            `UPDATE public.scan_email_outbox_ysql
+             SET status=$2, delivery_status=$3, last_error=$4,
+                 scheduled_at=now() + ($5::text || ' seconds')::interval,
+                 send_started_at=NULL, lease_expires_at=NULL
+             WHERE id=$1`,
+            [item.id, permanent ? 'FAILED' : 'PENDING', permanent ? 'FAILED' : 'RETRYING', result.error || `${usedProvider} delivery failed`, retryAfter],
+            platformEnv
+          );
+        } else {
+          throw colErr;
+        }
+      }
       failed++;
-      details.push({ id: item.id, status: permanent ? 'FAILED' : 'RETRYING' });
+      details.push({ id: item.id, status: permanent ? 'FAILED' : 'RETRYING', provider: usedProvider });
     }
-  }
+  };
+
+  let cursor = 0;
+  const workerCount = Math.min(OUTBOX_WORKER_CONCURRENCY, rowsToProcess.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < rowsToProcess.length) {
+        const idx = cursor++;
+        await processItem(rowsToProcess[idx]);
+      }
+    })
+  );
   try {
     await executeYugabyteSql(`SELECT public.purge_scan_email_outbox_ysql($1) AS removed`, [200], platformEnv);
   } catch (e) {
