@@ -28,6 +28,7 @@
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
+  import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import AchievementIcon from '$lib/components/AchievementIcon.svelte';
   import WorkCard from '$lib/components/WorkCard.svelte';
   import FollowConnectionsSheet from '$lib/components/FollowConnectionsSheet.svelte';
@@ -268,6 +269,13 @@
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
             style={(data.member.banner_crop as any) ? `object-position: ${(data.member.banner_crop as any).x ?? 50}% ${(data.member.banner_crop as any).y ?? 50}%; transform: scale(${(data.member.banner_crop as any).zoom ?? 1});` : ''}
+          />
+        {:else if data.cosmetic_banner?.asset_url}
+          <img
+            src={data.cosmetic_banner.asset_url}
+            alt="Banner de {data.member.display_name}"
+            class="profile-banner-img"
+            style={getCosmeticImageStyle(data.cosmetic_banner.framing, 'cover')}
           />
         {:else if data.cosmetic_banner?.background}
           <div

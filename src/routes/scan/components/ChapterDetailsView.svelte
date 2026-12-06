@@ -35,7 +35,8 @@
     isStageDueOverdue
   } from '$lib/scan-deadlines';
   import { submitScanAction } from '$lib/scan-actions';
-  import { resolveEquippedCommentBanner } from '$lib/comment-banner';
+  import { resolveEquippedCommentBannerVisual } from '$lib/comment-banner';
+  import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import WorkCover from './WorkCover.svelte';
@@ -1277,7 +1278,7 @@
               note.author?.privacy_show_cosmetics === false
                 ? { ...note.author, avatar_frame_id: null, equipped_comment_banner_id: null, name_color: null }
                 : note.author}
-            {@const noteBanner = resolveEquippedCommentBanner(noteAuthorProfile)}
+            {@const noteBanner = resolveEquippedCommentBannerVisual(noteAuthorProfile)}
             {@const noteAuthorColor = getNameColorInfo(noteAuthorProfile?.name_color)}
             <article
               id="chapter-note-{note.id}"
@@ -1287,7 +1288,18 @@
             >
               {#if noteBanner}
                 <div class="note-banner-backdrop-wrap" aria-hidden="true">
-                  <div class="note-comment-banner-bg" style="background: {noteBanner};"></div>
+                  {#if noteBanner.assetUrl}
+                    <div class="note-comment-banner-bg">
+                      <img
+                        src={noteBanner.assetUrl}
+                        alt=""
+                        class="note-comment-banner-img"
+                        style={getCosmeticImageStyle(noteBanner.framing, 'cover')}
+                      />
+                    </div>
+                  {:else if noteBanner.background}
+                    <div class="note-comment-banner-bg" style="background: {noteBanner.background};"></div>
+                  {/if}
                   <div class="note-comment-banner-mask"></div>
                 </div>
               {/if}
@@ -2903,9 +2915,17 @@
   .note-comment-banner-bg {
     position: absolute;
     inset: 0;
-    background-size: cover !important;
-    background-position: center !important;
+    background-size: cover;
+    background-position: center;
     opacity: 0.2;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .note-comment-banner-img {
+    width: 100%;
+    height: 100%;
+    display: block;
     pointer-events: none;
   }
 

@@ -33,7 +33,8 @@
   } from '@lucide/svelte';
   import { invalidateAll } from '$app/navigation';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
-  import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
+  import { registerDynamicBanner, resolveBannerVisual } from '$lib/cosmetic-banners';
+  import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
   import CosmeticPreview from '$lib/components/CosmeticPreview.svelte';
@@ -98,6 +99,7 @@
     return activeTitles;
   });
   let equippedBanner = $derived(data.profile?.equipped_banner_id ?? null);
+  let heroBannerVisual = $derived(resolveBannerVisual(previewBanner || equippedBanner));
 
   $effect(() => {
     if (equippedFrame && equippedFrame.includes(':')) {
@@ -118,6 +120,11 @@
             asset_url: it.asset_url,
             style_data: it.style_data || {}
           });
+        } else if (
+          (it.kind === 'COMMENT_BANNER' || it.kind === 'PROFILE_BANNER') &&
+          (it.asset_url || it.style_data?.background)
+        ) {
+          registerDynamicBanner(it.id, it.asset_url, it.style_data);
         }
       }
     }
@@ -382,8 +389,16 @@
       <!-- Live Identity Preview / Provador ao Vivo -->
       <aside
         class="hero-preview-box"
-        style={previewBanner && CURATED_BANNER_BACKGROUNDS[previewBanner] ? `background: ${CURATED_BANNER_BACKGROUNDS[previewBanner]}; background-size: cover;` : ''}
+        style={!heroBannerVisual?.assetUrl && heroBannerVisual?.background ? `background: ${heroBannerVisual.background}; background-size: cover;` : ''}
       >
+        {#if heroBannerVisual?.assetUrl}
+          <img
+            src={heroBannerVisual.assetUrl}
+            alt=""
+            class="hero-banner-media-img"
+            style={getCosmeticImageStyle(heroBannerVisual.framing, 'cover')}
+          />
+        {/if}
         <div class="preview-box-header">
           <span class="preview-title">{isTestDriving ? 'Provador Ativo' : 'Sua Identidade'}</span>
           {#if isTestDriving}
@@ -1009,18 +1024,30 @@
                   </div>
                 </div>
 
-              {:else if item.kind === 'PROFILE_BANNER'}
-                {@const bannerBg = CURATED_BANNER_BACKGROUNDS[item.id] || item.asset_url || style.background || '#1e1b4b'}
+              {:else if item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER'}
+                {@const bannerVisual = resolveBannerVisual(item.id)}
+                {@const bannerBg = bannerVisual?.background || style.background || '#1e1b4b'}
                 <!-- Realistic Comment Simulation with Full Card Banner Background -->
                 <div class="comment-simulation-stage">
                   <span class="comment-simulation-label">Simulação Realista em Comentários (Plano de Fundo Completo)</span>
                   <div class="simulated-comment-card has-comment-banner">
                     <!-- Full Card Animated Background -->
-                    <div
-                      class="comment-banner-background"
-                      style="background: {bannerBg};"
-                      aria-hidden="true"
-                    ></div>
+                    {#if item.asset_url}
+                      <div class="comment-banner-background" aria-hidden="true">
+                        <img
+                          src={item.asset_url}
+                          alt=""
+                          class="comment-banner-media-img"
+                          style={getCosmeticImageStyle(style.media_framing, 'cover')}
+                        />
+                      </div>
+                    {:else}
+                      <div
+                        class="comment-banner-background"
+                        style="background: {bannerBg};"
+                        aria-hidden="true"
+                      ></div>
+                    {/if}
 
                     <!-- Legibility Protective Contrast Overlay -->
                     <div class="comment-banner-overlay" aria-hidden="true"></div>
@@ -1451,6 +1478,8 @@
   }
 
   .hero-preview-box {
+    position: relative;
+    overflow: hidden;
     background: #0e111d;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 16px;
@@ -2747,11 +2776,31 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    background-size: cover !important;
-    background-position: center !important;
-    background-repeat: no-repeat !important;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    overflow: hidden;
     z-index: 0;
     pointer-events: none;
+  }
+
+  .hero-banner-media-img,
+  .comment-banner-media-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .hero-banner-media-img {
+    opacity: 0.28;
+    z-index: 0;
+  }
+
+  .hero-preview-box > :not(.hero-banner-media-img) {
+    position: relative;
+    z-index: 1;
   }
 
   .comment-banner-overlay {

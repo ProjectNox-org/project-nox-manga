@@ -78,9 +78,9 @@ export const load = async ({ locals, platform, url }: any) => {
         executeYugabyteSql(
           `SELECT count(*) FILTER (WHERE ${RANK_XP_SQL} > 0)::int AS active_count,
                   coalesce(sum(${RANK_XP_SQL}) FILTER (WHERE ${RANK_XP_SQL} > 0), 0)::bigint AS total_season_xp,
-                  coalesce(sum(COALESCE(lifetime_xp, xp, 0)), 0)::bigint AS total_lifetime_xp
-           FROM members
-           WHERE is_test IS NULL OR is_test = false;`,
+                  coalesce(sum(COALESCE(m.lifetime_xp, m.xp, 0)), 0)::bigint AS total_lifetime_xp
+           FROM members m
+           WHERE m.is_test IS NULL OR m.is_test = false;`,
           [],
           platform?.env
         ).catch(failed({ rows: [{ active_count: null, total_season_xp: null, total_lifetime_xp: null }] })),

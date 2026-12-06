@@ -8,7 +8,7 @@ import { loadSupportedSources } from '$lib/server/importer-supported-sources';
 // works.search_text, which holds the accent-free title and the aliases, with its trigram index) or by a pasted link
 // matched against the Importer's mappings. Nothing is created here.
 const WORK_FIELDS = `w.id, w.title, w.slug, w.cover_id,
-  w.aliases, left(coalesce(w.synopsis, ''), 220) AS synopsis, w.kind, w.status, w.release_year, w.age_rating,
+  w.aliases, left(coalesce(w.synopsis, ''), 220) AS synopsis, w.kind, w.status, w.year, w.age_rating,
   (SELECT count(*)::int FROM public.chapters c WHERE c.work_id = w.id AND c.published_at IS NOT NULL) AS chapters,
   (SELECT count(*)::int FROM public.importer_lite_tasks t
    WHERE t.work_id = w.id AND t.state IN ('READY', 'RUNNING', 'RETRY_WAIT') AND NOT t.monitoring
@@ -42,7 +42,7 @@ const toCandidate = (w: any, extra: Record<string, unknown> = {}) => ({
   synopsis: w.synopsis || '',
   kind: w.kind || null,
   status: w.status || null,
-  releaseYear: w.release_year || null,
+  releaseYear: w.year || null,
   ageRating: Number(w.age_rating ?? 0),
   chapters: Number(w.chapters || 0),
   pendingTasks: Number(w.pending_tasks || 0),

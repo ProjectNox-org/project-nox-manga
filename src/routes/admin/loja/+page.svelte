@@ -36,9 +36,17 @@
   } from '@lucide/svelte';
   import { page } from '$app/state';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import CosmeticFramingEditor from '$lib/components/admin/CosmeticFramingEditor.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
   import { computeFrameFitFromUrl } from '$lib/frame-fit';
   import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
+  import {
+    DEFAULT_BADGE_FRAMING,
+    DEFAULT_COSMETIC_FRAMING,
+    getCosmeticImageStyle,
+    normalizeCosmeticFraming,
+    type CosmeticImageFraming
+  } from '$lib/cosmetic-framing';
   import { contrastRatio, contrastLabel } from '$lib/color-contrast';
   import { preparePage } from '$lib/uploads';
   import { SITE_TITLE_DEFINITIONS, getSiteRoleLabel } from '$lib/role-labels';
@@ -160,12 +168,13 @@
   let uploading = $state(false);
   let uploadError = $state('');
 
-  // Frame Framing & Adjustment State
+  // Frame & Media Framing / Positioning State
   let formFrameScale = $state(1.25);
   let formFrameOffsetX = $state(0);
   let formFrameOffsetY = $state(0);
   let formFrameFit = $state<'contain' | 'cover'>('contain');
-  let showCircleGuide = $state(false);
+  let showCircleGuide = $state(true);
+  let formMediaFraming = $state<CosmeticImageFraming>({ ...DEFAULT_COSMETIC_FRAMING });
 
   const COLOR_PRESETS = [
     { name: 'Cyber Neon', gradient: 'linear-gradient(135deg, #06b6d4, #a855f7)', color: '#06b6d4' },
@@ -424,8 +433,13 @@
       }
 
       if (formKind === 'AVATAR_FRAME') {
+        showCircleGuide = true;
         const localUrl = URL.createObjectURL(file);
         autoFitFrame(localUrl).finally(() => URL.revokeObjectURL(localUrl));
+      } else if (formKind === 'BADGE') {
+        formMediaFraming = { ...DEFAULT_BADGE_FRAMING };
+      } else {
+        formMediaFraming = { ...DEFAULT_COSMETIC_FRAMING };
       }
 
       if (!formName.trim()) {
@@ -539,7 +553,9 @@
     formFrameOffsetX = 0;
     formFrameOffsetY = 0;
     formFrameFit = 'contain';
-    showCircleGuide = false;
+    showCircleGuide = true;
+    formMediaFraming =
+      formKind === 'BADGE' ? { ...DEFAULT_BADGE_FRAMING } : { ...DEFAULT_COSMETIC_FRAMING };
     formAnimEngine = 'nox-color-static';
     formColorHex = '#a78bfa';
     formGradientStops = '#a78bfa, #38bdf8, #fbbf24';
@@ -570,12 +586,16 @@
     uploadResumo = '';
     selectedPreviewVariantColor = null;
 
-    // Load frame framing parameters
+    // Load frame & media framing parameters
     formFrameScale = Number(it.style_data?.frame_scale ?? 1.25);
     formFrameOffsetX = Number(it.style_data?.frame_offset_x ?? 0);
     formFrameOffsetY = Number(it.style_data?.frame_offset_y ?? 0);
     formFrameFit = (it.style_data?.frame_fit ?? 'contain') as 'contain' | 'cover';
-    showCircleGuide = false;
+    showCircleGuide = Boolean(it.asset_url);
+    formMediaFraming = normalizeCosmeticFraming(
+      it.style_data?.media_framing,
+      formKind === 'BADGE' ? 'contain' : 'cover'
+    );
 
     // Load color variants if frame
     const variants = it.color_variants || it.style_data?.color_variants || [];
@@ -616,7 +636,11 @@
     formFrameOffsetX = Number(it.style_data?.frame_offset_x ?? 0);
     formFrameOffsetY = Number(it.style_data?.frame_offset_y ?? 0);
     formFrameFit = (it.style_data?.frame_fit ?? 'contain') as 'contain' | 'cover';
-    showCircleGuide = false;
+    showCircleGuide = Boolean(it.asset_url);
+    formMediaFraming = normalizeCosmeticFraming(
+      it.style_data?.media_framing,
+      formKind === 'BADGE' ? 'contain' : 'cover'
+    );
     const variants = it.color_variants || it.style_data?.color_variants || [];
     formColorVariants = Array.isArray(variants) ? variants.map((v: any) => ({ ...v })) : [];
     if (formKind === 'NAME_COLOR') {
@@ -655,13 +679,18 @@
       return;
     }
 
-    // Attach color variants and framing settings if Avatar Frame
+    // Attach color variants and non-destructive framing settings
     if (formKind === 'AVATAR_FRAME') {
       parsedStyle.color_variants = formColorVariants;
       parsedStyle.frame_scale = formFrameScale;
       parsedStyle.frame_offset_x = formFrameOffsetX;
       parsedStyle.frame_offset_y = formFrameOffsetY;
       parsedStyle.frame_fit = formFrameFit;
+    } else if (formKind === 'COMMENT_BANNER' || formKind === 'BADGE') {
+      parsedStyle.media_framing = normalizeCosmeticFraming(
+        formMediaFraming,
+        formKind === 'BADGE' ? 'contain' : 'cover'
+      );
     } else if (formKind === 'NAME_COLOR') {
       parsedStyle.animationClass = formAnimEngine;
       if (!formIsAnimated) {
@@ -1028,15 +1057,29 @@
           {:else if item.kind === 'COMMENT_BANNER' || item.kind === 'PROFILE_BANNER'}
             <div
               class="preview-comment-banner-box"
-              style={item.asset_url ? `background-image: url(${item.asset_url}); background-size: cover; background-position: center;` : (CURATED_BANNER_BACKGROUNDS[item.id] ? `background: ${CURATED_BANNER_BACKGROUNDS[item.id]}; background-size: cover;` : (style.background ? `background: ${style.background};` : 'background: #181928;'))}
+              style={!item.asset_url ? (CURATED_BANNER_BACKGROUNDS[item.id] ? `background: ${CURATED_BANNER_BACKGROUNDS[item.id]}; background-size: cover;` : (style.background ? `background: ${style.background};` : 'background: #181928;')) : 'background: #181928;'}
             >
-              <MessageSquare size={13} />
-              <span>{item.name}</span>
+              {#if item.asset_url}
+                <img
+                  src={item.asset_url}
+                  alt=""
+                  class="card-banner-media"
+                  style={getCosmeticImageStyle(style.media_framing, 'cover')}
+                />
+              {/if}
+              <span class="card-banner-overlay-label"><MessageSquare size={13} /> {item.name}</span>
             </div>
           {:else if item.kind === 'BADGE'}
             <div class="preview-badge-chip">
               {#if item.asset_url}
-                <img src={item.asset_url} alt="" class="badge-card-icon" />
+                <span class="badge-card-media-box">
+                  <img
+                    src={item.asset_url}
+                    alt=""
+                    class="badge-card-icon"
+                    style={getCosmeticImageStyle(style.media_framing, 'contain')}
+                  />
+                </span>
               {:else}
                 <Award size={20} class="badge-icon" />
               {/if}
@@ -1238,7 +1281,15 @@
               </div>
 
             {:else if formKind === 'COMMENT_BANNER'}
-              <div class="modal-comment-banner-preview" style={modalBannerStyle}>
+              <div class="modal-comment-banner-preview has-media-layer" style={formAssetUrl ? 'background: #141624;' : modalBannerStyle}>
+                {#if formAssetUrl}
+                  <img
+                    src={formAssetUrl}
+                    alt=""
+                    class="preview-banner-media-img"
+                    style={getCosmeticImageStyle(formMediaFraming, 'cover')}
+                  />
+                {/if}
                 <div class="comment-preview-glass">
                   <UserAvatar
                     user={data.profile}
@@ -1257,10 +1308,26 @@
                 </div>
               </div>
               <div class="banner-preview-row">
-                <div class="banner-preview banner-preview-320" data-testid="preview-banner-320" style={modalBannerStyle}>
+                <div class="banner-preview banner-preview-320 has-media-layer" data-testid="preview-banner-320" style={formAssetUrl ? 'background: #141624;' : modalBannerStyle}>
+                  {#if formAssetUrl}
+                    <img
+                      src={formAssetUrl}
+                      alt=""
+                      class="preview-banner-media-img"
+                      style={getCosmeticImageStyle(formMediaFraming, 'cover')}
+                    />
+                  {/if}
                   <span>Celular (320px)</span>
                 </div>
-                <div class="banner-preview banner-preview-desktop" data-testid="preview-banner-desktop" style={modalBannerStyle}>
+                <div class="banner-preview banner-preview-desktop has-media-layer" data-testid="preview-banner-desktop" style={formAssetUrl ? 'background: #141624;' : modalBannerStyle}>
+                  {#if formAssetUrl}
+                    <img
+                      src={formAssetUrl}
+                      alt=""
+                      class="preview-banner-media-img"
+                      style={getCosmeticImageStyle(formMediaFraming, 'cover')}
+                    />
+                  {/if}
                   <span>Computador</span>
                 </div>
               </div>
@@ -1300,7 +1367,14 @@
             {:else if formKind === 'BADGE'}
               <div class="modal-badge-preview-box">
                 {#if formAssetUrl}
-                  <img src={formAssetUrl} alt="" class="modal-badge-img" />
+                  <span class="modal-badge-media-box">
+                    <img
+                      src={formAssetUrl}
+                      alt=""
+                      class="modal-badge-img"
+                      style={getCosmeticImageStyle(formMediaFraming, 'contain')}
+                    />
+                  </span>
                 {:else}
                   <Award size={36} class="modal-badge-icon" />
                 {/if}
@@ -1696,129 +1770,22 @@
             {/if}
           </div>
 
-          <!-- Frame Framing Fine-Tuning Controls (When Frame has custom asset) -->
-          {#if formKind === 'AVATAR_FRAME' && formAssetUrl}
-            <div class="frame-framing-card">
-              <div class="framing-card-header">
-                <div>
-                  <h4 class="framing-title">Ajuste Fino de Enquadramento da Moldura</h4>
-                  <p class="framing-sub">Alinhe a abertura da moldura sobre o avatar circular com ornamentos livres.</p>
-                </div>
-                <button
-                  type="button"
-                  class="btn-toggle-guide"
-                  class:active={showCircleGuide}
-                  onclick={() => (showCircleGuide = !showCircleGuide)}
-                >
-                  {showCircleGuide ? '✓ Guia Circular Ativa' : 'Exibir Guia Circular'}
-                </button>
-              </div>
-
-              <!-- Preset buttons -->
-              <div class="framing-presets-row">
-                <span class="presets-label">Atalhos de Enquadramento:</span>
-                <button
-                  type="button"
-                  class="btn-preset-pill"
-                  onclick={() => {
-                    formFrameScale = 1.25;
-                    formFrameOffsetX = 0;
-                    formFrameOffsetY = 0;
-                    formFrameFit = 'contain';
-                  }}
-                >
-                  Padrão 1:1 (1.25x)
-                </button>
-                <button
-                  type="button"
-                  class="btn-preset-pill highlight"
-                  onclick={() => autoFitFrame(formAssetUrl)}
-                >
-                  ✨ Auto-detectar abertura
-                </button>
-                <button
-                  type="button"
-                  class="btn-preset-pill"
-                  onclick={() => {
-                    formFrameScale = 1.0;
-                    formFrameOffsetX = 0;
-                    formFrameOffsetY = 0;
-                    formFrameFit = 'cover';
-                  }}
-                >
-                  Preencher (1.0x Cover)
-                </button>
-              </div>
-
-              {#if autoFitNotice}
-                <p class="framing-sub">{autoFitNotice}</p>
-              {/if}
-
-              <div class="framing-sliders-grid">
-                <!-- Escala Slider -->
-                <div class="framing-control-group">
-                  <div class="slider-header">
-                    <label for="frame-scale-range" class="control-label">Escala / Zoom da Moldura</label>
-                    <span class="slider-val">{formFrameScale.toFixed(2)}x</span>
-                  </div>
-                  <input
-                    id="frame-scale-range"
-                    type="range"
-                    min="0.5"
-                    max="4"
-                    step="0.01"
-                    bind:value={formFrameScale}
-                    class="framing-range"
-                  />
-                </div>
-
-                <!-- Deslocamento X Slider -->
-                <div class="framing-control-group">
-                  <div class="slider-header">
-                    <label for="frame-offset-x-range" class="control-label">Deslocamento Horizontal (Eixo X)</label>
-                    <span class="slider-val">{formFrameOffsetX > 0 ? '+' : ''}{formFrameOffsetX}%</span>
-                  </div>
-                  <input
-                    id="frame-offset-x-range"
-                    type="range"
-                    min="-60"
-                    max="60"
-                    step="0.5"
-                    bind:value={formFrameOffsetX}
-                    class="framing-range"
-                  />
-                </div>
-
-                <!-- Deslocamento Y Slider -->
-                <div class="framing-control-group">
-                  <div class="slider-header">
-                    <label for="frame-offset-y-range" class="control-label">Deslocamento Vertical (Eixo Y)</label>
-                    <span class="slider-val">{formFrameOffsetY > 0 ? '+' : ''}{formFrameOffsetY}%</span>
-                  </div>
-                  <input
-                    id="frame-offset-y-range"
-                    type="range"
-                    min="-60"
-                    max="60"
-                    step="0.5"
-                    bind:value={formFrameOffsetY}
-                    class="framing-range"
-                  />
-                </div>
-
-                <!-- Modo de Ajuste (Fit) -->
-                <div class="framing-control-group">
-                  <div class="slider-header">
-                    <label for="frame-fit-select" class="control-label">Modo de Ajuste (Proporção)</label>
-                    <span class="slider-val">{formFrameFit === 'contain' ? 'Preservar proporção' : 'Cobrir'}</span>
-                  </div>
-                  <select id="frame-fit-select" class="form-select" bind:value={formFrameFit}>
-                    <option value="contain">Conter (contain) — Mantém proporção e ornamentos livres</option>
-                    <option value="cover">Cobrir (cover) — Preenche a área circular</option>
-                  </select>
-                </div>
-              </div>
-            </div>
+          <!-- Interactive Positioning & Framing Editor for Uploaded Images/GIFs/Frames/Banners/Badges -->
+          {#if formAssetUrl && (formKind === 'AVATAR_FRAME' || formKind === 'COMMENT_BANNER' || formKind === 'BADGE')}
+            <CosmeticFramingEditor
+              kind={formKind}
+              assetUrl={formAssetUrl}
+              itemName={formName}
+              profile={data.profile}
+              bind:frameScale={formFrameScale}
+              bind:frameOffsetX={formFrameOffsetX}
+              bind:frameOffsetY={formFrameOffsetY}
+              bind:frameFit={formFrameFit}
+              bind:showCircleGuide={showCircleGuide}
+              bind:mediaFraming={formMediaFraming}
+              onAutoFit={formKind === 'AVATAR_FRAME' ? () => autoFitFrame(formAssetUrl) : undefined}
+              {autoFitNotice}
+            />
           {/if}
 
           <!-- Collapsed Advanced Accordion -->
@@ -3410,5 +3377,70 @@
     text-decoration: underline;
     cursor: pointer;
     font: inherit;
+  }
+
+  .preview-comment-banner-box,
+  .has-media-layer {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .card-banner-media,
+  .preview-banner-media-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .card-banner-overlay-label,
+  .has-media-layer > span,
+  .has-media-layer > .comment-preview-glass {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .has-media-layer > .comment-preview-glass {
+    display: flex;
+  }
+
+  .badge-card-media-box,
+  .modal-badge-media-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+
+  .badge-card-media-box {
+    width: 28px;
+    height: 28px;
+  }
+
+  .badge-card-media-box .badge-card-icon,
+  .modal-badge-media-box .modal-badge-img {
+    width: 100%;
+    height: 100%;
+  }
+
+  .modal-badge-media-box {
+    width: 48px;
+    height: 48px;
+  }
+
+  @media (max-width: 768px) {
+    .loja-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .loja-kpi {
+      padding: 10px 11px;
+    }
   }
 </style>
