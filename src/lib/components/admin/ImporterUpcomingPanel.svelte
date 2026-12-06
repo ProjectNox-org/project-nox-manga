@@ -35,6 +35,7 @@
   let loading = $state(false);
 
   let seq = 0;
+  let recoveredBadCursor = false;
   async function carregar() {
     const mine = ++seq;
     loading = true;
@@ -53,10 +54,18 @@
       const body = await res.json().catch(() => ({}));
       if (mine !== seq) return;
       if (!res.ok) {
+        if (res.status === 400 && (pagina > 1 || cursores.length > 1) && !recoveredBadCursor) {
+          recoveredBadCursor = true;
+          cursores = [null];
+          pagina = 1;
+          atualizarUrl();
+          return carregar();
+        }
         items = [];
         error = body.error || `Falha ao carregar a fila (HTTP ${res.status}).`;
         return;
       }
+      recoveredBadCursor = false;
       error = '';
       items = body.items ?? [];
       total = body.total ?? 0;
@@ -95,6 +104,13 @@
   function aplicar(ev: SubmitEvent) {
     ev.preventDefault();
     aplicado = { ...rascunho };
+    cursores = [null];
+    pagina = 1;
+    carregar();
+  }
+  function filtrarPrioridadeRapida(prio: string) {
+    rascunho.prioridade = prio;
+    aplicado = { ...rascunho, prioridade: prio };
     cursores = [null];
     pagina = 1;
     carregar();
@@ -143,9 +159,17 @@
     CONTAGENS.filter(([k]) => estados(it)[k]).map(([k, l]) => `${estados(it)[k]} ${l}`).join(' · ');
   const temAviso = (it: any) => (estados(it).RETRY_WAIT ?? 0) + (estados(it).BLOCKED ?? 0) > 0;
   const rotuloCapitulo = (it: any) =>
-    it.task_type === 'PUBLISH'
-      ? `Publicar capítulo${it.chapter_number ? ` ${it.chapter_number}` : ''}`
-      : `Cap. ${it.chapter_number ?? '—'}`;
+    it.task_type === 'CATALOG'
+      ? 'Verificar lista de capítulos na fonte'
+      : it.task_type === 'PUBLISH'
+        ? `Publicar capítulo${it.chapter_number ? ` ${it.chapter_number}` : ''}`
+        : `Cap. ${it.chapter_number ?? '—'}`;
+  const estadoTarefa = (it: any) =>
+    it.state === 'RUNNING'
+      ? 'Em execução agora'
+      : it.state === 'RETRY_WAIT'
+        ? 'Aguardando nova tentativa'
+        : previsto(it.next_run_at);
   const filtrado = $derived(!!(aplicado.prioridade || aplicado.obra.trim() || aplicado.capitulo.trim() || aplicado.ordem !== 'prioridade'));
   const resumoTotal = $derived(
     vista === 'obras'
@@ -171,6 +195,14 @@
       Capítulos esperando para baixar. A ordem real dentro de cada obra segue a ordem dos capítulos.
     {/if}
   </p>
+
+  <div class="up-pills" role="group" aria-label="Filtro rápido de prioridade">
+    <button type="button" class="up-pill" class:active={aplicado.prioridade === ''} onclick={() => filtrarPrioridadeRapida('')}>Todas</button>
+    <button type="button" class="up-pill" class:active={aplicado.prioridade === 'STAFF'} onclick={() => filtrarPrioridadeRapida('STAFF')}>Pedidos da Equipe (Staff)</button>
+    <button type="button" class="up-pill" class:active={aplicado.prioridade === 'P0'} onclick={() => filtrarPrioridadeRapida('P0')}>Lançamentos (P0)</button>
+    <button type="button" class="up-pill" class:active={aplicado.prioridade === 'P1'} onclick={() => filtrarPrioridadeRapida('P1')}>Completar obra (P1)</button>
+    <button type="button" class="up-pill" class:active={aplicado.prioridade === 'P2'} onclick={() => filtrarPrioridadeRapida('P2')}>Manutenção (P2)</button>
+  </div>
 
   <form class="up-filters" onsubmit={aplicar}>
     <div class="up-field">
@@ -239,6 +271,15 @@
             <p class="up-meta">
               {it.stage === 'publicar' ? 'Publicando' : 'Importando capítulos'} · {previsto(it.next_run_at)}
             </p>
+            {#if it.sources?.length}
+              <p class="up-meta">
+                Fontes:
+                {#each it.sources as s, si (s.id)}
+                  {si > 0 ? ', ' : ''}
+                  {#if s.home}<a href={s.home} target="_blank" rel="noopener noreferrer">{s.name}</a>{:else}{s.name}{/if}
+                {/each}
+              </p>
+            {/if}
             {#if resumoEstados(it)}<p class="up-meta">{resumoEstados(it)}</p>{/if}
             {#if temAviso(it)}
               <div class="up-warn" role="note">
@@ -258,7 +299,7 @@
               <span class="up-tag">{PRIORITY_LABELS[it.priority] ?? it.priority}</span>
             </div>
             <p class="up-meta">
-              {rotuloCapitulo(it)} · {previsto(it.next_run_at)} · criado em {quando(it.created_at)} · {it.attempts} tentativa(s)
+              {rotuloCapitulo(it)} · {estadoTarefa(it)} · criado em {quando(it.created_at)} · {it.attempts} tentativa(s)
             </p>
             <p class="up-meta">
               Fonte: {it.source_name || it.source || '—'}
@@ -292,6 +333,9 @@
   .up-summary { margin: 0.6rem 0; line-height: 1.6; overflow-wrap: anywhere; }
   .up-alert { color: #fca5a5; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; padding: 0.5rem 0.75rem; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
   .up-filters { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; margin: 0.75rem 0 0.25rem; }
+  .up-pills { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.6rem 0 0.2rem; }
+  .up-pill { min-height: 40px; padding: 0.35rem 0.75rem; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.04); color: #d4d4d8; font-size: 0.85rem; cursor: pointer; }
+  .up-pill.active { border-color: #d4af37; background: rgba(212,175,55,0.16); color: #fde68a; font-weight: 600; }
   .up-field { display: flex; flex-direction: column; gap: 0.25rem; flex: 1 1 200px; min-width: 0; font-size: 0.8rem; color: #a1a1aa; }
   .up-field select, .up-field input { width: 100%; min-width: 0; min-height: 44px; padding: 0 0.6rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.18); background: #111; color: #f4f4f5; font-size: 1rem; }
   .up-list { list-style: none; padding: 0; margin: 0.5rem 0 0; display: flex; flex-direction: column; gap: 0.4rem; }

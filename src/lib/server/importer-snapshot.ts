@@ -255,7 +255,7 @@ function parseJsonSafe(raw: unknown): Record<string, any> {
 function mapLitePriorityToUi(priority: unknown): number {
   const p = Number(priority);
   if (p === 0) return 1000;
-  if (p === 1) return 100;
+  if (p === 1) return 500;
   if (p === 2) return 80;
   return 40;
 }

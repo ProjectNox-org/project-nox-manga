@@ -374,9 +374,12 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
     ]);
     const web = component('web', 'Web & Desktop', 'Globe');
     rateProbe(web, deskRes, 'Página inicial (desktop)', 1200, 3000);
+    web.derivation = 'Sonda sintética executada pelo servidor (não é telemetria de navegadores reais).';
     const mobile = component('mobile', 'Experiência Mobile', 'Smartphone');
     rateProbe(mobile, mobRes, 'Página inicial (celular)', 1200, 3000);
+    mobile.derivation = 'Sonda sintética executada pelo servidor (não é telemetria de navegadores reais).';
     const reader = component('reader', 'Reader (Páginas)', 'BookOpen');
+    reader.derivation = 'Sonda sintética executada pelo servidor (não é telemetria de navegadores reais).';
     if (!pagesRes) reader.summary = 'Nenhum capítulo publicado para testar o leitor.';
     else if (!pagesRes.ok) rateProbe(reader, pagesRes, 'Lista de páginas do capítulo mais recente', 1200, 3000);
     else {
@@ -419,7 +422,11 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
       if (em.failed24h > 0 && em.sent24h === 0) setStatus(emails, 'CRITICO', `${em.failed24h} falha(s) e nenhum e-mail aceito nas últimas 24h.`);
       else if (em.failed24h > 0 || oldestMin > 30) setStatus(emails, 'ATENCAO', `${em.failed24h} falha(s) em 24h; ${em.pending} na fila${oldestMin > 30 ? `, a mais antiga ${ago(em.oldest_pending)}` : ''}.`);
       else if (em.sent24h > 0) setStatus(emails, 'BOM', `${em.sent24h} aceito(s) pelo provedor em 24h, fila em dia.`);
-      else emails.summary = `Fila vazia e sem falhas; nenhum e-mail precisou ser enviado nas últimas 24h (último aceito ${ago(em.last_sent)}).`;
+      else {
+        emails.status = 'BOM';
+        emails.statusLabel = 'Fila em dia';
+        emails.summary = `Fila vazia e sem falhas nas últimas 24h (último envio aceito ${ago(em.last_sent)}).`;
+      }
     }
 
     const readiness = component('readiness', 'Capacidade & Expansão de Fontes', 'TrendingUp', {

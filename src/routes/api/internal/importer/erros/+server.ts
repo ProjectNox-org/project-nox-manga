@@ -14,21 +14,36 @@ const FILTERED = `
 WITH e AS (
   SELECT t.id, t.task_type, t.state, t.attempts, t.max_attempts, t.reason, t.next_run_at, t.updated_at, t.created_at,
          t.work_id, t.payload->>'displayNumber' AS chapter_number,
-         coalesce(t.payload->>'source', t.checkpoint->>'selectedSource') AS source,
+         coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource', cs_fb.source) AS source,
+         t.checkpoint->>'rateLimitedUntil' AS rate_limited_until,
+         t.checkpoint->'coolingSources' AS cooling_sources,
          ${PATTERN_SQL} AS pattern,
          CASE WHEN ${RATE_LIMIT_SQL} THEN 'limite' WHEN t.state = 'BLOCKED' THEN 'permanente' ELSE 'transitorio' END AS kind,
          ${UNSAFE_REASON_SQL} AS unsafe,
          (t.task_type = 'IMPORT_CHAPTER' AND EXISTS (
             SELECT 1 FROM public.chapters c WHERE c.work_id = t.work_id AND c.canonical_chapter_key = t.chapter_key)) AS resolved
   FROM public.importer_lite_tasks t
+  LEFT JOIN LATERAL (
+    SELECT cs.source
+    FROM public.importer_lite_chapter_sources cs
+    WHERE coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource') IS NULL
+      AND t.work_id IS NOT NULL
+      AND t.chapter_key IS NOT NULL
+      AND cs.work_id = t.work_id
+      AND cs.canonical_chapter_key = t.chapter_key
+    ORDER BY cs.confirmed DESC, cs.source_rank ASC
+    LIMIT 1
+  ) cs_fb ON true
   WHERE ${ERROR_TASK_SQL}
-), f AS (
+), base AS (
   SELECT * FROM e
   WHERE NOT resolved
     AND ($1::text IS NULL OR state = $1)
     AND ($2::text IS NULL OR kind = $2)
     AND ($3::text IS NULL OR source = $3)
-    AND ($4::text IS NULL OR pattern = $4)
+), f AS (
+  SELECT * FROM base
+  WHERE ($4::text IS NULL OR pattern = $4)
 )`;
 
 const SQL = `${FILTERED}
@@ -38,12 +53,15 @@ SELECT
      'retry', count(*) FILTER (WHERE state = 'RETRY_WAIT'), 'limite', count(*) FILTER (WHERE kind = 'limite'),
      'unsafe', count(*) FILTER (WHERE unsafe)) FROM f) AS totals,
   (SELECT coalesce(json_agg(g ORDER BY g.n DESC), '[]') FROM (
-     SELECT pattern, kind, count(*)::int AS n, count(DISTINCT source)::int AS sources FROM f GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 30) g) AS groups,
+     SELECT pattern, kind, count(*)::int AS n, count(DISTINCT source)::int AS sources FROM base GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 30) g) AS groups,
   (SELECT coalesce(json_agg(s ORDER BY s.n DESC), '[]') FROM (
      SELECT coalesce(source, '(sem fonte fixa)') AS source, count(*)::int AS n FROM e WHERE NOT resolved GROUP BY 1) s) AS sources,
   (SELECT coalesce(json_agg(p ORDER BY p.updated_at DESC, p.id DESC), '[]') FROM (
      SELECT f.id, f.task_type, f.state, f.attempts, f.max_attempts, f.reason, f.next_run_at, f.updated_at, f.created_at,
-            f.work_id, w.title AS work_title, f.chapter_number, f.source, f.pattern, f.kind,
+            f.work_id, w.title AS work_title, w.slug AS work_slug, f.chapter_number, f.source,
+            src.name AS source_name,
+            CASE WHEN src.base_url ~ '^https://[^\\s"<>]+$' THEN src.base_url END AS source_home,
+            f.rate_limited_until, f.cooling_sources, f.pattern, f.kind,
             greatest(src.cooldown_until, h.cooldown_until) AS source_waiting_until
      FROM f
      LEFT JOIN public.works w ON w.id = f.work_id

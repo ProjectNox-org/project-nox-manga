@@ -41,7 +41,19 @@ SELECT work_key, json_object_agg(state, n) AS states, max(last_reason) AS last_r
   GROUP BY 1, 2) s
 GROUP BY 1`;
 
-// Próximos Capítulos = READY chapter jobs (~310k in production, 2026-12-04): one keyset page per request, never the set.
+// Mapped sources per work so Próximas Obras shows which sites each work pulls from.
+const WORK_SOURCES_SQL = `
+SELECT DISTINCT ON (m.work_id, m.source)
+       m.work_id, m.source AS id, coalesce(src.name, m.source) AS name,
+       CASE WHEN src.base_url ~ '^https://[^\\s"<>]+$' THEN src.base_url END AS home
+FROM public.importer_work_mappings m
+LEFT JOIN public.importer_sources src ON src.id = m.source
+WHERE m.work_id = ANY($1::uuid[])
+ORDER BY m.work_id, m.source, m.updated_at DESC`;
+
+// Próximos Capítulos = READY chapter jobs (~310k in production): one keyset page per request, never the set.
+// When filtering specifically for STAFF or a specific work, also include CATALOG and RETRY_WAIT non-monitoring tasks
+// so Staff requests in catalog discovery stay visible in the queue.
 const CHAPTER_ORDER = {
   prioridade: { cols: ['t.priority', 't.next_run_at', 't.id'], types: ['smallint', 'timestamptz', 'uuid'] },
   criado: { cols: ['t.created_at', 't.id'], types: ['timestamptz', 'uuid'] },
@@ -50,7 +62,15 @@ const CHAPTER_ORDER = {
 
 const CHAPTER_FILTER = `
 FROM public.importer_lite_tasks t
-WHERE t.state = 'READY' AND t.task_type IN ('IMPORT_CHAPTER', 'PUBLISH')
+WHERE (
+  (t.state = 'READY' AND t.task_type IN ('IMPORT_CHAPTER', 'PUBLISH'))
+  OR (($1::smallint = 1 OR $2::text IS NOT NULL)
+      AND t.state IN ('READY', 'RETRY_WAIT', 'RUNNING')
+      AND t.monitoring = false
+      AND t.task_type IN ('IMPORT_CHAPTER', 'PUBLISH', 'CATALOG')
+      AND NOT (t.payload ? 'metadataEnrichmentVersion')
+      AND coalesce(t.reason, '') <> 'PAUSED_FOR_V7_CODE_AUDIT')
+)
   AND ($1::smallint IS NULL OR t.priority = $1)
   AND ($2::text IS NULL OR t.work_id IN (SELECT w2.id FROM public.works w2 WHERE w2.id::text = $2 OR w2.title ILIKE $3 ESCAPE '\\'
        OR array_to_string(w2.aliases, ' ') ILIKE $3 ESCAPE '\\'))
@@ -63,17 +83,29 @@ function chaptersSql(ordem: keyof typeof CHAPTER_ORDER, withCursor: boolean) {
     ? `AND (${o.cols.join(', ')}) > (${o.types.map((ty, i) => `$${6 + i}::${ty}`).join(', ')})`
     : '';
   return `
-SELECT t.id, t.task_type, t.priority, t.next_run_at, t.created_at, t.attempts, t.chapter_key, t.work_id,
+SELECT t.id, t.task_type, t.state, t.priority, t.next_run_at, t.created_at, t.attempts, t.chapter_key, t.work_id,
        ${US('t.next_run_at')} AS k_next, ${US('t.created_at')} AS k_created,
        w.title AS work_title, w.slug AS work_slug, t.payload->>'displayNumber' AS chapter_number,
-       coalesce(t.checkpoint->>'selectedSource', t.payload->>'source') AS source,
-       cs.source_chapter_id, src.name AS source_name,
+       coalesce(t.checkpoint->>'selectedSource', t.payload->>'source', cs_fb.source) AS source,
+       coalesce(cs_exact.source_chapter_id, cs_fb.source_chapter_id) AS source_chapter_id,
+       src.name AS source_name,
        CASE WHEN src.base_url ~ '^https://[^\\s"<>]+$' THEN src.base_url END AS source_home
 FROM (SELECT t.* ${CHAPTER_FILTER} ${keyset} ORDER BY ${o.cols.join(', ')} LIMIT $${withCursor ? 6 + o.cols.length : 6}) t
 LEFT JOIN public.works w ON w.id = t.work_id
-LEFT JOIN public.importer_sources src ON src.id = coalesce(t.checkpoint->>'selectedSource', t.payload->>'source')
+LEFT JOIN LATERAL (
+  SELECT cs.source, cs.source_chapter_id
+  FROM public.importer_lite_chapter_sources cs
+  WHERE coalesce(t.checkpoint->>'selectedSource', t.payload->>'source') IS NULL
+    AND t.work_id IS NOT NULL
+    AND t.chapter_key IS NOT NULL
+    AND cs.work_id = t.work_id
+    AND cs.canonical_chapter_key = t.chapter_key
+  ORDER BY cs.confirmed DESC, cs.source_rank ASC
+  LIMIT 1
+) cs_fb ON true
+LEFT JOIN public.importer_sources src ON src.id = coalesce(t.checkpoint->>'selectedSource', t.payload->>'source', cs_fb.source)
 LEFT JOIN LATERAL (SELECT cs.source_chapter_id FROM public.importer_lite_chapter_sources cs
-  WHERE cs.work_id = t.work_id AND cs.canonical_chapter_key = t.chapter_key AND cs.source = src.id LIMIT 1) cs ON true
+  WHERE cs.work_id = t.work_id AND cs.canonical_chapter_key = t.chapter_key AND cs.source = src.id LIMIT 1) cs_exact ON true
 ORDER BY ${o.cols.join(', ')}`;
 }
 
@@ -94,10 +126,20 @@ export const GET = async ({ locals, platform, url }: any) => {
       ]);
       const more = rows.length > UPCOMING_PAGE;
       const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;
-      const states = page.length
-        ? (await executeYugabyteSql(WORK_STATES_SQL, [page.map((r: any) => r.work_key)], env)).rows
-        : [];
-      const byKey = new Map(states.map((s: any) => [s.work_key, s]));
+      const workIds = [...new Set(page.map((r: any) => r.work_id).filter(Boolean))];
+      const [statesRes, sourcesRes] = page.length
+        ? await Promise.all([
+            executeYugabyteSql(WORK_STATES_SQL, [page.map((r: any) => r.work_key)], env),
+            workIds.length ? executeYugabyteSql(WORK_SOURCES_SQL, [workIds], env) : Promise.resolve({ rows: [] }),
+          ])
+        : [{ rows: [] }, { rows: [] }];
+      const byKey = new Map(statesRes.rows.map((s: any) => [s.work_key, s]));
+      const sourcesByWork = new Map<string, any[]>();
+      for (const s of sourcesRes.rows as any[]) {
+        const list = sourcesByWork.get(s.work_id) || [];
+        list.push({ id: s.id, name: s.name, home: s.home || null });
+        sourcesByWork.set(s.work_id, list);
+      }
       const last: any = page[page.length - 1];
       return json({
         vista: 'obras',
@@ -114,6 +156,7 @@ export const GET = async ({ locals, platform, url }: any) => {
           last_claimed_at: r.last_claimed_at,
           states: (byKey.get(r.work_key) as any)?.states || {},
           last_error: (byKey.get(r.work_key) as any)?.last_reason || null,
+          sources: r.work_id ? (sourcesByWork.get(r.work_id) || []) : [],
         })),
         next: more && last
           ? encodeCursor([last.priority, last.operation_rank, last.k_claimed, last.k_next, last.work_key])
