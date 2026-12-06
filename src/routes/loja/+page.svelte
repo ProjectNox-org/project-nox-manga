@@ -98,7 +98,9 @@
     }
     return activeTitles;
   });
-  let equippedBanner = $derived(data.profile?.equipped_banner_id ?? null);
+  let equippedBanner = $derived(
+    data.profile?.equipped_comment_banner_id ?? data.profile?.equipped_banner_id ?? null
+  );
   let heroBannerVisual = $derived(resolveBannerVisual(previewBanner || equippedBanner));
 
   $effect(() => {
@@ -135,7 +137,9 @@
     AVATAR_FRAME: (data.items || []).filter((i: any) => i.kind === 'AVATAR_FRAME').length,
     NAME_COLOR: (data.items || []).filter((i: any) => i.kind === 'NAME_COLOR').length,
     TITLE: (data.items || []).filter((i: any) => i.kind === 'TITLE').length,
-    PROFILE_BANNER: (data.items || []).filter((i: any) => i.kind === 'PROFILE_BANNER').length
+    PROFILE_BANNER: (data.items || []).filter(
+      (i: any) => i.kind === 'PROFILE_BANNER' || i.kind === 'COMMENT_BANNER'
+    ).length
   });
 
   const RARITY_CONFIG: Record<string, { label: string; color: string; bg: string; border: string }> = {
@@ -150,7 +154,11 @@
   let filteredItems = $derived(
     (data.items || [])
       .filter((item: any) => {
-        if (activeTab !== 'ALL' && item.kind !== activeTab) return false;
+        if (activeTab === 'PROFILE_BANNER') {
+          if (item.kind !== 'PROFILE_BANNER' && item.kind !== 'COMMENT_BANNER') return false;
+        } else if (activeTab !== 'ALL' && item.kind !== activeTab) {
+          return false;
+        }
         if (activeRarity !== 'ALL' && (item.rarity || 'COMUM') !== activeRarity) return false;
         return true;
       })
@@ -187,7 +195,13 @@
     }
     if (item.kind === 'NAME_COLOR') return equippedColor === item.id || equippedColor === (style.color || style.backgroundImage);
     if (item.kind === 'TITLE') return equippedTitle === item.id || equippedTitle === item.name;
-    if (item.kind === 'PROFILE_BANNER') return equippedBanner === item.id;
+    if (item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER') {
+      return (
+        equippedBanner === item.id ||
+        data.profile?.equipped_banner_id === item.id ||
+        data.profile?.equipped_comment_banner_id === item.id
+      );
+    }
     return false;
   }
 

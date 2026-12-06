@@ -32,7 +32,8 @@
     ToggleLeft,
     ToggleRight,
     ArrowUp,
-    ArrowDown
+    ArrowDown,
+    AlertTriangle
   } from '@lucide/svelte';
   import { page } from '$app/state';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
