@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { enhance } from '$app/forms';
   import { gapState, GAP_FILTERS, type GapFilter } from '$lib/importer-gaps';
+  import { humanizeImporterError } from '$lib/importer-errors';
 
   const LABELS: Record<GapFilter, string> = {
     todas: 'Todas as analisadas',
@@ -131,9 +132,9 @@
     notice = null;
     return async ({ result }: any) => {
       busy = '';
-      if (result.type === 'success') notice = { ok: true, text: result.data?.message || 'Feito.' };
-      else if (result.type === 'failure' && result.data?.conflict)
+      if (result.type === 'success' && result.data?.conflict)
         notice = { ok: false, text: result.data.message || 'Outra obra já está em prioridade.', href: '?tab=prioridades' };
+      else if (result.type === 'success') notice = { ok: true, text: result.data?.message || 'Feito.' };
       else if (result.type === 'failure') notice = { ok: false, text: result.data?.error || 'Não foi possível concluir.' };
       else notice = { ok: false, text: 'Sem conexão com o servidor. Nada foi alterado; tente novamente.' };
       await Promise.all([load(true), abrir(workId, true)]);
@@ -189,7 +190,7 @@
       <div class="is-blocked"><strong>{n(data.totalBlocked)}</strong><span>irresolvíveis agora</span></div>
     </div>
     <p class="gp-muted">
-      Calculado em {new Date(data.computedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })} (vale por 5 min; "Recalcular agora" refaz).{#if data.specials}&nbsp;{n(data.specials)} extras/especiais confirmados por fontes ainda não estão no leitor (não contam como lacuna).{/if}
+      Calculado em {new Date(data.computedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })} (atualiza a cada 6 min; "Recalcular agora" refaz na hora).{#if data.specials}&nbsp;{n(data.specials)} extras/especiais confirmados por fontes ainda não estão no leitor (não contam como lacuna).{/if}
     </p>
 
     <div class="gp-filters" role="radiogroup" aria-label="Filtro de obras">
@@ -276,14 +277,28 @@
                     <ul class="gp-chapters">
                       {#each detalhe.chapters as ch (ch.chapter_key)}
                         {@const st = gapState(ch.state)}
+                        {@const humanErr = ch.reason ? humanizeImporterError(ch.reason) : null}
                         <li class={`gp-ch st-${st.key}`}>
                           <strong>{ch.special ? 'Extra' : 'Capítulo'} {ch.number}</strong>
                           <span>{ch.special ? 'Extra/especial (não conta como lacuna)' : st.label}</span>
                           <span>Fontes: {ch.sources.join(', ')}</span>
                           <span>
-                            {#if !ch.chapter_id}Não existe no catálogo{:else if !ch.published}No catálogo, não publicado{:else}Publicado sem páginas ({ch.pages}){/if}
+                            {#if !ch.chapter_id}
+                              Ainda não importado no catálogo
+                            {:else if !ch.published && ch.pages === 0}
+                              Rascunho vazio do Importer (0 páginas · não publicado)
+                            {:else if !ch.published}
+                              Rascunho não publicado ({ch.pages} página(s))
+                            {:else}
+                              Publicado sem páginas ({ch.pages})
+                            {/if}
                           </span>
-                          {#if ch.reason}<span>Motivo: <code>{ch.reason}</code></span>{/if}
+                          {#if humanErr}
+                            <span class="gp-err-human">Motivo: <strong>{humanErr.title}</strong> — {humanErr.summary}</span>
+                            {#if humanErr.technicalCode}
+                              <details class="gp-err-tech"><summary>Detalhes técnicos</summary><code>{humanErr.technicalCode}</code></details>
+                            {/if}
+                          {/if}
                           <div class="gp-ch-actions">
                             {#if ch.state === 'BLOCKED'}
                               <form method="POST" action="?/retryTask&tab=capitulos-faltando" use:enhance={after(ch.task_id, w.work_id)}>
@@ -362,5 +377,8 @@
   .gp-ch.st-irresolvivel { border-left: 3px solid #f87171; }
   .gp-ch.st-reconciliando { border-left: 3px solid #60a5fa; }
   .gp-ch.st-detectada { border-left: 3px solid #facc15; }
+  .gp-err-human { color: #fca5a5; }
+  .gp-err-tech { font-size: 0.78rem; color: #a1a1aa; }
+  .gp-err-tech summary { cursor: pointer; }
   .gp-pager { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: center; }
 </style>

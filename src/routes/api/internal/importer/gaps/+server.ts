@@ -22,7 +22,9 @@ const PAGE = 25;
 const IMAGE_BATCH = 120;
 const STALE_AFTER_MS = 6 * 60_000;
 const REFRESH_COOLDOWN_MS = 30_000;
+const EXPLICIT_FRESH_COOLDOWN_MS = 4_000;
 let lastRefreshAttemptAt = 0;
+let lastExplicitFreshAt = 0;
 let backgroundRefresh: Promise<void> | null = null;
 
 // B-098: open every page of the work's published chapters the way the reader does (/media/{id}, same session) and
@@ -79,8 +81,9 @@ function triggerBackgroundRefresh(env: any) {
 // only when the persistent cache table does not exist.
 async function summary(env: any, fresh: boolean) {
   if (fresh) {
-    if (Date.now() - lastRefreshAttemptAt >= REFRESH_COOLDOWN_MS) {
-      lastRefreshAttemptAt = Date.now();
+    if (!backgroundRefresh && Date.now() - lastExplicitFreshAt >= EXPLICIT_FRESH_COOLDOWN_MS) {
+      lastExplicitFreshAt = Date.now();
+      lastRefreshAttemptAt = lastExplicitFreshAt;
       try {
         await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
       } catch (err: any) {

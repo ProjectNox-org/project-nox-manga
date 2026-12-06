@@ -38,6 +38,7 @@
     ListOrdered
   } from '@lucide/svelte';
   import { relativeTime } from '$lib/types';
+  import { humanizeImporterError } from '$lib/importer-errors';
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
   import ImporterUpcomingPanel from '$lib/components/admin/ImporterUpcomingPanel.svelte';
@@ -912,12 +913,13 @@
           </div>
         {/if}
 
-        {#if data.activeFocus.status === 'BLOCKED' && data.activeFocus.failure}
+        {#if (data.activeFocus.status === 'BLOCKED' || (data.activeFocus.stats?.blocked ?? 0) > 0) && data.activeFocus.failure}
+          {@const heroErr = humanizeImporterError(data.activeFocus.failure.lastError)}
           <div class="hero-blocker-alert">
             <div class="blocker-alert-header">
               <AlertTriangle size={15} class="blocker-icon" />
-              <strong>Motivo do Bloqueio:</strong>
-              <span class="blocker-error-msg">{data.activeFocus.failure.lastError || 'Falha persistente na fonte remota.'}</span>
+              <strong>{heroErr.title}:</strong>
+              <span class="blocker-error-msg">{heroErr.summary}</span>
             </div>
             <div class="blocker-meta-row">
               {#if data.activeFocus.failure.source}<span><strong>Fonte:</strong> {data.activeFocus.failure.source.toUpperCase()}</span>{/if}
@@ -936,40 +938,45 @@
                 {#if data.activeFocus.stats.currentChapter}
                   <strong>Processando:</strong> Capítulo {data.activeFocus.stats.currentChapter}
                 {:else if data.activeFocus.stats.pending > 0}
-                  <strong>Sincronizando capítulos...</strong>
+                  <strong>Na fila prioritária ({data.activeFocus.stats.pending} tarefa(s) aguardando)...</strong>
+                {:else if (data.activeFocus.stats.blocked ?? 0) > 0}
+                  <strong>Aguardando verificação ({data.activeFocus.stats.blocked} com falha)</strong>
                 {:else}
-                  <strong>Finalizando sincronização...</strong>
+                  <strong>Solicitação sem pendências na fila</strong>
                 {/if}
               </span>
               <span class="progress-right-label">
-                {data.activeFocus.stats.completed} de {data.activeFocus.stats.totalDiscovered} capítulos ({data.activeFocus.stats.percent}%)
+                {data.activeFocus.stats.completed} de {data.activeFocus.stats.totalDiscovered} desta solicitação ({data.activeFocus.stats.percent}%)
               </span>
             </div>
 
             <div class="hero-progress-track">
-              <div class="hero-progress-fill" style="width: {Math.max(4, Math.min(100, data.activeFocus.stats.percent))}%;"></div>
+              <div class="hero-progress-fill" style="width: {Math.max(data.activeFocus.stats.percent > 0 ? 4 : 0, Math.min(100, data.activeFocus.stats.percent))}%;"></div>
             </div>
 
             <div class="hero-stats-chips">
               <span class="hero-chip done">
                 <CheckCircle2 size={12} />
-                {data.activeFocus.stats.completed} concluídos
+                {data.activeFocus.stats.publishedSinceRequest ?? data.activeFocus.stats.completed} novos neste pedido
               </span>
-              {#if data.activeFocus.stats.staged > 0}
-                <span class="hero-chip staged">
-                  <Shield size={12} />
-                  {data.activeFocus.stats.staged} em STAGED
-                </span>
-              {/if}
               {#if data.activeFocus.stats.pending > 0}
                 <span class="hero-chip pending">
                   <RotateCw size={12} class="spin-icon" />
-                  {data.activeFocus.stats.pending} pendentes
+                  {data.activeFocus.stats.pending} na fila
+                </span>
+              {/if}
+              {#if (data.activeFocus.stats.blocked ?? 0) > 0}
+                <span class="hero-chip staged">
+                  <AlertTriangle size={12} />
+                  {data.activeFocus.stats.blocked} com falha
                 </span>
               {/if}
               <span class="hero-chip info">
-                {data.activeFocus.stats.published} publicados no catálogo
+                {data.activeFocus.stats.catalogPublished ?? data.activeFocus.stats.published} já no catálogo
               </span>
+              <button type="button" class="hero-chip info" style="cursor:pointer;" onclick={() => selectTab('prioridades')}>
+                Abrir detalhes completos
+              </button>
             </div>
           </div>
         {/if}

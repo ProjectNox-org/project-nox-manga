@@ -480,7 +480,7 @@
                     minlength="2"
                     maxlength="50"
                     autocomplete="name"
-                    placeholder="Ex: Maria Silva ou Leitor Nocturno"
+                    placeholder="Ex: Maria Silva"
                     class="custom-input"
                   />
                 </div>
@@ -608,7 +608,7 @@
                     autocapitalize="none"
                     autocorrect="off"
                     autocomplete="username"
-                    placeholder="voce@exemplo.com ou @seuusuario"
+                    placeholder="E-mail ou @handle"
                     class="custom-input"
                   />
                 </div>

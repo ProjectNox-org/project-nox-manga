@@ -1,5 +1,6 @@
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
 import { classifyEnabledSource } from '$lib/importer-sources';
+import { computePriorityProgress, type PriorityProgressStats } from '$lib/importer-priority';
 
 export interface PublicationRateTelemetry {
   rate1m: number;
@@ -807,16 +808,7 @@ async function buildSnapshot(
           r.status === 'BLOCKED',
       ) || null;
 
-    let activeFocusStats: {
-      totalDiscovered: number;
-      completed: number;
-      completedEstimated?: boolean;
-      staged: number;
-      pending: number;
-      published: number;
-      percent: number;
-      currentChapter: string | number | null;
-    } | null = null;
+    let activeFocusStats: PriorityProgressStats | null = null;
 
     let activeFocusFailure: {
       lastError: string | null;
@@ -833,37 +825,85 @@ async function buildSnapshot(
       const failedFocusJob =
         [...retryJobs, ...blockedMapped].find((j) => j.payload?.workId === focusWorkId) || null;
 
-      let published: number;
+      let catalogPublished = 0;
+      let publishedSinceRequest = 0;
+      let taskPending = 0;
+      let taskRunning = 0;
+      let taskRetryWait = 0;
+      let taskBlocked = 0;
+      let runningChapter: string | null = currentFocusJob?.chapter_sort_key ?? null;
+      let taskErrorRow: any = null;
+
       try {
-        const pubRes = await executeYugabyteSql(
-          `SELECT COUNT(*)::int AS cnt
-           FROM public.chapters
-           WHERE work_id = $1::uuid AND published_at IS NOT NULL`,
-          [focusWorkId],
-          platform?.env,
-        );
-        published = Number(pubRes.rows?.[0]?.cnt || 0);
+        const [pubRes, tasksRes] = await Promise.all([
+          executeYugabyteSql(
+            `SELECT
+               COUNT(*)::int AS total_cnt,
+               COUNT(*) FILTER (WHERE published_at >= $2::timestamptz)::int AS since_req_cnt
+             FROM public.chapters
+             WHERE work_id = $1::uuid AND published_at IS NOT NULL`,
+            [focusWorkId, activeFocus.created_at],
+            platform?.env,
+          ),
+          executeYugabyteSql(
+            `SELECT
+               COUNT(*) FILTER (WHERE t.state IN ('READY', 'RUNNING', 'RETRY_WAIT') AND NOT t.monitoring
+                                  AND NOT (t.payload ? 'metadataEnrichmentVersion')
+                                  AND coalesce(t.reason, '') <> 'PAUSED_FOR_V7_CODE_AUDIT')::int AS pending,
+               COUNT(*) FILTER (WHERE t.state = 'RUNNING')::int AS running,
+               COUNT(*) FILTER (WHERE t.state = 'RETRY_WAIT' AND NOT t.monitoring
+                                  AND NOT (t.payload ? 'metadataEnrichmentVersion')
+                                  AND coalesce(t.reason, '') <> 'PAUSED_FOR_V7_CODE_AUDIT')::int AS retry_wait,
+               COUNT(*) FILTER (WHERE t.state = 'BLOCKED')::int AS blocked,
+               (array_agg(coalesce(nullif(t.payload->>'displayNumber', ''), split_part(t.chapter_key, '|', 4)) ORDER BY t.updated_at DESC)
+                  FILTER (WHERE t.state = 'RUNNING'))[1] AS running_ch,
+               (array_agg(json_build_object(
+                  'reason', left(regexp_replace(t.reason, 'https?://\\S+', '<url>', 'g'), 180),
+                  'source', coalesce(t.checkpoint->>'selectedSource', t.payload->>'source'),
+                  'ch', coalesce(nullif(t.payload->>'displayNumber', ''), split_part(t.chapter_key, '|', 4)),
+                  'updated_at', t.updated_at,
+                  'attempts', t.attempts
+                ) ORDER BY t.updated_at DESC)
+                  FILTER (WHERE t.reason IS NOT NULL AND t.state IN ('RETRY_WAIT', 'BLOCKED')
+                          AND coalesce(t.reason, '') <> 'PAUSED_FOR_V7_CODE_AUDIT'))[1] AS latest_err
+             FROM public.importer_lite_tasks t
+             WHERE t.work_id = $1::uuid`,
+            [focusWorkId],
+            platform?.env,
+          ),
+        ]);
+        catalogPublished = Number(pubRes.rows?.[0]?.total_cnt || 0);
+        publishedSinceRequest = Number(pubRes.rows?.[0]?.since_req_cnt || 0);
+        const tr = tasksRes.rows?.[0];
+        if (tr) {
+          taskPending = Number(tr.pending || 0);
+          taskRunning = Number(tr.running || 0);
+          taskRetryWait = Number(tr.retry_wait || 0);
+          taskBlocked = Number(tr.blocked || 0);
+          if (!runningChapter && tr.running_ch) runningChapter = String(tr.running_ch);
+          if (tr.latest_err) taskErrorRow = tr.latest_err;
+        }
       } catch {
-        published = 0;
+        // Keep safe zeros on fallback
       }
 
-      activeFocusStats = {
-        totalDiscovered: published,
-        completed: published,
-        staged: 0,
-        pending: currentFocusJob ? 1 : 0,
-        published,
-        percent: published > 0 ? 100 : 0,
-        currentChapter: currentFocusJob?.chapter_sort_key ?? null,
-      };
+      activeFocusStats = computePriorityProgress({
+        catalogPublished,
+        publishedSinceRequest,
+        pending: Math.max(taskPending, currentFocusJob ? 1 : 0),
+        running: taskRunning,
+        retryWait: taskRetryWait,
+        blocked: taskBlocked,
+        currentChapter: runningChapter,
+      });
 
-      if (failedFocusJob) {
+      if (failedFocusJob || taskErrorRow) {
         activeFocusFailure = {
-          lastError: failedFocusJob.last_error,
-          source: failedFocusJob.source,
-          chapterNumber: failedFocusJob.chapter_sort_key,
-          updatedAt: failedFocusJob.updated_at,
-          attempts: failedFocusJob.attempts,
+          lastError: failedFocusJob?.last_error ?? taskErrorRow?.reason ?? null,
+          source: failedFocusJob?.source ?? taskErrorRow?.source ?? null,
+          chapterNumber: failedFocusJob?.chapter_sort_key ?? taskErrorRow?.ch ?? null,
+          updatedAt: failedFocusJob?.updated_at ?? taskErrorRow?.updated_at ?? null,
+          attempts: Number(failedFocusJob?.attempts ?? taskErrorRow?.attempts ?? 1),
         };
       }
     }
