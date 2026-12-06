@@ -53,6 +53,7 @@ describe('importer gaps from lite tasks (B-007)', () => {
     executeYugabyteSql
       .mockRejectedValueOnce(missingTableErr)
       .mockRejectedValueOnce(missingTableErr)
+      .mockRejectedValueOnce(missingTableErr)
       .mockResolvedValueOnce({
         rows: [
           { work_id: 'w1', title: 'Fallback', slug: 'fallback', gaps: 1, reconciling: 0, blocked: 0, specials: 0, first_missing: ['2'] },

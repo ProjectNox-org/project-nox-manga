@@ -593,7 +593,7 @@
   </footer>
 {/if}
 
-{#if !reader && !currentPath.startsWith('/admin') && !currentPath.startsWith('/scan')}
+{#if !reader && !currentPath.startsWith('/admin') && !currentPath.startsWith('/scan') && !['/entrar', '/cadastrar', '/recuperar', '/redefinir'].includes(currentPath)}
   <nav class="mobile-bottom" aria-label="Navegação Principal" data-sveltekit-preload-data="tap">
     <a href="/" class:active={currentPath === '/'}>
       <BookOpen size={19} />

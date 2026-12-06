@@ -73,7 +73,7 @@ const importerActions = {
          FROM public.importer_staff_requests r
          LEFT JOIN public.works w ON w.id = r.work_id
          LEFT JOIN public.members m ON m.id = r.requested_by
-         WHERE r.status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+         WHERE r.status IN ('QUEUED', 'IMPORTING', 'RETRYING', 'BLOCKED')
          ORDER BY r.created_at, r.id
          LIMIT 1`
       );
@@ -85,7 +85,7 @@ const importerActions = {
              UPDATE public.importer_staff_requests
                 SET status = 'CANCELLED', cancelled_by = $1, cancelled_at = now(), updated_at = now(),
                     cancel_reason = 'Substituída por outra obra prioritária'
-              WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+              WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING', 'BLOCKED')
               RETURNING id, work_id
            )
            INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
@@ -143,7 +143,7 @@ const importerActions = {
       `WITH c AS (
          UPDATE public.importer_staff_requests
             SET status = $3, cancelled_by = $1, cancelled_at = now(), cancel_reason = $4, updated_at = now()
-          WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING')
+          WHERE id = $2 AND status IN ('QUEUED', 'IMPORTING', 'RETRYING', 'BLOCKED')
           RETURNING id, work_id
        ), a AS (
          INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
@@ -164,32 +164,54 @@ const importerActions = {
     };
   },
 
-  retryBlocked: async ({ request, platform }: any) => {
+  retryBlocked: async ({ request, locals, platform }: any) => {
     const form = await request.formData();
-    const requestId = form.get('request_id')?.toString();
-    const workId = form.get('work_id')?.toString();
+    const requestId = form.get('request_id')?.toString() || '';
+    const workId = form.get('work_id')?.toString() || '';
     const platformEnv = platform?.env;
 
-    if (!requestId || !workId) {
+    if (!UUID_RE.test(requestId) || !UUID_RE.test(workId)) {
       return fail(400, { error: 'Parâmetros inválidos para reativação.' });
     }
 
-    await executeYugabyteSql(
-      `UPDATE public.importer_queue
-       SET status = 'QUEUED', attempts = 0, next_run_at = now(), priority = 100, updated_at = now()
-       WHERE (payload->>'workId')::text = $1 AND status = 'FAILED';`,
+    const retried = await executeYugabyteSql(
+      `UPDATE public.importer_lite_tasks t
+          SET state = 'READY',
+              reason = NULL,
+              attempts = 0,
+              priority = LEAST(t.priority, 1),
+              next_run_at = now(),
+              updated_at = now()
+        WHERE t.work_id = $1::uuid
+          AND t.state = 'BLOCKED'
+          AND NOT ${UNSAFE_REASON_SQL}
+          AND NOT ${RATE_LIMIT_SQL}
+       RETURNING t.work_key`,
       [workId],
       platformEnv
     );
 
     await executeYugabyteSql(
-      `UPDATE public.importer_staff_requests SET status = 'QUEUED', updated_at = now() WHERE id = $1;`,
+      `UPDATE public.importer_staff_requests SET status = 'QUEUED', updated_at = now() WHERE id = $1::uuid AND status IN ('BLOCKED', 'RETRYING', 'QUEUED');`,
       [requestId],
       platformEnv
     );
 
+    const workKeys = (retried.rows || []).map((row: any) => row.work_key).filter(Boolean);
+    if (workKeys.length === 0) {
+      return fail(409, { error: 'Nenhuma tarefa bloqueada elegível para reenvio automático (erros inseguros ou limite da fonte exigem atenção manual).' });
+    }
+
+    await executeYugabyteSql(
+      `INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
+       VALUES ($1::uuid, 'PRIORITY_RETRY_BLOCKED', 'WORK', $2::text, 'BLOCKED', 'QUEUED', 'Reativação segura de tarefas bloqueadas', jsonb_build_object('requestId', $3::text, 'retriedCount', $4::int))`,
+      [locals.user.id, workId, requestId, workKeys.length],
+      platformEnv
+    );
+
+    await refreshReadyWorks(workKeys, platformEnv);
     invalidateImporterSnapshotCache();
-    return { success: true, message: 'Prioridade reativada! Capítulos reenfileirados com prioridade 100.' };
+    return { success: true, message: `${workKeys.length} capítulo(s) bloqueado(s) liberado(s) para nova tentativa com prioridade Staff!` };
   },
 
   reconcile: async ({ request, platform }: any) => {

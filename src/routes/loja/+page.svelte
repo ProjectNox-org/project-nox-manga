@@ -1874,6 +1874,8 @@
     font-weight: 700;
     color: #f8fafc;
     margin: 0;
+    letter-spacing: 0.005em;
+    word-spacing: 0.08em;
   }
 
   .activity-desc {
@@ -2174,6 +2176,12 @@
 
   .shop-search-input::placeholder {
     color: #64748b;
+  }
+
+  .shop-search-input::-webkit-search-cancel-button,
+  .shop-search-input::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
   }
 
   .shop-search-input:focus {
@@ -3494,9 +3502,9 @@
     }
 
     .categories-bar {
-      padding-left: 14px;
-      padding-right: 14px;
-      scroll-padding: 0 36px;
+      padding-left: 38px;
+      padding-right: 42px;
+      scroll-padding: 0 44px;
     }
 
     .cat-btn {
