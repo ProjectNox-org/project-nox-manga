@@ -1,4 +1,6 @@
 import { error } from '@sveltejs/kit';
+import { RESERVED_ADMIN_WORK_SLUGS } from '$lib/admin-urls';
+import { chapterUrlSlug } from '$lib/chapter-identity';
 import { withYugabyteTransaction } from '$lib/server/yugabyte';
 import { isSiteAdminRole } from '$lib/role-labels';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
@@ -46,8 +48,8 @@ async function saveWork(client: Client, d: Data) {
   const title = text(d.title).trim();
   const slug = text(d.slug).trim();
   if (!title || !slug) throw new EditorActionError('Título e slug são obrigatórios.');
-  if (!SLUG_RE.test(slug) || slug.length > 200) {
-    throw new EditorActionError('Slug inválido: use só letras minúsculas sem acento, números e hífens (ex.: torre-de-deus).');
+  if (!SLUG_RE.test(slug) || slug.length > 200 || RESERVED_ADMIN_WORK_SLUGS.has(slug)) {
+    throw new EditorActionError('Slug inválido ou reservado (ex.: “nova” não pode ser usado como slug). Use letras minúsculas, números e hífens.');
   }
   const { aliases, dropped: aliasesDropped } = cleanAliases(d.aliases, title);
   // works.kind/status have no CHECK constraint on PG18; UNKNOWN exists in production (Importer) and must stay saveable.
@@ -189,6 +191,7 @@ async function saveWork(client: Client, d: Data) {
     : null;
   return {
     id,
+    slug,
     editorial_version: res.rows[0].editorial_version != null ? Number(res.rows[0].editorial_version) : undefined,
     updated_at: res.rows[0].updated_at ?? undefined,
     aliases_dropped: aliasesDropped,
@@ -280,13 +283,16 @@ async function saveChapter(client: Client, d: Data) {
   }
   const cur = await client.query(`SELECT published_at FROM public.chapters WHERE id = $1 FOR UPDATE`, [id]);
   if (cur.rows[0]?.published_at) throw new EditorActionError('Despublique o capítulo antes de editar suas páginas');
+  const editionVal = t('edition') || 'default';
+  const languageVal = t('language') || 'und';
+  const titleVal = d.title == null ? '' : String(d.title);
   await client.query(
     `INSERT INTO public.chapters (id, work_id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title)
      VALUES ($1, $2, $3::numeric, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (id) DO UPDATE SET number = EXCLUDED.number, display_number = EXCLUDED.display_number,
        canonical_chapter_key = EXCLUDED.canonical_chapter_key, chapter_order_key = EXCLUDED.chapter_order_key,
        chapter_kind = EXCLUDED.chapter_kind, edition = EXCLUDED.edition, language = EXCLUDED.language, title = EXCLUDED.title`,
-    [id, workId, num, displayNumber, canonicalKey, orderKey, kind, t('edition') || 'default', t('language') || 'und', d.title == null ? '' : String(d.title)]
+    [id, workId, num, displayNumber, canonicalKey, orderKey, kind, editionVal, languageVal, titleVal]
   );
   if ('pages' in d) await writePages(client, id, d.pages);
   if ('scans' in d) {
@@ -301,7 +307,21 @@ async function saveChapter(client: Client, d: Data) {
       [id, workId]
     );
   }
-  return { id };
+  const dupCountRes = await client.query(
+    `SELECT id, number, display_number, canonical_chapter_key, chapter_kind, edition, language, title
+       FROM public.chapters WHERE work_id = $1`,
+    [workId]
+  ).catch(() => ({ rows: [] as any[] }));
+  const baseSlug = chapterUrlSlug(
+    { id, number: num, display_number: displayNumber, canonical_chapter_key: canonicalKey, chapter_kind: kind, edition: editionVal, language: languageVal, title: titleVal },
+    false
+  );
+  const sameBase = (dupCountRes.rows || []).filter((r: any) => chapterUrlSlug(r, false) === baseSlug).length;
+  const chapterSlug = chapterUrlSlug(
+    { id, number: num, display_number: displayNumber, canonical_chapter_key: canonicalKey, chapter_kind: kind, edition: editionVal, language: languageVal, title: titleVal },
+    sameBase > 1
+  );
+  return { id, chapterSlug };
 }
 
 async function publishChapter(client: Client, d: Data) {

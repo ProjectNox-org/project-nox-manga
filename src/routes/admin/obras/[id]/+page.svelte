@@ -5,6 +5,7 @@
   import { coverFallback } from '$lib/cover-fallback';
   import { kindLabels, statusLabels, slugify } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
+  import { adminWorkHref, adminChapterHref, buildChapterDisambiguationMap } from '$lib/admin-urls';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
   import BatchChapterModal from '$lib/components/BatchChapterModal.svelte';
   import {
@@ -53,6 +54,7 @@
       copyMsg = `Não foi possível copiar automaticamente. ${label}: ${value}`;
     }
   }
+  const chapterHrefMap = $derived(buildChapterDisambiguationMap(data.chapters || []));
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
@@ -308,7 +310,7 @@
       }
       dirty = false;
       if (!data.work) {
-        goto(`/admin/obras/${result.id}`);
+        goto(adminWorkHref({ id: result.id, slug: result.slug || slug }));
       } else {
         notice = result.aliases_dropped
           ? `Obra salva. ${result.aliases_dropped} título(s) alternativo(s) repetido(s) ou igual(is) ao título foram ignorados.`
@@ -317,7 +319,11 @@
             : 'Obra salva. Leitores do site veem a mudança em até 3 minutos; “Ver no site público” mostra a versão atual.';
         noticeType = 'success';
         saveState = 'saved';
-        await invalidateAll();
+        if (result.slug && data.work.slug !== result.slug) {
+          await goto(adminWorkHref({ id: result.id || data.work.id, slug: result.slug }), { replaceState: true });
+        } else {
+          await invalidateAll();
+        }
         setTimeout(() => {
           if (saveState === 'saved') saveState = 'idle';
         }, 3000);
@@ -951,7 +957,7 @@
             <span>Importar Lote (ZIP)</span>
           </button>
           <a
-            href="/admin/obras/{data.work.id}/capitulos/novo"
+            href={`${adminWorkHref(data.work)}/capitulos/novo`}
             class="btn-add-chapter"
           >
             <Plus size={15} />
@@ -1063,7 +1069,7 @@
                   </td>
                   <td class="td-ch-action">
                     <a
-                      href="/admin/obras/{data.work.id}/capitulos/{ch.id}"
+                      href={adminChapterHref(data.work, chapterHrefMap.get(ch.id)?.slug || ch)}
                       class="btn-open-editor"
                     >
                       <span>Abrir Editor</span>
@@ -1141,7 +1147,7 @@
               </div>
 
               <a
-                href="/admin/obras/{data.work.id}/capitulos/{ch.id}"
+                href={adminChapterHref(data.work, chapterHrefMap.get(ch.id)?.slug || ch)}
                 class="btn-open-editor chapter-mobile-action"
               >
                 <span>Abrir Editor</span>
@@ -1173,7 +1179,7 @@
               <span>Importar Lote (ZIP)</span>
             </button>
             <a
-              href="/admin/obras/{data.work.id}/capitulos/novo"
+              href={`${adminWorkHref(data.work)}/capitulos/novo`}
               class="btn-primary-add-first"
             >
               <Plus size={15} />

@@ -37,6 +37,12 @@ export const load: PageServerLoad = async (event) => {
 const NO_ROWS_AFFECTED =
   'Nenhum registro afetado: este controle atua na fila do motor antigo, que o Importer V3 não usa mais.';
 
+const TASK_SRC_SQL = `coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource')`;
+const RESOLVED_SQL = `(t.task_type = 'IMPORT_CHAPTER' AND t.work_id IS NOT NULL AND t.chapter_key IS NOT NULL AND EXISTS (
+  SELECT 1 FROM public.chapters c
+  WHERE c.work_id = t.work_id AND c.canonical_chapter_key = t.chapter_key
+    AND c.published_at IS NOT NULL AND EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id)))`;
+
 const importerActions = {
   // M16: prioritizes an existing work. The Importer's own trigger on importer_staff_requests
   // (importer_lite_staff_priority_sync, production) moves the work's pending tasks to STAFF (P0 stays above) and refreshes
@@ -175,17 +181,31 @@ const importerActions = {
     }
 
     const retried = await executeYugabyteSql(
-      `UPDATE public.importer_lite_tasks t
+      `WITH cleaned AS (
+         DELETE FROM public.importer_lite_uploads u
+         USING public.importer_lite_tasks t
+         WHERE u.task_id = t.id
+           AND t.work_id = $1::uuid
+           AND t.state = 'BLOCKED'
+           AND u.state IN ('UNKNOWN', 'INTENT', 'RETRYABLE')
+           AND u.updated_at < now() - interval '5 minutes'
+           AND NOT EXISTS (SELECT 1 FROM public.media m WHERE m.id = u.media_id)
+       )
+       UPDATE public.importer_lite_tasks t
           SET state = 'READY',
               reason = NULL,
               attempts = 0,
+              lease_owner = NULL,
+              lease_until = NULL,
               priority = LEAST(t.priority, 1),
+              checkpoint = t.checkpoint - 'selectedSource' - 'sourceChapterId',
               next_run_at = now(),
               updated_at = now()
         WHERE t.work_id = $1::uuid
           AND t.state = 'BLOCKED'
           AND NOT ${UNSAFE_REASON_SQL}
           AND NOT ${RATE_LIMIT_SQL}
+          AND NOT ${RESOLVED_SQL}
        RETURNING t.work_key`,
       [workId],
       platformEnv
@@ -287,7 +307,7 @@ const importerActions = {
       `SELECT t.state, t.reason, t.next_run_at, t.updated_at::text AS updated_at_exact, t.work_key,
               greatest(s.cooldown_until, h.cooldown_until) AS source_waiting_until
        FROM public.importer_lite_tasks t
-       LEFT JOIN public.importer_sources s ON s.id = coalesce(t.payload->>'source', t.checkpoint->>'selectedSource')
+       LEFT JOIN public.importer_sources s ON s.id = ${TASK_SRC_SQL}
        LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
        WHERE t.id = $1::uuid`,
       [id],
@@ -299,10 +319,21 @@ const importerActions = {
     if (blocker) return fail(409, { error: blocker });
     // updated_at guard: if the Importer touched the task meanwhile (or this is a second click), nothing is changed
     const res = await executeYugabyteSql(
-      `WITH upd AS (
+      `WITH cleaned AS (
+         DELETE FROM public.importer_lite_uploads u
+         WHERE u.task_id = $1::uuid
+           AND u.state IN ('UNKNOWN', 'INTENT', 'RETRYABLE')
+           AND u.updated_at < now() - interval '5 minutes'
+           AND NOT EXISTS (SELECT 1 FROM public.media m WHERE m.id = u.media_id)
+       ),
+       upd AS (
          UPDATE public.importer_lite_tasks
             SET state = CASE WHEN state = 'BLOCKED' THEN 'READY' ELSE state END,
                 reason = CASE WHEN state = 'BLOCKED' THEN NULL ELSE reason END,
+                attempts = CASE WHEN state = 'BLOCKED' THEN 0 ELSE attempts END,
+                lease_owner = NULL,
+                lease_until = NULL,
+                checkpoint = CASE WHEN state = 'BLOCKED' THEN (checkpoint - 'selectedSource' - 'sourceChapterId') ELSE checkpoint END,
                 next_run_at = now(), updated_at = now()
           WHERE id = $1::uuid AND state = $2 AND updated_at::text = $3
           RETURNING work_key
@@ -342,16 +373,15 @@ const importerActions = {
          ${ERROR_TASK_SQL}
          AND ($1::text IS NULL OR t.state = $1)
          AND ($2::text IS NULL OR CASE WHEN ${RATE_LIMIT_SQL} THEN 'limite' WHEN t.state = 'BLOCKED' THEN 'permanente' ELSE 'transitorio' END = $2)
-         AND ($3::text IS NULL OR coalesce(t.payload->>'source', t.checkpoint->>'selectedSource') = $3)
+         AND ($3::text IS NULL OR ${TASK_SRC_SQL} = $3)
          AND ($4::text IS NULL OR ${PATTERN_SQL} = $4)
-         AND NOT (t.task_type = 'IMPORT_CHAPTER' AND EXISTS (
-           SELECT 1 FROM public.chapters c WHERE c.work_id = t.work_id AND c.canonical_chapter_key = t.chapter_key))`;
+         AND NOT ${RESOLVED_SQL}`;
     const eligible = `
          AND NOT ${UNSAFE_REASON_SQL} AND NOT ${RATE_LIMIT_SQL}
          AND NOT (t.state = 'RETRY_WAIT' AND t.next_run_at <= now())
          AND coalesce(greatest(s.cooldown_until, h.cooldown_until), now()) <= now()`;
     const from = `FROM public.importer_lite_tasks t
-         LEFT JOIN public.importer_sources s ON s.id = coalesce(t.payload->>'source', t.checkpoint->>'selectedSource')
+         LEFT JOIN public.importer_sources s ON s.id = ${TASK_SRC_SQL}
          LEFT JOIN public.importer_lite_source_health h ON h.source = s.id`;
     const res = await executeYugabyteSql(
       `WITH matched AS (
@@ -360,10 +390,21 @@ const importerActions = {
          SELECT t.id, t.state ${from} WHERE ${filters} ${eligible}
          ORDER BY t.updated_at DESC LIMIT ${RETRY_BATCH}
          FOR UPDATE OF t SKIP LOCKED
+       ), cleaned AS (
+         DELETE FROM public.importer_lite_uploads u
+         USING picked
+         WHERE u.task_id = picked.id
+           AND u.state IN ('UNKNOWN', 'INTENT', 'RETRYABLE')
+           AND u.updated_at < now() - interval '5 minutes'
+           AND NOT EXISTS (SELECT 1 FROM public.media m WHERE m.id = u.media_id)
        ), upd AS (
          UPDATE public.importer_lite_tasks x
             SET state = CASE WHEN x.state = 'BLOCKED' THEN 'READY' ELSE x.state END,
                 reason = CASE WHEN x.state = 'BLOCKED' THEN NULL ELSE x.reason END,
+                attempts = CASE WHEN x.state = 'BLOCKED' THEN 0 ELSE x.attempts END,
+                lease_owner = NULL,
+                lease_until = NULL,
+                checkpoint = CASE WHEN x.state = 'BLOCKED' THEN (x.checkpoint - 'selectedSource' - 'sourceChapterId') ELSE x.checkpoint END,
                 next_run_at = now(), updated_at = now()
            FROM picked WHERE x.id = picked.id AND x.state = picked.state
          RETURNING x.work_key, picked.state AS was

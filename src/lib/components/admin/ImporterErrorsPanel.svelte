@@ -1,11 +1,18 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { TASK_TYPE_LABELS } from '$lib/importer-activity';
+  import { adminWorkHref } from '$lib/admin-urls';
+  import {
+    ERROR_CATEGORY_LABELS,
+    errorLifecycleCategory,
+    humanizeImporterError,
+    type ErrorLifecycleCategory
+  } from '$lib/importer-errors';
 
   const KIND_LABELS: Record<string, string> = {
-    transitorio: 'Transitório (o Importer tenta de novo)',
-    permanente: 'Bloqueado (exige ação)',
-    limite: 'Limite de requisições (429)'
+    transitorio: 'Em recuperação automática',
+    permanente: 'Erro ativo / bloqueado',
+    limite: 'Limite da fonte (429)'
   };
 
   let filters = $state({ estado: '', tipo: '', fonte: '', padrao: '' });
@@ -16,8 +23,76 @@
   let loading = $state(false);
   let notice = $state<{ ok: boolean; text: string } | null>(null);
   let busyId = $state('');
+  let recoveryRun = $state<any>(null);
+  let recoveryBusy = $state(false);
   let listHeadingEl = $state<HTMLElement | null>(null);
   let scrollOnNextLoad = false;
+
+  async function refreshRecoveryStatus() {
+    try {
+      const res = await fetch('/api/admin/importer/recuperar');
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && 'run' in body) {
+        recoveryRun = body.run;
+      }
+    } catch { /* ignore status poll failures */ }
+  }
+
+  async function runAutoRecovery(contextual = false) {
+    if (recoveryBusy) return;
+    recoveryBusy = true;
+    notice = null;
+    try {
+      const payload = contextual
+        ? {
+            source: filters.fonte || null,
+            pattern: filters.padrao || null,
+            estado: filters.estado || null,
+            tipo: filters.tipo || null,
+          }
+        : {};
+      const res = await fetch('/api/admin/importer/recuperar', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notice = { ok: false, text: body.error || 'Não foi possível iniciar a recuperação automática.' };
+        return;
+      }
+      recoveryRun = body.run || recoveryRun;
+      if (body.alreadyRunning) {
+        notice = { ok: true, text: 'Já existe uma recuperação global em andamento; acompanhando o progresso real.' };
+      } else {
+        const dispatched = Number(body.run?.dispatched_count || 0);
+        const closed = Number(body.run?.closed_resolved_count || 0);
+        notice = {
+          ok: true,
+          text: `Reavaliação concluída: ${dispatched} tarefa(s) encaminhada(s) para processamento e ${closed} erro(s) já resolvido(s) encerrado(s).`,
+        };
+      }
+      await load();
+    } catch {
+      notice = { ok: false, text: 'Sem conexão ao iniciar recuperação. Nada foi perdido.' };
+    } finally {
+      recoveryBusy = false;
+    }
+  }
+
+  $effect(() => {
+    refreshRecoveryStatus();
+  });
+
+  $effect(() => {
+    if (!recoveryRun || (recoveryRun.status !== 'RUNNING' && recoveryRun.status !== 'DISPATCHED')) return;
+    const timer = setInterval(() => {
+      void refreshRecoveryStatus();
+    }, 4500);
+    return () => clearInterval(timer);
+  });
+
+  const hasContextFilter = $derived(Boolean(filters.fonte || filters.padrao || filters.estado || filters.tipo));
 
   const query = (cursor?: string | null) =>
     [...Object.entries(filters), ['depois', cursor || '']]
@@ -85,9 +160,48 @@
 
 <section class="err-panel" aria-label="Erros do Importer">
   <div class="err-head">
-    <h3>Erros e novas tentativas</h3>
-    <button type="button" class="err-btn" onclick={() => load()} disabled={loading}>{loading ? 'Atualizando…' : 'Atualizar erros'}</button>
+    <h3>Central de Diagnóstico e Recuperação Automática</h3>
+    <div class="err-head-actions">
+      <button type="button" class="err-btn err-btn-primary" onclick={() => runAutoRecovery(false)} disabled={recoveryBusy || loading}>
+        {recoveryBusy ? 'Reavaliando…' : 'Recuperar erros automaticamente'}
+      </button>
+      {#if hasContextFilter}
+        <button type="button" class="err-btn" onclick={() => runAutoRecovery(true)} disabled={recoveryBusy || loading}>
+          Recuperar filtro atual
+        </button>
+      {/if}
+      <button type="button" class="err-btn" onclick={() => load()} disabled={loading}>{loading ? 'Atualizando…' : 'Atualizar erros'}</button>
+    </div>
   </div>
+
+  {#if recoveryRun}
+    <div class="err-recovery-card" role="status">
+      <div class="err-recovery-top">
+        <strong>
+          {#if recoveryRun.status === 'RUNNING'}
+            Reavaliação em execução…
+          {:else if recoveryRun.status === 'DISPATCHED'}
+            Reavaliação concluída · Importações em processamento ({n(recoveryRun.in_processing_count)} restante(s))
+          {:else if recoveryRun.status === 'COMPLETED'}
+            Recuperação finalizada
+          {:else}
+            Recuperação ({recoveryRun.status})
+          {/if}
+        </strong>
+        <span class="err-muted">Última execução: {when(recoveryRun.created_at)}</span>
+      </div>
+      <p class="err-recovery-metrics">
+        <span><strong>{n(recoveryRun.analyzed_count)}</strong> analisados</span> ·
+        <span><strong>{n(recoveryRun.eligible_count)}</strong> elegíveis</span> ·
+        <span><strong>{n(recoveryRun.dispatched_count)}</strong> encaminhados</span> ·
+        <span><strong>{n(recoveryRun.in_processing_count)}</strong> em processamento</span> ·
+        <span><strong>{n(recoveryRun.completed_recovered_count)}</strong> efetivamente recuperados</span> ·
+        <span><strong>{n(recoveryRun.closed_resolved_count)}</strong> obsoletos encerrados</span> ·
+        <span><strong>{n(recoveryRun.human_review_count)}</strong> ação humana</span> ·
+        <span><strong>{n(recoveryRun.external_blocked_count)}</strong> impedimento externo</span>
+      </p>
+    </div>
+  {/if}
 
   {#if notice}<p class={notice.ok ? 'err-ok' : 'err-alert'} role="status">{notice.text}</p>{/if}
   {#if error}
@@ -169,23 +283,27 @@
     {#if items.length === 0}<p class="err-muted">Nenhum erro com esses filtros.</p>{/if}
     <ul class="err-list">
       {#each items as t (t.id)}
+        {@const human = humanizeImporterError(t.reason)}
+        {@const cat = errorLifecycleCategory(t) as ErrorLifecycleCategory}
         <li class="err-card">
           <details>
             <summary>
               <span class="err-title">{t.work_title || 'Obra não vinculada'}{t.chapter_number ? ` · cap. ${t.chapter_number}` : ''}</span>
-              <span class="err-tag kind-{t.kind}">{KIND_LABELS[t.kind]}</span>
+              <span class="err-tag cat-{cat}">{ERROR_CATEGORY_LABELS[cat]}</span>
               <span class="err-muted">
-                {t.source_name || t.source || 'sem fonte identificada'}{#if formatDomain(t.source_home)} ({formatDomain(t.source_home)}){/if}
-                · tentativa {t.attempts} de {t.max_attempts} · {when(t.updated_at)}
+                {human.title} · {t.source_name || t.source || 'sem fonte fixa'}{#if formatDomain(t.source_home)} ({formatDomain(t.source_home)}){/if}
+                · {when(t.updated_at)}
               </span>
             </summary>
-            {#if t.kind === 'limite'}
-              <p class="err-info" role="note">
-                A fonte {t.source_name || t.source || 'deste capítulo'} pediu uma pausa temporária por excesso de acessos — nova tentativa automática {t.state === 'BLOCKED' ? 'bloqueada' : `em ${when(t.rate_limited_until || t.source_waiting_until || t.next_run_at)}`}.
-              </p>
-            {/if}
+            <p class="err-human-box">
+              <strong>O que aconteceu:</strong> {human.summary}<br />
+              <strong>O que o Importer faz / próximo passo:</strong> {human.suggestion}
+              {#if t.state !== 'BLOCKED' && t.next_run_at}
+                <br /><strong>Próxima tentativa automática:</strong> {when(t.rate_limited_until || t.source_waiting_until || t.next_run_at)}
+              {/if}
+            </p>
             <div class="err-links">
-              {#if t.work_id}<a class="err-link" href={`/admin/obras/${t.work_id}`}>Abrir obra no Admin</a>{/if}
+              {#if t.work_id || t.work_slug}<a class="err-link" href={adminWorkHref({ id: t.work_id, slug: t.work_slug })}>Abrir obra no Admin</a>{/if}
               {#if t.work_slug}<a class="err-link" href={`/obra/${t.work_slug}`} target="_blank" rel="noopener noreferrer">Ver no Nox</a>{/if}
               {#if t.source_home}<a class="err-link" href={t.source_home} target="_blank" rel="noopener noreferrer">Abrir site da fonte</a>{/if}
             </div>
@@ -227,6 +345,17 @@
 
 <style>
   .err-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; }
+  .err-head-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .err-btn-primary { border-color: rgba(212,175,55,0.55); background: rgba(212,175,55,0.16); color: #fde68a; font-weight: 600; }
+  .err-recovery-card { margin: 0.75rem 0; padding: 0.65rem 0.85rem; border-radius: 10px; border: 1px solid rgba(56,189,248,0.28); background: rgba(56,189,248,0.07); }
+  .err-recovery-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.4rem; margin-bottom: 0.3rem; }
+  .err-recovery-metrics { margin: 0; font-size: 0.85rem; line-height: 1.5; }
+  .err-human-box { margin: 0.5rem 0; padding: 0.55rem 0.7rem; border-radius: 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); font-size: 0.86rem; line-height: 1.5; }
+  .cat-active { background: rgba(239,68,68,0.15); color: #fca5a5; }
+  .cat-auto_recovering { background: rgba(56,189,248,0.15); color: #7dd3fc; }
+  .cat-waiting_conditions { background: rgba(245,158,11,0.15); color: #fcd34d; }
+  .cat-external_blocked { background: rgba(161,161,170,0.18); color: #d4d4d8; }
+  .cat-human_action { background: rgba(168,85,247,0.18); color: #e9d5ff; }
   .err-head h3 { margin: 0; font-size: 1rem; }
   .err-sub { margin: 1rem 0 0.4rem; font-size: 0.9rem; }
   .err-btn { min-height: 44px; padding: 0.5rem 0.9rem; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.06); color: inherit; cursor: pointer; }

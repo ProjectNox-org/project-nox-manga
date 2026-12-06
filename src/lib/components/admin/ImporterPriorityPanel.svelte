@@ -16,6 +16,7 @@
   } from '@lucide/svelte';
   import { humanizeImporterError } from '$lib/importer-errors';
   import { formatDynamicQueuePosition } from '$lib/importer-priority';
+  import { adminWorkHref } from '$lib/admin-urls';
 
   let { onChanged, onActiveCountChange }: { onChanged?: () => void; onActiveCountChange?: (count: number) => void } = $props();
 
@@ -265,7 +266,7 @@
               <a class="pr-chip-btn" href={`/obra/${c.slug}`} target="_blank" rel="noopener noreferrer">
                 <ExternalLink size={14} /><span>Ver obra</span>
               </a>
-              <a class="pr-chip-btn" href={`/admin/obras/${c.workId}`}>
+              <a class="pr-chip-btn" href={adminWorkHref({ id: c.workId, slug: c.slug })}>
                 <SlidersHorizontal size={14} /><span>Gerenciar</span>
               </a>
               {#each (c.sourceLinks || []) as sl (sl.id)}
@@ -296,7 +297,7 @@
             <a class="pr-chip-btn" href={`/obra/${selected.slug}`} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={14} /><span>Ver obra</span>
             </a>
-            <a class="pr-chip-btn" href={`/admin/obras/${selected.workId}`}>
+            <a class="pr-chip-btn" href={adminWorkHref({ id: selected.workId, slug: selected.slug })}>
               <SlidersHorizontal size={14} /><span>Gerenciar</span>
             </a>
           </dd>
@@ -505,10 +506,10 @@
               </a>
             {/if}
             {#if r.work_id}
-              <a class="pr-chip-btn" href={`/admin/obras/${r.work_id}#capitulos`}>
+              <a class="pr-chip-btn" href={adminWorkHref({ id: r.work_id, slug: r.slug }, '#capitulos')}>
                 <BookOpen size={14} /><span>Capítulos</span>
               </a>
-              <a class="pr-chip-btn" href={`/admin/obras/${r.work_id}`}>
+              <a class="pr-chip-btn" href={adminWorkHref({ id: r.work_id, slug: r.slug })}>
                 <SlidersHorizontal size={14} /><span>Gerenciar</span>
               </a>
               <a class="pr-chip-btn" href={`/admin/importer?tab=proximos-capitulos&prioridade=STAFF&obra=${r.work_id}`}>

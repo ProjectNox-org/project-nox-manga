@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { resolveAdminChapter, resolveAdminWork } from '$lib/server/admin-urls';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { editor } from '$lib/server/db';
 import {
@@ -7,31 +8,15 @@ import {
   type SourceRecord
 } from '$lib/server/admin-work-provenance';
 
-export const load = async ({ locals, params, platform }: any) => {
+export const load = async ({ locals, params, platform, url }: any) => {
   editor(locals); // had no role guard: any panel role (e.g. MODERATOR) opened pages and source provenance
   const platformEnv = platform?.env;
 
-  const workRes = await executeYugabyteSql(
-    `SELECT id, title FROM public.works WHERE id = $1 LIMIT 1;`,
-    [params.id],
-    platformEnv
-  );
-  const work = workRes.rows[0];
-  if (!work) error(404);
+  const { isNew: isNewWork, work: resolvedWork } = await resolveAdminWork(params.id, url?.search || '', platformEnv);
+  if (isNewWork || !resolvedWork) error(404);
+  const work = { id: String(resolvedWork.id), title: String(resolvedWork.title || ''), slug: String(resolvedWork.slug || '') };
 
-  let chapter = null;
-  if (params.chapter !== 'novo') {
-    const chapRes = await executeYugabyteSql(
-      `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title, published_at
-       FROM public.chapters
-       WHERE id = $1 AND work_id = $2
-       LIMIT 1;`,
-      [params.chapter, work.id],
-      platformEnv
-    );
-    chapter = chapRes.rows[0] || null;
-    if (!chapter) error(404);
-  }
+  const { chapter, canonicalSlug } = await resolveAdminChapter(work, params.chapter, url?.search || '', platformEnv);
 
   const [pagesRes, allScansRes, workScansRes, chapterScansRes, chapterMappingsRes, sourcesRes] = await Promise.all([
     chapter
@@ -99,5 +84,5 @@ export const load = async ({ locals, params, platform }: any) => {
       )[chapter.id] || null
     : null;
 
-  return { work, chapter, pages, allScans, workScans, chapterScans, chapterProvenance };
+  return { work, chapter, chapterSlug: canonicalSlug, pages, allScans, workScans, chapterScans, chapterProvenance };
 };

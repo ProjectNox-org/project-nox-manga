@@ -182,10 +182,11 @@ WITH ${GAP_ROWS}
 SELECT g.chapter_key, split_part(g.chapter_key, '|', 4) AS number, g.pos, g.special, g.sources,
        g.task_id, g.state, g.reason, g.task_updated_at::text AS task_updated_at,
        c.id AS chapter_id, c.published_at IS NOT NULL AS published,
+       c.display_number, c.chapter_kind, c.edition, c.language, c.title,
        coalesce((SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id), 0) AS pages
 FROM gap g
 LEFT JOIN LATERAL (
-  SELECT c.id, c.published_at FROM public.chapters c
+  SELECT c.id, c.published_at, c.display_number, c.chapter_kind, c.edition, c.language, c.title FROM public.chapters c
   WHERE c.work_id = g.work_id
     AND (
       ${POS('c.chapter_order_key')} = g.pos

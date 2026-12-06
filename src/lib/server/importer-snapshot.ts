@@ -658,7 +658,19 @@ async function buildSnapshot(
                       count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '1 hour')::int AS blocked_1h,
                       count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '24 hours')::int AS blocked_24h
                FROM public.importer_lite_tasks
-               WHERE state IN ('RETRY_WAIT', 'BLOCKED')`,
+               WHERE state IN ('RETRY_WAIT', 'BLOCKED')
+                 AND NOT (
+                   task_type = 'IMPORT_CHAPTER'
+                   AND work_id IS NOT NULL
+                   AND chapter_key IS NOT NULL
+                   AND EXISTS (
+                     SELECT 1 FROM public.chapters c
+                     WHERE c.work_id = importer_lite_tasks.work_id
+                       AND c.canonical_chapter_key = importer_lite_tasks.chapter_key
+                       AND c.published_at IS NOT NULL
+                       AND EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id)
+                   )
+                 )`,
             ),
           ]);
 

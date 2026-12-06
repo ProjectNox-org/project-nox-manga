@@ -16,6 +16,7 @@
   } from '@lucide/svelte';
   import { relativeTime } from '$lib/types';
   import { enhance } from '$app/forms';
+  import { adminWorkHref } from '$lib/admin-urls';
 
   let { data } = $props();
 
@@ -451,7 +452,7 @@
               {#if report.target_type === 'WORK' && report.work}
                 <div class="target-item">
                   <span class="target-label">Obra:</span>
-                  <a href="/admin/obras/{report.work.id}" class="target-link" target="_blank" rel="noopener noreferrer">
+                  <a href={adminWorkHref(report.work)} class="target-link" target="_blank" rel="noopener noreferrer">
                     <strong>{report.work.title}</strong>
                     <ArrowUpRight size={12} />
                   </a>

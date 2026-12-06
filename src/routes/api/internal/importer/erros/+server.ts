@@ -20,8 +20,12 @@ WITH e AS (
          ${PATTERN_SQL} AS pattern,
          CASE WHEN ${RATE_LIMIT_SQL} THEN 'limite' WHEN t.state = 'BLOCKED' THEN 'permanente' ELSE 'transitorio' END AS kind,
          ${UNSAFE_REASON_SQL} AS unsafe,
-         (t.task_type = 'IMPORT_CHAPTER' AND EXISTS (
-            SELECT 1 FROM public.chapters c WHERE c.work_id = t.work_id AND c.canonical_chapter_key = t.chapter_key)) AS resolved
+         (t.task_type = 'IMPORT_CHAPTER' AND t.work_id IS NOT NULL AND t.chapter_key IS NOT NULL AND EXISTS (
+            SELECT 1 FROM public.chapters c
+            WHERE c.work_id = t.work_id
+              AND c.canonical_chapter_key = t.chapter_key
+              AND c.published_at IS NOT NULL
+              AND EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id))) AS resolved
   FROM public.importer_lite_tasks t
   LEFT JOIN LATERAL (
     SELECT cs.source

@@ -19,6 +19,7 @@
     ChevronsRight
   } from '@lucide/svelte';
   import { kindLabels, date } from '$lib/types';
+  import { adminWorkHref } from '$lib/admin-urls';
 
   let { data } = $props();
 
@@ -395,7 +396,7 @@
             <tr class="work-table-row">
               <!-- Cover Column -->
               <td class="td-cover">
-                <a href="/admin/obras/{work.id}" class="cover-mini-frame" tabindex="-1" aria-label={work.title}>
+                <a href={adminWorkHref(work)} class="cover-mini-frame" tabindex="-1" aria-label={work.title}>
                   {#if work.cover_id}
                     <img
                       onerror={coverFallback}
@@ -416,7 +417,7 @@
               <!-- Title & Slug Column -->
               <td class="td-work">
                 <div class="work-title-cluster">
-                  <a href="/admin/obras/{work.id}" class="work-title-link">
+                  <a href={adminWorkHref(work)} class="work-title-link">
                     {work.title}
                   </a>
                   <div class="work-meta-subline">
@@ -458,7 +459,7 @@
               <!-- Actions Column -->
               <td class="td-actions">
                 <div class="action-buttons-group">
-                  <a href="/admin/obras/{work.id}" class="btn-manage-work">
+                  <a href={adminWorkHref(work)} class="btn-manage-work">
                     <span>Gerenciar</span>
                     <ArrowRight size={13} />
                   </a>
@@ -487,7 +488,7 @@
       {#each data.works as work (work.id)}
         <div class="mobile-work-card">
           <!-- Mini Cover -->
-          <a href="/admin/obras/{work.id}" class="mobile-cover-wrap" tabindex="-1" aria-label={work.title}>
+          <a href={adminWorkHref(work)} class="mobile-cover-wrap" tabindex="-1" aria-label={work.title}>
             {#if work.cover_id}
               <img
                 onerror={coverFallback}
@@ -507,7 +508,7 @@
           <!-- Info -->
           <div class="mobile-card-content">
             <div class="mobile-card-top">
-              <a href="/admin/obras/{work.id}" class="mobile-card-title">
+              <a href={adminWorkHref(work)} class="mobile-card-title">
                 {work.title}
               </a>
               {#if work.aliases && work.aliases.length > 0}
@@ -532,7 +533,7 @@
             </div>
 
             <div class="mobile-card-actions">
-              <a href="/admin/obras/{work.id}" class="btn-manage-work mobile-btn">
+              <a href={adminWorkHref(work)} class="btn-manage-work mobile-btn">
                 <span>Gerenciar</span>
                 <ArrowRight size={13} />
               </a>
