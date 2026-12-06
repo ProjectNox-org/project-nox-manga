@@ -676,7 +676,7 @@
     max-width: 100%;
   }
 
-  .header-main > div {
+  .header-main > div:not(.header-icon-wrap) {
     min-width: 0;
     flex: 1;
   }

@@ -45,8 +45,32 @@
   let liveSearchResults = $state<any[]>(data.searchResults || []);
   let searchDebounceTimer: any = null;
 
-  // Season countdown
-  let seasonEndTime = $derived(new Date(data.season?.ends_at || '2027-06-06T00:11:59.453Z').getTime());
+  // Season countdown & BRT formatted dates
+  function formatSeasonDateBrt(iso: string | Date | null | undefined, withTime = false): string {
+    const dt = new Date(iso || '2026-12-06T03:00:00.000Z');
+    const datePart = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    }).format(dt);
+    if (!withTime) return datePart;
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('pt-BR', {
+        timeZone: 'America/Sao_Paulo',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23'
+      })
+        .formatToParts(dt)
+        .map((p) => [p.type, p.value])
+    );
+    return `${datePart} às ${parts.hour}h${parts.minute}`;
+  }
+
+  let seasonStartLabel = $derived(formatSeasonDateBrt(data.season?.starts_at || '2026-12-06T03:00:00.000Z'));
+  let seasonEndLabel = $derived(formatSeasonDateBrt(data.season?.ends_at || '2027-06-06T03:00:00.000Z', true));
+  let seasonEndTime = $derived(new Date(data.season?.ends_at || '2027-06-06T03:00:00.000Z').getTime());
   let daysLeft = $derived(Math.max(0, Math.floor((seasonEndTime - Date.now()) / (1000 * 60 * 60 * 24))));
   let hoursLeft = $derived(
     Math.max(0, Math.floor(((seasonEndTime - Date.now()) % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)))
@@ -161,24 +185,24 @@
     <div class="notice-dates-grid">
       <div class="notice-date-card">
         <span class="date-card-label"><Calendar size={12} /> Início</span>
-        <strong class="date-card-value">01/10/2026</strong>
+        <strong class="date-card-value">{seasonStartLabel}</strong>
       </div>
       <div class="notice-date-card">
         <span class="date-card-label"><Clock size={12} /> Encerramento</span>
-        <strong class="date-card-value">31/12/2026 às 23h59</strong>
+        <strong class="date-card-value">{seasonEndLabel}</strong>
       </div>
       <div class="notice-date-card highlight-reset">
-        <span class="date-card-label"><Sparkles size={12} /> Reset de XP e Nível</span>
-        <strong class="date-card-value">01/01/2027 às 00h00 <small>(Horário de Brasília)</small></strong>
+        <span class="date-card-label"><Sparkles size={12} /> Reset de XP Sazonal</span>
+        <strong class="date-card-value">{seasonEndLabel} <small>(Horário de Brasília)</small></strong>
       </div>
     </div>
 
     <div class="notice-explanation-box">
       <p class="notice-text-main">
-        Ao terminar a temporada, seu XP e nível serão reiniciados. Cosméticos comprados e títulos permanentes do Hall da Fama serão preservados.
+        Ao terminar a temporada (ciclo semestral de 6 meses), os Pontos de Temporada são zerados para o novo ciclo. Os 3 primeiros colocados recebem títulos exclusivos no Hall da Fama.
       </p>
       <p class="notice-text-advisory">
-        ✦ <strong>Aviso importante:</strong> Gaste seu saldo de XP na <a href="/loja" class="notice-inline-link">Loja Cósmica</a> antes do encerramento, pois o saldo restante será perdido no reset.
+        ✦ <strong>Preservado para sempre:</strong> Seu XP Geral, saldo disponível na <a href="/loja" class="notice-inline-link">Loja Cósmica</a>, cosméticos comprados e títulos do Hall da Fama nunca são apagados.
       </p>
     </div>
   </section>
@@ -2714,16 +2738,23 @@
     }
     .header-action-btn {
       width: 100%;
+      min-width: 0;
       justify-content: center;
       padding: 0 8px;
       font-size: 0.78rem;
+      box-sizing: border-box;
     }
     .action-btn-text {
       font-size: 0.78rem;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .action-btn-chip {
       font-size: 0.62rem;
       padding: 1px 4px;
+      flex-shrink: 0;
     }
     .rules-comparison-grid {
       grid-template-columns: 1fr;
@@ -2746,6 +2777,11 @@
     .podium-trio-badge {
       font-size: 0.7rem;
       padding: 2.5px 6px;
+    }
+  }
+  @media (max-width: 480px) {
+    .ranking-header-actions {
+      grid-template-columns: 1fr;
     }
   }
 </style>
