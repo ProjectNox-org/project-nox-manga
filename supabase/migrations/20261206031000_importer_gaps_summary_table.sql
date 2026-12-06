@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS public.importer_gaps_summary_meta (
   works_with_gaps integer NOT NULL DEFAULT 0
 );
 
+ALTER TABLE public.importer_gaps_summary ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.importer_gaps_summary_meta ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.importer_gaps_summary, public.importer_gaps_summary_meta FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION public.refresh_importer_gaps_summary()
 RETURNS timestamptz
 LANGUAGE plpgsql
@@ -145,9 +150,19 @@ $$;
 
 DO $$
 BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE public.importer_gaps_summary, public.importer_gaps_summary_meta FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE public.importer_gaps_summary, public.importer_gaps_summary_meta FROM authenticated';
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nox_app') THEN
     EXECUTE 'GRANT SELECT ON public.importer_gaps_summary, public.importer_gaps_summary_meta TO nox_app';
     EXECUTE 'GRANT EXECUTE ON FUNCTION public.refresh_importer_gaps_summary() TO nox_app';
+    EXECUTE 'DROP POLICY IF EXISTS nox_app_select ON public.importer_gaps_summary';
+    EXECUTE 'CREATE POLICY nox_app_select ON public.importer_gaps_summary FOR SELECT TO nox_app USING (true)';
+    EXECUTE 'DROP POLICY IF EXISTS nox_app_select ON public.importer_gaps_summary_meta';
+    EXECUTE 'CREATE POLICY nox_app_select ON public.importer_gaps_summary_meta FOR SELECT TO nox_app USING (true)';
   END IF;
 END
 $$;
