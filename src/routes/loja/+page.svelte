@@ -33,7 +33,7 @@
   } from '@lucide/svelte';
   import { invalidateAll } from '$app/navigation';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
-  import { CURATED_BANNER_BACKGROUNDS, registerDynamicBanner, resolveBannerVisual } from '$lib/cosmetic-banners';
+  import { registerDynamicBanner, resolveBannerVisual } from '$lib/cosmetic-banners';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
