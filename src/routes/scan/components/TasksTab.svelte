@@ -3859,47 +3859,47 @@
   /* Desktop-only medium-to-large readability & anti-orphan action bar (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .queue-header-bar {
-      padding: 22px 26px;
+      padding: 18px 22px;
     }
 
     .tab-title {
-      font-size: 1.6rem;
+      font-size: 1.42rem;
     }
 
     .tab-desc {
-      font-size: 0.96rem;
+      font-size: 0.9rem;
     }
 
     .active-tasks-pill {
-      font-size: 0.88rem;
-      padding: 6px 14px;
+      font-size: 0.82rem;
+      padding: 5px 12px;
     }
 
     .queue-tab-btn {
-      min-height: 42px;
-      padding: 8px 18px;
-      font-size: 0.94rem;
+      min-height: 38px;
+      padding: 7px 15px;
+      font-size: 0.88rem;
     }
 
     .queue-counter-badge {
-      font-size: 0.82rem;
-      padding: 2px 9px;
+      font-size: 0.78rem;
+      padding: 2px 8px;
     }
 
     .desktop-search {
-      flex: 1.5 1 340px;
-      max-width: 540px;
+      flex: 1.5 1 320px;
+      max-width: 500px;
     }
 
     .filter-input,
     .filter-select {
-      min-height: 42px;
-      font-size: 0.94rem;
+      min-height: 38px;
+      font-size: 0.88rem;
     }
 
     .cards-vertical-list {
-      grid-template-columns: repeat(auto-fit, minmax(540px, 1fr));
-      gap: 18px;
+      grid-template-columns: repeat(auto-fit, minmax(500px, 1fr));
+      gap: 15px;
     }
 
     .cards-vertical-list > :only-child {
@@ -3907,16 +3907,16 @@
     }
 
     .task-work-name {
-      font-size: 1.08rem;
+      font-size: 1rem;
     }
 
     .meta-pill {
-      font-size: 0.84rem;
-      padding: 4px 11px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .card-actions-col {
-      gap: 8px;
+      gap: 7px;
     }
 
     .btn-action-continue,
@@ -3924,9 +3924,9 @@
     .btn-action-reader-direct,
     .btn-toggle-expand,
     .btn-card-inline-op {
-      min-height: 38px;
-      padding: 7px 12px;
-      font-size: 0.88rem;
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 0.85rem;
     }
   }
 </style>

@@ -3990,48 +3990,48 @@
   /* Desktop-only medium-to-large readability restoration (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .obras-page-header {
-      padding: 20px 24px;
+      padding: 18px 22px;
     }
 
     .header-title {
-      font-size: 1.55rem;
+      font-size: 1.4rem;
     }
 
     .works-count-pill {
-      font-size: 0.82rem;
-      padding: 4px 11px;
+      font-size: 0.78rem;
+      padding: 3px 10px;
     }
 
     .header-description {
-      font-size: 0.94rem;
+      font-size: 0.89rem;
     }
 
     .btn-action-primary,
     .btn-manage-work,
     .btn-view-catalog {
-      min-height: 38px;
-      padding: 8px 15px;
-      font-size: 0.88rem;
+      min-height: 36px;
+      padding: 7px 14px;
+      font-size: 0.85rem;
     }
 
     .search-text-field,
     .sorter-select {
-      min-height: 40px;
-      font-size: 0.9rem;
+      min-height: 38px;
+      font-size: 0.875rem;
     }
 
     .status-pill-btn {
-      min-height: 36px;
-      padding: 6px 14px;
-      font-size: 0.86rem;
+      min-height: 34px;
+      padding: 5px 12px;
+      font-size: 0.83rem;
     }
 
     .column-heading {
-      font-size: 1.08rem;
+      font-size: 1.02rem;
     }
 
     .work-title-heading {
-      font-size: 1.06rem;
+      font-size: 1rem;
     }
 
     .project-status-badge,
@@ -4040,16 +4040,16 @@
     .ch-badge-number,
     .ch-read-pill,
     .ch-stage-pill {
-      font-size: 0.8125rem;
-      padding: 3px 9px;
+      font-size: 0.78rem;
+      padding: 2.5px 8px;
     }
 
     .ch-item-title {
-      font-size: 0.95rem;
+      font-size: 0.9rem;
     }
 
     .ch-work-name {
-      font-size: 0.86rem;
+      font-size: 0.83rem;
     }
   }
 </style>

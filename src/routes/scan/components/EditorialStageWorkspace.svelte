@@ -5768,73 +5768,73 @@
   /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .editorial-header {
-      padding: 22px 26px;
+      padding: 18px 22px;
     }
 
     .editorial-title {
-      font-size: 1.6rem;
+      font-size: 1.42rem;
     }
 
     .stage-pill-badge {
-      font-size: 0.84rem;
-      padding: 4px 12px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .editorial-subtitle {
-      font-size: 0.96rem;
+      font-size: 0.9rem;
     }
 
     .header-stat-pill {
-      font-size: 0.9rem;
-      padding: 8px 16px;
+      font-size: 0.85rem;
+      padding: 6px 13px;
     }
 
     .segment-btn {
-      min-height: 42px;
-      padding: 8px 18px;
-      font-size: 0.94rem;
+      min-height: 38px;
+      padding: 7px 15px;
+      font-size: 0.88rem;
     }
 
     .segment-badge {
-      font-size: 0.82rem;
-      padding: 2px 9px;
+      font-size: 0.78rem;
+      padding: 2px 8px;
     }
 
     .mini-search-box {
-      min-width: 280px;
-      width: 320px;
+      min-width: 260px;
+      width: 290px;
     }
 
     .mini-search-input,
     .mini-work-select {
-      min-height: 42px;
-      font-size: 0.92rem;
+      min-height: 38px;
+      font-size: 0.88rem;
     }
 
     .editorial-card {
-      padding: 18px 22px;
-      min-height: 112px;
+      padding: 15px 18px;
+      min-height: 98px;
     }
 
     .card-top-cluster :global(.nox-work-cover) {
-      width: 58px !important;
-      height: 82px !important;
-      border-radius: 9px !important;
+      width: 52px !important;
+      height: 74px !important;
+      border-radius: 8px !important;
     }
 
     .card-work-title {
-      font-size: 1.08rem;
+      font-size: 1rem;
     }
 
     .chapter-number-badge,
     .card-priority-pill,
     .card-status-badge {
-      font-size: 0.84rem;
-      padding: 4px 11px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .chapter-label-text {
-      font-size: 0.92rem;
+      font-size: 0.88rem;
     }
 
     .btn-editorial-claim,
@@ -5845,9 +5845,9 @@
     .btn-action-complete-prominent,
     .btn-p0-quick-op,
     .btn-p0-inline-delete {
-      min-height: 40px;
-      padding: 8px 16px;
-      font-size: 0.92rem;
+      min-height: 36px;
+      padding: 7px 14px;
+      font-size: 0.88rem;
     }
   }
 </style>
