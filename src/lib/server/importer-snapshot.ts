@@ -305,7 +305,10 @@ function mapLiteTaskRow(
   const liveWorker = workerByTaskId.get(String(row.id));
   const workId = row.work_id || payloadObj.workId || null;
   const chapterSortKey =
-    payloadObj.orderKey ?? payloadObj.chapterNumber ?? row.chapter_key ?? null;
+    formatReadableChapterLabel(payloadObj.chapterNumber ?? row.chapter_key ?? payloadObj.orderKey ?? null) ??
+    payloadObj.chapterNumber ??
+    row.chapter_key ??
+    null;
   const source = String(payloadObj.source || liveWorker?.source || 'unknown');
 
   return {
@@ -935,7 +938,7 @@ async function buildSnapshot(
         activeFocusFailure = {
           lastError: failedFocusJob?.last_error ?? taskErrorRow?.reason ?? null,
           source: failedFocusJob?.source ?? taskErrorRow?.source ?? null,
-          chapterNumber: failedFocusJob?.chapter_sort_key ?? taskErrorRow?.ch ?? null,
+          chapterNumber: formatReadableChapterLabel(failedFocusJob?.chapter_sort_key ?? taskErrorRow?.ch ?? null),
           updatedAt: failedFocusJob?.updated_at ?? taskErrorRow?.updated_at ?? null,
           attempts: Number(failedFocusJob?.attempts ?? taskErrorRow?.attempts ?? 1),
         };

@@ -4,6 +4,7 @@
   import { deserialize } from '$app/forms';
   import { page } from '$app/state';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
+  import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
   import {
     Ticket,
     Flag,
@@ -636,6 +637,7 @@
       Falha ao consultar os tickets no banco. Os números e listas abaixo podem estar incompletos ou zerados — não indicam ausência de pendências.
     </p>
   {/if}
+  <ScrollableTabsRow activeKey={activeTab} variant="underline" class="tickets-tabs-scroll">
   <nav class="tabs-nav-bar" aria-label="Categorias da Central de Tickets">
     <div class="tabs-cluster">
       <a
@@ -693,6 +695,7 @@
       {/if}
     </div>
   </nav>
+  </ScrollableTabsRow>
 
   <!-- Metric Highlights Bar (Specific to the Active Section) -->
   <section class="stats-grid" aria-label="Indicadores da área">
@@ -3284,11 +3287,13 @@
   /* Tabs Nav */
   .tabs-nav-bar {
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    width: max-content;
+    min-width: 100%;
   }
   .tabs-cluster {
     display: flex;
     gap: 8px;
-    overflow-x: auto;
+    overflow: visible;
     padding-bottom: 2px;
   }
   .tab-btn {

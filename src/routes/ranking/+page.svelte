@@ -46,7 +46,7 @@
   let searchDebounceTimer: any = null;
 
   // Season countdown
-  let seasonEndTime = $derived(new Date(data.season?.ends_at || '2026-12-31T23:59:59.000Z').getTime());
+  let seasonEndTime = $derived(new Date(data.season?.ends_at || '2027-06-06T00:11:59.453Z').getTime());
   let daysLeft = $derived(Math.max(0, Math.floor((seasonEndTime - Date.now()) / (1000 * 60 * 60 * 24))));
   let hoursLeft = $derived(
     Math.max(0, Math.floor(((seasonEndTime - Date.now()) % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)))

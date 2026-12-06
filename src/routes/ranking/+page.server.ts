@@ -5,8 +5,8 @@ const DEFAULT_SEASON = {
   id: 'season_1',
   name: 'Temporada 1 — Despertar Cósmico',
   number: 1,
-  starts_at: '2026-10-01T00:00:00.000Z',
-  ends_at: '2027-04-01T00:00:00.000Z',
+  starts_at: '2026-12-06T00:11:59.453Z',
+  ends_at: '2027-06-06T00:11:59.453Z',
   is_active: true,
   rules_text:
     'Pontos de Temporada (season_xp) são zerados a cada ciclo semestral (6 meses). Seu XP Geral (lifetime_xp), saldo da Loja e cosméticos comprados na Loja Cósmica e títulos do Hall da Fama são permanentes.'

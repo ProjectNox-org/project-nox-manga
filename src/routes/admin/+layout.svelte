@@ -126,7 +126,7 @@
       if (!el || typeof el.closest !== 'function') return false;
       if (
         el.closest(
-          '[data-no-drawer-swipe], input, textarea, select, button, [role="slider"], [contenteditable="true"], .table-responsive, .table-container, .table-wrap, .horizontal-scroll, .loja-tabs-nav, .tabs-nav-bar, .filter-pills-row, .importer-tabs, pre, code'
+          '[data-no-drawer-swipe], input, textarea, select, button, [role="slider"], [contenteditable="true"], .table-responsive, .table-container, .table-wrap, .horizontal-scroll, .hscroll-shell, .hscroll-viewport, .loja-tabs-nav, .tabs-nav-bar, .filter-pills-row, .importer-tabs, pre, code'
         )
       ) {
         return true;
@@ -157,7 +157,11 @@
       startY = touch.clientY;
 
       if (!mobileDrawerOpen) {
-        if (startX <= EDGE_THRESHOLD && !isInteractiveOrScrollable(e.target as HTMLElement | null)) {
+        const edgeComfortZone = Math.max(
+          EDGE_THRESHOLD,
+          Math.min(110, Math.round(window.innerWidth * 0.28))
+        );
+        if (startX <= edgeComfortZone && !isInteractiveOrScrollable(e.target as HTMLElement | null)) {
           isTracking = true;
           isEdgeSwipe = true;
         }
@@ -173,7 +177,7 @@
       const absX = Math.abs(touch.clientX - startX);
       const absY = Math.abs(touch.clientY - startY);
       // Cancel horizontal swipe tracking early if user is scrolling vertically
-      if (absY > 12 && absY > absX) {
+      if (absY > 10 && absY > absX) {
         isTracking = false;
       }
     }

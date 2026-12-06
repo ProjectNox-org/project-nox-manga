@@ -39,6 +39,7 @@
   } from '@lucide/svelte';
   import { relativeTime } from '$lib/types';
   import { humanizeImporterError } from '$lib/importer-errors';
+  import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
   import ImporterSourcesPanel from '$lib/components/admin/ImporterSourcesPanel.svelte';
   import ImporterActivityPanel from '$lib/components/admin/ImporterActivityPanel.svelte';
   import ImporterUpcomingPanel from '$lib/components/admin/ImporterUpcomingPanel.svelte';
@@ -549,6 +550,7 @@
   </header>
 
   <!-- Horizontal Subtabs Navigation (Task-ordered, shallow state) -->
+  <ScrollableTabsRow activeKey={currentTab} variant="pills" class="importer-tabs-scroll">
   <nav class="importer-tabs-nav" aria-label="Abas do Importer" role="tablist">
     <button type="button" role="tab" aria-selected={currentTab === 'resumo'} data-importer-tab="resumo" class="importer-tab-link" class:active={currentTab === 'resumo'} onclick={() => selectTab('resumo')}>
       <Activity size={15} />
@@ -600,6 +602,7 @@
       <span class="tab-badge rate">{data.rateTelemetry?.rate1m ?? 0}/m</span>
     </button>
   </nav>
+  </ScrollableTabsRow>
 
   <!-- Notification Banner -->
   {#if form?.error}
@@ -2668,17 +2671,17 @@
   }
 
   @media (max-width: 640px) {
-    /* One swipeable row: the old 2-column grid pushed content ~260px down (B-019). */
+    /* One swipeable row inside ScrollableTabsRow with arrow chevrons and scroll-snap */
     .importer-tabs-nav {
       flex-wrap: nowrap;
-      overflow-x: auto;
+      overflow: visible;
+      width: max-content;
+      min-width: 100%;
       scroll-snap-type: x proximity;
-      scrollbar-width: none;
       gap: 8px;
-      margin: 0 -12px 20px;
-      padding: 0 12px 10px;
+      margin: 0 0 20px;
+      padding: 0 2px 10px;
     }
-    .importer-tabs-nav::-webkit-scrollbar { display: none; }
 
     .importer-tab-link {
       flex: 0 0 auto;

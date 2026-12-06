@@ -1110,6 +1110,37 @@
     .form-grid {
       grid-template-columns: 1fr;
     }
+
+    .panel {
+      padding: 16px 14px;
+    }
+
+    .panel-header {
+      flex-wrap: wrap;
+    }
+
+    .header-title-bar {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .title-group h1 {
+      font-size: 22px;
+      overflow-wrap: anywhere;
+    }
+
+    .page-grid {
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 10px;
+    }
+
+    .page-controls button {
+      min-height: 36px;
+      flex: 1 1 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
   }
 
   .field {
