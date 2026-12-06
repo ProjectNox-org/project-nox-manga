@@ -159,6 +159,9 @@
     catalog_works: 'catálogo de obras',
     job_works: 'obras dos jobs',
     reltuples_estimates: 'estimativas de tamanho',
+    pending_new_works: 'novas obras na fila',
+    pending_new_works_total: 'total de novas obras na fila',
+    task_counts: 'contadores de tarefas',
   };
 
   /**

@@ -1,4 +1,9 @@
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+
+const YUGABYTE_BASE_ENV_SYMBOL = Symbol.for('nox.yugabyte.baseEnv');
+function detachYugabyteReadSession<T = any>(platformEnv: T): T {
+  return (platformEnv as any)?.[YUGABYTE_BASE_ENV_SYMBOL] ?? platformEnv;
+}
 import { invalidateAdminAuxPanelCache } from '$lib/server/admin-cache';
 import { classifyEnabledSource } from '$lib/importer-sources';
 import { computePriorityProgress, type PriorityProgressStats } from '$lib/importer-priority';
@@ -491,7 +496,8 @@ export async function loadSnapshot(
       }
       if (ageMs < SNAPSHOT_STALE_TTL_MS) {
         if (!inFlightSnapshotPromise) {
-          void buildSnapshot({ locals, platform }, false, isTestEnv).catch(() => {});
+          const detachedPlatform = platform ? { ...platform, env: detachYugabyteReadSession(platform?.env) } : platform;
+          void buildSnapshot({ locals, platform: detachedPlatform }, false, isTestEnv).catch(() => {});
         }
         return cachedSnapshotEntry.data;
       }
@@ -533,9 +539,10 @@ async function buildSnapshot(
     // Execute all YugabyteDB reads on a single pinned session (maxConcurrency = 1)
     // in parallel with bounded, cached Supabase operational metadata. Never invoke
     // legacy 215k-row `importer_queue` or `admin_importer_queue_counts` scans.
+    const detachedEnv = detachYugabyteReadSession(platform?.env);
     const [ysqlBundle, auxMeta] = await Promise.all([
       withYugabyteReadSession(
-        platform?.env,
+        detachedEnv,
         async (sessionEnv) => {
           const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
           const sqlFailures = new Set<string>();
@@ -717,7 +724,7 @@ async function buildSnapshot(
         },
         3,
       ),
-      timed('aux_ysql_meta', () => loadAuxYsqlMetadata(platform?.env, forceRefresh)),
+      timed('aux_ysql_meta', () => loadAuxYsqlMetadata(detachedEnv, forceRefresh)),
     ]);
 
     const {
@@ -1143,7 +1150,19 @@ async function buildSnapshot(
 
   const flight = runSnapshot()
     .then((data) => {
-      cachedSnapshotEntry = { at: Date.now(), data };
+      const prevUnavailable = cachedSnapshotEntry?.data?.unavailableParts?.length ?? 0;
+      const nextUnavailable = data.unavailableParts?.length ?? 0;
+      if (
+        nextUnavailable >= 4
+        && cachedSnapshotEntry
+        && prevUnavailable === 0
+        && Date.now() - cachedSnapshotEntry.at < 300_000
+      ) {
+        return cachedSnapshotEntry.data;
+      }
+      if (nextUnavailable === 0 || !cachedSnapshotEntry || nextUnavailable <= prevUnavailable) {
+        cachedSnapshotEntry = { at: Date.now(), data };
+      }
       return data;
     })
     .finally(() => {
