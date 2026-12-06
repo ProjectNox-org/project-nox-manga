@@ -76,7 +76,7 @@ export async function dispatchStaleTaskReminders(options: {
   };
 
   // 1. Fetch claimed in-progress stages older than threshold
-  let stagesData: any[] = [];
+  let stagesData: any[];
   try {
     const res = await executeYugabyteSql(
       `SELECT 
@@ -171,6 +171,9 @@ export async function dispatchStaleTaskReminders(options: {
         scanId,
         priority: 'NORMAL',
         dedupeKey,
+        entityType: 'STAGE',
+        entityId: stageId,
+        metadata: { stageId },
         platform: options.platform
       },
       options.platform
@@ -205,7 +208,7 @@ export async function dispatchUnclaimedStageReminders(options: {
   const thresholdDate = new Date(nowMs - thresholdDays * 86_400_000).toISOString();
   const platformEnv = options.platform?.env;
 
-  let stages: any[] = [];
+  let stages: any[];
   try {
     const res = await executeYugabyteSql(
       `SELECT 
@@ -241,9 +244,9 @@ export async function dispatchUnclaimedStageReminders(options: {
     const chapterNum = s.chapter_number || 1;
     const stageName = s.stage_name || 'Etapa';
 
-    // Find scan leadership (OWNER and ADMIN) to alert about stale unclaimed stage
+    // Find scan leadership (OWNER, ADMIN, MANAGER) to alert about stale unclaimed stage
     const leadersRes = await executeYugabyteSql(
-      `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN') AND hidden_by_admin = false;`,
+      `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false;`,
       [s.scan_id],
       platformEnv
     ).catch(() => ({ rows: [] }));
@@ -258,7 +261,16 @@ export async function dispatchUnclaimedStageReminders(options: {
         body: `A etapa ${stageName} está disponível há mais de ${thresholdDays} dias sem responsável na equipe.`,
         deepLink: `/scan?id=${s.scan_id}&tab=pipeline`,
         context: `${workTitle} — Cap. ${chapterNum}`,
+        meta: {
+          Scan: s.scan_name || 'Scan',
+          Obra: workTitle,
+          Capítulo: `#${chapterNum}`,
+          Etapa: stageName
+        },
         scanId: s.scan_id,
+        entityType: 'STAGE',
+        entityId: s.id,
+        metadata: { stageId: s.id },
         priority: 'NORMAL',
         dedupeKey,
         platform: options.platform
@@ -268,4 +280,101 @@ export async function dispatchUnclaimedStageReminders(options: {
   }
 
   return { scanned: stages.length, reminded };
+}
+
+/**
+ * Smart approaching-deadline warnings compatible with D+0 to D+3 deadlines.
+ * Fires once per stage + due_at when remaining time enters the alert window:
+ * - For >24h deadlines (D+1..D+3): <= 24 hours remaining.
+ * - For short same-day deadlines (D+0, <=24h span): <= 6 hours remaining.
+ */
+export async function dispatchDeadlineWarnings(options: {
+  platform?: any;
+  nowMs?: number;
+} = {}): Promise<{ scanned: number; reminded: number }> {
+  const nowMs = options.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const horizonIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+  const platformEnv = options.platform?.env;
+
+  let rows: any[];
+  try {
+    const res = await executeYugabyteSql(
+      `SELECT
+        scs.id, scs.scan_id, scs.production_chapter_id, scs.stage_id, scs.status,
+        scs.assigned_to, scs.due_at, scs.claimed_at, scs.updated_at,
+        s.name AS scan_name,
+        spc.chapter_number, spc.status AS chapter_status,
+        w.title AS work_title,
+        sws.name AS stage_name
+      FROM public.scan_chapter_stages scs
+      JOIN public.scans s ON s.id = scs.scan_id
+      JOIN public.scan_production_chapters spc ON spc.id = scs.production_chapter_id
+      JOIN public.works w ON w.id = spc.work_id
+      JOIN public.scan_workflow_stages sws ON sws.id = scs.stage_id
+      JOIN public.scan_members sm ON sm.scan_id = scs.scan_id AND sm.user_id = scs.assigned_to AND COALESCE(sm.hidden_by_admin, false) = false
+      WHERE scs.status IN ('CLAIMED', 'IN_PROGRESS', 'REWORK')
+        AND scs.assigned_to IS NOT NULL
+        AND scs.due_at IS NOT NULL
+        AND scs.due_at > $1::timestamptz
+        AND scs.due_at <= $2::timestamptz
+        AND spc.status = 'IN_PROGRESS';`,
+      [nowIso, horizonIso],
+      platformEnv
+    );
+    rows = res.rows || [];
+  } catch (err) {
+    console.error('[DEADLINE_WARNING] Erro ao consultar prazos:', err);
+    return { scanned: 0, reminded: 0 };
+  }
+
+  let reminded = 0;
+  for (const row of rows) {
+    const dueMs = Date.parse(String(row.due_at));
+    if (!Number.isFinite(dueMs) || dueMs <= nowMs) continue;
+
+    const startRef = row.claimed_at || row.updated_at;
+    const startMs = startRef ? Date.parse(String(startRef)) : dueMs - 48 * 3600 * 1000;
+    const totalSpanMs = Number.isFinite(startMs) ? Math.max(0, dueMs - startMs) : 48 * 3600 * 1000;
+    const remainingMs = dueMs - nowMs;
+
+    // D+0 deadlines (total duration <= 24h) warn in final 6h window; D+1..D+3 warn in final 24h window
+    const warningWindowMs = totalSpanMs <= 24 * 3600 * 1000 ? 6 * 3600 * 1000 : 24 * 3600 * 1000;
+    if (remainingMs > warningWindowMs) continue;
+
+    const workTitle = row.work_title || 'Obra';
+    const chapterNum = row.chapter_number || 1;
+    const stageName = row.stage_name || 'Etapa';
+    const dueFormatted = formatBrazilianDate(row.due_at);
+    const hoursLeft = Math.max(1, Math.round(remainingMs / 3600_000));
+    const dueKey = new Date(dueMs).toISOString();
+
+    const res = await createNotification({
+      recipientUserId: row.assigned_to,
+      actorUserId: null,
+      type: 'DEADLINE_WARNING',
+      title: `Prazo Próximo (${stageName}): ${workTitle} Cap. #${chapterNum}`,
+      body: `O prazo da etapa "${stageName}" em ${workTitle} Cap. #${chapterNum} vence em aproximadamente ${hoursLeft}h (${dueFormatted}, horário de Brasília).\n\nConclua e envie no painel ou solicite prorrogação à liderança para evitar devolução automática.`,
+      deepLink: `/scan?id=${row.scan_id}&tab=calendario`,
+      context: `${workTitle} — Cap. #${chapterNum}`,
+      meta: {
+        Scan: row.scan_name || 'Scan',
+        Obra: workTitle,
+        Capítulo: `#${chapterNum}`,
+        Etapa: stageName,
+        Prazo: dueFormatted
+      },
+      scanId: row.scan_id,
+      entityType: 'STAGE',
+      entityId: row.id,
+      metadata: { stageId: row.id },
+      expiresAt: dueKey,
+      priority: 'URGENT',
+      dedupeKey: `deadline_warn:${row.id}:${row.assigned_to}:${dueKey}`,
+      platform: options.platform
+    });
+    if (res.notificationId) reminded++;
+  }
+
+  return { scanned: rows.length, reminded };
 }

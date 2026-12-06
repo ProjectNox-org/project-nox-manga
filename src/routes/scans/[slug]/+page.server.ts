@@ -1,5 +1,5 @@
 import { error, fail, redirect } from "@sveltejs/kit";
-import { createNotification } from "$lib/server/notifications";
+import { createNotification, notifyAdminsForModeration } from "$lib/server/notifications";
 import { createScanNotification } from "$lib/server/scan-notifications";
 import { checkScanRecruitmentBlocked, evaluateScanRecruitmentBlock } from "$lib/server/scan-maintenance";
 import { executeYugabyteSql, withYugabyteReadSession } from "$lib/server/yugabyte";
@@ -701,7 +701,7 @@ export const actions: Actions = {
     return { success: true, moderateResult: data };
   },
 
-  reportComment: async ({ request, locals, platform }) => {
+  reportComment: async ({ request, locals, platform, params }) => {
     if (!locals.user) {
       return fail(401, { message: "Você precisa estar conectado para denunciar." });
     }
@@ -731,6 +731,30 @@ export const actions: Actions = {
           ? 'O comentário não está mais disponível ou o motivo informado é inválido.'
           : 'Não foi possível enviar a denúncia com segurança agora.'
       });
+    }
+
+    try {
+      const cInfo = await executeYugabyteSql<{ body: string | null; author_name: string | null }>(
+        `SELECT sc.body, m.username AS author_name
+           FROM public.scan_comments sc
+           LEFT JOIN public.members m ON m.id = sc.user_id
+          WHERE sc.id = $1 LIMIT 1`,
+        [commentId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ body: string | null; author_name: string | null }> }));
+      const info = cInfo.rows[0];
+      const reporterName = (locals.user as any)?.display_name || (locals.user as any)?.username || undefined;
+      await notifyAdminsForModeration({
+        reason,
+        targetType: 'COMMENT',
+        reporterName,
+        targetLabel: info?.author_name ? `@${info.author_name}` : undefined,
+        contextLabel: `Mural público da Scan /scans/${params.slug}`,
+        commentSnippet: info?.body || undefined,
+        platform
+      });
+    } catch {
+      // Best effort: notification error must not fail submitted report
     }
 
     return { success: true, reportSent: true, data };

@@ -194,7 +194,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
   }
 
   let resolvedScanName = params.scanName?.trim() || null;
-  if (!resolvedScanName && targets.size && (params.contextType === 'CHAT' || params.contextType === 'CHAPTER_CHAT')) {
+  if (!resolvedScanName && targets.size && (params.contextType === 'CHAT' || params.contextType === 'CHAPTER_CHAT' || params.contextType === 'MURAL')) {
     try {
       const scanRes = await executeYugabyteSql<{ name: string | null }>(
         'SELECT name FROM public.scans WHERE id=$1 LIMIT 1',
@@ -229,11 +229,14 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
 
     const type = target.mentionType === 'ROLE' ? 'ROLE_MENTION' : 'MENTION';
     const isInternalChat = params.contextType === 'CHAT' || params.contextType === 'CHAPTER_CHAT';
+    const isInternalMural = params.contextType === 'MURAL';
     const title = target.mentionType === 'ROLE'
       ? `Você foi mencionado pelo cargo @${target.username}`
-      : (params.title || `${authorName} mencionou você no ${params.contextType === 'MURAL' ? 'Mural' : params.contextType === 'CHAPTER_CHAT' ? 'chat do capítulo' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
-    // E-mail habilitado para menções (@usuário ou @cargo) nos chats INTERNOS da Scan (canais ou chat de capítulo).
-    const shouldSendEmail = isInternalChat && (target.mentionType === 'USER' || target.mentionType === 'ROLE');
+      : (params.title || `${authorName} mencionou você no ${isInternalMural ? 'Mural da Scan' : params.contextType === 'CHAPTER_CHAT' ? 'chat do capítulo' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
+    // E-mail habilitado para menções (@usuário ou @cargo) nos chats INTERNOS e mural INTERNO da Scan.
+    const shouldSendEmail =
+      (isInternalChat || isInternalMural) &&
+      (target.mentionType === 'USER' || target.mentionType === 'ROLE');
     const result = await createScanNotification({
       recipientUserId: userId,
       actorUserId: params.authorId,
@@ -242,17 +245,24 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       body: snippet,
       deepLink: params.deepLink,
       scanId: params.scanId,
-      context: isInternalChat ? chatContext : undefined,
-      meta: isInternalChat
+      context: isInternalChat || isInternalMural ? chatContext : undefined,
+      meta: isInternalChat || isInternalMural
         ? {
             Scan: resolvedScanName || 'Equipe da Scan',
-            Canal: params.contextType === 'CHAPTER_CHAT' ? 'Chat do Capítulo' : (resolvedChannelName ? `#${resolvedChannelName}` : 'Chat interno'),
+            Canal: isInternalMural
+              ? 'Mural Interno da Scan'
+              : params.contextType === 'CHAPTER_CHAT'
+                ? 'Chat do Capítulo'
+                : (resolvedChannelName ? `#${resolvedChannelName}` : 'Chat interno'),
             'Mencionado por': authorName
           }
         : undefined,
+      entityType: params.channelId ? 'CHANNEL' : isInternalMural ? 'SCAN_MURAL' : undefined,
+      entityId: params.channelId || undefined,
+      metadata: params.channelId ? { channelId: params.channelId } : null,
       priority: 'NORMAL',
       dedupeKey: `mention:${userId}:${params.dedupeId || params.messageId || params.deepLink}`,
-      eventCategory: isInternalChat ? 'CHAT' : 'OPERATIONAL',
+      eventCategory: isInternalMural ? 'MURAL' : isInternalChat ? 'CHAT' : 'OPERATIONAL',
       skipEmail: !shouldSendEmail,
       platform: params.platform
     });

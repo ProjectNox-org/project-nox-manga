@@ -617,13 +617,26 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     await createScanNotification({
       recipientUserId: TYPER_ID,
       actorUserId: TRANSLATOR_ID,
-      type: 'REPLY_CHAT',
+      type: 'MENTION',
       eventCategory: 'CHAT',
-      title: 'Respondeu sua mensagem em #geral',
+      title: 'Mencionou você em #geral',
       body: 'Tudo pronto!',
       deepLink: `/scan?id=${SCAN_ID}&tab=chat`,
       scanId: SCAN_ID,
-      dedupeKey: 'cls-reply-1',
+      dedupeKey: 'cls-mention-1',
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
+    });
+
+    await createScanNotification({
+      recipientUserId: TYPER_ID,
+      actorUserId: TRANSLATOR_ID,
+      type: 'REPLY_CHAT',
+      eventCategory: 'CHAT',
+      title: 'Respondeu sua mensagem em #geral',
+      body: 'Recebido!',
+      deepLink: `/scan?id=${SCAN_ID}&tab=chat`,
+      scanId: SCAN_ID,
+      dedupeKey: 'cls-reply-inapp-only',
       platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
     });
 
@@ -653,14 +666,15 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
       platform: { env: { HYPERDRIVE: { connectionString: 'postgres://isolated' } } }
     });
 
-    expect(persistedTypes).toEqual(['REPLY_CHAT', 'APPLICATION_RECEIVED', 'APPLICATION_APPROVED']);
-    expect(outboxKeys).toEqual(['email:chat:sn-1', 'email:sn-2', 'email:sn-3']);
+    expect(persistedTypes).toEqual(['MENTION', 'REPLY_CHAT', 'APPLICATION_RECEIVED', 'APPLICATION_APPROVED']);
+    expect(outboxKeys).toEqual(['email:chat:sn-1', 'email:sn-3', 'email:sn-4']);
     const burstQueries = seenQueries.filter((q) => q.includes('SELECT count(*)::int AS cnt'));
     expect(burstQueries).toHaveLength(1);
     expect(burstQueries[0]).not.toContain("subject ILIKE '%chat%'");
 
     expect(isReaderActivityEmailDisabled('REPLY_CHAT')).toBe(true);
-    expect(isReaderActivityEmailDisabled('REPLY_CHAT', { scanId: SCAN_ID })).toBe(false);
-    expect(isReaderActivityEmailDisabled('REPLY_CHAT', { scanId: SCAN_ID, entityType: 'COMMENT' })).toBe(true);
+    expect(isReaderActivityEmailDisabled('REPLY_CHAT', { scanId: SCAN_ID })).toBe(true);
+    expect(isReaderActivityEmailDisabled('MENTION', { scanId: SCAN_ID })).toBe(false);
+    expect(isReaderActivityEmailDisabled('MENTION', { scanId: SCAN_ID, entityType: 'COMMENT' })).toBe(true);
   });
 });

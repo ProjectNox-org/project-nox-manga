@@ -1,8 +1,10 @@
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateAdminStaffCache } from '$lib/server/admin-cache';
+import * as notificationsModule from '$lib/server/notifications';
 import {
   getDefaultSiteTitleForRole,
+  getSiteRoleLabel,
   normalizeSiteRole,
   type CanonicalSiteRole
 } from '$lib/role-labels';
@@ -233,14 +235,44 @@ export async function setMemberSiteRoleAndAudit(params: {
         ]
       );
 
-      return { ok: true as const, role: nextRole };
+      return { ok: true as const, role: nextRole, previousRole: normalizeSiteRole(currentRole) };
     });
 
-    if (result.ok) {
+    if (result.ok && result.role) {
       invalidateUserSession(targetUserId);
       invalidateAdminStaffCache();
+      const createNotif = (notificationsModule as any).createNotification;
+      if (typeof createNotif === 'function' && result.previousRole !== result.role) {
+        const oldLabel = getSiteRoleLabel(result.previousRole);
+        const newLabel = getSiteRoleLabel(result.role);
+        const isRemoval = result.role === 'USER';
+        const reasonText = reason ? String(reason).trim().slice(0, 300) : '';
+        await createNotif({
+          recipientUserId: targetUserId,
+          actorUserId: actorId,
+          type: 'STAFF_ROLE_UPDATED',
+          title: isRemoval ? `Cargo da Staff removido (${oldLabel})` : `Novo cargo na Staff: ${newLabel}`,
+          body: isRemoval
+            ? `Seu cargo administrativo (${oldLabel}) no Project Nox foi removido.${reasonText ? `\n\nMotivo: ${reasonText}` : ''}`
+            : `Você recebeu uma atualização oficial de cargo na Staff do Project Nox: agora você atua como ${newLabel} (anterior: ${oldLabel}).${reasonText ? `\n\nObservações: ${reasonText}` : ''}`,
+          deepLink: isRemoval ? '/me' : '/admin',
+          context: isRemoval ? 'Cargo Removido' : newLabel,
+          meta: {
+            'Cargo anterior': oldLabel,
+            'Novo cargo': newLabel,
+            ...(reasonText ? { Motivo: reasonText } : {})
+          },
+          priority: 'URGENT',
+          platform: platformEnv ? { env: platformEnv } : undefined
+        }).catch(() => {});
+      }
+      return { ok: true as const, role: result.role };
     }
-    return result;
+    return {
+      ok: false as const,
+      status: result.status ?? 400,
+      error: result.error ?? 'Falha ao atualizar cargo.'
+    };
   } catch (err: any) {
     return {
       ok: false,
@@ -260,7 +292,30 @@ export async function setMemberSuspensionAndAudit(params: {
 }): Promise<{ ok: true; suspended: boolean } | { ok: false; status: number; error: string }> {
   try {
     const result = await withYugabyteTransaction(params.platformEnv, (client) => applyMemberSuspension(client, params));
-    if (result.ok) invalidateMemberSuspension(params.targetUserId);
+    if (result.ok) {
+      invalidateMemberSuspension(params.targetUserId);
+      const createNotif = (notificationsModule as any).createNotification;
+      if (typeof createNotif === 'function') {
+        const reasonText = params.reason ? String(params.reason).trim().slice(0, 300) : '';
+        await createNotif({
+          recipientUserId: params.targetUserId,
+          actorUserId: params.actorId,
+          type: 'ACCOUNT_STATUS_CHANGED',
+          title: params.suspended ? 'Sua conta foi suspensa pela administração' : 'Sua conta foi reativada',
+          body: params.suspended
+            ? `A administração do Project Nox suspendeu temporariamente o acesso da sua conta.${reasonText ? `\n\nMotivo informado: ${reasonText}` : ''}`
+            : `Sua conta no Project Nox foi reativada pela moderação e o acesso regular foi restabelecido.${reasonText ? `\n\nObservações: ${reasonText}` : ''}`,
+          deepLink: '/me',
+          context: params.suspended ? 'Conta Suspensa' : 'Conta Reativada',
+          meta: {
+            Situação: params.suspended ? 'Suspensa' : 'Ativa',
+            ...(reasonText ? { Motivo: reasonText } : {})
+          },
+          priority: 'URGENT',
+          platform: params.platformEnv ? { env: params.platformEnv } : undefined
+        }).catch(() => {});
+      }
+    }
     return result;
   } catch (err: any) {
     return {

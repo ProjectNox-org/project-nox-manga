@@ -195,9 +195,10 @@ describe('Brevo Zero-Test-Leak Guards & Sink Isolation', () => {
       isRateLimit: true,
       isQuotaExhausted: true,
       isPermanentFailure: false,
-      retryAfterSeconds: 900,
       deliveryStage: 'RETRYABLE'
     });
+    expect(quotaExhausted.retryAfterSeconds).toBeGreaterThanOrEqual(900);
+    expect(quotaExhausted.retryAfterSeconds).toBeLessThanOrEqual(86400);
   });
 
   it('reads and caches Brevo account quota without exposing credentials', async () => {

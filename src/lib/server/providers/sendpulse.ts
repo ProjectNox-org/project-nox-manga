@@ -6,6 +6,7 @@ import {
   isAutomatedTestRuntime,
   isEmailSinkEnabled,
   isFetchMocked,
+  parseRetryAfterSeconds,
   type ProviderSendResult
 } from '../email-guard';
 
@@ -62,17 +63,23 @@ function derivePlainTextFallback(html: string): string {
     .trim();
 }
 
-async function resolveSendPulseAccessToken(platformEnv?: any): Promise<string | null> {
+type SendPulseTokenResolution =
+  | { ok: true; token: string }
+  | { ok: false; reason: 'missing_credentials' | 'oauth_rate_limit' | 'oauth_error'; status: number; retryAfterSeconds?: number };
+
+async function resolveSendPulseAccessToken(platformEnv?: any): Promise<SendPulseTokenResolution> {
   const staticKey = getEnvValue(platformEnv, 'SENDPULSE_API_KEY') || privateEnv.SENDPULSE_API_KEY;
-  if (staticKey) return staticKey;
+  if (staticKey) return { ok: true, token: staticKey };
 
   const clientId = getEnvValue(platformEnv, 'SENDPULSE_CLIENT_ID') || privateEnv.SENDPULSE_CLIENT_ID;
   const clientSecret = getEnvValue(platformEnv, 'SENDPULSE_CLIENT_SECRET') || privateEnv.SENDPULSE_CLIENT_SECRET;
-  if (!clientId || !clientSecret) return null;
+  if (!clientId || !clientSecret) {
+    return { ok: false, reason: 'missing_credentials', status: 500 };
+  }
 
   const now = Date.now();
   if (cachedToken && cachedToken.expiresAt > now) {
-    return cachedToken.token;
+    return { ok: true, token: cachedToken.token };
   }
 
   try {
@@ -89,14 +96,26 @@ async function resolveSendPulseAccessToken(platformEnv?: any): Promise<string | 
       signal: controller.signal
     });
     clearTimeout(timeout);
-    if (!res.ok) return null;
+    if (res.status === 429) {
+      return {
+        ok: false,
+        reason: 'oauth_rate_limit',
+        status: 429,
+        retryAfterSeconds: parseRetryAfterSeconds(res, 60)
+      };
+    }
+    if (!res.ok) {
+      return { ok: false, reason: 'oauth_error', status: res.status };
+    }
     const data: any = await res.json().catch(() => ({}));
-    if (!data?.access_token) return null;
+    if (!data?.access_token) {
+      return { ok: false, reason: 'oauth_error', status: 502 };
+    }
     const ttlSec = Math.max(60, Number(data?.expires_in || 3600) - 60);
     cachedToken = { token: String(data.access_token), expiresAt: now + ttlSec * 1000 };
-    return cachedToken.token;
+    return { ok: true, token: cachedToken.token };
   } catch {
-    return null;
+    return { ok: false, reason: 'oauth_error', status: 500 };
   }
 }
 
@@ -125,10 +144,11 @@ export async function getSendPulseAccountHealth({
     return base({ ok: true, configured: true, domainVerified: true, status: 200 });
   }
 
-  const token = await resolveSendPulseAccessToken(platformEnv);
-  if (!token) {
-    return base({ ok: false, configured: false, status: 500 });
+  const tokenRes = await resolveSendPulseAccessToken(platformEnv);
+  if (!tokenRes.ok) {
+    return base({ ok: false, configured: tokenRes.reason !== 'missing_credentials', status: tokenRes.status });
   }
+  const token = tokenRes.token;
 
   try {
     const controller = new AbortController();
@@ -228,37 +248,52 @@ export async function sendSendPulseEmail(
   });
   if (guardBlock) return guardBlock;
 
-  const token = await resolveSendPulseAccessToken(platformEnv);
-  if (!token) {
-    console.error('[SENDPULSE] SENDPULSE_API_KEY/OAuth ausente no ambiente.');
+  const tokenRes = await resolveSendPulseAccessToken(platformEnv);
+  if (!tokenRes.ok) {
+    console.error('[SENDPULSE] Falha ao obter credencial API/OAuth.', { reason: tokenRes.reason, status: tokenRes.status });
     return {
       success: false,
-      status: 500,
+      status: tokenRes.status,
       provider: 'sendpulse',
-      error: 'Credencial API da SendPulse ausente',
+      error:
+        tokenRes.reason === 'missing_credentials'
+          ? 'Credencial API da SendPulse ausente'
+          : 'Falha temporária ao autenticar na API da SendPulse',
+      isRateLimit: tokenRes.reason === 'oauth_rate_limit',
+      retryAfterSeconds: tokenRes.retryAfterSeconds ?? 120,
       isPermanentFailure: false,
-      deliveryStage: 'FAILED'
+      deliveryStage: 'RETRYABLE',
+      sentToNetwork: false,
+      failureKind:
+        tokenRes.reason === 'oauth_rate_limit'
+          ? 'PRE_ACCEPTANCE_RATE_LIMIT'
+          : tokenRes.reason === 'missing_credentials'
+            ? 'PRE_ACCEPTANCE_CONFIG'
+            : 'PRE_ACCEPTANCE_AUTH'
     };
   }
+  const token = tokenRes.token;
 
   const resolvedText = textContent && textContent.trim().length > 0 ? textContent : derivePlainTextFallback(htmlContent);
-  const payload = {
-    email: {
-      html: utf8ToBase64(htmlContent),
-      text: resolvedText,
-      subject,
-      from: {
-        name: senderName,
-        email: senderEmail
-      },
-      to: [
-        {
-          name: toName || toEmail,
-          email: toEmail
-        }
-      ]
-    }
+  const emailPayload: Record<string, unknown> = {
+    html: utf8ToBase64(htmlContent),
+    text: resolvedText,
+    subject,
+    from: {
+      name: senderName,
+      email: senderEmail
+    },
+    to: [
+      {
+        name: toName || toEmail,
+        email: toEmail
+      }
+    ]
   };
+  if (customHeaders && Object.keys(customHeaders).length > 0) {
+    emailPayload.headers = customHeaders;
+  }
+  const payload = { email: emailPayload };
 
   const startedAt = Date.now();
   try {
@@ -280,21 +315,41 @@ export async function sendSendPulseEmail(
     const data: any = await res.json().catch(() => ({}));
 
     if (res.status === 200 || res.status === 201 || res.status === 202) {
-      const msgId = data?.id || data?.message_id || data?.result?.id;
+      if (data?.result === false) {
+        const rawErr = String(data?.message || data?.error || '').toLowerCase();
+        const isDomainUnverified = /(sender|domain|allowed|verified|dkim|spf|from)/.test(rawErr);
+        console.error('[SENDPULSE_LOGICAL_REJECT]', { status: res.status, isDomainUnverified });
+        return {
+          success: false,
+          status: 422,
+          provider: 'sendpulse',
+          error: isDomainUnverified
+            ? 'Domínio ou remetente ainda não verificado no SMTP SendPulse'
+            : 'Envio recusado pela SendPulse',
+          isDomainUnverified,
+          isPermanentFailure: !isDomainUnverified,
+          retryAfterSeconds: isDomainUnverified ? 900 : undefined,
+          deliveryStage: isDomainUnverified ? 'RETRYABLE' : 'FAILED',
+          latencyMs,
+          sentToNetwork: true,
+          failureKind: isDomainUnverified ? 'PRE_ACCEPTANCE_DOMAIN' : 'PERMANENT_4XX'
+        };
+      }
+
+      const msgId = data?.id || data?.data?.id || data?.message_id;
       return {
         success: true,
         status: res.status,
         provider: 'sendpulse',
-        messageId: msgId ? String(msgId) : `sendpulse-accepted-${Date.now()}`,
+        messageId: msgId ? String(msgId) : undefined,
         deliveryStage: 'PROVIDER_ACCEPTED',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true
       };
     }
 
     if (res.status === 429) {
-      const retryAfterHeader = res.headers.get('retry-after');
-      const parsed = retryAfterHeader ? parseInt(retryAfterHeader, 10) : 600;
-      const retryAfterSeconds = Number.isFinite(parsed) && parsed > 0 ? parsed : 600;
+      const retryAfterSeconds = parseRetryAfterSeconds(res, 600);
       console.warn('[SENDPULSE_429]', { retryAfterSeconds });
       return {
         success: false,
@@ -305,12 +360,33 @@ export async function sendSendPulseEmail(
         retryAfterSeconds,
         isPermanentFailure: false,
         deliveryStage: 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_RATE_LIMIT'
+      };
+    }
+
+    if (res.status === 401) {
+      cachedToken = null;
+      console.error('[SENDPULSE_AUTH_ERROR]', { status: 401 });
+      return {
+        success: false,
+        status: 401,
+        provider: 'sendpulse',
+        error: 'Credencial ou token OAuth da SendPulse rejeitado (HTTP 401)',
+        isPermanentFailure: false,
+        retryAfterSeconds: 120,
+        deliveryStage: 'RETRYABLE',
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_AUTH'
       };
     }
 
     const rawMsg = String(data?.message || data?.error || '').toLowerCase();
-    const isQuota = res.status === 402 || /(limit|quota|credit|hourly)/.test(rawMsg);
+    const isQuota =
+      res.status === 402 ||
+      (res.status === 403 && /(limit|quota|credit|hourly|daily)/.test(rawMsg));
     const isDomainUnverified =
       (res.status === 400 || res.status === 403 || res.status === 422) &&
       /(sender|domain|allowed|verified|dkim|spf|from)/.test(rawMsg);
@@ -327,12 +403,21 @@ export async function sendSendPulseEmail(
         retryAfterSeconds: 900,
         isPermanentFailure: false,
         deliveryStage: 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_QUOTA'
       };
     }
 
     console.error('[SENDPULSE_ERROR]', { status: res.status, isDomainUnverified });
-    const isPermanent = !isDomainUnverified && (res.status === 400 || res.status === 401 || res.status === 422);
+    const isPermanent = !isDomainUnverified && (res.status === 400 || res.status === 422);
+    const failureKind = isDomainUnverified
+      ? 'PRE_ACCEPTANCE_DOMAIN'
+      : res.status >= 500
+        ? 'AMBIGUOUS_NETWORK_OR_5XX'
+        : isPermanent
+          ? 'PERMANENT_4XX'
+          : 'PRE_ACCEPTANCE_DOMAIN';
     return {
       success: false,
       status: res.status,
@@ -344,7 +429,9 @@ export async function sendSendPulseEmail(
       isPermanentFailure: isPermanent,
       retryAfterSeconds: isDomainUnverified ? 900 : undefined,
       deliveryStage: isPermanent ? 'FAILED' : 'RETRYABLE',
-      latencyMs
+      latencyMs,
+      sentToNetwork: true,
+      failureKind
     };
   } catch (err: any) {
     const latencyMs = Date.now() - startedAt;
@@ -357,7 +444,49 @@ export async function sendSendPulseEmail(
       error: aborted ? 'Timeout na conexão com a SendPulse' : 'Falha de rede ao contatar a SendPulse',
       isPermanentFailure: false,
       deliveryStage: 'RETRYABLE',
-      latencyMs
+      latencyMs,
+      sentToNetwork: true,
+      failureKind: 'AMBIGUOUS_NETWORK_OR_5XX'
     };
+  }
+}
+
+export async function querySendPulseEmailStatus({
+  messageId,
+  toEmail,
+  limit = 20,
+  platformEnv
+}: {
+  messageId?: string | null;
+  toEmail?: string | null;
+  limit?: number;
+  platformEnv?: any;
+}): Promise<{ ok: true; items: any[] } | { ok: false; status: number }> {
+  const tokenRes = await resolveSendPulseAccessToken(platformEnv);
+  if (!tokenRes.ok) return { ok: false, status: tokenRes.status };
+
+  const headers = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${tokenRes.token}`
+  };
+
+  try {
+    if (messageId) {
+      const res = await fetch(`https://api.sendpulse.com/smtp/emails/${encodeURIComponent(messageId)}`, { headers });
+      if (!res.ok) return { ok: false, status: res.status };
+      const data: any = await res.json().catch(() => null);
+      if (!data) return { ok: true, items: [] };
+      return { ok: true, items: Array.isArray(data) ? data : [data] };
+    }
+
+    const params = new URLSearchParams();
+    params.set('limit', String(Math.max(1, Math.min(limit, 100))));
+    if (toEmail) params.set('recipient', toEmail);
+    const res = await fetch(`https://api.sendpulse.com/smtp/emails?${params.toString()}`, { headers });
+    if (!res.ok) return { ok: false, status: res.status };
+    const data: any = await res.json().catch(() => []);
+    return { ok: true, items: Array.isArray(data) ? data : [] };
+  } catch {
+    return { ok: false, status: 500 };
   }
 }

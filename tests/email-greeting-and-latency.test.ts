@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   executeYugabyteSql: vi.fn(),
   withYugabyteTransaction: vi.fn(),
   sendBrevoEmail: vi.fn(),
+  sendSendPulseEmail: vi.fn(),
   checkAuthRateLimit: vi.fn(),
   checkEmailChangeAbuse: vi.fn()
 }));
@@ -15,6 +16,10 @@ vi.mock('$lib/server/yugabyte', () => ({
 
 vi.mock('$lib/server/brevo', () => ({
   sendBrevoEmail: mocks.sendBrevoEmail
+}));
+
+vi.mock('$lib/server/providers/sendpulse', () => ({
+  sendSendPulseEmail: mocks.sendSendPulseEmail
 }));
 
 vi.mock('$lib/server/auth-rate-limit', () => ({
@@ -55,6 +60,7 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
     vi.clearAllMocks();
     clearRecipientContactCache();
     mocks.sendBrevoEmail.mockResolvedValue({ success: true, status: 201, messageId: '<ok@brevo>' });
+    mocks.sendSendPulseEmail.mockResolvedValue({ success: true, status: 201, provider: 'sendpulse', messageId: '<ok@sendpulse>' });
     mocks.checkAuthRateLimit.mockResolvedValue('allowed');
     mocks.checkEmailChangeAbuse.mockResolvedValue('allowed');
   });
@@ -213,6 +219,8 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
               subject: '[Project Nox] 2FA ativado',
               html_body: '<p>Olá, awerkori3</p>',
               text_body: 'Olá, awerkori3',
+              event_type: 'SECURITY_2FA_ENABLED',
+              provider: 'sendpulse',
               attempts: 0
             }
           ]
@@ -238,10 +246,10 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
     expect(res.emailQueued).toBe(true);
     expect(res.outboxId).toBe('outbox-2fa-1');
 
-    // Allow scheduled microtask immediate dispatch to run and call Brevo
+    // Allow scheduled microtask immediate dispatch to run and call SendPulse
     await new Promise((r) => setTimeout(r, 20));
     expect(outboxClaims).toEqual(['outbox-2fa-1']);
-    expect(mocks.sendBrevoEmail).toHaveBeenCalledTimes(1);
+    expect(mocks.sendSendPulseEmail).toHaveBeenCalledTimes(1);
 
     // Bounded concurrency + burst queue guard rejects overflow (> 12 active + 32 queued) safely
     let release!: () => void;

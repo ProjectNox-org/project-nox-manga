@@ -140,7 +140,10 @@ describe('Scan archives, office docs, Unicode headers, and fault-injection resil
       );
       CREATE TABLE public.scan_email_outbox_ysql (
         id uuid PRIMARY KEY, recipient_email text NOT NULL, subject text NOT NULL, html_body text NOT NULL,
-        text_body text, priority text, status text NOT NULL DEFAULT 'PENDING', delivery_status text,
+        text_body text, priority text, event_type text, provider text,
+        entity_type text, entity_id text, expires_at timestamptz, metadata jsonb,
+        failure_class text, deferred_count integer NOT NULL DEFAULT 0,
+        status text NOT NULL DEFAULT 'PENDING', delivery_status text,
         attempts integer NOT NULL DEFAULT 0, worker_id text, lease_expires_at timestamptz,
         scheduled_at timestamptz NOT NULL DEFAULT now(), send_started_at timestamptz,
         provider_request_key text, provider_message_id text, sent_at timestamptz, last_error text
@@ -338,8 +341,8 @@ describe('Scan archives, office docs, Unicode headers, and fault-injection resil
 
   it('fault-injection #117: queues Brevo 503 failure for retry and sends on recovery', async () => {
     await activeDb.query(
-      `INSERT INTO public.scan_email_outbox_ysql (id, recipient_email, subject, html_body, status, attempts, scheduled_at)
-       VALUES ($1, 'qa@example.com', 'Atribuição P0', '<p>Teste</p>', 'PENDING', 0, now() - interval '5 seconds')`,
+      `INSERT INTO public.scan_email_outbox_ysql (id, recipient_email, subject, html_body, event_type, provider, status, attempts, scheduled_at)
+       VALUES ($1, 'qa@example.com', 'Confirmação P0', '<p>Teste</p>', 'AUTH_CONFIRMATION', 'brevo', 'PENDING', 0, now() - interval '5 seconds')`,
       [ids.outboxId]
     );
 

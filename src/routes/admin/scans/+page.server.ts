@@ -239,21 +239,51 @@ export const actions: Actions = {
       return fail(400, { message: 'Status ou scan inválidos.' });
     }
 
+    let scanInfo: { name: string; prevStatus: string } | null;
     try {
-      const changed = await withYugabyteTransaction(platform?.env, async (db: any) => {
+      scanInfo = await withYugabyteTransaction(platform?.env, async (db: any) => {
         const { rows: [prev] } = await db.query(`SELECT name, status FROM public.scans WHERE id = $1 FOR UPDATE`, [scanId]);
-        if (!prev) return false;
+        if (!prev) return null;
         await db.query(`UPDATE public.scans SET status = $1, updated_at = now() WHERE id = $2`, [status, scanId]);
         await db.query(
           `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, scan_name, reason, metadata)
            VALUES ($1, 'SET_SCAN_STATUS', $2, $3, $4, $5::jsonb)`,
           [locals.user.id, scanId, prev.name, reason, JSON.stringify({ status, previous_status: prev.status })]
         );
-        return true;
+        return { name: prev.name, prevStatus: prev.status };
       });
-      if (!changed) return fail(404, { message: 'Scan não encontrada.' });
+      if (!scanInfo) return fail(404, { message: 'Scan não encontrada.' });
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao atualizar status da scan.' });
+    }
+
+    if (scanInfo.prevStatus !== status) {
+      try {
+        const leaders = await executeYugabyteSql<{ user_id: string }>(
+          `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN') AND COALESCE(hidden_by_admin, false) = false`,
+          [scanId],
+          platform?.env
+        );
+        for (const l of leaders.rows || []) {
+          await createNotification({
+            recipientUserId: l.user_id,
+            actorUserId: locals.user.id,
+            type: 'SYSTEM',
+            title: `Status da Scan alterado: ${scanInfo.name} (${status})`,
+            body: `A administração alterou o status da Scan "${scanInfo.name}" de ${scanInfo.prevStatus} para ${status}.\n\nMotivo: ${reason}`,
+            deepLink: `/scan?id=${scanId}`,
+            context: scanInfo.name,
+            meta: {
+              Scan: scanInfo.name,
+              'Status anterior': scanInfo.prevStatus,
+              'Novo status': status,
+              Motivo: reason
+            },
+            priority: 'URGENT',
+            platform
+          }).catch(() => {});
+        }
+      } catch { /* best effort */ }
     }
 
     invalidateAdminScansCache();
@@ -273,7 +303,23 @@ export const actions: Actions = {
       return fail(400, { message: 'Scan e novo dono são obrigatórios.' });
     }
 
+    let previousOwnerIds: string[];
+    let recoveredScanName: string;
     try {
+      const prevOwners = await executeYugabyteSql<{ user_id: string }>(
+        `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role = 'OWNER'`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ user_id: string }> }));
+      previousOwnerIds = (prevOwners.rows || []).map((r) => r.user_id).filter((id) => id && id !== newOwnerId);
+
+      const scanRow = await executeYugabyteSql<{ name: string }>(
+        `SELECT name FROM public.scans WHERE id = $1 LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string }> }));
+      recoveredScanName = scanRow.rows[0]?.name || 'Scan';
+
       await executeYugabyteSql(
         `UPDATE public.scan_members SET role = 'MEMBER' WHERE scan_id = $1 AND role = 'OWNER';`,
         [scanId],
@@ -294,6 +340,34 @@ export const actions: Actions = {
       ).catch((e: any) => console.error('[ADMIN_SCANS_AUDIT_FAIL]', 'RECOVER_OWNERSHIP', e?.message || e));
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao recuperar ownership da scan.' });
+    }
+
+    await createNotification({
+      recipientUserId: newOwnerId,
+      actorUserId: locals.user.id,
+      type: 'SYSTEM',
+      title: `Posse administrativa atribuída: ${recoveredScanName}`,
+      body: `Você foi definido(a) pela administração como novo Dono (OWNER) da Scan "${recoveredScanName}".\n\nMotivo: ${reason}`,
+      deepLink: `/scan?id=${scanId}`,
+      context: recoveredScanName,
+      meta: { Scan: recoveredScanName, Cargo: 'Dono (OWNER)', Motivo: reason },
+      priority: 'URGENT',
+      platform
+    }).catch(() => {});
+
+    for (const prevOwnerId of previousOwnerIds) {
+      await createNotification({
+        recipientUserId: prevOwnerId,
+        actorUserId: locals.user.id,
+        type: 'SYSTEM',
+        title: `Posse da Scan transferida pela administração: ${recoveredScanName}`,
+        body: `A liderança máxima (OWNER) da Scan "${recoveredScanName}" foi reatribuída pela administração.\n\nMotivo: ${reason}`,
+        deepLink: `/scan?id=${scanId}`,
+        context: recoveredScanName,
+        meta: { Scan: recoveredScanName, Motivo: reason },
+        priority: 'URGENT',
+        platform
+      }).catch(() => {});
     }
 
     invalidateAdminScansCache();
@@ -566,11 +640,15 @@ export const actions: Actions = {
 
     try {
       if (actionType === 'APPROVE') {
-        const updateRes = await executeYugabyteSql(
+        const updateRes = await executeYugabyteSql<{
+          scan_id: string;
+          work_id: string;
+          requested_by: string | null;
+        }>(
           `UPDATE public.scan_project_requests
            SET status = 'APPROVED', reviewed_by = $2, reviewed_at = now()
            WHERE id = $1
-           RETURNING scan_id, work_id;`,
+           RETURNING scan_id, work_id, requested_by;`,
           [requestId, locals.user!.id],
           platform?.env
         );
@@ -584,15 +662,65 @@ export const actions: Actions = {
             [row.work_id, row.scan_id],
             platform?.env
           );
+          if (row.requested_by) {
+            const info = await executeYugabyteSql<{ work_title: string | null; scan_name: string | null }>(
+              `SELECT w.title AS work_title, s.name AS scan_name
+                 FROM public.works w, public.scans s
+                WHERE w.id = $1 AND s.id = $2 LIMIT 1`,
+              [row.work_id, row.scan_id],
+              platform?.env
+            ).catch(() => ({ rows: [] as Array<{ work_title: string | null; scan_name: string | null }> }));
+            const workTitle = info.rows[0]?.work_title || 'Obra';
+            const scanName = info.rows[0]?.scan_name || 'Scan';
+            await createNotification({
+              recipientUserId: row.requested_by,
+              actorUserId: locals.user.id,
+              type: 'SYSTEM',
+              title: 'Obra vinculada com sucesso!',
+              body: `A solicitação de vínculo da obra "${workTitle}" para a Scan "${scanName}" foi aprovada pela administração.`,
+              deepLink: `/scan?id=${row.scan_id}&tab=obras`,
+              context: `${workTitle} — ${scanName}`,
+              meta: { Obra: workTitle, Scan: scanName },
+              platform
+            }).catch(() => {});
+          }
         }
       } else {
-        await executeYugabyteSql(
+        const rejRes = await executeYugabyteSql<{
+          scan_id: string;
+          work_id: string;
+          requested_by: string | null;
+        }>(
           `UPDATE public.scan_project_requests
            SET status = 'REJECTED', reviewed_by = $2, reviewed_at = now(), rejection_reason = $3
-           WHERE id = $1;`,
+           WHERE id = $1
+           RETURNING scan_id, work_id, requested_by;`,
           [requestId, locals.user!.id, reason],
           platform?.env
         );
+        const row = rejRes.rows[0];
+        if (row?.requested_by) {
+          const info = await executeYugabyteSql<{ work_title: string | null; scan_name: string | null }>(
+            `SELECT w.title AS work_title, s.name AS scan_name
+               FROM public.works w, public.scans s
+              WHERE w.id = $1 AND s.id = $2 LIMIT 1`,
+            [row.work_id, row.scan_id],
+            platform?.env
+          ).catch(() => ({ rows: [] as Array<{ work_title: string | null; scan_name: string | null }> }));
+          const workTitle = info.rows[0]?.work_title || 'Obra';
+          const scanName = info.rows[0]?.scan_name || 'Scan';
+          await createNotification({
+            recipientUserId: row.requested_by,
+            actorUserId: locals.user.id,
+            type: 'SYSTEM',
+            title: 'Solicitação de vínculo de obra recusada',
+            body: `A solicitação de vínculo da obra "${workTitle}" para a Scan "${scanName}" foi recusada.${reason ? `\n\nMotivo: ${reason}` : ''}`,
+            deepLink: `/scan?id=${row.scan_id}&tab=obras`,
+            context: `${workTitle} — ${scanName}`,
+            meta: { Obra: workTitle, Scan: scanName, ...(reason ? { Motivo: reason } : {}) },
+            platform
+          }).catch(() => {});
+        }
       }
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao revisar pedido de projeto' });

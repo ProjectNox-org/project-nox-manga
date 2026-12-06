@@ -13,6 +13,7 @@
 // the custom header below is metadata only and delivery is at-least-once.
 
 import { type sendBrevoEmail } from './brevo';
+import { computeOutboxRetryDisposition } from './email-outbox-reliability';
 import { sendTransactionalEmail } from './email-service';
 import { withYugabyteTransaction } from './yugabyte';
 
@@ -148,7 +149,10 @@ export async function completeAccountEmailOutbox(
     retryInSeconds,
     provider,
     providerMessageId,
-    providerLatencyMs
+    providerLatencyMs,
+    deliveryStatus,
+    failureClass,
+    incrementDeferred
   }: {
     id: string;
     leaseVersion: number | string;
@@ -158,6 +162,9 @@ export async function completeAccountEmailOutbox(
     provider?: string | null;
     providerMessageId?: string | null;
     providerLatencyMs?: number | null;
+    deliveryStatus?: string | null;
+    failureClass?: string | null;
+    incrementDeferred?: boolean;
   }
 ): Promise<boolean> {
   return withYugabyteTransaction(env, async (client) => {
@@ -172,27 +179,62 @@ export async function completeAccountEmailOutbox(
                 provider = COALESCE($6::text, provider),
                 provider_message_id = COALESCE($7::text, provider_message_id),
                 provider_latency_ms = COALESCE($8::int, provider_latency_ms),
+                delivery_status = COALESCE($9::text, delivery_status),
+                failure_class = CASE WHEN $3 = 'SENT' THEN NULL ELSE COALESCE($10::text, failure_class) END,
+                deferred_count = COALESCE(deferred_count, 0) + $11::int,
                 lease_expires_at = NULL,
                 worker_id = NULL
           WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
-        [id, leaseVersion, status, error ?? null, retryInSeconds ?? null, provider ?? null, providerMessageId ?? null, providerLatencyMs ?? null]
+        [
+          id,
+          leaseVersion,
+          status,
+          error ?? null,
+          retryInSeconds ?? null,
+          provider ?? null,
+          providerMessageId ?? null,
+          providerLatencyMs ?? null,
+          deliveryStatus ?? null,
+          failureClass ?? null,
+          incrementDeferred ? 1 : 0
+        ]
       );
       return res.rowCount === 1;
     } catch (colErr: any) {
       if (colErr?.code !== '42703') throw colErr;
-      const res = await client.query(
-        `UPDATE public.account_email_outbox
-            SET status = $3,
-                sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
-                terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
-                last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
-                scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
-                lease_expires_at = NULL,
-                worker_id = NULL
-          WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
-        [id, leaseVersion, status, error ?? null, retryInSeconds ?? null]
-      );
-      return res.rowCount === 1;
+      try {
+        const res = await client.query(
+          `UPDATE public.account_email_outbox
+              SET status = $3,
+                  sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
+                  terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
+                  last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
+                  scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
+                  provider = COALESCE($6::text, provider),
+                  provider_message_id = COALESCE($7::text, provider_message_id),
+                  provider_latency_ms = COALESCE($8::int, provider_latency_ms),
+                  lease_expires_at = NULL,
+                  worker_id = NULL
+            WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
+          [id, leaseVersion, status, error ?? null, retryInSeconds ?? null, provider ?? null, providerMessageId ?? null, providerLatencyMs ?? null]
+        );
+        return res.rowCount === 1;
+      } catch (legacyErr: any) {
+        if (legacyErr?.code !== '42703') throw legacyErr;
+        const res = await client.query(
+          `UPDATE public.account_email_outbox
+              SET status = $3,
+                  sent_at = CASE WHEN $3 = 'SENT' THEN now() ELSE sent_at END,
+                  terminal_at = CASE WHEN $3 IN ('SENT', 'FAILED') THEN now() ELSE NULL END,
+                  last_error = CASE WHEN $4::text IS NULL THEN last_error ELSE left($4::text, ${MAX_ERROR_CHARS}) END,
+                  scheduled_at = CASE WHEN $3 = 'PENDING' THEN now() + ((COALESCE($5::int, ${ACCOUNT_EMAIL_RETRY_SECONDS[0]}) || ' seconds')::interval) ELSE scheduled_at END,
+                  lease_expires_at = NULL,
+                  worker_id = NULL
+            WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
+          [id, leaseVersion, status, error ?? null, retryInSeconds ?? null]
+        );
+        return res.rowCount === 1;
+      }
     }
   });
 }
@@ -262,6 +304,9 @@ export async function processAccountEmailOutbox({
     let provider: string | null = null;
     let providerMessageId: string | null = null;
     let providerLatencyMs: number | null = null;
+    let deliveryStatus: string | null;
+    let failureClass: string | null = null;
+    let incrementDeferred = false;
 
     try {
       const result = send
@@ -282,6 +327,7 @@ export async function processAccountEmailOutbox({
             customHeaders: { 'X-Provider-Request-Key': `${row.id}:${row.lease_version}` },
             tags: ['email-change-notice'],
             outboxId: row.id,
+            expiresAt: (row as any).expires_at ?? undefined,
             platformEnv: env
           });
       provider = (result as any)?.provider || null;
@@ -289,24 +335,32 @@ export async function processAccountEmailOutbox({
       providerLatencyMs = typeof (result as any)?.latencyMs === 'number' ? Math.round((result as any).latencyMs) : null;
       if (result.success) {
         status = 'SENT';
-      } else if (result.isPermanentFailure) {
-        status = 'FAILED';
-        error = result.error || 'permanent_failure';
-      } else if (Number(row.attempts) >= ACCOUNT_EMAIL_MAX_ATTEMPTS) {
-        status = 'FAILED';
-        error = result.error || 'attempts_exhausted';
+        deliveryStatus = providerMessageId ? 'ACCEPTED' : 'ACCEPTED_NO_ID';
       } else {
-        status = 'PENDING';
-        retryInSeconds = result.retryAfterSeconds || nextRetrySeconds(Number(row.attempts));
-        error = result.error || 'transient_failure';
+        const disp = computeOutboxRetryDisposition(result, {
+          attempts: Number(row.attempts),
+          createdAt: (row as any).created_at,
+          fallbackBackoffSeconds: nextRetrySeconds(Number(row.attempts))
+        });
+        // Preserve account_email_outbox CHECK (status IN ('PENDING','PROCESSING','SENT','FAILED'))
+        // while keeping DELIVERY_UNCERTAIN recorded in delivery_status/failure_class without blind resend.
+        status = disp.status === 'DELIVERY_UNCERTAIN' ? 'FAILED' : disp.status;
+        deliveryStatus = disp.status === 'DELIVERY_UNCERTAIN' ? 'DELIVERY_UNCERTAIN' : disp.deliveryStatus;
+        failureClass = disp.failureClass;
+        retryInSeconds = status === 'PENDING' ? disp.retryAfterSeconds : null;
+        incrementDeferred = disp.incrementDeferred;
+        error = result.error || (status === 'FAILED' ? 'delivery_failed_or_uncertain' : 'transient_failure');
       }
     } catch (err: any) {
       // No payload, no address: only the error class is persisted.
       error = err?.name || 'send_threw';
+      failureClass = 'TRANSIENT';
       if (Number(row.attempts) >= ACCOUNT_EMAIL_MAX_ATTEMPTS) {
         status = 'FAILED';
+        deliveryStatus = 'FAILED';
       } else {
         status = 'PENDING';
+        deliveryStatus = 'RETRYING';
         retryInSeconds = nextRetrySeconds(Number(row.attempts));
       }
     }
@@ -323,7 +377,10 @@ export async function processAccountEmailOutbox({
       retryInSeconds,
       provider,
       providerMessageId,
-      providerLatencyMs
+      providerLatencyMs,
+      deliveryStatus,
+      failureClass,
+      incrementDeferred
     });
     if (!persisted) {
       stats.skipped += 1;

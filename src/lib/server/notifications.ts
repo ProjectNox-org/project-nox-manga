@@ -1,5 +1,10 @@
 import { sendTransactionalEmail } from './email-service';
 import { isAutomatedTestRuntime, isEmailSinkEnabled, isTestOrSyntheticPayload } from './email-guard';
+import {
+  computeOutboxRetryDisposition,
+  reconcileOutboxItemWithProvider,
+  verifyOutboxItemEligibility
+} from './email-outbox-reliability';
 import { inferLegacyOutboxRouting, resolveEmailRoute } from './email-router';
 import { generateEmailHtml } from './email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
@@ -26,6 +31,7 @@ export type NotificationType =
   | 'TASK_ASSIGNED'
   | 'STAGE_READY'
   | 'PIPELINE_STAGE_AVAILABLE'
+  | 'SCAN_CHAPTER_PUBLISHED'
   | 'TASK_REMINDER_STALE'
   | 'STAGE_UNCLAIMED_REMINDER'
   | 'DEADLINE_WARNING'
@@ -36,8 +42,13 @@ export type NotificationType =
   | 'SECURITY_2FA_ENABLED'
   | 'SECURITY_2FA_DISABLED'
   | 'SECURITY_RECOVERY_CODES_REGENERATED'
+  | 'SECURITY_SESSIONS_REVOKED'
+  | 'ACCOUNT_STATUS_CHANGED'
   | 'SCAN_INVITE'
   | 'SCAN_ROLE_UPDATED'
+  | 'SCAN_MEMBER_REMOVED'
+  | 'SCAN_OWNERSHIP_TRANSFER'
+  | 'STAFF_ROLE_UPDATED'
   | 'QC_ISSUE'
   | 'REWORK'
   | 'APPLICATION'
@@ -48,6 +59,8 @@ export type NotificationType =
   | 'TICKET_SCAN_APPLICATION'
   | 'TICKET_REPORT'
   | 'TICKET_MODERATION'
+  | 'TICKET_WORK_REQUEST'
+  | 'TICKET_ASSIGNED'
   | 'SYSTEM_ANNOUNCEMENT'
   | 'GENERIC'
   | 'SYSTEM';
@@ -68,6 +81,8 @@ export interface CreateNotificationParams {
   scanId?: string | null;
   priority?: NotificationPriority;
   dedupeKey?: string;
+  expiresAt?: string | Date | null;
+  metadata?: Record<string, any> | null;
   skipEmail?: boolean;
   platform?: any;
 }
@@ -103,12 +118,13 @@ export const READER_ACTIVITY_EMAIL_DISABLED_TYPES = new Set<string>([
   'WORK_UPDATED',
   'REPLY_COMMENT',
   'COMMENT',
+  'REPLY_CHAT',
   'LEVEL_UP',
   'ACHIEVEMENT',
-  'MURAL_POST',
   'LIKE',
   'REACTION',
-  'GENERIC'
+  'GENERIC',
+  'SECURITY_EMAIL_CHANGED'
 ]);
 
 export function isReaderActivityEmailDisabled(
@@ -118,17 +134,20 @@ export function isReaderActivityEmailDisabled(
   if (READER_ACTIVITY_EMAIL_DISABLED_TYPES.has(type)) {
     return true;
   }
-  if ((type === 'MENTION' || type === 'ROLE_MENTION' || type === 'REPLY_CHAT') && (ctx?.entityType === 'COMMENT' || !ctx?.scanId)) {
+  if ((type === 'MENTION' || type === 'ROLE_MENTION' || type === 'MURAL_POST') && (ctx?.entityType === 'COMMENT' || !ctx?.scanId)) {
     return true;
   }
-  return false;
+  return !resolveEmailRoute(type, ctx).sendEmail;
 }
 
 function isMandatoryOperationalType(
   type: string,
   ctx?: { scanId?: string | null; entityType?: string | null }
 ): boolean {
-  if (type === 'REPLY_CHAT') {
+  if (type === 'SECURITY_EMAIL_CHANGED' || type === 'REPLY_CHAT') {
+    return false;
+  }
+  if (type === 'MURAL_POST') {
     return Boolean(ctx?.scanId) && ctx?.entityType !== 'COMMENT';
   }
   return (
@@ -137,11 +156,11 @@ function isMandatoryOperationalType(
     type.startsWith('TICKET_') ||
     type.startsWith('TASK_') ||
     type.startsWith('STAGE_') ||
-    type.startsWith('PIPELINE_') ||
     type.startsWith('SCAN_') ||
     type.startsWith('DEADLINE_') ||
+    type === 'ACCOUNT_STATUS_CHANGED' ||
+    type === 'STAFF_ROLE_UPDATED' ||
     type === 'QC_ISSUE' ||
-    type === 'REWORK' ||
     type === 'APPLICATION' ||
     type === 'APPLICATION_RECEIVED' ||
     type === 'APPLICATION_APPROVED' ||
@@ -201,13 +220,19 @@ async function resolveNotificationEligibility(
       email: false
     };
   }
-  if (type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type === 'MURAL_POST' || type === 'LIKE' || type === 'REACTION' || type === 'GENERIC') {
+  if (type === 'LEVEL_UP' || type === 'ACHIEVEMENT' || type === 'LIKE' || type === 'REACTION' || type === 'GENERIC') {
     return {
       inApp: prefs.inapp_activity !== false,
       email: false
     };
   }
-  return { inApp: true, email: !emailDisabled };
+  if (type === 'MURAL_POST') {
+    return {
+      inApp: prefs.inapp_activity !== false,
+      email: !emailDisabled
+    };
+  }
+  return { inApp: true, email: resolveEmailRoute(type, ctx).sendEmail && !emailDisabled };
 }
 
 /**
@@ -239,6 +264,8 @@ export async function createNotification(
     scanId = null,
     priority = 'NORMAL',
     dedupeKey,
+    expiresAt = null,
+    metadata = null,
     skipEmail = false,
     platform: paramPlatform
   } = params;
@@ -260,7 +287,8 @@ export async function createNotification(
   if (!eligibility.inApp) {
     return { notificationId: null, emailQueued: false };
   }
-  const effectiveSkipEmail = skipEmail || !eligibility.email;
+  const routeCheck = resolveEmailRoute(type, { scanId, entityType });
+  const effectiveSkipEmail = skipEmail || !eligibility.email || !routeCheck.sendEmail;
 
   // 2. Chave determinística de deduplicação
   const cleanDedupeKey = dedupeKey || `${type}:${recipientUserId}:${entityId || deepLink || Date.now()}`;
@@ -358,23 +386,38 @@ export async function createNotification(
       const outboxPriority = (
         type === 'STAGE_READY' ||
         type === 'TASK_ASSIGNED' ||
+        type === 'DEADLINE_WARNING' ||
         type === 'QC_ISSUE' ||
-        type === 'REWORK' ||
+        type === 'MURAL_POST' ||
         type === 'APPLICATION_APPROVED' ||
         type === 'TICKET_SCAN_APPLICATION' ||
         type === 'TICKET_MODERATION' ||
+        type === 'TICKET_ASSIGNED' ||
+        type === 'STAFF_ROLE_UPDATED' ||
+        type === 'ACCOUNT_STATUS_CHANGED' ||
         type === 'SECURITY_PASSWORD_CHANGED' ||
-        type === 'SECURITY_EMAIL_CHANGED' ||
         type === 'SECURITY_2FA_ENABLED' ||
         type === 'SECURITY_2FA_DISABLED' ||
         type === 'SECURITY_RECOVERY_CODES_REGENERATED' ||
-        type === 'SCAN_INVITE'
+        type === 'SECURITY_SESSIONS_REVOKED' ||
+        type === 'SCAN_INVITE' ||
+        type === 'SCAN_MEMBER_REMOVED' ||
+        type === 'SCAN_OWNERSHIP_TRANSFER'
       ) ? 'HIGH' : 'NORMAL';
 
       const emailIdempotencyKey = `email:${notificationId}`;
       const routeDecision = resolveEmailRoute(type, { scanId, entityType });
+      const expiresAtIso =
+        expiresAt instanceof Date
+          ? expiresAt.toISOString()
+          : typeof expiresAt === 'string' && expiresAt.trim()
+            ? expiresAt
+            : null;
+      const serializedMetadata = metadata ? JSON.stringify(metadata) : null;
 
-      if (
+      if (!routeDecision.sendEmail) {
+        console.warn('[NOTIF_OUTBOX_BLOCKED_UNCLASSIFIED]', { type: routeDecision.eventType });
+      } else if (
         !isAutomatedTestRuntime() &&
         !isEmailSinkEnabled(platform?.env) &&
         isTestOrSyntheticPayload({ toEmail: recipientEmail, subject: subject || title })
@@ -386,9 +429,10 @@ export async function createNotification(
         try {
           outboxRes = await executeYugabyteSql<{ id: string }>(
             `INSERT INTO public.scan_email_outbox_ysql (
-               scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider
+               scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key,
+               event_type, provider, entity_type, entity_id, expires_at, metadata
              ) VALUES (
-               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::jsonb
              )
              ON CONFLICT (idempotency_key) DO NOTHING
              RETURNING id;`,
@@ -402,7 +446,11 @@ export async function createNotification(
               outboxPriority,
               emailIdempotencyKey,
               routeDecision.eventType,
-              routeDecision.provider
+              routeDecision.provider,
+              entityType || null,
+              entityId || null,
+              expiresAtIso,
+              serializedMetadata
             ],
             platform?.env
           );
@@ -411,9 +459,9 @@ export async function createNotification(
             try {
               outboxRes = await executeYugabyteSql<{ id: string }>(
                 `INSERT INTO public.scan_email_outbox_ysql (
-                   scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key
+                   scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider
                  ) VALUES (
-                   $1, $2, $3, $4, $5, $6, $7, $8
+                   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
                  )
                  ON CONFLICT (idempotency_key) DO NOTHING
                  RETURNING id;`,
@@ -425,12 +473,14 @@ export async function createNotification(
                   html,
                   text || null,
                   outboxPriority,
-                  emailIdempotencyKey
+                  emailIdempotencyKey,
+                  routeDecision.eventType,
+                  routeDecision.provider
                 ],
                 platform?.env
               );
-            } catch (legacyColErr: any) {
-              if (legacyColErr?.code === '42703') {
+            } catch (midColErr: any) {
+              if (midColErr?.code === '42703') {
                 outboxRes = await executeYugabyteSql<{ id: string }>(
                   `INSERT INTO public.scan_email_outbox_ysql (
                      scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key
@@ -451,7 +501,7 @@ export async function createNotification(
                   platform?.env
                 );
               } else {
-                throw legacyColErr;
+                throw midColErr;
               }
             }
           } else {
@@ -537,8 +587,58 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
   const details: any[] = [];
   const rowsToProcess = claimed.rows || [];
   const OUTBOX_WORKER_CONCURRENCY = 4;
+  const shortCircuitedProviders = new Map<string, any>();
+
+  const persistCancel = async (item: any, reason: string) => {
+    await executeYugabyteSql(
+      `UPDATE public.scan_email_outbox_ysql
+          SET status='CANCELLED', delivery_status='SKIPPED', last_error=$2,
+              send_started_at=NULL, lease_expires_at=NULL
+        WHERE id=$1`,
+      [item.id, `ineligible:${reason}`.slice(0, 300)],
+      platformEnv
+    ).catch(() => {});
+  };
 
   const processItem = async (item: any) => {
+    const inferred = inferLegacyOutboxRouting(item);
+    const routeCheck = resolveEmailRoute(inferred.eventType, {
+      scanId: item.scan_id ?? null,
+      entityType: item.entity_type ?? null
+    });
+
+    if (!routeCheck.sendEmail) {
+      await executeYugabyteSql(
+        `UPDATE public.scan_email_outbox_ysql
+            SET status='FAILED', delivery_status='BLOCKED', failure_class='PERMANENT_4XX',
+                last_error=$2, send_started_at=NULL, lease_expires_at=NULL
+          WHERE id=$1`,
+        [item.id, `unclassified_or_disabled:${inferred.eventType}`.slice(0, 300)],
+        platformEnv
+      ).catch(async (err: any) => {
+        if (err?.code === '42703') {
+          await executeYugabyteSql(
+            `UPDATE public.scan_email_outbox_ysql
+                SET status='FAILED', delivery_status='BLOCKED', last_error=$2,
+                    send_started_at=NULL, lease_expires_at=NULL
+              WHERE id=$1`,
+            [item.id, `unclassified_or_disabled:${inferred.eventType}`.slice(0, 300)],
+            platformEnv
+          );
+        }
+      });
+      failed++;
+      details.push({ id: item.id, status: 'FAILED', provider: inferred.provider, reason: 'blocked_route' });
+      return;
+    }
+
+    const eligibility = await verifyOutboxItemEligibility(item, inferred.eventType, platformEnv);
+    if (!eligibility.eligible) {
+      await persistCancel(item, eligibility.reason || 'ineligible');
+      details.push({ id: item.id, status: 'CANCELLED', provider: inferred.provider, reason: eligibility.reason });
+      return;
+    }
+
     const requestKey = `${item.id}:${item.attempts || 1}`;
     await executeYugabyteSql(
       `UPDATE public.scan_email_outbox_ysql
@@ -547,44 +647,58 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
       [item.id, requestKey],
       platformEnv
     );
-    const inferred = inferLegacyOutboxRouting(item);
-    const result = await sendTransactionalEmail({
-      eventType: inferred.eventType,
-      toEmail: item.recipient_email,
-      subject: item.subject,
-      htmlContent: item.html_body,
-      textContent: item.text_body || undefined,
-      customHeaders: { 'X-Nox-Outbox-Id': item.id, 'X-Nox-Request-Key': requestKey },
-      tags: ['nox', inferred.provider, String(item.priority || 'normal').toLowerCase()],
-      scanId: item.scan_id ?? null,
-      preferredProvider: inferred.immutableSender ? 'sender' : inferred.provider,
-      outboxId: item.id,
-      platformEnv
-    });
+
+    const effectiveProvider = routeCheck.immutableSender ? 'sender' : inferred.provider;
+    const cachedCircuit = shortCircuitedProviders.get(effectiveProvider);
+    const fallbackEnabled =
+      String(platformEnv?.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK || process.env.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK || '').toLowerCase();
+    const canBypassCircuitViaFallback =
+      !routeCheck.immutableSender && routeCheck.fallbackProvider && (fallbackEnabled === '1' || fallbackEnabled === 'true');
+
+    const result =
+      cachedCircuit && !canBypassCircuitViaFallback
+        ? { ...cachedCircuit, sentToNetwork: false }
+        : await sendTransactionalEmail({
+            eventType: inferred.eventType,
+            toEmail: item.recipient_email,
+            subject: item.subject,
+            htmlContent: item.html_body,
+            textContent: item.text_body || undefined,
+            customHeaders: { 'X-Nox-Outbox-Id': item.id, 'X-Nox-Request-Key': requestKey },
+            tags: ['nox', inferred.provider, String(item.priority || 'normal').toLowerCase()],
+            scanId: item.scan_id ?? null,
+            entityType: item.entity_type ?? null,
+            expiresAt: item.expires_at ?? undefined,
+            preferredProvider: inferred.immutableSender ? 'sender' : inferred.provider,
+            outboxId: item.id,
+            platformEnv
+          });
+
     const usedProvider = result.provider || inferred.provider;
     const latencyMs = typeof result.latencyMs === 'number' ? Math.round(result.latencyMs) : null;
     const createdAtMs = item.created_at ? Date.parse(String(item.created_at)) : Number.NaN;
     const enqueuedToSentMs = Number.isFinite(createdAtMs) ? Math.max(0, Date.now() - createdAtMs) : null;
 
-    if (result.success && result.messageId) {
+    if (result.success) {
+      const deliveryStatus = result.messageId ? 'ACCEPTED' : 'ACCEPTED_NO_ID';
       try {
         await executeYugabyteSql(
           `UPDATE public.scan_email_outbox_ysql
-           SET status='SENT', delivery_status='ACCEPTED', provider_message_id=$2,
+           SET status='SENT', delivery_status=$7, provider_message_id=$2,
                provider=$3, event_type=COALESCE(event_type, $4), provider_latency_ms=$5, enqueued_to_sent_ms=$6,
-               sent_at=now(), last_error=NULL, lease_expires_at=NULL
+               failure_class=NULL, sent_at=now(), last_error=NULL, lease_expires_at=NULL
            WHERE id=$1`,
-          [item.id, result.messageId, usedProvider, inferred.eventType, latencyMs, enqueuedToSentMs],
+          [item.id, result.messageId || null, usedProvider, inferred.eventType, latencyMs, enqueuedToSentMs, deliveryStatus],
           platformEnv
         );
       } catch (colErr: any) {
         if (colErr?.code === '42703') {
           await executeYugabyteSql(
             `UPDATE public.scan_email_outbox_ysql
-             SET status='SENT', delivery_status='ACCEPTED', provider_message_id=$2,
+             SET status='SENT', delivery_status=$3, provider_message_id=$2,
                  sent_at=now(), last_error=NULL, lease_expires_at=NULL
              WHERE id=$1`,
-            [item.id, result.messageId],
+            [item.id, result.messageId || null, deliveryStatus],
             platformEnv
           );
         } else {
@@ -592,31 +706,38 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
         }
       }
       sent++;
-      details.push({ id: item.id, status: 'SENT', provider: usedProvider, latencyMs });
+      details.push({ id: item.id, status: 'SENT', deliveryStatus, provider: usedProvider, latencyMs });
     } else {
-      const retryAfter = result.retryAfterSeconds
-        ? result.retryAfterSeconds
-        : result.isRateLimit
-          ? 60
-          : Math.min(1800, Math.pow(2, Math.min(item.attempts || 1, 4)) * 60);
-      const permanent = !!result.isPermanentFailure || (!result.isDomainUnverified && (item.attempts || 1) >= 5);
+      const disp = computeOutboxRetryDisposition(result, {
+        attempts: item.attempts || 1,
+        createdAt: item.created_at
+      });
+      if (disp.isShortCircuitProvider && !shortCircuitedProviders.has(usedProvider)) {
+        shortCircuitedProviders.set(usedProvider, result);
+      }
+
       try {
         await executeYugabyteSql(
           `UPDATE public.scan_email_outbox_ysql
-           SET status=$2, delivery_status=$3, last_error=$4,
-               scheduled_at=now() + ($5::text || ' seconds')::interval,
+           SET status=$2, delivery_status=$3, failure_class=$9, last_error=$4,
+               scheduled_at=CASE WHEN $2 = 'PENDING' THEN now() + ($5::text || ' seconds')::interval ELSE scheduled_at END,
+               deferred_count=COALESCE(deferred_count, 0) + $10::int,
                provider=$6, event_type=COALESCE(event_type, $7), provider_latency_ms=$8,
-               send_started_at=NULL, lease_expires_at=NULL
+               send_started_at=CASE WHEN $11::boolean THEN send_started_at ELSE NULL END,
+               lease_expires_at=NULL
            WHERE id=$1`,
           [
             item.id,
-            permanent ? 'FAILED' : 'PENDING',
-            permanent ? 'FAILED' : 'RETRYING',
+            disp.status,
+            disp.deliveryStatus,
             result.error || `${usedProvider} delivery failed`,
-            retryAfter,
+            disp.retryAfterSeconds,
             usedProvider,
             inferred.eventType,
-            latencyMs
+            latencyMs,
+            disp.failureClass,
+            disp.incrementDeferred ? 1 : 0,
+            disp.preserveSendStartedAt
           ],
           platformEnv
         );
@@ -625,10 +746,18 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
           await executeYugabyteSql(
             `UPDATE public.scan_email_outbox_ysql
              SET status=$2, delivery_status=$3, last_error=$4,
-                 scheduled_at=now() + ($5::text || ' seconds')::interval,
-                 send_started_at=NULL, lease_expires_at=NULL
+                 scheduled_at=CASE WHEN $2 = 'PENDING' THEN now() + ($5::text || ' seconds')::interval ELSE scheduled_at END,
+                 send_started_at=CASE WHEN $6::boolean THEN send_started_at ELSE NULL END,
+                 lease_expires_at=NULL
              WHERE id=$1`,
-            [item.id, permanent ? 'FAILED' : 'PENDING', permanent ? 'FAILED' : 'RETRYING', result.error || `${usedProvider} delivery failed`, retryAfter],
+            [
+              item.id,
+              disp.status === 'DELIVERY_UNCERTAIN' ? 'PROCESSING' : disp.status,
+              disp.status === 'DELIVERY_UNCERTAIN' ? 'DELIVERY_UNCERTAIN' : disp.deliveryStatus,
+              result.error || `${usedProvider} delivery failed`,
+              disp.retryAfterSeconds,
+              disp.preserveSendStartedAt
+            ],
             platformEnv
           );
         } else {
@@ -636,7 +765,13 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
         }
       }
       failed++;
-      details.push({ id: item.id, status: permanent ? 'FAILED' : 'RETRYING', provider: usedProvider });
+      details.push({
+        id: item.id,
+        status: disp.status,
+        deliveryStatus: disp.deliveryStatus,
+        failureClass: disp.failureClass,
+        provider: usedProvider
+      });
     }
   };
 
@@ -670,17 +805,50 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
 export async function reconcileUncertainEmailOutbox(limit = 10, platformEnv?: any) {
   try {
     const bounded = Math.max(1, Math.min(Number(limit) || 10, 100));
-    const rows = await executeYugabyteSql<{ id: string }>(
-      `SELECT id FROM public.scan_email_outbox_ysql
-        WHERE status = 'PROCESSING' AND send_started_at IS NOT NULL
-          AND send_started_at < now() - interval '5 minutes'
-          AND (lease_expires_at IS NULL OR lease_expires_at < now())
-        ORDER BY send_started_at
+    const rows = await executeYugabyteSql<any>(
+      `SELECT id, recipient_email, subject, send_started_at, provider, provider_message_id, scan_id, event_type, idempotency_key, created_at
+         FROM public.scan_email_outbox_ysql
+        WHERE status = 'DELIVERY_UNCERTAIN'
+           OR (status = 'PROCESSING' AND send_started_at IS NOT NULL
+               AND send_started_at < now() - interval '5 minutes'
+               AND (lease_expires_at IS NULL OR lease_expires_at < now()))
+        ORDER BY send_started_at NULLS LAST
         LIMIT $1`,
       [bounded],
       platformEnv
     );
-    return { reconciled: 0, retried: 0, waiting: rows.rows.length, error: false };
+
+    let reconciled = 0;
+    let waiting = 0;
+    for (const row of rows.rows || []) {
+      if (!row?.recipient_email) {
+        waiting++;
+        continue;
+      }
+      const outcome = await reconcileOutboxItemWithProvider(row, platformEnv);
+      if (outcome.action === 'reconciled_sent') {
+        const deliveryStatus = outcome.delivered ? 'DELIVERED' : 'ACCEPTED';
+        await executeYugabyteSql(
+          `UPDATE public.scan_email_outbox_ysql
+              SET status = 'SENT',
+                  delivery_status = $2,
+                  provider_message_id = COALESCE($3, provider_message_id),
+                  provider_event = COALESCE($4, provider_event),
+                  delivered_at = CASE WHEN $5::boolean THEN COALESCE(delivered_at, now()) ELSE delivered_at END,
+                  sent_at = COALESCE(sent_at, now()),
+                  last_error = NULL,
+                  lease_expires_at = NULL
+            WHERE id = $1`,
+          [row.id, deliveryStatus, outcome.messageId || null, outcome.providerEvent || 'reconciled', Boolean(outcome.delivered)],
+          platformEnv
+        ).catch(() => {});
+        reconciled++;
+      } else {
+        waiting++;
+      }
+    }
+
+    return { reconciled, retried: 0, waiting, error: false };
   } catch {
     return { reconciled: 0, retried: 0, waiting: 0, error: true };
   }
@@ -796,13 +964,30 @@ export async function getGlobalAdminUserIds(platformEnv?: any): Promise<string[]
 }
 
 /**
- * Busca todos os membros com acesso editorial/staff (ADMIN e STAFF_SITE não suspensos)
+ * Busca administradores e moderadores responsáveis por moderação, parcerias e vínculos de obras.
+ */
+export async function getAdminAndModeratorUserIds(platformEnv?: any): Promise<string[]> {
+  try {
+    const res = await executeYugabyteSql(
+      `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'MODERATOR') AND suspended = false;`,
+      [],
+      platformEnv
+    );
+    return Array.from(new Set((res.rows || []).map((r: any) => r.user_id)));
+  } catch (e) {
+    console.warn('[NOTIF] Erro ao buscar admins e moderadores:', e);
+    return [];
+  }
+}
+
+/**
+ * Busca todos os membros com acesso editorial/staff (ADMIN, MODERATOR, STAFF_SITE e EDITOR não suspensos)
  * Garante lista única de IDs sem repetição, mesmo se um usuário possuir múltiplos papéis
  */
 export async function getStaffAndAdminUserIds(platformEnv?: any): Promise<string[]> {
   try {
     const res = await executeYugabyteSql(
-      `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'STAFF_SITE') AND suspended = false;`,
+      `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR') AND suspended = false;`,
       [],
       platformEnv
     );
@@ -814,25 +999,39 @@ export async function getStaffAndAdminUserIds(platformEnv?: any): Promise<string
 }
 
 /**
- * Notifica administradores sobre nova inscrição de scan
+ * Notifica administradores e moderadores sobre nova inscrição de scan
  */
 export async function notifyAdminsForScanApplication(params: {
   scanName: string;
   applicantName?: string;
   scanSlug: string;
+  requestId?: string | null;
   platform?: any;
 }) {
-  const adminIds = await getGlobalAdminUserIds();
+  const adminIds = await getAdminAndModeratorUserIds(params.platform?.env);
   const results = [];
   const senderName = params.applicantName || 'Um usuário';
+  const deepLink = params.requestId
+    ? `/admin/tickets?tab=scans&ticket=${encodeURIComponent(params.requestId)}`
+    : '/admin/tickets?tab=scans';
+  const meta: Record<string, string> = {
+    Scan: params.scanName,
+    Slug: params.scanSlug,
+    Responsável: senderName
+  };
+  if (params.requestId) meta['Solicitação'] = params.requestId;
+
   for (const adminId of adminIds) {
     const res = await createNotification({
       recipientUserId: adminId,
       type: 'TICKET_SCAN_APPLICATION',
       title: `Nova Inscrição de Scan: ${params.scanName}`,
-      body: `A equipe de tradução "${params.scanName}" enviou uma nova proposta de parceria no Project Nox através do responsável ${senderName}.\n\nAcesse a Central de Tickets para revisar o portfólio, redes e histórico da equipe antes da homologação.`,
-      deepLink: '/admin/tickets?tab=scans',
+      body: `A equipe de tradução "${params.scanName}" (/${params.scanSlug}) enviou uma nova proposta de parceria no Project Nox através do responsável ${senderName}.\n\nAcesse a Central de Tickets para revisar o portfólio, redes e histórico da equipe antes da homologação.`,
+      deepLink,
       context: params.scanName,
+      meta,
+      entityType: 'SCAN_PARTNER_REQUEST',
+      entityId: params.requestId || undefined,
       priority: 'URGENT',
       platform: params.platform
     });
@@ -842,20 +1041,77 @@ export async function notifyAdminsForScanApplication(params: {
 }
 
 /**
- * Notifica administradores sobre ocorrência de moderação
+ * Notifica administradores e moderadores sobre nova solicitação de vínculo de obra para Scan
+ */
+export async function notifyAdminsForWorkRequest(params: {
+  scanName: string;
+  workTitle: string;
+  applicantName?: string;
+  requestId?: string | null;
+  platform?: any;
+}) {
+  const adminIds = await getAdminAndModeratorUserIds(params.platform?.env);
+  const results = [];
+  const senderName = params.applicantName || 'Liderança da Scan';
+  const deepLink = params.requestId
+    ? `/admin/tickets?tab=obras&ticket=${encodeURIComponent(params.requestId)}`
+    : '/admin/tickets?tab=obras';
+  const meta: Record<string, string> = {
+    Obra: params.workTitle,
+    Scan: params.scanName,
+    Solicitante: senderName
+  };
+  if (params.requestId) meta['Ticket'] = params.requestId;
+
+  for (const adminId of adminIds) {
+    const res = await createNotification({
+      recipientUserId: adminId,
+      type: 'TICKET_WORK_REQUEST',
+      title: `Solicitação de Obra: ${params.workTitle} (${params.scanName})`,
+      body: `A Scan "${params.scanName}" solicitou vínculo com a obra "${params.workTitle}" (enviado por ${senderName}).\n\nAcesse a Central de Tickets para aprovar ou revisar o vínculo editorial.`,
+      deepLink,
+      context: `${params.workTitle} — ${params.scanName}`,
+      meta,
+      entityType: 'WORK_LINK_REQUEST',
+      entityId: params.requestId || undefined,
+      priority: 'NORMAL',
+      platform: params.platform
+    });
+    results.push(res);
+  }
+  return results;
+}
+
+/**
+ * Notifica administradores e moderadores sigilosamente sobre ocorrência de moderação
  */
 export async function notifyAdminsForModeration(params: {
   reason: string;
   details?: string;
   targetType: 'COMMENT' | 'USER';
+  reportId?: string | null;
   reporterName?: string;
+  targetLabel?: string;
+  contextLabel?: string;
   commentSnippet?: string;
   platform?: any;
 }) {
-  const adminIds = await getGlobalAdminUserIds();
+  const adminIds = await getAdminAndModeratorUserIds(params.platform?.env);
   const results = [];
-  const snippet = params.commentSnippet ? ` "${params.commentSnippet.slice(0, 80)}..."` : '';
-  const bodyText = `Uma nova ocorrência foi reportada pela comunidade para análise administrativa.\n\nAlvo: ${params.targetType === 'COMMENT' ? 'Comentário' : 'Perfil de Usuário'}\nMotivo: ${params.reason}${snippet ? '\nTrecho reportado: ' + snippet : ''}${params.details ? '\nObservações: ' + params.details : ''}\n\nAcesse a Central de Moderação para inspecionar o contexto e aplicar as medidas necessárias.`;
+  const snippet = params.commentSnippet ? `"${params.commentSnippet.slice(0, 120)}${params.commentSnippet.length > 120 ? '...' : ''}"` : '';
+  const targetKind = params.targetType === 'COMMENT' ? 'Comentário' : 'Perfil de Usuário';
+  const deepLink = params.reportId
+    ? `/admin/tickets?tab=moderacao&ticket=${encodeURIComponent(params.reportId)}`
+    : '/admin/tickets?tab=moderacao';
+  const meta: Record<string, string> = {
+    Alvo: params.targetLabel ? `${targetKind} (${params.targetLabel})` : targetKind,
+    Motivo: params.reason
+  };
+  if (params.contextLabel) meta['Local'] = params.contextLabel;
+  if (params.reporterName) meta['Reportado por'] = params.reporterName;
+  if (params.reportId) meta['Ticket'] = params.reportId;
+
+  const bodyText = `Uma nova ocorrência foi reportada para análise sigilosa da moderação.\n\nAlvo: ${meta.Alvo}\nMotivo: ${params.reason}${params.contextLabel ? `\nLocal: ${params.contextLabel}` : ''}${snippet ? `\nTrecho reportado: ${snippet}` : ''}${params.reporterName ? `\nReportado por: ${params.reporterName}` : ''}${params.details ? `\nObservações: ${params.details}` : ''}\n\nAcesse o ticket diretamente para inspecionar o contexto e aplicar as medidas cabíveis.`;
 
   for (const adminId of adminIds) {
     const res = await createNotification({
@@ -863,8 +1119,11 @@ export async function notifyAdminsForModeration(params: {
       type: 'TICKET_MODERATION',
       title: `Ocorrência de Moderação: ${params.reason}`,
       body: bodyText,
-      deepLink: '/admin/tickets?tab=moderacao',
-      context: params.targetType === 'COMMENT' ? 'Comentário Reportado' : 'Usuário Reportado',
+      deepLink,
+      context: params.targetLabel ? `${targetKind} — ${params.targetLabel}` : `${targetKind} Reportado`,
+      meta,
+      entityType: 'REPORT',
+      entityId: params.reportId || undefined,
       priority: 'URGENT',
       platform: params.platform
     });
@@ -874,18 +1133,33 @@ export async function notifyAdminsForModeration(params: {
 }
 
 /**
- * Notifica admins e staff site sobre relatório de conteúdo
+ * Notifica admins, moderadores e staff site sobre relatório de conteúdo
  */
 export async function notifyStaffForReport(params: {
   reason: string;
   details?: string;
   targetTitle: string;
   targetType: 'WORK' | 'CHAPTER';
+  reportId?: string | null;
+  workTitle?: string;
+  chapterDisplay?: string | null;
+  reporterName?: string;
   platform?: any;
 }) {
-  const staffIds = await getStaffAndAdminUserIds();
+  const staffIds = await getStaffAndAdminUserIds(params.platform?.env);
   const results = [];
-  const bodyText = `Um leitor identificou um problema em "${params.targetTitle}".\n\nTipo do problema: ${params.reason}${params.details ? '\nDetalhes informados: ' + params.details : ''}\n\nAcesse a Central de Tickets para verificar a obra, inspecionar o capítulo e corrigir o erro reportado.`;
+  const deepLink = params.reportId
+    ? `/admin/tickets?tab=relatorios&ticket=${encodeURIComponent(params.reportId)}`
+    : '/admin/tickets?tab=relatorios';
+  const meta: Record<string, string> = {
+    Obra: params.workTitle || params.targetTitle,
+    'Tipo do problema': params.reason
+  };
+  if (params.chapterDisplay) meta['Capítulo'] = params.chapterDisplay;
+  if (params.reporterName) meta['Reportado por'] = params.reporterName;
+  if (params.reportId) meta['Ticket'] = params.reportId;
+
+  const bodyText = `${params.reporterName ? `O leitor ${params.reporterName}` : 'Um leitor'} identificou um problema em "${params.targetTitle}".\n\nTipo do problema: ${params.reason}${params.details ? `\nDetalhes informados: ${params.details}` : ''}\n\nAcesse o ticket diretamente na Central de Tickets para verificar a obra, inspecionar o capítulo e corrigir o erro reportado.`;
 
   for (const staffId of staffIds) {
     const res = await createNotification({
@@ -893,8 +1167,11 @@ export async function notifyStaffForReport(params: {
       type: 'TICKET_REPORT',
       title: `Relatório de Conteúdo: ${params.targetTitle}`,
       body: bodyText,
-      deepLink: '/admin/tickets?tab=relatorios',
+      deepLink,
       context: params.targetTitle,
+      meta,
+      entityType: 'REPORT',
+      entityId: params.reportId || undefined,
       priority: 'NORMAL',
       platform: params.platform
     });

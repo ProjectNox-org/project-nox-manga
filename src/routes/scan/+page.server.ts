@@ -11,7 +11,7 @@ import {
 } from '$lib/server/scan-pipeline-notifications';
 import { publishProductionChapterToWebp } from '$lib/server/scan-chapter-publisher';
 import { deleteVaultObject } from '$lib/server/private-vault';
-import { createNotification } from '$lib/server/notifications';
+import { createNotification, notifyAdminsForScanApplication, notifyAdminsForWorkRequest } from '$lib/server/notifications';
 import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
 import { isCatalogChapterPublished } from '$lib/scan-published-items';
@@ -1904,12 +1904,22 @@ export const actions: Actions = {
       return fail(400, { message: 'Nome da scan e slug são obrigatórios.' });
     }
 
-    await executeYugabyteSql(
+    const insPartner = await executeYugabyteSql<{ id: string }>(
       `INSERT INTO public.scan_partner_requests
        (user_id, scan_name, scan_slug, description, discord, fluxer, website, sample_links)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       RETURNING id`,
       [locals.user.id, scanName, scanSlug, description, discord, fluxer, website, sampleLinks], platform?.env
     );
+    const applicantName = (locals.user as any)?.display_name || (locals.user as any)?.username || 'Usuário';
+    await notifyAdminsForScanApplication({
+      scanName,
+      applicantName,
+      scanSlug,
+      requestId: insPartner.rows[0]?.id || null,
+      platform
+    }).catch(() => {});
+    invalidateAdminTicketsCache();
     return { success: true, partnerRequested: true };
   },
 
@@ -2007,6 +2017,58 @@ export const actions: Actions = {
       );
       const created = result.rows[0]?.result;
       const [enriched] = created ? enrichInvitesWithPositions([created], scanPositions) : [created];
+
+      // Optional direct invite to a known platform member (keeps shareable code invites intact)
+      const targetUserIdRaw = String(formData.get('target_user_id') || '').trim();
+      const targetUsernameRaw = String(formData.get('target_username') || '').trim().replace(/^@/, '');
+      if (created?.code && (isValidUuid(targetUserIdRaw) || targetUsernameRaw)) {
+        try {
+          const targetLookup = isValidUuid(targetUserIdRaw)
+            ? await executeYugabyteSql<{ id: string }>(
+                `SELECT id FROM public.members WHERE id = $1::uuid LIMIT 1`,
+                [targetUserIdRaw],
+                platform?.env
+              )
+            : await executeYugabyteSql<{ id: string }>(
+                `SELECT id FROM public.members WHERE lower(username) = lower($1) LIMIT 1`,
+                [targetUsernameRaw],
+                platform?.env
+              );
+          const invitedUserId = targetLookup.rows[0]?.id;
+          if (invitedUserId && invitedUserId !== locals.user.id) {
+            const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+              `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+              [scanId],
+              platform?.env
+            ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+            const scanName = scanInfo.rows[0]?.name || 'Scan';
+            const roleDesc = plan.primaryPositionName || (plan.dbRole === 'ADMIN' ? 'Gerente' : 'Membro da Equipe');
+            await createScanNotification({
+              recipientUserId: invitedUserId,
+              actorUserId: locals.user.id,
+              type: 'SCAN_INVITE',
+              title: `Convite para integrar a equipe ${scanName}`,
+              body: `Você recebeu um convite direto para participar da Scan "${scanName}" na função de ${roleDesc}.\n\nEste convite expira em ${plan.hours}h.`,
+              deepLink: `/convite/${created.code}`,
+              scanId,
+              context: scanName,
+              meta: {
+                Scan: scanName,
+                Função: roleDesc,
+                Validade: `${plan.hours}h`
+              },
+              expiresAt: created.expires_at || new Date(Date.now() + plan.hours * 3600_000).toISOString(),
+              priority: 'HIGH',
+              dedupeKey: `scan_invite:${created.id || created.code}:${invitedUserId}`,
+              eventCategory: 'OPERATIONAL',
+              platform
+            }).catch(() => {});
+          }
+        } catch {
+          // Direct target delivery failure must not fail invite creation
+        }
+      }
+
       return { success: true, createdInvite: enriched };
     } catch (error: any) {
       const msg = String(error?.message || '');
@@ -2116,6 +2178,32 @@ export const actions: Actions = {
         );
       }
     }
+    if (targetUserId !== locals.user.id) {
+      const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+        `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null; slug: string | null }> }));
+      const scanName = scanInfo.rows[0]?.name || 'Scan';
+      const deepLink = scanInfo.rows[0]?.slug ? `/scan/${scanInfo.rows[0].slug}` : `/scan?id=${scanId}`;
+      await createScanNotification({
+        recipientUserId: targetUserId,
+        actorUserId: locals.user.id,
+        type: 'SCAN_ROLE_UPDATED',
+        title: `Suas permissões na ${scanName} foram atualizadas`,
+        body: `Seu papel ou cargos editoriais na equipe da Scan "${scanName}" foram atualizados pela liderança.`,
+        deepLink,
+        scanId,
+        context: scanName,
+        meta: {
+          Scan: scanName,
+          ...(role ? { 'Nível de acesso': role === 'ADMIN' ? 'Gerente' : 'Membro' } : {})
+        },
+        dedupeKey: `scan_role_manage:${scanId}:${targetUserId}:${Date.now()}`,
+        eventCategory: 'OPERATIONAL',
+        platform
+      }).catch(() => {});
+    }
     return { success: true, memberManaged: true };
   },
 
@@ -2135,6 +2223,29 @@ export const actions: Actions = {
       [scanId, targetUserId, newRole, locals.role, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Membro inexistente ou sem permissão.' });
+    if (targetUserId !== locals.user.id) {
+      const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+        `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null; slug: string | null }> }));
+      const scanName = scanInfo.rows[0]?.name || 'Scan';
+      const roleLabel = newRole === 'ADMIN' ? 'Gerente' : 'Membro';
+      await createScanNotification({
+        recipientUserId: targetUserId,
+        actorUserId: locals.user.id,
+        type: 'SCAN_ROLE_UPDATED',
+        title: `Cargo atualizado na ${scanName}: ${roleLabel}`,
+        body: `Seu nível de acesso na Scan "${scanName}" foi atualizado para ${roleLabel}.`,
+        deepLink: scanInfo.rows[0]?.slug ? `/scan/${scanInfo.rows[0].slug}` : `/scan?id=${scanId}`,
+        scanId,
+        context: scanName,
+        meta: { Scan: scanName, Cargo: roleLabel },
+        dedupeKey: `scan_role:${scanId}:${targetUserId}:${newRole}:${Date.now()}`,
+        eventCategory: 'OPERATIONAL',
+        platform
+      }).catch(() => {});
+    }
     return { success: true, memberUpdated: true };
   },
 
@@ -2185,6 +2296,28 @@ export const actions: Actions = {
       `UPDATE public.members SET equipped_scan_title_id = NULL WHERE id = $1 AND equipped_scan_title_id = $2`,
       [targetUserId, `scan:${scanId}`], platform?.env
     ).catch(() => {});
+    if (targetUserId !== locals.user.id) {
+      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+        `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+      const scanName = scanInfo.rows[0]?.name || 'Scan';
+      await createNotification({
+        recipientUserId: targetUserId,
+        actorUserId: locals.user.id,
+        type: 'SCAN_MEMBER_REMOVED',
+        title: `Você foi removido(a) da equipe ${scanName}`,
+        body: `Seu vínculo como membro da Scan "${scanName}" foi encerrado pela liderança da equipe.`,
+        deepLink: '/me',
+        scanId,
+        context: scanName,
+        meta: { Scan: scanName },
+        priority: 'HIGH',
+        dedupeKey: `scan_member_removed:${scanId}:${targetUserId}:${Date.now()}`,
+        platform
+      }).catch(() => {});
+    }
     return { success: true, memberRemoved: true, tasksReleased: activeCount };
   },
 
@@ -2207,6 +2340,29 @@ export const actions: Actions = {
       [scanId, targetUserId, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Apenas o Dono pode transferir a posse para outro membro.' });
+    if (targetUserId !== locals.user.id) {
+      const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+        `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null; slug: string | null }> }));
+      const scanName = scanInfo.rows[0]?.name || 'Scan';
+      await createScanNotification({
+        recipientUserId: targetUserId,
+        actorUserId: locals.user.id,
+        type: 'SCAN_OWNERSHIP_TRANSFER',
+        title: `Proposta de transferência de posse: ${scanName}`,
+        body: `O atual Dono da Scan "${scanName}" iniciou uma transferência de liderança máxima (OWNER) para você. Acesse o painel da Scan para aceitar ou recusar.`,
+        deepLink: scanInfo.rows[0]?.slug ? `/scan/${scanInfo.rows[0].slug}?tab=settings` : `/scan?id=${scanId}&tab=settings`,
+        scanId,
+        context: scanName,
+        meta: { Scan: scanName, Situação: 'Aguardando sua resposta' },
+        priority: 'URGENT',
+        dedupeKey: `scan_transfer_req:${scanId}:${result.rows[0]?.id || Date.now()}`,
+        eventCategory: 'OPERATIONAL',
+        platform
+      }).catch(() => {});
+    }
     return { success: true, transferRequested: true };
   },
 
@@ -2230,6 +2386,29 @@ export const actions: Actions = {
       `UPDATE public.scan_transfer_requests SET status = $2, responded_at = now() WHERE id = $1`,
       [requestId, accept ? 'ACCEPTED' : 'REJECTED'], platform?.env
     );
+    const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+      `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+      [transfer.scan_id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ name: string | null; slug: string | null }> }));
+    const scanName = scanInfo.rows[0]?.name || 'Scan';
+    await createScanNotification({
+      recipientUserId: transfer.from_user_id,
+      actorUserId: locals.user.id,
+      type: 'SCAN_OWNERSHIP_TRANSFER',
+      title: accept ? `Posse da ${scanName} aceita` : `Transferência de posse recusada (${scanName})`,
+      body: accept
+        ? `A transferência de liderança máxima (OWNER) da Scan "${scanName}" foi aceita e efetivada.`
+        : `A solicitação de transferência de posse da Scan "${scanName}" foi recusada pelo destinatário.`,
+      deepLink: scanInfo.rows[0]?.slug ? `/scan/${scanInfo.rows[0].slug}?tab=settings` : `/scan?id=${transfer.scan_id}&tab=settings`,
+      scanId: transfer.scan_id,
+      context: scanName,
+      meta: { Scan: scanName, Situação: accept ? 'Aceita e efetivada' : 'Recusada' },
+      priority: 'URGENT',
+      dedupeKey: `scan_transfer_resp:${requestId}:${accept ? 'acc' : 'rej'}`,
+      eventCategory: 'OPERATIONAL',
+      platform
+    }).catch(() => {});
     return { success: true, transferResponded: true, accepted: accept };
   },
 
@@ -2238,14 +2417,38 @@ export const actions: Actions = {
     const formData = await request.formData();
     const requestId = formData.get('request_id') as string;
 
-    const result = await executeYugabyteSql(
+    const result = await executeYugabyteSql<{ scan_id: string; to_user_id: string }>(
       `UPDATE public.scan_transfer_requests transfer SET status = 'CANCELLED', responded_at = now()
        WHERE transfer.id = $1 AND transfer.status = 'PENDING' AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = transfer.scan_id AND member.user_id = $2 AND member.role = 'OWNER'
-       )`,
+       )
+       RETURNING transfer.scan_id, transfer.to_user_id`,
       [requestId, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(404, { message: 'Transferência inexistente ou sem permissão.' });
+    const cancelled = result.rows[0];
+    if (cancelled?.to_user_id && cancelled.to_user_id !== locals.user.id) {
+      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+        `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [cancelled.scan_id],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+      const scanName = scanInfo.rows[0]?.name || 'Scan';
+      await createScanNotification({
+        recipientUserId: cancelled.to_user_id,
+        actorUserId: locals.user.id,
+        type: 'SCAN_OWNERSHIP_TRANSFER',
+        title: `Transferência de posse cancelada (${scanName})`,
+        body: `O Dono da Scan "${scanName}" cancelou a solicitação de transferência de posse pendente.`,
+        deepLink: `/scan?id=${cancelled.scan_id}`,
+        scanId: cancelled.scan_id,
+        context: scanName,
+        meta: { Scan: scanName, Situação: 'Cancelada' },
+        dedupeKey: `scan_transfer_cancel:${requestId}`,
+        eventCategory: 'OPERATIONAL',
+        platform
+      }).catch(() => {});
+    }
     return { success: true, transferCancelled: true };
   },
 
@@ -2343,7 +2546,7 @@ export const actions: Actions = {
     // 6. Invalidate tickets cache for real-time visibility in admin panel
     invalidateAdminTicketsCache();
 
-    // 7. Dispatch confirmation notification to the requester
+    // 7. Dispatch confirmation notification to the requester + ticket notification to Admins/Moderators
     try {
       await createNotification({
         recipientUserId: locals.user.id,
@@ -2352,6 +2555,20 @@ export const actions: Actions = {
         body: `Sua solicitação de vinculação da obra "${targetWork.title}" foi enviada com sucesso e está aguardando análise na Central de Tickets.`,
         deepLink: '/scan?tab=obras'
       }, platform);
+
+      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+        `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+      const requesterName = (locals.user as any)?.display_name || (locals.user as any)?.username || 'Liderança da Scan';
+      await notifyAdminsForWorkRequest({
+        scanName: scanInfo.rows[0]?.name || 'Scan',
+        workTitle: targetWork.title,
+        applicantName: requesterName,
+        requestId: insertRes.rows[0]?.id || null,
+        platform
+      });
     } catch (e: any) {
       console.warn('Failed to send request confirmation notification:', e?.message);
     }
@@ -2773,6 +2990,31 @@ export const actions: Actions = {
         [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId, isPrimary],
         platform?.env
       );
+      if (userId !== locals.user.id) {
+        const info = await executeYugabyteSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
+          `SELECT s.name AS scan_name, s.slug AS scan_slug, sp.name AS pos_name
+             FROM public.scans s LEFT JOIN public.scan_positions sp ON sp.id = $2::uuid
+            WHERE s.id = $1::uuid LIMIT 1`,
+          [scanId, positionId],
+          platform?.env
+        ).catch(() => ({ rows: [] as Array<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }> }));
+        const scanName = info.rows[0]?.scan_name || 'Scan';
+        const posName = info.rows[0]?.pos_name || 'Cargo editorial';
+        await createScanNotification({
+          recipientUserId: userId,
+          actorUserId: locals.user.id,
+          type: 'SCAN_ROLE_UPDATED',
+          title: `Novo cargo atribuído na ${scanName}: ${posName}`,
+          body: `Você recebeu a função editorial "${posName}" na equipe da Scan "${scanName}".`,
+          deepLink: info.rows[0]?.scan_slug ? `/scan/${info.rows[0].scan_slug}` : `/scan?id=${scanId}`,
+          scanId,
+          context: scanName,
+          meta: { Scan: scanName, Função: posName },
+          dedupeKey: `scan_pos_assign:${scanId}:${userId}:${positionId}:${Date.now()}`,
+          eventCategory: 'OPERATIONAL',
+          platform
+        }).catch(() => {});
+      }
       return { success: true, positionAssigned: true, data: result.rows[0]?.result };
     } catch (error: any) {
       const detail = String(error?.message || 'unknown');
@@ -2795,6 +3037,31 @@ export const actions: Actions = {
         [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
         platform?.env
       );
+      if (userId !== locals.user.id) {
+        const info = await executeYugabyteSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
+          `SELECT s.name AS scan_name, s.slug AS scan_slug, sp.name AS pos_name
+             FROM public.scans s LEFT JOIN public.scan_positions sp ON sp.id = $2::uuid
+            WHERE s.id = $1::uuid LIMIT 1`,
+          [scanId, positionId],
+          platform?.env
+        ).catch(() => ({ rows: [] as Array<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }> }));
+        const scanName = info.rows[0]?.scan_name || 'Scan';
+        const posName = info.rows[0]?.pos_name || 'Cargo editorial';
+        await createScanNotification({
+          recipientUserId: userId,
+          actorUserId: locals.user.id,
+          type: 'SCAN_ROLE_UPDATED',
+          title: `Cargo removido na ${scanName}: ${posName}`,
+          body: `A função editorial "${posName}" foi removida do seu perfil na equipe da Scan "${scanName}".`,
+          deepLink: info.rows[0]?.scan_slug ? `/scan/${info.rows[0].scan_slug}` : `/scan?id=${scanId}`,
+          scanId,
+          context: scanName,
+          meta: { Scan: scanName, 'Função removida': posName },
+          dedupeKey: `scan_pos_remove:${scanId}:${userId}:${positionId}:${Date.now()}`,
+          eventCategory: 'OPERATIONAL',
+          platform
+        }).catch(() => {});
+      }
       return { success: true, positionRemoved: true, data: result.rows[0]?.result };
     } catch (error: any) {
       const detail = String(error?.message || 'unknown');
@@ -2817,6 +3084,31 @@ export const actions: Actions = {
         [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
         platform?.env
       );
+      if (userId !== locals.user.id) {
+        const info = await executeYugabyteSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
+          `SELECT s.name AS scan_name, s.slug AS scan_slug, sp.name AS pos_name
+             FROM public.scans s LEFT JOIN public.scan_positions sp ON sp.id = $2::uuid
+            WHERE s.id = $1::uuid LIMIT 1`,
+          [scanId, positionId],
+          platform?.env
+        ).catch(() => ({ rows: [] as Array<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }> }));
+        const scanName = info.rows[0]?.scan_name || 'Scan';
+        const posName = info.rows[0]?.pos_name || 'Cargo editorial';
+        await createScanNotification({
+          recipientUserId: userId,
+          actorUserId: locals.user.id,
+          type: 'SCAN_ROLE_UPDATED',
+          title: `Função principal definida na ${scanName}: ${posName}`,
+          body: `Sua função principal na equipe da Scan "${scanName}" agora é "${posName}".`,
+          deepLink: info.rows[0]?.scan_slug ? `/scan/${info.rows[0].scan_slug}` : `/scan?id=${scanId}`,
+          scanId,
+          context: scanName,
+          meta: { Scan: scanName, 'Função principal': posName },
+          dedupeKey: `scan_pos_primary:${scanId}:${userId}:${positionId}:${Date.now()}`,
+          eventCategory: 'OPERATIONAL',
+          platform
+        }).catch(() => {});
+      }
       return { success: true, primaryPositionSet: true, data: result.rows[0]?.result };
     } catch (error: any) {
       const detail = String(error?.message || 'unknown');
@@ -2909,6 +3201,34 @@ export const actions: Actions = {
       [scanId, workId, stageId, title, description, assignedTo, locals.user.id, priority, dueAt ? new Date(dueAt).toISOString() : null], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pertence a esta Scan.' });
+    if (assignedTo && assignedTo !== locals.user.id) {
+      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+        `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+        [scanId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ name: string | null }> }));
+      const scanName = scanInfo.rows[0]?.name || 'Scan';
+      await createScanNotification({
+        recipientUserId: assignedTo,
+        actorUserId: locals.user.id,
+        type: 'TASK_ASSIGNED',
+        title: title,
+        body: description ? `${description}\n\nVocê foi designado(a) para esta tarefa na equipe ${scanName}.` : `Você foi designado(a) diretamente para esta tarefa na equipe ${scanName}.`,
+        deepLink: `/scan?id=${scanId}&tab=tasks`,
+        scanId,
+        context: scanName,
+        meta: {
+          Scan: scanName,
+          Tarefa: title,
+          Prioridade: priority
+        },
+        expiresAt: dueAt ? new Date(dueAt).toISOString() : undefined,
+        priority: priority === 'URGENT' ? 'URGENT' : 'NORMAL',
+        dedupeKey: `task_assigned:${result.rows[0]?.id || Date.now()}:${assignedTo}`,
+        eventCategory: 'PIPELINE',
+        platform
+      }).catch(() => {});
+    }
     return { success: true, taskCreated: true };
   },
 
@@ -2996,6 +3316,40 @@ export const actions: Actions = {
       [taskId, targetUserId, reason, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(404, { message: 'Tarefa não encontrada, destino inválido ou sem permissão.' });
+    if (targetUserId !== locals.user.id) {
+      const taskInfo = await executeYugabyteSql<{ scan_id: string; title: string; scan_name: string | null }>(
+        `SELECT t.scan_id, t.title, s.name AS scan_name
+           FROM public.scan_tasks t
+           JOIN public.scans s ON s.id = t.scan_id
+          WHERE t.id = $1::uuid LIMIT 1`,
+        [taskId],
+        platform?.env
+      ).catch(() => ({ rows: [] as Array<{ scan_id: string; title: string; scan_name: string | null }> }));
+      const t = taskInfo.rows[0];
+      if (t?.scan_id) {
+        await createScanNotification({
+          recipientUserId: targetUserId,
+          actorUserId: locals.user.id,
+          type: 'TASK_ASSIGNED',
+          title: `Tarefa transferida: ${t.title}`,
+          body: reason
+            ? `A tarefa "${t.title}" foi repassada diretamente para você.\n\nObservações: ${reason}`
+            : `A tarefa "${t.title}" na Scan "${t.scan_name || 'Scan'}" foi repassada diretamente para você.`,
+          deepLink: `/scan?id=${t.scan_id}&tab=tasks`,
+          scanId: t.scan_id,
+          context: t.scan_name || 'Scan',
+          meta: {
+            Scan: t.scan_name || 'Scan',
+            Tarefa: t.title,
+            ...(reason ? { Motivo: reason } : {})
+          },
+          priority: 'HIGH',
+          dedupeKey: `task_handoff:${taskId}:${targetUserId}:${Date.now()}`,
+          eventCategory: 'PIPELINE',
+          platform
+        }).catch(() => {});
+      }
+    }
 
     return { success: true, taskHandoff: true };
   },
@@ -5317,13 +5671,15 @@ export const actions: Actions = {
     if (!member && locals.role !== 'ADMIN') {
       return fail(403, { message: 'Acesso negado à Scan' });
     }
+    const canPinMural = locals.role === 'ADMIN' || ['OWNER', 'ADMIN'].includes(member?.role || '');
+    const effectiveIsPinned = Boolean(isPinned && canPinMural);
 
     const postResult = await executeYugabyteSql<any>(
       `INSERT INTO public.scan_mural_posts
        (scan_id, author_id, title, content, post_type, is_pinned, pinned_at, pinned_by)
        VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, CASE WHEN $6::boolean THEN now() ELSE NULL END, CASE WHEN $6::boolean THEN $2::uuid ELSE NULL END)
        RETURNING *`,
-      [scanId, locals.user.id, title, content, postType, isPinned], platform?.env
+      [scanId, locals.user.id, title, content, postType, effectiveIsPinned], platform?.env
     );
     const post = postResult.rows[0];
     if (!post) return fail(503, { message: 'Não foi possível publicar no mural agora.' });
@@ -5352,7 +5708,7 @@ export const actions: Actions = {
       }
     }
 
-    await dispatchScanMentions({
+    const mentionResult = await dispatchScanMentions({
       locals,
       text: content,
       scanId,
@@ -5360,8 +5716,67 @@ export const actions: Actions = {
       title: `Nova publicação no Mural: "${title}"`,
       deepLink: `/scan?id=${scanId}&tab=mural&postId=${post.id}`,
       contextType: 'MURAL',
+      dedupeId: `mural:${post.id}`,
       platform
-    }).catch(err => console.error('Error dispatching mural post mentions:', err));
+    }).catch(err => {
+      console.error('Error dispatching mural post mentions:', err);
+      return { count: 0, notifiedUserIds: [] as string[] };
+    });
+
+    // Anti-spam policy: send MURAL_POST external Sender email ONLY for important internal
+    // announcements (`AVISO`, `IMPORTANTE`) or leadership-pinned posts, deduplicating @mentioned members.
+    const postTypeUpper = postType.toUpperCase();
+    const isImportantMuralAnnouncement = ['AVISO', 'IMPORTANTE'].includes(postTypeUpper) || effectiveIsPinned;
+    if (isImportantMuralAnnouncement) {
+      try {
+        const [membersRes, scanRes] = await Promise.all([
+          executeYugabyteSql<{ user_id: string }>(
+            `SELECT user_id FROM public.scan_members WHERE scan_id = $1::uuid AND COALESCE(hidden_by_admin, false) = false`,
+            [scanId],
+            platform?.env
+          ),
+          executeYugabyteSql<{ name: string | null; slug: string | null }>(
+            `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
+            [scanId],
+            platform?.env
+          )
+        ]);
+        const scanName = scanRes.rows[0]?.name || 'Scan';
+        const deepLink = scanRes.rows[0]?.slug
+          ? `/scan/${scanRes.rows[0].slug}?tab=mural&postId=${post.id}`
+          : `/scan?id=${scanId}&tab=mural&postId=${post.id}`;
+        const alreadyMentioned = new Set(mentionResult?.notifiedUserIds || []);
+        const snippet = content.length > 350 ? `${content.slice(0, 347)}...` : content;
+
+        for (const m of membersRes.rows || []) {
+          if (m.user_id === locals.user.id || alreadyMentioned.has(m.user_id)) continue;
+          await createScanNotification({
+            recipientUserId: m.user_id,
+            actorUserId: locals.user.id,
+            type: 'MURAL_POST',
+            title: `${effectiveIsPinned ? '[Fixado] ' : ''}${title}`,
+            body: snippet,
+            deepLink,
+            scanId,
+            context: scanName,
+            meta: {
+              Scan: scanName,
+              Categoria: postTypeUpper === 'AVISO' ? 'Aviso Oficial' : postTypeUpper === 'IMPORTANTE' ? 'Importante' : 'Comunicado Fixado',
+              ...(effectiveIsPinned ? { Destaque: 'Fixado no Mural' } : {})
+            },
+            entityType: 'SCAN_MURAL',
+            entityId: post.id,
+            priority: 'HIGH',
+            dedupeKey: `mural_important:${post.id}:${m.user_id}`,
+            eventCategory: 'MURAL',
+            skipEmail: false,
+            platform
+          }).catch(() => {});
+        }
+      } catch (muralErr) {
+        console.error('Error dispatching important mural broadcast:', muralErr);
+      }
+    }
 
     return { success: true, muralPostCreated: true };
   },
@@ -5650,6 +6065,29 @@ export const actions: Actions = {
     } catch (error: any) {
       const detail = String(error?.message || 'unknown');
       return fail(/BULK_RANGE_INVALID|SCAN_MEMBERSHIP_REQUIRED|RAW_PROVIDER_REQUIRED/.test(detail) ? 400 : 503, { message: 'Não foi possível criar os capítulos em lote com segurança.' });
+    }
+
+    if (Number(resultData?.created || 0) > 0) {
+      try {
+        const createdRows = await executeYugabyteSql<{ id: string }>(
+          `SELECT id FROM public.scan_production_chapters
+            WHERE scan_id = $1::uuid AND work_id = $2::uuid
+              AND chapter_number BETWEEN $3 AND $4
+              AND status <> 'CANCELLED'
+            ORDER BY chapter_number ASC
+            LIMIT 25`,
+          [scanId, workId, fromNumber, toNumber],
+          platform?.env
+        );
+        for (const row of createdRows.rows || []) {
+          await notifyRawStageCreated({
+            scanId,
+            productionChapterId: row.id,
+            actorId: locals.user.id,
+            platform
+          }).catch(() => {});
+        }
+      } catch { /* best effort */ }
     }
 
     return { success: true, result: resultData };
@@ -5959,6 +6397,77 @@ export const actions: Actions = {
           ? 'A etapa, o membro de destino ou sua permissão mudou. Atualize a página.'
           : 'Não foi possível aplicar o override com segurança agora. Nenhuma alteração foi aplicada.'
       });
+    }
+
+    const actionUpper = action.trim().toUpperCase();
+    const stInfo = await executeYugabyteSql<{
+      scan_id: string;
+      production_chapter_id: string | null;
+      chapter_id: string | null;
+      chapter_number: number | null;
+      work_title: string | null;
+      scan_name: string | null;
+      scan_slug: string | null;
+      stage_name: string | null;
+      stage_slug: string | null;
+    }>(
+      `SELECT cs.scan_id, cs.production_chapter_id, cs.chapter_id,
+              pc.chapter_number, w.title AS work_title, s.name AS scan_name, s.slug AS scan_slug,
+              ws.name AS stage_name, ws.slug AS stage_slug
+         FROM public.scan_chapter_stages cs
+         JOIN public.scans s ON s.id = cs.scan_id
+         LEFT JOIN public.scan_production_chapters pc ON pc.id = COALESCE(cs.production_chapter_id, cs.chapter_id)
+         LEFT JOIN public.works w ON w.id = pc.work_id
+         LEFT JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
+        WHERE cs.id = $1::uuid LIMIT 1`,
+      [stageId],
+      platform?.env
+    ).catch(() => ({ rows: [] }));
+    const metaRow = stInfo.rows[0];
+    if (metaRow) {
+      if (actionUpper === 'TRANSFER' && targetUserId && targetUserId !== locals.user.id) {
+        const deepLink = metaRow.scan_slug
+          ? `/scan/${metaRow.scan_slug}?tab=pipeline&stage=${metaRow.stage_slug || ''}`
+          : `/scan?id=${metaRow.scan_id}&tab=tasks&stageId=${stageId}`;
+        await createScanNotification({
+          recipientUserId: targetUserId,
+          actorUserId: locals.user.id,
+          type: 'TASK_ASSIGNED',
+          title: `Etapa atribuída (${metaRow.stage_name || 'Etapa'}): ${metaRow.work_title || 'Obra'} Cap. #${metaRow.chapter_number ?? 1}`,
+          body: `A etapa "${metaRow.stage_name || 'Etapa'}" foi transferida diretamente para você pela liderança.\n\nJustificativa: ${reason}`,
+          deepLink,
+          scanId: metaRow.scan_id,
+          context: `${metaRow.scan_name || 'Scan'} • ${metaRow.stage_name || 'Etapa'}`,
+          meta: {
+            Obra: metaRow.work_title || 'Obra',
+            Capítulo: `#${metaRow.chapter_number ?? 1}`,
+            Etapa: metaRow.stage_name || 'Etapa',
+            Motivo: reason
+          },
+          entityType: 'STAGE',
+          entityId: stageId,
+          metadata: { stageId },
+          priority: 'HIGH',
+          dedupeKey: `override_transfer:${stageId}:${targetUserId}:${Date.now()}`,
+          eventCategory: 'PIPELINE',
+          platform
+        }).catch(() => {});
+      } else if (actionUpper === 'REOPEN' || actionUpper === 'RECLAIM') {
+        await notifyStageReleasedToQueue({
+          stageId,
+          actorId: locals.user.id,
+          reason,
+          platform
+        }).catch(() => {});
+      } else if (actionUpper === 'FORCE_COMPLETE' && (metaRow.production_chapter_id || metaRow.chapter_id)) {
+        await notifyUnlockedStagesOnCompletion({
+          scanId: metaRow.scan_id,
+          productionChapterId: metaRow.production_chapter_id || metaRow.chapter_id || '',
+          completedStageId: stageId,
+          actorId: locals.user.id,
+          platform
+        }).catch(() => {});
+      }
     }
 
     return { success: true, result: data };

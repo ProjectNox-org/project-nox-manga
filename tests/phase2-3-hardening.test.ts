@@ -44,17 +44,18 @@ describe('Phase 2-3 Security, Email & Notification Hardening', () => {
     expect(securityEmail.html).toContain('Aviso obrigatório de segurança e acesso da sua conta');
     expect(securityEmail.text).toContain('https://projectnox.org/me?tab=settings');
 
-    const chapterEmail = generateEmailHtml({
-      type: 'BULK_CHAPTERS',
-      recipientName: 'Leitor',
-      title: '3 novos capítulos publicados',
-      body: 'Confira os lançamentos.',
-      deepLink: '/obra/solo',
-      ctaLabel: 'Ler agora'
+    const staffEmail = generateEmailHtml({
+      type: 'STAFF_ROLE_UPDATED',
+      recipientName: 'Membro',
+      title: 'Promoção na Staff do Project Nox',
+      body: 'Você agora atua como Staff do Site.',
+      deepLink: '/admin',
+      ctaLabel: 'Acessar painel'
     });
 
-    expect(chapterEmail.html).toContain('/me?tab=notifications#preferencias');
-    expect(chapterEmail.text).toContain('/me?tab=notifications#preferencias');
+    expect(staffEmail.html).toContain('Comunicação operacional da equipe e plataforma');
+    expect(staffEmail.html).not.toContain('/me?tab=notifications#preferencias');
+    expect(staffEmail.text).toContain('https://projectnox.org/admin');
   });
 
   it('respects notification preferences for optional types while never suppressing SECURITY alerts', async () => {
