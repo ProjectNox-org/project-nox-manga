@@ -1,4 +1,3 @@
-import pg from 'pg';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -215,6 +214,64 @@ const inflight = new Map();
 const pathCache = new Map(); // mediaId -> file_path
 const negative = new Map(); // mediaId -> expiresAt
 
+// B-032/B-053: cache curto em memoria para evitar repetir getFile 400 contra bots alternativos
+const fallbackFailCache = new Map(); // `${tokenHash}:${providerKey}` -> expiresAt
+const FALLBACK_FAIL_TTL_MS = 10 * 60 * 1000;
+const FALLBACK_FAIL_MAX = 4096;
+
+function tokenKeyHash(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 12);
+}
+
+function isFallbackNegative(token, fileId) {
+  const key = `${tokenKeyHash(token)}:${fileId}`;
+  const exp = fallbackFailCache.get(key);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    fallbackFailCache.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markFallbackNegative(token, fileId) {
+  if (fallbackFailCache.size >= FALLBACK_FAIL_MAX) {
+    const firstKey = fallbackFailCache.keys().next().value;
+    if (firstKey) fallbackFailCache.delete(firstKey);
+  }
+  fallbackFailCache.set(`${tokenKeyHash(token)}:${fileId}`, Date.now() + FALLBACK_FAIL_TTL_MS);
+}
+
+function isInvalidFileIdError(err) {
+  if (!err) return false;
+  const txt = `${err.code || ''} ${err.description || ''} ${err.message || ''}`;
+  return err.status === 400 || /wrong file[_ ]?id|file_id_invalid|file_reference/i.test(txt);
+}
+
+function orderedFallbackBots(tokensMap, primaryBotRef, primaryToken) {
+  const out = [];
+  const seenTokens = new Set();
+  if (primaryToken) seenTokens.add(primaryToken);
+
+  const pushEntry = (ref, tk) => {
+    if (!tk || seenTokens.has(tk)) return;
+    seenTokens.add(tk);
+    out.push({ botRef: ref, token: tk });
+  };
+
+  if (primaryBotRef) {
+    pushEntry(`${primaryBotRef}_LEGACY`, tokensMap[`${primaryBotRef}_LEGACY`]);
+  }
+  for (const ref of Object.keys(tokensMap).sort((a, b) => {
+    const aLegacy = a.endsWith('_LEGACY') ? 0 : 1;
+    const bLegacy = b.endsWith('_LEGACY') ? 0 : 1;
+    return aLegacy - bLegacy || a.localeCompare(b);
+  })) {
+    pushEntry(ref, tokensMap[ref]);
+  }
+  return out;
+}
+
 async function tg(token, method, body) {
   const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST',
@@ -294,10 +351,14 @@ async function withRecoverySlot(fn) {
 const toChat = (id) => Number(`-100${id}`);
 
 export default async function mediaRoutes(app, opts) {
-  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  const pool = opts?.pool || new (await import('pg')).default.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  const tgFn = opts?.tg || tg;
+  const tgRetryFn = opts?.tgRetry || tgRetry;
+  const downloadFn = opts?.download || download;
+  const getTokens = () => (opts?.tokens ? opts.tokens : (loadTokens(), tokens));
   await fsp.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
   await cacheSweep();
-  app.log.info({ cache: CACHE_DIR, max: CACHE_MAX, bots: Object.keys(tokens).length }, 'media gateway');
+  app.log.info({ cache: CACHE_DIR, max: CACHE_MAX, bots: Object.keys(getTokens()).length }, 'media gateway');
 
   // encaminha a midia para um canal de destino e devolve buffer + file_id novo.
   // reaproveita media_recovery quando existir: nao encaminha de novo.
@@ -455,42 +516,78 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       return reply.send(fs.createReadStream(cachePath));
     } catch {}
 
-    loadTokens();
-    let token = tokens[row.bot_reference];
-    if (!token) {
-      for (const tk of Object.values(tokens)) { // BOT_QUALQUER: bot_reference legado sem token
-        if (!tk) continue;
-        try {
-          const chk = await tgRetry(tk, 'getFile', { file_id: row.provider_key });
-          if (chk && chk.file_path) { token = tk; break; }
-        } catch (e) {}
-      }
-    }
-    if (!token) {
+    const curTokens = getTokens();
+    const token = curTokens[row.bot_reference];
+    if (!token && Object.keys(curTokens).length === 0) {
       return sendNoStoreError(reply, 503, { erro: 'midia_sem_credencial', bot: row.bot_reference });
     }
 
-    const recoveryToken = tokens[RECOVERY_SRC_TOKEN];
+    const recoveryToken = curTokens[RECOVERY_SRC_TOKEN];
     let buffer;
     try {
       buffer = await inflight.get(id);
       if (!buffer) {
         const p = withSlot(async () => {
           const cachedPath = pathCache.get(id);
-          try {
-            const filePath = cachedPath || (await tg(token, 'getFile', { file_id: row.provider_key })).file_path;
+          const tryTokenDownload = async (activeToken) => {
+            const filePath = cachedPath || (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
             pathCache.set(id, filePath);
             try {
-              return await download(token, filePath);
+              return await downloadFn(activeToken, filePath);
             } catch (dlErr) {
               if (cachedPath) {
                 pathCache.delete(id);
-                const freshPath = (await tg(token, 'getFile', { file_id: row.provider_key })).file_path;
+                const freshPath = (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
                 pathCache.set(id, freshPath);
-                return await download(token, freshPath);
+                return await downloadFn(activeToken, freshPath);
               }
               throw dlErr;
             }
+          };
+
+          try {
+            if (token) {
+              try {
+                return await tryTokenDownload(token);
+              } catch (primaryErr) {
+                pathCache.delete(id);
+                if (!isInvalidFileIdError(primaryErr)) throw primaryErr;
+                const fallbacks = orderedFallbackBots(curTokens, row.bot_reference, token);
+                for (const fb of fallbacks) {
+                  if (isFallbackNegative(fb.token, row.provider_key)) continue;
+                  try {
+                    const got = await tgRetryFn(fb.token, 'getFile', { file_id: row.provider_key });
+                    if (got && got.file_path) {
+                      const dl = await downloadFn(fb.token, got.file_path);
+                      if (dl && dl.length) {
+                        req.log?.info?.({ id, bot: row.bot_reference, fallbackBot: fb.botRef }, 'midia recuperada por bot fallback');
+                        return dl;
+                      }
+                    }
+                  } catch (fbErr) {
+                    if (isInvalidFileIdError(fbErr)) markFallbackNegative(fb.token, row.provider_key);
+                  }
+                }
+                throw primaryErr;
+              }
+            }
+            const fallbacks = orderedFallbackBots(curTokens, row.bot_reference, null);
+            for (const fb of fallbacks) {
+              if (isFallbackNegative(fb.token, row.provider_key)) continue;
+              try {
+                const got = await tgRetryFn(fb.token, 'getFile', { file_id: row.provider_key });
+                if (got && got.file_path) {
+                  const dl = await downloadFn(fb.token, got.file_path);
+                  if (dl && dl.length) return dl;
+                }
+              } catch (fbErr) {
+                if (isInvalidFileIdError(fbErr)) markFallbackNegative(fb.token, row.provider_key);
+              }
+            }
+            const missingErr = new Error('midia_sem_credencial');
+            missingErr.status = 400;
+            missingErr.code = 'wrong file identifier';
+            throw missingErr;
           } catch (err) {
             pathCache.delete(id);
             if (!isRecoverable(err) || !recoveryToken) throw err;
@@ -528,15 +625,15 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
   });
 
   app.get('/midia/status', async () => {
-    loadTokens();
+    const curTokens = getTokens();
     let recuperacoes = null;
     try {
       const q = await pool.query('select count(*)::int as total, count(*) filter (where created_at >= date_trunc(\'day\', now()))::int as hoje from media_recovery');
       recuperacoes = q.rows[0];
     } catch {}
     return {
-      bots_configurados: Object.keys(tokens).length,
-      bots: Object.keys(tokens).sort(),
+      bots_configurados: Object.keys(curTokens).length,
+      bots: Object.keys(curTokens).sort(),
       cache_dir: CACHE_DIR,
       cache_bytes: cacheBytes,
       cache_max: CACHE_MAX,
