@@ -1108,15 +1108,16 @@
                   </button>
 
                   <div class="secondary-actions-row">
-                    <!-- Extra Action: Abrir leitor QC -->
+                    <!-- Extra Action: Visualizar capítulo (Leitor QC direto) -->
                     <button
                       type="button"
                       class="btn-action-secondary qc-reader-btn"
+                      data-testid="btn-qc-direct-reader"
                       onclick={() => handleOpenReader(item.ch)}
                       title="Abrir o leitor privado de revisão do QC"
                     >
                       <Eye size={13} class="text-purple-400" />
-                      <span>Abrir leitor QC</span>
+                      <span>Visualizar capítulo</span>
                     </button>
 
                     <!-- Dedicated Secondary Action: Ver detalhes da página do capítulo -->
@@ -4375,6 +4376,29 @@
       gap: 8px;
     }
 
+    .card-chapter-identity {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chapter-number-badge,
+    .stage-deadline-pill {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .my-card-quick-ops {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 6px;
+      width: 100%;
+    }
+
+    .btn-p0-quick-op {
+      justify-content: center;
+      min-height: 38px;
+    }
+
     .my-card-actions-row {
       width: 100%;
       display: flex;
@@ -5738,6 +5762,92 @@
     .btn-modal-confirm-purple {
       width: 100%;
       justify-content: center;
+    }
+  }
+
+  /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .editorial-header {
+      padding: 22px 26px;
+    }
+
+    .editorial-title {
+      font-size: 1.6rem;
+    }
+
+    .stage-pill-badge {
+      font-size: 0.84rem;
+      padding: 4px 12px;
+    }
+
+    .editorial-subtitle {
+      font-size: 0.96rem;
+    }
+
+    .header-stat-pill {
+      font-size: 0.9rem;
+      padding: 8px 16px;
+    }
+
+    .segment-btn {
+      min-height: 42px;
+      padding: 8px 18px;
+      font-size: 0.94rem;
+    }
+
+    .segment-badge {
+      font-size: 0.82rem;
+      padding: 2px 9px;
+    }
+
+    .mini-search-box {
+      min-width: 280px;
+      width: 320px;
+    }
+
+    .mini-search-input,
+    .mini-work-select {
+      min-height: 42px;
+      font-size: 0.92rem;
+    }
+
+    .editorial-card {
+      padding: 18px 22px;
+      min-height: 112px;
+    }
+
+    .card-top-cluster :global(.nox-work-cover) {
+      width: 58px !important;
+      height: 82px !important;
+      border-radius: 9px !important;
+    }
+
+    .card-work-title {
+      font-size: 1.08rem;
+    }
+
+    .chapter-number-badge,
+    .card-priority-pill,
+    .card-status-badge {
+      font-size: 0.84rem;
+      padding: 4px 11px;
+    }
+
+    .chapter-label-text {
+      font-size: 0.92rem;
+    }
+
+    .btn-editorial-claim,
+    .btn-action-open-work,
+    .btn-qc-quick-read,
+    .btn-action-leitor-inline,
+    .btn-action-view-details,
+    .btn-action-complete-prominent,
+    .btn-p0-quick-op,
+    .btn-p0-inline-delete {
+      min-height: 40px;
+      padding: 8px 16px;
+      font-size: 0.92rem;
     }
   }
 </style>

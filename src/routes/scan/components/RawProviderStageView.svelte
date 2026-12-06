@@ -236,7 +236,7 @@
     const result: any[] = [];
     for (const cs of chapterStages) {
       const slug = (cs.stage?.slug || '').toLowerCase();
-      if (slug === 'raw' || slug.includes('raw')) {
+      if (slug === 'raw' || slug === 'raw_provider') {
         const ch = chapters.find((c: any) => c.id === cs.production_chapter_id);
         if (ch) {
           const work = ch.work || works.find((w: any) => w.id === ch.work_id);
@@ -303,11 +303,14 @@
 
   // Current deliverable files for a chapter stage
   function getDeliverableFiles(cs: any, chId: string) {
-    return productionFiles.filter((f: any) =>
-      f.production_chapter_id === chId &&
-      (f.stage_id === cs.stage_id || (f.stage_slug || f.stage?.slug || '').toLowerCase().includes('raw')) &&
-      f.is_current
-    );
+    return productionFiles.filter((f: any) => {
+      const fSlug = (f.stage_slug || f.stage?.slug || '').toLowerCase();
+      return (
+        f.production_chapter_id === chId &&
+        (f.stage_id === cs.stage_id || fSlug === 'raw' || fSlug === 'raw_provider') &&
+        f.is_current
+      );
+    });
   }
 
   function formatPriority(priority?: string) {
@@ -2922,5 +2925,107 @@
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border-width: 0;
+  }
+
+  /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .raw-header {
+      padding: 22px 26px;
+    }
+
+    .raw-title {
+      font-size: 1.6rem;
+    }
+
+    .raw-stage-pill {
+      font-size: 0.84rem;
+      padding: 4px 12px;
+    }
+
+    .raw-subtitle {
+      font-size: 0.96rem;
+    }
+
+    .btn-novo-capitulo {
+      min-height: 42px;
+      padding: 0 20px;
+      font-size: 0.94rem;
+    }
+
+    .segment-btn {
+      min-height: 42px;
+      padding: 8px 18px;
+      font-size: 0.94rem;
+    }
+
+    .segment-badge {
+      font-size: 0.82rem;
+      padding: 2px 9px;
+    }
+
+    .search-mini-box {
+      min-width: 280px;
+      width: 320px;
+    }
+
+    .search-mini-input,
+    .work-mini-select {
+      min-height: 42px;
+      font-size: 0.92rem;
+    }
+
+    .raw-cards-list {
+      gap: 14px;
+    }
+
+    .raw-card {
+      padding: 18px 22px;
+      min-height: 112px;
+    }
+
+    .raw-card-top-row :global(.nox-work-cover) {
+      width: 58px !important;
+      height: 82px !important;
+      border-radius: 9px !important;
+    }
+
+    .card-work-title {
+      font-size: 1.08rem;
+    }
+
+    .chapter-badge,
+    .card-status-badge {
+      font-size: 0.84rem;
+      padding: 4px 11px;
+    }
+
+    .chapter-sublabel {
+      font-size: 0.92rem;
+    }
+
+    .btn-pegar-capitulo,
+    .btn-toggle-upload,
+    .btn-concluir-raw,
+    .btn-extend-inline,
+    .btn-raw-release-inline,
+    .btn-raw-delete-pipeline {
+      min-height: 40px;
+      padding: 8px 16px;
+      font-size: 0.92rem;
+    }
+
+    .workspace-empty-card {
+      max-width: 640px;
+      padding: 44px 36px;
+      margin: 24px auto;
+    }
+
+    .empty-heading {
+      font-size: 1.2rem;
+    }
+
+    .empty-subtext {
+      font-size: 0.96rem;
+    }
   }
 </style>

@@ -3,15 +3,10 @@
     CheckSquare,
     UserCheck,
     CheckCircle2,
-    Circle,
-    Plus,
-    User,
-    Award,
-    Sparkles
+    Circle
   } from '@lucide/svelte';
-  import { enhance } from '$app/forms';
 
-  let { team = [], isOwnerOrAdmin = false, scanId = '' } = $props();
+  let { team = [] } = $props();
 
   const DEFAULT_ONBOARDING_STEPS = [
     { id: 'discord', label: 'Entrar no Discord da Scan e obter cargos internos' },
@@ -41,7 +36,7 @@
     </div>
 
     <div class="steps-grid">
-      {#each DEFAULT_ONBOARDING_STEPS as step, index}
+      {#each DEFAULT_ONBOARDING_STEPS as step, index (step.id)}
         <div class="step-card">
           <div class="step-num">{index + 1}</div>
           <div class="step-info">
@@ -63,12 +58,14 @@
     </div>
 
     <div class="team-progress-list">
-      {#each team as member}
+      {#each team as member (member.id || member.user_id || member.username)}
         <div class="member-progress-card">
           <div class="member-info">
             <div class="member-main">
               <span class="member-name">{member.display_name || member.username}</span>
-              <span class="member-role {member.role.toLowerCase()}">{member.role}</span>
+              <span class="member-role {member.role.toLowerCase()}">
+                {member.role === 'OWNER' ? 'Dono' : member.role === 'ADMIN' ? 'Gerente' : member.role === 'UPLOADER' ? 'Uploader' : 'Membro'}
+              </span>
             </div>
             <span class="member-date">Entrou em {new Date(member.created_at).toLocaleDateString('pt-BR')}</span>
           </div>
@@ -87,7 +84,7 @@
           </div>
 
           <div class="checklist-items">
-            {#each DEFAULT_ONBOARDING_STEPS as step, i}
+            {#each DEFAULT_ONBOARDING_STEPS as step, i (step.id)}
               {@const isDone = member.role === 'OWNER' || member.role === 'ADMIN' || i < 4}
               <div class="check-item {isDone ? 'done' : ''}">
                 {#if isDone}

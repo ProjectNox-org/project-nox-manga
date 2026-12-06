@@ -846,7 +846,7 @@
           type="search"
           bind:value={searchQuery}
           oninput={() => (currentPage = 1)}
-          placeholder="Buscar obra ou cap..."
+          placeholder="Buscar obra ou capítulo..."
           class="compact-search-input"
           aria-label="Buscar capítulo publicado"
         />
@@ -3252,6 +3252,91 @@
 
     .scenarios-popover-menu {
       width: 230px;
+    }
+  }
+
+  /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .publicado-header-bar {
+      padding: 22px 26px;
+    }
+
+    .stage-main-title {
+      font-size: 1.6rem;
+    }
+
+    .discrete-stat-pill,
+    .preview-env-badge {
+      font-size: 0.84rem;
+      padding: 5px 12px;
+    }
+
+    .stage-sub-desc {
+      font-size: 0.96rem;
+    }
+
+    .stage-tab-btn {
+      min-height: 42px;
+      padding: 8px 16px;
+      font-size: 0.92rem;
+    }
+
+    .search-input-shell {
+      min-width: 280px;
+      width: 320px;
+    }
+
+    .compact-search-input,
+    .compact-work-select,
+    .compact-sort-select {
+      min-height: 42px;
+      font-size: 0.92rem;
+    }
+
+    .published-card {
+      padding: 18px 22px;
+    }
+
+    .published-card :global(.nox-work-cover) {
+      width: 58px !important;
+      height: 82px !important;
+      border-radius: 9px !important;
+    }
+
+    .work-title-text {
+      font-size: 1.08rem;
+    }
+
+    .chapter-display-title {
+      font-size: 0.96rem;
+    }
+
+    .meta-item,
+    .published-status-badge {
+      font-size: 0.84rem;
+    }
+
+    .btn-read-chapter,
+    .btn-toggle-details {
+      min-height: 40px;
+      padding: 8px 16px;
+      font-size: 0.92rem;
+    }
+
+    .empty-history-box {
+      max-width: 660px;
+      padding: 48px 36px;
+      margin: 28px auto;
+    }
+
+    .empty-title {
+      font-size: 1.25rem;
+    }
+
+    .empty-desc {
+      font-size: 0.96rem;
+      max-width: 520px;
+      margin: 8px auto 0;
     }
   }
 </style>

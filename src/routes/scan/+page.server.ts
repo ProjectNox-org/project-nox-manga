@@ -3229,12 +3229,13 @@ export const actions: Actions = {
     return { success: true, referenceDeleted: true };
   },
 
-  createWikiPage: async ({ request, locals, platform }) => {
+  createWikiPage: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = formData.get('scan_id') as string;
+    const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     const title = (formData.get('title') as string)?.trim();
-    const slug = (formData.get('slug') as string)?.trim() || title?.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const rawSlug = (formData.get('slug') as string)?.trim() || title?.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const slug = rawSlug || `artigo-${Date.now()}`;
     const category = (formData.get('category') as string)?.trim() || 'Geral';
     const content = (formData.get('content') as string)?.trim();
     const isPinned = formData.get('is_pinned') === 'true';
@@ -3245,7 +3246,7 @@ export const actions: Actions = {
       `INSERT INTO public.scan_wiki_pages
        (scan_id, title, slug, category, content, is_pinned, created_by, updated_by)
        SELECT $1,$2,$3,$4,$5,$6,$7,$7
-       WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7)
+       WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7 AND COALESCE(hidden_by_admin, false) = false)
        RETURNING id`,
       [scanId, title, slug, category, content, isPinned, locals.user.id], platform?.env
     );
@@ -4820,25 +4821,49 @@ export const actions: Actions = {
   createQcIssue: async ({ request, locals, url, params, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const chapterId = String(formData.get('chapterId') || '');
-    const pageNumber = Number(formData.get('pageNumber') || 1);
-    const issueType = String(formData.get('issueType') || 'TYPE');
+    const chapterId = String(formData.get('chapterId') || '').trim();
+    const pageNumber = Math.max(1, Number(formData.get('pageNumber') || 1) || 1);
+    const issueType = String(formData.get('issueType') || 'TYPE').trim().toUpperCase();
     const region = String(formData.get('region') || '').trim();
     let description = String(formData.get('description') || '').trim();
+    if (description.length < 2) {
+      return fail(400, { message: 'Descreva o apontamento com pelo menos 2 caracteres.' });
+    }
     if (region && !description.startsWith('[')) {
       description = `[${region}] ${description}`;
     }
-    const assignedTo = formData.get('assignedTo') ? String(formData.get('assignedTo')) : null;
+    const assignedToRaw = formData.get('assignedTo') ? String(formData.get('assignedTo')).trim() : '';
+    const assignedTo = isUuidString(assignedToRaw) ? assignedToRaw : null;
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
-    if (!scanId || !chapterId || !description) return fail(400, { message: 'Dados incompletos' });
+    if (!scanId || !isUuidString(chapterId)) return fail(400, { message: 'Dados incompletos' });
 
-    const result = await executeYugabyteSql(
+    const targetRes = await executeYugabyteSql<{
+      prod_id: string | null;
+      target_chapter_id: string | null;
+      pub_id: string | null;
+    }>(
+      `SELECT pc.id AS prod_id, pc.target_chapter_id, c.id AS pub_id
+       FROM (SELECT $1::uuid AS candidate) q
+       LEFT JOIN public.scan_production_chapters pc ON pc.id = q.candidate AND pc.scan_id = $2
+       LEFT JOIN public.chapters c ON c.id = q.candidate`,
+      [chapterId, scanId],
+      platform?.env
+    );
+    const links = targetRes.rows[0];
+    const resolvedProdId = links?.prod_id || null;
+    const resolvedPubId = links?.target_chapter_id || links?.pub_id || null;
+    if (!resolvedProdId && !resolvedPubId) {
+      return fail(404, { message: 'Capítulo não encontrado nesta Scan.' });
+    }
+
+    const result = await executeYugabyteSql<{ id: string }>(
       `INSERT INTO public.scan_chapter_qc_issues
-       (scan_id, chapter_id, page_number, issue_type, description, assigned_to, created_by)
-       SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS (
-         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7
+       (scan_id, chapter_id, production_chapter_id, page_number, issue_type, region_label, description, assigned_to, created_by)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE EXISTS (
+         SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $9 AND COALESCE(hidden_by_admin, false) = false
        ) RETURNING id`,
-      [scanId, chapterId, pageNumber, issueType, description, assignedTo, locals.user.id], platform?.env
+      [scanId, resolvedPubId, resolvedProdId, pageNumber, issueType, region || null, description, assignedTo, locals.user.id],
+      platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pertence a esta Scan.' });
 
@@ -4871,7 +4896,9 @@ export const actions: Actions = {
        WHERE issue.id = $1 AND (
          issue.created_by = $2 OR EXISTS (
            SELECT 1 FROM public.scan_members member
-           WHERE member.scan_id = issue.scan_id AND member.user_id = $2 AND member.role IN ('OWNER', 'ADMIN')
+           WHERE member.scan_id = issue.scan_id AND member.user_id = $2
+             AND member.role IN ('OWNER', 'ADMIN', 'MANAGER')
+             AND COALESCE(member.hidden_by_admin, false) = false
          ) OR $3::boolean
        )`,
       [issueId, locals.user.id, locals.role === 'ADMIN'], platform?.env
@@ -4892,14 +4919,24 @@ export const actions: Actions = {
       return fail(400, { message: 'Etapa de QC é obrigatória.' });
     }
 
-    // Look up scan_id and production_chapter_id from qcStageId
-    const stageQuery = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string; chapter_id: string }>(
-      `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1`,
+    // Look up scan_id, production_chapter_id and optional target published chapter_id
+    const stageQuery = await executeYugabyteSql<{
+      scan_id: string;
+      production_chapter_id: string | null;
+      chapter_id: string | null;
+      target_chapter_id: string | null;
+    }>(
+      `SELECT cs.scan_id, cs.production_chapter_id, cs.chapter_id, pc.target_chapter_id
+       FROM public.scan_chapter_stages cs
+       LEFT JOIN public.scan_production_chapters pc ON pc.id = cs.production_chapter_id
+       WHERE cs.id = $1`,
       [qcStageId], platform?.env
     );
     const stageRow = stageQuery.rows[0];
     const scanId = stageRow?.scan_id || '';
-    const chapterId = stageRow?.production_chapter_id || stageRow?.chapter_id || '';
+    const prodChapterId = stageRow?.production_chapter_id || null;
+    const pubChapterId = stageRow?.target_chapter_id || (!prodChapterId ? stageRow?.chapter_id : null) || null;
+    const chapterId = prodChapterId || pubChapterId || '';
 
     interface ReworkStageItem {
       stage: string;
@@ -4987,7 +5024,7 @@ export const actions: Actions = {
               `INSERT INTO public.scan_chapter_qc_issues
                  (scan_id, chapter_id, production_chapter_id, page_number, issue_type, region_label, description, created_by)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-              [scanId, chapterId, chapterId, pageNum, issueType, iss.region || null, fullDesc, locals.user.id], platform?.env
+              [scanId, pubChapterId, prodChapterId, pageNum, issueType, iss.region || null, fullDesc, locals.user.id], platform?.env
             ).catch(e => console.error('insert_qc_issue_error:', e));
           }
         }
@@ -5009,12 +5046,31 @@ export const actions: Actions = {
     if (!chapterStageId) return fail(400, { message: 'ID da etapa de QC ausente.' });
 
     try {
-      // 1. Resolve chapter ID
-      const stageRes = await executeYugabyteSql<{ production_chapter_id: string; chapter_id: string }>(
-        `SELECT production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1`,
+      // 1. Resolve chapter ID & validate QC stage/status
+      const stageRes = await executeYugabyteSql<{
+        production_chapter_id: string | null;
+        chapter_id: string | null;
+        stage_slug: string | null;
+        status: string | null;
+        scan_id: string | null;
+      }>(
+        `SELECT cs.production_chapter_id, cs.chapter_id, cs.status, cs.scan_id, ws.slug AS stage_slug
+         FROM public.scan_chapter_stages cs
+         LEFT JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
+         WHERE cs.id = $1`,
         [chapterStageId], platform?.env
       );
-      const prodChId = stageRes.rows[0]?.production_chapter_id || stageRes.rows[0]?.chapter_id;
+      const stageRow = stageRes.rows[0];
+      if (!stageRow) {
+        return fail(404, { message: 'Etapa de QC não encontrada.' });
+      }
+      if (!['revisor_qc', 'qc', 'revisao'].includes((stageRow.stage_slug || '').toLowerCase())) {
+        return fail(400, { message: 'Esta ação de aprovação pertence exclusivamente à etapa de Revisor (QC).' });
+      }
+      if (!['IN_PROGRESS', 'REWORK'].includes(stageRow.status || '')) {
+        return fail(409, { message: 'Assuma a revisão de QC antes de aprovar o capítulo.' });
+      }
+      const prodChId = stageRow.production_chapter_id || stageRow.chapter_id;
 
       if (prodChId) {
         // 2. Strict check: No open QC issues allowed
@@ -5605,9 +5661,10 @@ export const actions: Actions = {
     const stageId = String(formData.get('chapter_stage_id') || '');
     if (!stageId) return fail(400, { message: 'ID da etapa ausente.' });
     const rawDueAt = formData.get('due_at');
-    const dueAt = typeof rawDueAt === 'string' && rawDueAt.trim()
-      ? rawDueAt.trim()
-      : new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    if (typeof rawDueAt !== 'string' || !rawDueAt.trim() || Number.isNaN(Date.parse(rawDueAt.trim()))) {
+      return fail(400, { message: 'Selecione uma data de entrega válida (de hoje até no máximo 3 dias).' });
+    }
+    const dueAt = rawDueAt.trim();
     const rawNotes = formData.get('notes');
     const notes = typeof rawNotes === 'string' && rawNotes.trim() ? rawNotes.trim() : null;
 
@@ -5711,15 +5768,17 @@ export const actions: Actions = {
         code: typeof error?.code === 'string' ? error.code : null,
         message: detail.slice(0, 240)
       });
-      const actionable = /CHAPTER_STAGE_NOT_FOUND|SCAN_MEMBERSHIP_REQUIRED|STAGE_COMPLETION_NOT_ALLOWED|WORKFLOW_STAGE_NOT_FOUND|UPLOADS_PENDING|STAGE_OUTPUT_REQUIRED/.test(detail);
+      const actionable = /CHAPTER_STAGE_NOT_FOUND|SCAN_MEMBERSHIP_REQUIRED|STAGE_COMPLETION_NOT_ALLOWED|STAGE_DEPENDENCIES_NOT_MET|WORKFLOW_STAGE_NOT_FOUND|UPLOADS_PENDING|STAGE_OUTPUT_REQUIRED/.test(detail);
       return fail(actionable ? 409 : 503, {
         message: detail.includes('UPLOADS_PENDING')
           ? 'Aguarde os uploads pendentes terminarem ou corrija os arquivos que falharam.'
           : detail.includes('STAGE_OUTPUT_REQUIRED')
             ? 'Envie pelo menos um arquivo válido antes de concluir esta etapa.'
-            : actionable
-              ? 'A etapa foi alterada ou você não tem mais permissão para concluí-la. Atualize a página.'
-              : 'Não foi possível concluir a etapa com segurança agora. Nenhuma alteração foi aplicada.'
+            : detail.includes('STAGE_DEPENDENCIES_NOT_MET')
+              ? 'Esta etapa aguarda a conclusão das dependências anteriores obrigatórias.'
+              : actionable
+                ? 'A etapa foi alterada ou você não tem mais permissão para concluí-la. Atualize a página.'
+                : 'Não foi possível concluir a etapa com segurança agora. Nenhuma alteração foi aplicada.'
       });
     }
 
@@ -6019,24 +6078,46 @@ export const actions: Actions = {
       chapter_number: number;
       chapter_label: string;
       status: string;
+      target_chapter_id: string | null;
       checklist_state: any;
     }>(
-      `SELECT id, scan_id, work_id, chapter_number, chapter_label, status, checklist_state
+      `SELECT id, scan_id, work_id, chapter_number, chapter_label, status, target_chapter_id, checklist_state
        FROM public.scan_production_chapters WHERE id = $1`,
       [productionChapterId], platform?.env
     );
     const prodCh = prodChRes.rows[0];
     if (!prodCh) return fail(404, { message: 'Capítulo de produção não encontrado.' });
 
-    // Check member role in scan - Strictly OWNER and ADMIN can publish from Pré-aprovado
+    // Check member role in scan - Strictly OWNER, ADMIN and MANAGER can publish from Pré-aprovado
     const memberRes = await executeYugabyteSql<{ role: string }>(
-      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
+      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [prodCh.scan_id, locals.user.id], platform?.env
     );
     const memberRole = memberRes.rows[0]?.role;
-    const isOwnerOrAdmin = ['OWNER', 'ADMIN'].includes(memberRole || '') || locals.role === 'ADMIN';
+    const isOwnerOrAdmin = ['OWNER', 'ADMIN', 'MANAGER'].includes(memberRole || '') || locals.role === 'ADMIN';
     if (!isOwnerOrAdmin) {
       return fail(403, { message: 'Apenas Dono e Gerente têm permissão para publicar capítulos a partir do Pré-aprovado.' });
+    }
+
+    // Idempotent guard against double-click/retry when this exact production chapter was already published
+    if (prodCh.status === 'PUBLISHED' && prodCh.target_chapter_id && !isSimulation && !confirmDuplicate) {
+      const existingPubPages = await executeYugabyteSql<{ count: number }>(
+        `SELECT count(*)::int AS count FROM public.pages WHERE chapter_id = $1`,
+        [prodCh.target_chapter_id], platform?.env
+      );
+      if (Number(existingPubPages.rows[0]?.count || 0) > 0) {
+        return {
+          success: true,
+          idempotent: true,
+          result: {
+            chapterId: prodCh.target_chapter_id,
+            pageCount: Number(existingPubPages.rows[0]?.count || 0),
+            workId: prodCh.work_id,
+            chapterNumber: targetChapterNumber ?? prodCh.chapter_number,
+            idempotent: true
+          }
+        };
+      }
     }
 
     const uploadBlock = await checkScanUploadsBlocked(prodCh.scan_id, platform?.env);
@@ -6092,12 +6173,34 @@ export const actions: Actions = {
     }>(
       `SELECT id, byte_size, file_key, note, file_name FROM public.scan_production_files
        WHERE production_chapter_id = $1 AND is_current = true
+         AND COALESCE(is_stale, false) = false
          AND (stage_slug = 'typeset' OR stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'typeset'))
        ORDER BY version DESC, created_at DESC
        LIMIT 1`,
       [productionChapterId], platform?.env
     );
     const latestTypeset = typesetFileRes.rows[0];
+
+    const stageCheckRes = await executeYugabyteSql<{ slug: string; status: string }>(
+      `SELECT ws.slug, cs.status
+       FROM public.scan_chapter_stages cs
+       JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
+       WHERE COALESCE(cs.production_chapter_id, cs.chapter_id) = $1
+         AND ws.slug IN ('revisor_qc', 'qc', 'revisao', 'pre_aprovado')`,
+      [productionChapterId], platform?.env
+    );
+    const qcStageRow = stageCheckRes.rows.find((r) => ['revisor_qc', 'qc', 'revisao'].includes(r.slug));
+    const preStageRow = stageCheckRes.rows.find((r) => r.slug === 'pre_aprovado');
+    if (!isSimulation && qcStageRow && !['DONE', 'SKIPPED'].includes(qcStageRow.status)) {
+      return fail(409, {
+        message: 'Publicação bloqueada: a revisão do Revisor (QC) precisa estar concluída e aprovada.'
+      });
+    }
+    if (!isSimulation && preStageRow && preStageRow.status === 'BLOCKED') {
+      return fail(409, {
+        message: 'Publicação bloqueada: a etapa de Pré-aprovação ainda está bloqueada por dependências pendentes.'
+      });
+    }
 
     // Conference Invalidation Guard:
     // If a conference was previously registered in the backend, but a new Typeset package was uploaded thereafter,
@@ -6190,6 +6293,7 @@ export const actions: Actions = {
       const typesetFullRes = await executeYugabyteSql<any>(
         `SELECT * FROM public.scan_production_files
          WHERE production_chapter_id = $1 AND is_current = true
+           AND COALESCE(is_stale, false) = false
            AND (stage_slug = 'typeset' OR stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'typeset'))
          ORDER BY version DESC, created_at DESC
          LIMIT 1`,
@@ -6257,13 +6361,13 @@ export const actions: Actions = {
     const prodCh = prodChRes.rows[0];
     if (!prodCh) return fail(404, { message: 'Capítulo não encontrado.' });
 
-    // 2. Permission check: Strictly OWNER and ADMIN
+    // 2. Permission check: Strictly OWNER, ADMIN and MANAGER
     const memberRes = await executeYugabyteSql<{ role: string }>(
-      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
+      `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [prodCh.scan_id, locals.user.id], platform?.env
     );
     const memberRole = memberRes.rows[0]?.role;
-    const isOwnerOrAdmin = ['OWNER', 'ADMIN'].includes(memberRole || '') || locals.role === 'ADMIN';
+    const isOwnerOrAdmin = ['OWNER', 'ADMIN', 'MANAGER'].includes(memberRole || '') || locals.role === 'ADMIN';
     if (!isOwnerOrAdmin) {
       return fail(403, { message: 'Apenas Dono e Gerente têm permissão para homologar a conferência editorial.' });
     }

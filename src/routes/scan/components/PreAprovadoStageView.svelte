@@ -668,15 +668,16 @@
 
               <!-- Actions in requested order: 4. Conferir, 5. Ver detalhes, 6. Publicar -->
               <div class="card-actions-bar">
-                <!-- 4. Conferir Capítulo (Primary Action) -->
+                <!-- 4. Visualizar Capítulo (Primary Direct Reader Action) -->
                 <button
                   type="button"
                   class="btn-action-conferir"
+                  data-testid="btn-pre-direct-reader"
                   onclick={() => onOpenQcReader(item.ch)}
-                  title="Abrir leitor privado para conferência das páginas antes da publicação"
+                  title="Abrir leitor privado para visualizar e conferir as páginas antes da publicação"
                 >
                   <BookOpen size={15} />
-                  <span>Conferir capítulo</span>
+                  <span>Visualizar capítulo</span>
                 </button>
 
                 <!-- 5. Ver Detalhes Toggle -->
@@ -2439,13 +2440,29 @@
     .pre-controls-cluster {
       width: 100%;
       display: flex;
+      flex-wrap: wrap;
       gap: 0.5rem;
     }
     .search-input-shell {
-      flex: 1;
+      flex: 1 1 180px;
+      min-width: 0;
     }
     .compact-search-input {
       width: 100%;
+      min-width: 0;
+    }
+    .work-filter-shell {
+      flex: 1 1 140px;
+      min-width: 0;
+    }
+    .compact-work-select {
+      width: 100%;
+      min-width: 0;
+    }
+    .stages-nav-strip {
+      position: relative;
+      mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+      -webkit-mask-image: linear-gradient(to right, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
     }
     .compact-search-input:focus {
       width: 100%;
@@ -2500,24 +2517,31 @@
       grid-column: 1 / -1;
       justify-content: center;
       width: 100%;
+      min-height: 42px;
       font-size: 0.85rem;
-    }
-    .btn-action-details {
-      grid-column: 1 / 2;
-      justify-content: center;
-      width: 100%;
+      white-space: nowrap;
     }
     .btn-action-publish {
-      grid-column: 2 / 3;
+      grid-column: 1 / -1;
       margin-left: 0;
       justify-content: center;
       width: 100%;
+      min-height: 42px;
+      white-space: nowrap;
     }
     .badge-waiting-admin {
-      grid-column: 2 / 3;
+      grid-column: 1 / -1;
       margin-left: 0;
       justify-content: center;
       width: 100%;
+      min-height: 40px;
+    }
+    .btn-action-details,
+    .btn-action-delete-pipeline {
+      justify-content: center;
+      width: 100%;
+      min-height: 40px;
+      white-space: nowrap;
     }
 
     .details-grid {
@@ -2586,5 +2610,89 @@
     background: rgba(255, 255, 255, 0.05);
     padding: 2px 8px;
     border-radius: 999px;
+  }
+
+  /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .pre-header-bar {
+      padding: 22px 26px;
+    }
+
+    .stage-main-title {
+      font-size: 1.6rem;
+    }
+
+    .discrete-count-badge {
+      font-size: 0.86rem;
+      padding: 4px 11px;
+    }
+
+    .search-input-shell {
+      min-width: 260px;
+      width: 320px;
+    }
+
+    .compact-search-input,
+    .compact-work-select {
+      min-height: 42px;
+      font-size: 0.92rem;
+    }
+
+    .stage-tab-btn {
+      min-height: 42px;
+      padding: 8px 16px;
+      font-size: 0.92rem;
+    }
+
+    .pub-card-header-bar {
+      padding: 18px 22px;
+      min-height: 112px;
+      flex-wrap: wrap;
+      gap: 14px 20px;
+    }
+
+    .card-left-identity {
+      flex: 1 1 360px;
+      min-width: 280px;
+    }
+
+    .card-meta-pills {
+      flex-wrap: wrap;
+    }
+
+    .pub-card-header-bar :global(.nox-work-cover) {
+      width: 58px !important;
+      height: 82px !important;
+      border-radius: 9px !important;
+    }
+
+    .work-title {
+      font-size: 1.08rem;
+    }
+
+    .meta-pill,
+    .badge-waiting-admin {
+      font-size: 0.84rem;
+      padding: 4px 11px;
+    }
+
+    .btn-action-conferir,
+    .btn-action-details,
+    .btn-action-publish,
+    .btn-action-delete-pipeline {
+      min-height: 40px;
+      padding: 8px 16px;
+      font-size: 0.92rem;
+    }
+
+    .clean-empty-box {
+      max-width: 640px;
+      padding: 44px 36px;
+      margin: 24px auto;
+    }
+
+    .empty-heading {
+      font-size: 1.2rem;
+    }
   }
 </style>
