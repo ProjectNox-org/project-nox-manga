@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '$env/dynamic/private';
 import { inspectImage } from '$lib/media-validation';
+import { ensureChapterPageWebp, isChapterImagePurpose } from '$lib/server/manual-upload-webp';
 import { TelegramStorageError } from '$lib/server/telegram';
 import { uploadToStorageSupremo } from '$lib/server/storage-router';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
@@ -75,7 +76,21 @@ export async function storeImage(
   let info;
   try {
     info = inspectImage(bytes);
+    if (isChapterImagePurpose(purpose)) {
+      const converted = await ensureChapterPageWebp(bytes);
+      if (converted.pages.length > 1) {
+        error(400, 'Página vertical muito alta: envie pelo editor em lote ou divida em partes menores.');
+      }
+      const single = converted.pages[0];
+      bytes = single.bytes;
+      info = {
+        mime: single.mime,
+        width: single.width,
+        height: single.height
+      };
+    }
   } catch (e) {
+    if (e && typeof e === 'object' && 'status' in e) throw e;
     error(400, (e as Error).message);
   }
 

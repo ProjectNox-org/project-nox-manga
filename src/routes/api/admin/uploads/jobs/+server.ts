@@ -1,0 +1,96 @@
+import { json, error } from '@sveltejs/kit';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { editor } from '$lib/server/db';
+import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { ensureJobStagingDir, ensureManualUploadWorkerBooted } from '$lib/server/manual-upload-worker';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
+
+export const GET = async ({ url, locals, platform }: any) => {
+  editor(locals);
+  ensureManualUploadWorkerBooted();
+  const workId = (url.searchParams.get('workId') || '').trim();
+  if (!UUID_RE.test(workId)) error(400, 'workId inválido.');
+
+  const res = await executeYugabyteSql(
+    `SELECT j.*,
+            COALESCE(
+              (SELECT json_agg(
+                json_build_object(
+                  'id', c.id,
+                  'sort_index', c.sort_index,
+                  'source_label', c.source_label,
+                  'source_kind', c.source_kind,
+                  'display_number', c.display_number,
+                  'chapter_kind', c.chapter_kind,
+                  'page_count', c.page_count,
+                  'processed_pages', c.processed_pages,
+                  'plan_status', c.plan_status,
+                  'action', c.action,
+                  'status', c.status,
+                  'error_message', c.error_message,
+                  'result_chapter_id', c.result_chapter_id
+                ) ORDER BY c.sort_index ASC
+              )
+              FROM public.manual_upload_job_chapters c
+              WHERE c.job_id = j.id
+                AND (j.status IN ('AWAITING_CONFIRM', 'QUEUED', 'PROCESSING', 'COMPLETED_WITH_ERRORS') OR c.status IN ('FAILED', 'DONE'))
+              ),
+              '[]'::json
+            ) AS chapters
+     FROM public.manual_upload_jobs j
+     WHERE j.work_id = $1::uuid
+     ORDER BY j.created_at DESC
+     LIMIT 8`,
+    [workId],
+    platform?.env
+  );
+
+  return json({ jobs: res.rows || [] });
+};
+
+export const POST = async ({ request, locals, platform }: any) => {
+  editor(locals);
+  const userId = locals.user?.id;
+  if (!userId) error(401, 'Sessão inválida.');
+  ensureManualUploadWorkerBooted();
+  const body = await request.json().catch(() => null);
+  const workId = String(body?.workId || '').trim();
+  const filename = String(body?.filename || 'lote.zip').trim().slice(0, 240);
+  const sizeBytes = Number(body?.sizeBytes || 0);
+  const mode = body?.mode === 'single' ? 'single' : 'batch';
+  const conflictMode = ['skip', 'replace', 'select'].includes(body?.conflictMode) ? body.conflictMode : 'skip';
+
+  if (!UUID_RE.test(workId)) error(400, 'Identificador da obra inválido.');
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_UPLOAD_BYTES) {
+    error(400, 'Tamanho do arquivo fora do limite permitido (máx. 1 GB).');
+  }
+
+  const workCheck = await executeYugabyteSql<{ id: string; cover_id: string | null; has_syn: boolean }>(
+    `SELECT id, cover_id, (length(trim(coalesce(synopsis, ''))) > 0) AS has_syn
+     FROM public.works WHERE id = $1::uuid LIMIT 1`,
+    [workId],
+    platform?.env
+  );
+  const work = workCheck.rows?.[0];
+  if (!work) error(404, 'Obra não encontrada.');
+  if (!work.cover_id || !work.has_syn) {
+    error(400, 'Preencha a capa e a sinopse da obra antes de importar capítulos.');
+  }
+
+  const jobId = crypto.randomUUID();
+  const dir = await ensureJobStagingDir(jobId);
+
+  await executeYugabyteSql(
+    `INSERT INTO public.manual_upload_jobs
+       (id, work_id, created_by, mode, conflict_mode, status, source_filename, source_size_bytes, uploaded_bytes, staging_path)
+     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'UPLOADING', $6, $7, 0, $8)`,
+    [jobId, workId, userId, mode, conflictMode, path.basename(filename), Math.trunc(sizeBytes), dir],
+    platform?.env
+  );
+
+  return json({ jobId, chunkSize: DEFAULT_CHUNK_SIZE }, { status: 201 });
+};

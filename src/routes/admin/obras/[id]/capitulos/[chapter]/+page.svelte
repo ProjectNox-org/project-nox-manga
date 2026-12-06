@@ -255,8 +255,8 @@
         () => pauseRequested,
         {
           maxRetries: 6,
-          concurrency: 2,
-          basePaceMs: 250,
+          concurrency: 4,
+          basePaceMs: 40,
           onRetry: (_file, attempt, waitSeconds, isRateLimit) => {
             lastProgressTime = Date.now();
             if (isRateLimit) {
@@ -641,7 +641,7 @@
               onchange={() => localStorage.setItem('nox-optimize-webp', optimizeWebp ? '1' : '0')}
               disabled={busy || !!pendingUploads.length}
             />
-            Otimizar para WebP (sem perda de qualidade; mantém o original se a economia for menor que 5%)
+            Conversão automática para WebP (recomendado; o servidor garante WebP final para carregamento mais rápido)
           </label>
         </div>
       {/if}

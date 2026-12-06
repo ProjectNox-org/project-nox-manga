@@ -14,6 +14,10 @@ WITH recent_rate AS (
 SELECT r.id, r.status, r.reason, r.created_at, r.updated_at, r.cancelled_at, r.cancel_reason,
        r.work_id, w.title, w.slug, w.cover_id, w.aliases, w.kind, w.status AS work_status, w.age_rating, w.year,
        left(coalesce(nullif(btrim(w.synopsis), ''), nullif(btrim(w.description), '')), 220) AS synopsis,
+       (SELECT coalesce(array_agg(t.name ORDER BY t.name), '{}')
+        FROM public.work_tags wt
+        JOIN public.tags t ON t.id = wt.tag_id
+        WHERE wt.work_id = r.work_id AND t.kind = 'GENRE') AS genres,
        (SELECT count(*)::int FROM public.chapters c WHERE c.work_id = r.work_id AND c.published_at IS NOT NULL) AS total_published,
        (SELECT coalesce(json_agg(sl ORDER BY sl.name), '[]') FROM (
           SELECT DISTINCT ON (m.source)

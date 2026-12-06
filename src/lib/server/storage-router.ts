@@ -305,10 +305,59 @@ export function resolveBotDownloadClient(botRef: string) {
   };
 }
 
+async function selectFailoverShard(
+  poolKey: StoragePoolKey,
+  attemptedShardIds: string[],
+  rateLimitedBotRefs: string[]
+) {
+  const res = await executeYugabyteSql<{
+    shard_id: string;
+    pool_id: string;
+    backend: string;
+    bot_reference: string;
+    channel_id: string;
+    display_name: string;
+    write_status: string;
+    is_overflow: boolean;
+    owner_scan_id?: string | null;
+  }>(
+    `SELECT
+       s.id AS shard_id,
+       s.pool_id,
+       s.backend,
+       s.bot_reference,
+       s.channel_id,
+       s.display_name,
+       s.write_status,
+       (sp.key = 'OVERFLOW_STORAGE') AS is_overflow,
+       s.owner_scan_id
+     FROM public.storage_shards s
+     JOIN public.storage_pools sp ON sp.id = s.pool_id
+     WHERE (sp.key = $1 OR (sp.key = 'OVERFLOW_STORAGE' AND EXISTS (
+             SELECT 1 FROM public.storage_pools p2 WHERE p2.key = $1 AND p2.overflow_allowed = true
+           )))
+       AND sp.enabled = true
+       AND s.enabled = true
+       AND (s.write_status IN ('HEALTHY', 'DEGRADED')
+            OR (s.write_status = 'COOLDOWN' AND (s.cooldown_until IS NULL OR s.cooldown_until <= now())))
+       AND NOT (s.id = ANY($2::uuid[]))
+     ORDER BY
+       (sp.key = 'OVERFLOW_STORAGE') ASC,
+       (UPPER(COALESCE(s.bot_reference, '')) = ANY($3::text[])) ASC,
+       s.active_uploads ASC,
+       (s.recent_writes * 10 + s.recent_bytes / 1048576) ASC,
+       s.last_selected_at ASC NULLS FIRST,
+       random()
+     LIMIT 1`,
+    [poolKey, attemptedShardIds, rateLimitedBotRefs]
+  );
+  return res.rows?.[0] ?? null;
+}
+
 /**
  * Core upload engine of Project Nox Storage Supremo.
  * Routes media to the optimal shard across the 6 canonical pools with circuit breakers,
- * fair scheduling, and zero artificial hourly upload limits.
+ * fair scheduling, intra-request 429 multi-shard failover, and zero artificial hourly limits.
  */
 export async function uploadToStorageSupremo(options: MediaUploadOptions): Promise<StoredMediaRecord> {
   const {
@@ -349,180 +398,186 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
   }
 
   try {
-    // 5. Select optimal shard via control plane RPC in YugabyteDB
     let effectivePoolKey: StoragePoolKey = poolKey;
-    const shardQueryRes = await executeYugabyteSql<{
-      shard_id: string;
-      pool_id: string;
-      backend: string;
-      bot_reference: string;
-      channel_id: string;
-      display_name: string;
-      write_status: string;
-      is_overflow: boolean;
-      owner_scan_id?: string | null;
-    }>(
-      `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
-      [poolKey, chapterId || null, scanId || null]
-    );
+    const attemptedShardIds: string[] = [];
+    const rateLimitedBotRefs: string[] = [];
+    const MAX_SHARD_FAILOVER_ATTEMPTS = 5;
+    let lastRetryAfter = 15;
+    let lastError: unknown = null;
 
-    const shardRows = shardQueryRes.rows;
-    if (!shardRows?.length) {
-      throw new Error(`Falha ao selecionar shard de armazenamento para o pool [${poolKey}]: Nenhum shard disponível`);
-    }
+    for (let attempt = 1; attempt <= MAX_SHARD_FAILOVER_ATTEMPTS; attempt++) {
+      // 5. Select optimal shard (initial RPC call on attempt 1, distinct-bot failover on subsequent attempts)
+      let shard: Awaited<ReturnType<typeof selectFailoverShard>> = null;
+      if (attempt === 1) {
+        const shardQueryRes = await executeYugabyteSql<NonNullable<typeof shard>>(
+          `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
+          [effectivePoolKey, chapterId || null, scanId || null]
+        );
+        shard = shardQueryRes.rows?.[0] ?? null;
 
-    let shard = shardRows[0];
-    let shardId = shard.shard_id;
-    let botRef = shard.bot_reference || 'primary';
-    let channelId = shard.channel_id;
-    let isOverflow = Boolean(shard.is_overflow);
-
-    // Production guard: SCAN_MEDIA shards may exist in DB without TELEGRAM_BOT_SCAN_MEDIA configured.
-    // When SCAN_MEDIA has no configured token, safely fall back to PROFILE_MEDIA which shares
-    // public delivery compatibility (/media/:id and api-01 /midia/:id).
-    if (!hasConfiguredBotToken(botRef) && poolKey === 'SCAN_MEDIA') {
-      const fallbackRes = await executeYugabyteSql<{
-        shard_id: string;
-        pool_id: string;
-        backend: string;
-        bot_reference: string;
-        channel_id: string;
-        display_name: string;
-        write_status: string;
-        is_overflow: boolean;
-        owner_scan_id?: string | null;
-      }>(
-        `SELECT * FROM public.select_optimal_storage_shard('PROFILE_MEDIA', $1, $2);`,
-        [chapterId || null, scanId || null]
-      );
-      const fallbackShard = fallbackRes.rows?.[0];
-      if (fallbackShard && hasConfiguredBotToken(fallbackShard.bot_reference || '')) {
-        shard = fallbackShard;
-        shardId = fallbackShard.shard_id;
-        botRef = fallbackShard.bot_reference || 'PROFILE_MEDIA';
-        channelId = fallbackShard.channel_id;
-        isOverflow = Boolean(fallbackShard.is_overflow);
-        effectivePoolKey = 'PROFILE_MEDIA';
-      }
-    }
-
-    // 6. Reserve media record (zero artificial hourly limit, clean in-flight debounce)
-    await executeYugabyteSql(
-      `SELECT public.reserve_media($1, $2, 'telegram', $3, $4, $5, $6, $7, $8);`,
-      [mediaId, userId, info.mime, info.width, info.height, bytes.byteLength, hash, purpose]
-    );
-
-    // Set router metadata on media record
-    await executeYugabyteSql(
-      `UPDATE public.media
-       SET storage_pool_id = $1,
-           storage_shard_id = $2,
-           bot_reference = $3,
-           access_class = $4,
-           scan_id = $5,
-           chapter_id = $6
-       WHERE id = $7;`,
-      [shard.pool_id, shardId, botRef, accessClass, scanId || null, chapterId || null, mediaId]
-    );
-
-    // 7. Track upload start in control plane
-    await executeYugabyteSql(
-      `SELECT public.record_shard_upload_start($1);`,
-      [shardId]
-    );
-
-    // 8. Resolve Telegram bot client for this shard
-    const botClient = resolveBotClient(botRef, channelId);
-
-    // Sync database shard channel_id only if shard had no channel configured
-    if (!channelId && botClient.chat && !shard.owner_scan_id) {
-      await executeYugabyteSql(
-        `UPDATE public.storage_shards SET channel_id = $1 WHERE id = $2;`,
-        [botClient.chat, shardId]
-      );
-    }
-
-    const startTime = Date.now();
-    let receipt: TelegramUploadReceipt;
-
-    try {
-      receipt = await botClient.client.upload(
-        bytes as unknown as Uint8Array<ArrayBuffer>,
-        info.mime,
-        mediaId
-      );
-    } catch (uploadErr) {
-      const elapsedMs = Date.now() - startTime;
-      const isTg = uploadErr instanceof TelegramStorageError;
-      const statusCode = isTg ? uploadErr.status : undefined;
-      const retryAfter = isTg ? uploadErr.retryAfter : undefined;
-
-      // Report failure to circuit breaker (marks COOLDOWN if 429)
-      await executeYugabyteSql(
-        `SELECT public.record_shard_upload_result($1, false, $2, 0, $3, $4);`,
-        [shardId, elapsedMs, statusCode || null, retryAfter || null]
-      );
-
-      // Cleanup reservation
-      await executeYugabyteSql(
-        `DELETE FROM public.media WHERE id = $1;`,
-        [mediaId]
-      );
-
-      if (isTg && statusCode === 429) {
-        throw new RateLimitError(retryAfter && retryAfter > 0 ? retryAfter : 15);
+        // Production guard: SCAN_MEDIA shards may exist in DB without TELEGRAM_BOT_SCAN_MEDIA configured.
+        if (shard && !hasConfiguredBotToken(shard.bot_reference || 'primary') && effectivePoolKey === 'SCAN_MEDIA') {
+          const fallbackRes = await executeYugabyteSql<NonNullable<typeof shard>>(
+            `SELECT * FROM public.select_optimal_storage_shard('PROFILE_MEDIA', $1, $2);`,
+            [chapterId || null, scanId || null]
+          );
+          const fallbackShard = fallbackRes.rows?.[0];
+          if (fallbackShard && hasConfiguredBotToken(fallbackShard.bot_reference || '')) {
+            shard = fallbackShard;
+            effectivePoolKey = 'PROFILE_MEDIA';
+          }
+        }
+      } else {
+        shard = await selectFailoverShard(effectivePoolKey, attemptedShardIds, rateLimitedBotRefs);
       }
 
-      throw uploadErr;
-    }
+      if (!shard) {
+        if (attempt === 1) {
+          throw new Error(`Falha ao selecionar shard de armazenamento para o pool [${poolKey}]: Nenhum shard disponível`);
+        }
+        break;
+      }
 
-    const elapsedMs = Date.now() - startTime;
+      const shardId = shard.shard_id;
+      const botRef = shard.bot_reference || 'primary';
+      const channelId = shard.channel_id;
+      const isOverflow = Boolean(shard.is_overflow);
 
-    // 9. Record success in circuit breaker & metrics
-    await executeYugabyteSql(
-      `SELECT public.record_shard_upload_result($1, true, $2, $3, null, null);`,
-      [shardId, elapsedMs, bytes.byteLength]
-    );
-
-    // 10. Commit media record & location entry (p_message_id: receipt.messageId)
-    try {
+      // 6. Reserve media record (zero artificial hourly limit, clean in-flight debounce)
       await executeYugabyteSql(
-        `SELECT public.commit_media_record($1, $2, $3, $4, $5);`,
-        [mediaId, shardId, receipt.fileId, receipt.messageId || null, receipt.uniqueFileId || null]
+        `SELECT public.reserve_media($1, $2, 'telegram', $3, $4, $5, $6, $7, $8);`,
+        [mediaId, userId, info.mime, info.width, info.height, bytes.byteLength, hash, purpose]
       );
-    } catch (commitErr) {
-      // The provider upload and the metadata commit are separate systems. If
-      // the commit fails, remove the just-created Telegram message when the
-      // provider returned enough metadata to do so, then release the local
-      // reservation. Never report a successful upload with an untracked blob.
+
+      await executeYugabyteSql(
+        `UPDATE public.media
+         SET storage_pool_id = $1,
+             storage_shard_id = $2,
+             bot_reference = $3,
+             access_class = $4,
+             scan_id = $5,
+             chapter_id = $6
+         WHERE id = $7;`,
+        [shard.pool_id, shardId, botRef, accessClass, scanId || null, chapterId || null, mediaId]
+      );
+
+      // 7. Track upload start in control plane
+      await executeYugabyteSql(
+        `SELECT public.record_shard_upload_start($1);`,
+        [shardId]
+      );
+
+      // 8. Resolve Telegram bot client for this shard
+      const botClient = resolveBotClient(botRef, channelId);
+
+      // Sync database shard channel_id only if shard had no channel configured
+      if (!channelId && botClient.chat && !shard.owner_scan_id) {
+        await executeYugabyteSql(
+          `UPDATE public.storage_shards SET channel_id = $1 WHERE id = $2;`,
+          [botClient.chat, shardId]
+        );
+      }
+
+      const startTime = Date.now();
+      let receipt: TelegramUploadReceipt;
+
       try {
-        await deleteTelegramObject(botRef, receipt.chatId || channelId, receipt.messageId);
-      } catch (cleanupError) {
-        console.warn('telegram_upload_compensation_failed', {
-          mediaId,
-          hasMessageMetadata: Boolean(receipt.messageId && (receipt.chatId || channelId)),
-          error: String((cleanupError as Error)?.message || 'unknown').slice(0, 160)
-        });
+        receipt = await botClient.client.upload(
+          bytes as unknown as Uint8Array<ArrayBuffer>,
+          info.mime,
+          mediaId
+        );
+      } catch (uploadErr) {
+        const elapsedMs = Date.now() - startTime;
+        const isTg = uploadErr instanceof TelegramStorageError;
+        const statusCode = isTg ? uploadErr.status : undefined;
+        const retryAfter = isTg ? uploadErr.retryAfter : undefined;
+
+        // Report failure to circuit breaker (marks COOLDOWN if 429)
+        await executeYugabyteSql(
+          `SELECT public.record_shard_upload_result($1, false, $2, 0, $3, $4);`,
+          [shardId, elapsedMs, statusCode || null, retryAfter || null]
+        );
+
+        // Cleanup reservation so next shard attempt can reserve same mediaId cleanly
+        await executeYugabyteSql(
+          `DELETE FROM public.media WHERE id = $1;`,
+          [mediaId]
+        );
+
+        attemptedShardIds.push(shardId);
+        lastError = uploadErr;
+
+        const isFailoverWorthy =
+          (isTg && statusCode === 429) ||
+          (isTg && (statusCode == null || statusCode >= 500 || uploadErr.stage === 'network'));
+
+        if (isTg && statusCode === 429) {
+          rateLimitedBotRefs.push(normalizeBotReference(botRef));
+          if (retryAfter && retryAfter > 0) {
+            lastRetryAfter = retryAfter;
+          }
+        }
+
+        if (isFailoverWorthy && attempt < MAX_SHARD_FAILOVER_ATTEMPTS) {
+          continue;
+        }
+
+        if (isTg && statusCode === 429) {
+          throw new RateLimitError(lastRetryAfter);
+        }
+        throw uploadErr;
       }
-      await executeYugabyteSql(`DELETE FROM public.media_locations WHERE media_id = $1;`, [mediaId]);
-      await executeYugabyteSql(`DELETE FROM public.media_records WHERE id = $1;`, [mediaId]);
-      await executeYugabyteSql(`DELETE FROM public.media WHERE id = $1;`, [mediaId]);
-      throw new Error('Falha ao registrar o arquivo no catálogo de mídia.', { cause: commitErr });
+
+      const elapsedMs = Date.now() - startTime;
+
+      // 9. Record success in circuit breaker & metrics
+      await executeYugabyteSql(
+        `SELECT public.record_shard_upload_result($1, true, $2, $3, null, null);`,
+        [shardId, elapsedMs, bytes.byteLength]
+      );
+
+      // 10. Commit media record & location entry (p_message_id: receipt.messageId)
+      try {
+        await executeYugabyteSql(
+          `SELECT public.commit_media_record($1, $2, $3, $4, $5);`,
+          [mediaId, shardId, receipt.fileId, receipt.messageId || null, receipt.uniqueFileId || null]
+        );
+      } catch (commitErr) {
+        try {
+          await deleteTelegramObject(botRef, receipt.chatId || channelId, receipt.messageId);
+        } catch (cleanupError) {
+          console.warn('telegram_upload_compensation_failed', {
+            mediaId,
+            hasMessageMetadata: Boolean(receipt.messageId && (receipt.chatId || channelId)),
+            error: String((cleanupError as Error)?.message || 'unknown').slice(0, 160)
+          });
+        }
+        await executeYugabyteSql(`DELETE FROM public.media_locations WHERE media_id = $1;`, [mediaId]);
+        await executeYugabyteSql(`DELETE FROM public.media_records WHERE id = $1;`, [mediaId]);
+        await executeYugabyteSql(`DELETE FROM public.media WHERE id = $1;`, [mediaId]);
+        throw new Error('Falha ao registrar o arquivo no catálogo de mídia.', { cause: commitErr });
+      }
+
+      return {
+        id: mediaId,
+        providerKey: receipt.fileId,
+        shardId,
+        poolKey: effectivePoolKey,
+        botReference: botRef,
+        mime: info.mime,
+        width: info.width,
+        height: info.height,
+        bytes: bytes.byteLength,
+        sha256: hash,
+        isOverflow
+      };
     }
 
-    return {
-      id: mediaId,
-      providerKey: receipt.fileId,
-      shardId,
-      poolKey: effectivePoolKey,
-      botReference: botRef,
-      mime: info.mime,
-      width: info.width,
-      height: info.height,
-      bytes: bytes.byteLength,
-      sha256: hash,
-      isOverflow
-    };
+    if (rateLimitedBotRefs.length > 0) {
+      throw new RateLimitError(lastRetryAfter);
+    }
+    throw (lastError instanceof Error ? lastError : new Error('Falha ao enviar mídia para os shards disponíveis.'));
   } finally {
     if (releaseScanSlot) {
       releaseScanSlot();

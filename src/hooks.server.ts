@@ -11,6 +11,7 @@ import { env } from '$env/dynamic/private';
 import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/yugabyte-auth';
 import { renewSessionExpiry, touchSessionLastSeen } from '$lib/server/account-security';
 import { isSiteAdminRole } from '$lib/role-labels';
+import { ensureManualUploadWorkerBooted } from '$lib/server/manual-upload-worker';
 
 // During a session DB outage only prerendered static documents and the
 // intentional local-only logout are safe to release. They have no server-side
@@ -50,6 +51,7 @@ function ensureNodeIpv4Order() {
   if (vpsIpv4Configured || building) return;
   if (typeof process !== 'undefined' && process.versions?.node) {
     vpsIpv4Configured = true;
+    ensureManualUploadWorkerBooted();
     void import('node:dns')
       .then((dns) => dns.default?.setDefaultResultOrder?.('ipv4first') ?? dns.setDefaultResultOrder?.('ipv4first'))
       .catch(() => {});
@@ -97,12 +99,14 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     const isScanProductionUpload = event.url.pathname === '/api/scan/production/upload';
     const max = isScanProductionUpload
       ? 524_288_000 // 500 MB for private pipeline RAWs and artifacts
-      : event.url.pathname === '/api/upload' ||
-        event.url.pathname === '/api/internal/storage/upload' ||
-        event.url.pathname === '/api/avatar' ||
-        event.url.pathname === '/api/banner'
-        ? 52_428_800
-        : 10_000_000;
+      : event.url.pathname.startsWith('/api/admin/uploads/')
+        ? 34_000_000 // 32 MB chunked manual batch uploads
+        : event.url.pathname === '/api/upload' ||
+            event.url.pathname === '/api/internal/storage/upload' ||
+            event.url.pathname === '/api/avatar' ||
+            event.url.pathname === '/api/banner'
+          ? 52_428_800
+          : 10_000_000;
     if (Number(event.request.headers.get('content-length') || 0) > max)
       error(413, 'Arquivo ou solicitação acima do limite');
   }
