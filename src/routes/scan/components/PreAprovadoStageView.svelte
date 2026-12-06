@@ -2615,45 +2615,45 @@
   /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .pre-header-bar {
-      padding: 22px 26px;
+      padding: 18px 22px;
     }
 
     .stage-main-title {
-      font-size: 1.6rem;
+      font-size: 1.42rem;
     }
 
     .discrete-count-badge {
-      font-size: 0.86rem;
-      padding: 4px 11px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .search-input-shell {
-      min-width: 260px;
-      width: 320px;
+      min-width: 250px;
+      width: 290px;
     }
 
     .compact-search-input,
     .compact-work-select {
-      min-height: 42px;
-      font-size: 0.92rem;
+      min-height: 38px;
+      font-size: 0.88rem;
     }
 
     .stage-tab-btn {
-      min-height: 42px;
-      padding: 8px 16px;
-      font-size: 0.92rem;
+      min-height: 38px;
+      padding: 7px 14px;
+      font-size: 0.88rem;
     }
 
     .pub-card-header-bar {
-      padding: 18px 22px;
-      min-height: 112px;
+      padding: 15px 18px;
+      min-height: 98px;
       flex-wrap: wrap;
-      gap: 14px 20px;
+      gap: 12px 18px;
     }
 
     .card-left-identity {
-      flex: 1 1 360px;
-      min-width: 280px;
+      flex: 1 1 340px;
+      min-width: 260px;
     }
 
     .card-meta-pills {
@@ -2661,38 +2661,38 @@
     }
 
     .pub-card-header-bar :global(.nox-work-cover) {
-      width: 58px !important;
-      height: 82px !important;
-      border-radius: 9px !important;
+      width: 52px !important;
+      height: 74px !important;
+      border-radius: 8px !important;
     }
 
     .work-title {
-      font-size: 1.08rem;
+      font-size: 1rem;
     }
 
     .meta-pill,
     .badge-waiting-admin {
-      font-size: 0.84rem;
-      padding: 4px 11px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .btn-action-conferir,
     .btn-action-details,
     .btn-action-publish,
     .btn-action-delete-pipeline {
-      min-height: 40px;
-      padding: 8px 16px;
-      font-size: 0.92rem;
+      min-height: 36px;
+      padding: 7px 14px;
+      font-size: 0.88rem;
     }
 
     .clean-empty-box {
-      max-width: 640px;
-      padding: 44px 36px;
-      margin: 24px auto;
+      max-width: 600px;
+      padding: 36px 32px;
+      margin: 20px auto;
     }
 
     .empty-heading {
-      font-size: 1.2rem;
+      font-size: 1.12rem;
     }
   }
 </style>

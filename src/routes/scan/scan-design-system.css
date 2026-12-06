@@ -200,32 +200,45 @@
 /* Desktop-only medium-to-large readability & QHD calibration (>= 1025px; mobile untouched) */
 @media (min-width: 1025px) {
   .scan-workspace-root {
-    font-size: 15px;
+    font-size: 14.5px;
     line-height: 1.5;
   }
 
   .scan-workspace-root .scan-btn {
-    min-height: 42px;
-    padding: 0.56rem 1.05rem;
-    font-size: 0.95rem;
+    min-height: 38px;
+    padding: 0.48rem 0.95rem;
+    font-size: 0.9rem;
   }
 
   .scan-workspace-root .scan-pill {
-    font-size: 0.84rem;
-    padding: 0.3rem 0.75rem;
+    font-size: 0.8rem;
+    padding: 0.24rem 0.65rem;
   }
 }
 
 @media (min-width: 1280px) {
   .scan-workspace-root {
-    --scan-desk-zoom: 1.06;
+    --scan-desk-zoom: 1.04;
     zoom: var(--scan-desk-zoom);
   }
 }
 
 @media (min-width: 1600px) {
   .scan-workspace-root {
-    --scan-desk-zoom: 1.14;
+    --scan-desk-zoom: 1.1;
+    zoom: var(--scan-desk-zoom);
+  }
+
+  .p0-modal-card,
+  .publish-modal-card {
+    zoom: 1.08;
+    max-height: calc(90dvh / 1.08);
+  }
+}
+
+@media (min-width: 2200px) {
+  .scan-workspace-root {
+    --scan-desk-zoom: 1.15;
     zoom: var(--scan-desk-zoom);
   }
 
@@ -233,18 +246,5 @@
   .publish-modal-card {
     zoom: 1.12;
     max-height: calc(90dvh / 1.12);
-  }
-}
-
-@media (min-width: 2200px) {
-  .scan-workspace-root {
-    --scan-desk-zoom: 1.22;
-    zoom: var(--scan-desk-zoom);
-  }
-
-  .p0-modal-card,
-  .publish-modal-card {
-    zoom: 1.18;
-    max-height: calc(90dvh / 1.18);
   }
 }

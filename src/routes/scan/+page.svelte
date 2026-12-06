@@ -8614,7 +8614,7 @@
   /* Desktop-only centering, edge breathing room & QHD proportion restoration (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .workspace-app-shell {
-      max-width: 1360px;
+      max-width: 1380px;
       width: 100%;
       margin: 0 auto;
       padding: 0 20px;
@@ -8626,42 +8626,42 @@
     }
 
     .desktop-workspace-utility-bar {
-      padding: 12px 40px;
-      min-height: 54px;
+      padding: 10px 36px;
+      min-height: 48px;
       top: calc(78px / var(--scan-desk-zoom, 1));
     }
 
     .desktop-utility-site-link,
     .desktop-utility-public-link,
     .desktop-utility-bell-btn {
-      padding: 8px 15px;
-      font-size: 0.9rem;
-      gap: 8px;
-      border-radius: 9px;
+      padding: 7px 14px;
+      font-size: 0.875rem;
+      gap: 7px;
+      border-radius: 8px;
     }
 
     .utility-bell-badge {
-      font-size: 0.75rem;
-      min-width: 20px;
-      height: 20px;
+      font-size: 0.72rem;
+      min-width: 18px;
+      height: 18px;
     }
 
     .workspace-view-content {
       max-width: 1320px;
       width: 100%;
       margin: 0 auto;
-      padding: 30px 40px 60px;
+      padding: 24px 36px 52px;
     }
 
     .settings-workspace-stack {
       max-width: 1080px;
-      gap: 1.5rem;
+      gap: 1.35rem;
     }
 
     .settings-page-header h2,
     .section-top h2,
     .requests-card-header h2 {
-      font-size: 1.45rem;
+      font-size: 1.35rem;
     }
 
     .settings-page-header p,
@@ -8670,43 +8670,43 @@
     .member-display,
     .dash-ch-item,
     .track-desc {
-      font-size: 0.94rem;
+      font-size: 0.9rem;
     }
 
     .settings-card-heading h3 {
-      font-size: 1.14rem;
+      font-size: 1.08rem;
     }
 
     .btn-save {
-      min-height: 40px;
-      padding: 0.55rem 1.25rem;
-      font-size: 0.94rem;
+      min-height: 38px;
+      padding: 0.5rem 1.15rem;
+      font-size: 0.9rem;
     }
   }
 
   @media (min-width: 1600px) {
     .workspace-app-shell {
-      max-width: 1460px;
+      max-width: 1500px;
       padding: 0 24px;
     }
 
     .workspace-view-content {
-      max-width: 1300px;
-      padding: 32px 42px 64px;
+      max-width: 1320px;
+      padding: 26px 38px 56px;
     }
   }
 
   @media (min-width: 2200px) {
     .workspace-app-shell {
-      max-width: 1600px;
+      max-width: 1680px;
       padding: 0 28px;
       border-left: 1px solid rgba(255, 255, 255, 0.06);
       border-right: 1px solid rgba(255, 255, 255, 0.06);
     }
 
     .workspace-view-content {
-      max-width: 1300px;
-      padding: 34px 44px 68px;
+      max-width: 1360px;
+      padding: 28px 40px 60px;
     }
   }
 

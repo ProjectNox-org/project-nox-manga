@@ -2795,74 +2795,74 @@
   /* Desktop-only medium-to-large readability restoration (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .workspace-header {
-      padding: 20px 24px;
+      padding: 18px 22px;
     }
 
     .header-purple-accent {
-      font-size: 0.78rem;
+      font-size: 0.74rem;
     }
 
     .header-title {
-      font-size: 1.6rem;
+      font-size: 1.42rem;
     }
 
     .header-stats-row {
-      font-size: 0.94rem;
+      font-size: 0.89rem;
     }
 
     .btn-queue-cta {
-      min-height: 42px;
-      padding: 0 18px;
-      font-size: 0.92rem;
+      min-height: 38px;
+      padding: 0 16px;
+      font-size: 0.88rem;
     }
 
     .section-heading {
-      font-size: 1.15rem;
+      font-size: 1.08rem;
     }
 
     .section-caption {
-      font-size: 0.88rem;
+      font-size: 0.84rem;
     }
 
     .badge-count-active,
     .badge-count-available,
     .badge-role-context {
-      font-size: 0.8125rem;
-      padding: 3px 10px;
+      font-size: 0.78rem;
+      padding: 2.5px 9px;
     }
 
     .task-work-name {
-      font-size: 1.04rem;
+      font-size: 0.98rem;
     }
 
     .meta-pill,
     .avail-stage-meta,
     .promoted-count-pill {
-      font-size: 0.8125rem;
-      padding: 4px 10px;
+      font-size: 0.78rem;
+      padding: 3px 9px;
     }
 
     .promoted-stage-title {
-      font-size: 1rem;
+      font-size: 0.95rem;
     }
 
     .promoted-stage-desc,
     .no-pos-desc {
-      font-size: 0.88rem;
+      font-size: 0.84rem;
     }
 
     .btn-continue-task,
     .btn-claim-action,
     .btn-avail-action {
-      min-height: 38px;
-      padding: 0 16px;
-      font-size: 0.9rem;
+      min-height: 36px;
+      padding: 0 14px;
+      font-size: 0.86rem;
     }
 
     .btn-home-card-action {
-      min-height: 36px;
-      padding: 6px 12px;
-      font-size: 0.85rem;
+      min-height: 34px;
+      padding: 5px 11px;
+      font-size: 0.82rem;
     }
   }
 </style>

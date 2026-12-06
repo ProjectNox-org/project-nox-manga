@@ -2930,77 +2930,77 @@
   /* Desktop-only medium-to-large readability & QHD Production calibration (>= 1025px; mobile untouched) */
   @media (min-width: 1025px) {
     .raw-header {
-      padding: 22px 26px;
+      padding: 18px 22px;
     }
 
     .raw-title {
-      font-size: 1.6rem;
+      font-size: 1.42rem;
     }
 
     .raw-stage-pill {
-      font-size: 0.84rem;
-      padding: 4px 12px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .raw-subtitle {
-      font-size: 0.96rem;
+      font-size: 0.9rem;
     }
 
     .btn-novo-capitulo {
-      min-height: 42px;
-      padding: 0 20px;
-      font-size: 0.94rem;
+      min-height: 38px;
+      padding: 0 16px;
+      font-size: 0.88rem;
     }
 
     .segment-btn {
-      min-height: 42px;
-      padding: 8px 18px;
-      font-size: 0.94rem;
+      min-height: 38px;
+      padding: 7px 15px;
+      font-size: 0.88rem;
     }
 
     .segment-badge {
-      font-size: 0.82rem;
-      padding: 2px 9px;
+      font-size: 0.78rem;
+      padding: 2px 8px;
     }
 
     .search-mini-box {
-      min-width: 280px;
-      width: 320px;
+      min-width: 260px;
+      width: 290px;
     }
 
     .search-mini-input,
     .work-mini-select {
-      min-height: 42px;
-      font-size: 0.92rem;
+      min-height: 38px;
+      font-size: 0.88rem;
     }
 
     .raw-cards-list {
-      gap: 14px;
+      gap: 12px;
     }
 
     .raw-card {
-      padding: 18px 22px;
-      min-height: 112px;
+      padding: 15px 18px;
+      min-height: 98px;
     }
 
     .raw-card-top-row :global(.nox-work-cover) {
-      width: 58px !important;
-      height: 82px !important;
-      border-radius: 9px !important;
+      width: 52px !important;
+      height: 74px !important;
+      border-radius: 8px !important;
     }
 
     .card-work-title {
-      font-size: 1.08rem;
+      font-size: 1rem;
     }
 
     .chapter-badge,
     .card-status-badge {
-      font-size: 0.84rem;
-      padding: 4px 11px;
+      font-size: 0.8rem;
+      padding: 3px 10px;
     }
 
     .chapter-sublabel {
-      font-size: 0.92rem;
+      font-size: 0.88rem;
     }
 
     .btn-pegar-capitulo,
@@ -3009,23 +3009,23 @@
     .btn-extend-inline,
     .btn-raw-release-inline,
     .btn-raw-delete-pipeline {
-      min-height: 40px;
-      padding: 8px 16px;
-      font-size: 0.92rem;
+      min-height: 36px;
+      padding: 7px 14px;
+      font-size: 0.88rem;
     }
 
     .workspace-empty-card {
-      max-width: 640px;
-      padding: 44px 36px;
-      margin: 24px auto;
+      max-width: 600px;
+      padding: 36px 32px;
+      margin: 20px auto;
     }
 
     .empty-heading {
-      font-size: 1.2rem;
+      font-size: 1.12rem;
     }
 
     .empty-subtext {
-      font-size: 0.96rem;
+      font-size: 0.9rem;
     }
   }
 </style>

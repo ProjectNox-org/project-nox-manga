@@ -5595,60 +5595,60 @@
     }
 
     .chat-channels-sidebar {
-      width: 260px;
-      min-width: 260px;
+      width: 244px;
+      min-width: 244px;
     }
 
     .channels-header-title {
-      font-size: 0.8rem;
+      font-size: 0.76rem;
     }
 
     .category-header-row {
-      font-size: 0.78rem;
-      padding: 8px 10px 4px;
+      font-size: 0.74rem;
+      padding: 7px 10px 3px;
     }
 
     .channel-nav-item {
-      font-size: 0.9375rem;
-      padding: 7px 10px;
+      font-size: 0.89rem;
+      padding: 6.5px 10px;
     }
 
     .channel-heading {
-      font-size: 1.1rem;
+      font-size: 1.04rem;
     }
 
     .channel-subdesc {
-      font-size: 0.88rem;
+      font-size: 0.84rem;
     }
 
     .btn-control-pill {
-      min-height: 36px;
-      padding: 6px 13px;
-      font-size: 0.88rem;
+      min-height: 34px;
+      padding: 5px 12px;
+      font-size: 0.84rem;
     }
 
     .author-name {
-      font-size: 0.96rem;
+      font-size: 0.92rem;
     }
 
     .msg-timestamp {
-      font-size: 0.78rem;
+      font-size: 0.75rem;
     }
 
     .message-content-text {
-      font-size: 0.96rem;
-      line-height: 1.55;
-    }
-
-    .composer-textarea {
-      font-size: 0.95rem;
+      font-size: 0.92rem;
       line-height: 1.5;
     }
 
+    .composer-textarea {
+      font-size: 0.91rem;
+      line-height: 1.48;
+    }
+
     .btn-composer-send-rich {
-      min-height: 38px;
-      padding: 7px 16px;
-      font-size: 0.9rem;
+      min-height: 36px;
+      padding: 6px 14px;
+      font-size: 0.86rem;
     }
   }
 </style>

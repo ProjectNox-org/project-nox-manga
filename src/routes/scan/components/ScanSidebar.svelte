@@ -1191,93 +1191,93 @@
   /* Desktop-only medium-to-large readability restoration (>= 1121px; tablet & mobile untouched) */
   @media (min-width: 1121px) {
     .workspace-sidebar {
-      width: 276px;
-      min-width: 276px;
+      width: 262px;
+      min-width: 262px;
       top: calc(78px / var(--scan-desk-zoom, 1));
       height: calc((100dvh - 78px) / var(--scan-desk-zoom, 1));
       max-height: calc((100dvh - 78px) / var(--scan-desk-zoom, 1));
     }
 
     .sidebar-header {
-      padding: 20px 18px 16px;
+      padding: 16px 16px 14px;
     }
 
     .scan-avatar {
-      width: 42px;
-      height: 42px;
-      border-radius: 10px;
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
     }
 
     .scan-name {
-      font-size: 15.5px;
+      font-size: 14.5px;
     }
 
     .role-pill {
-      font-size: 11.5px;
-      padding: 2px 7px;
-    }
-
-    .sidebar-search-action {
-      padding: 12px 14px;
-    }
-
-    .command-palette-btn {
-      padding: 9px 12px;
-      font-size: 13.5px;
-      border-radius: 8px;
-    }
-
-    .command-palette-btn kbd {
       font-size: 11px;
       padding: 2px 6px;
     }
 
+    .sidebar-search-action {
+      padding: 10px 14px;
+    }
+
+    .command-palette-btn {
+      padding: 8px 11px;
+      font-size: 13px;
+      border-radius: 8px;
+    }
+
+    .command-palette-btn kbd {
+      font-size: 10.5px;
+      padding: 2px 5px;
+    }
+
     .sidebar-nav-tree {
-      padding: 10px 12px 24px;
-      gap: 18px;
+      padding: 8px 12px 20px;
+      gap: 15px;
     }
 
     .section-title {
-      font-size: 11.5px;
-      padding: 6px 12px 4px;
+      font-size: 11px;
+      padding: 5px 11px 3px;
     }
 
     .nav-link-btn {
-      font-size: 14.5px;
-      padding: 9px 12px;
-      gap: 10px;
+      font-size: 13.75px;
+      padding: 8px 11px;
+      gap: 9px;
       border-radius: 8px;
     }
 
     .nav-sub-btn {
-      font-size: 13.5px;
-      padding: 7.5px 10px;
-      gap: 9px;
+      font-size: 13px;
+      padding: 6.5px 9px;
+      gap: 8px;
       border-radius: 7px;
     }
 
     .nav-badge,
     .nav-sub-badge,
     .nav-sub-personal-badge {
-      font-size: 11.5px;
-      padding: 2px 7px;
-      min-width: 20px;
+      font-size: 11px;
+      padding: 1.5px 6px;
+      min-width: 19px;
     }
 
     .sidebar-footer {
-      padding: 12px 14px;
+      padding: 10px 14px;
     }
 
     .public-page-link {
-      font-size: 13px;
-      padding: 8px 10px;
+      font-size: 12.5px;
+      padding: 7px 10px;
     }
   }
 
   @media (min-width: 2200px) {
     .workspace-sidebar {
-      width: 304px;
-      min-width: 304px;
+      width: 284px;
+      min-width: 284px;
     }
   }
 </style>
