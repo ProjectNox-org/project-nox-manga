@@ -211,8 +211,8 @@ describe('Project Nox email audit & quota optimization policy', () => {
 
     const globalPipelineTypes: NotificationType[] = [
       'STAGE_READY',
+      'SCAN_CHAPTER_PUBLISHED',
       'TASK_ASSIGNED',
-      'PIPELINE_STAGE_AVAILABLE',
       'TASK_REMINDER_STALE',
       'STAGE_UNCLAIMED_REMINDER',
       'DEADLINE_WARNING',
@@ -220,18 +220,22 @@ describe('Project Nox email audit & quota optimization policy', () => {
       'STAGE_DEVOLVED',
       'SCAN_INVITE',
       'SCAN_ROLE_UPDATED',
+      'SCAN_MEMBER_REMOVED',
+      'SCAN_OWNERSHIP_TRANSFER',
+      'STAFF_ROLE_UPDATED',
       'QC_ISSUE',
-      'REWORK',
       'APPLICATION',
       'APPLICATION_UPDATE',
-      'REPLY_CHAT',
+      'MURAL_POST',
       'TICKET_SCAN_APPLICATION',
       'TICKET_REPORT',
-      'TICKET_MODERATION'
+      'TICKET_MODERATION',
+      'TICKET_WORK_REQUEST',
+      'TICKET_ASSIGNED'
     ];
 
     for (const type of globalPipelineTypes) {
-      expect(isReaderActivityEmailDisabled(type, { scanId: SCAN_ID })).toBe(false);
+      expect(isReaderActivityEmailDisabled(type, { scanId: SCAN_ID, entityType: type === 'MURAL_POST' ? 'SCAN_MURAL' : undefined })).toBe(false);
       const { outbox } = setupNotificationMockDb(allEmailDisabledPrefs);
       const res = await createNotification(
         {
@@ -253,15 +257,18 @@ describe('Project Nox email audit & quota optimization policy', () => {
 
     const scanHelperTypes: ScanNotificationType[] = [
       'STAGE_READY',
+      'SCAN_CHAPTER_PUBLISHED',
       'TASK_ASSIGNED',
       'TASK_REMINDER_STALE',
       'STAGE_UNCLAIMED_REMINDER',
+      'DEADLINE_WARNING',
       'SCAN_INVITE',
       'SCAN_ROLE_UPDATED',
+      'SCAN_MEMBER_REMOVED',
+      'SCAN_OWNERSHIP_TRANSFER',
       'QC_ISSUE',
       'APPLICATION',
-      'APPLICATION_UPDATE',
-      'REPLY_CHAT'
+      'APPLICATION_UPDATE'
     ];
 
     for (const type of scanHelperTypes) {

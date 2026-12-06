@@ -96,44 +96,99 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
 
   // Real-time notification dispatch
   try {
+    const reporterRes = await executeYugabyteSql<{ username: string | null; display_name: string | null }>(
+      `SELECT username, display_name FROM public.members WHERE id = $1 LIMIT 1;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ username: string | null; display_name: string | null }> }));
+    const reporterName =
+      reporterRes.rows[0]?.display_name ||
+      reporterRes.rows[0]?.username ||
+      (locals.user as any)?.display_name ||
+      (locals.user as any)?.username ||
+      undefined;
+
     if (targetType === 'COMMENT' || targetType === 'USER') {
       let snippet: string | undefined = undefined;
+      let targetLabel: string | undefined = undefined;
+      let contextLabel: string | undefined = undefined;
+
       if (commentId) {
-        const commSnippetRes = await executeYugabyteSql<{ body: string }>(`
-          SELECT body FROM comments WHERE id = $1 LIMIT 1;
-        `, [commentId], platform?.env).catch(() => ({ rows: [] }));
-        snippet = commSnippetRes.rows[0]?.body;
+        const commInfo = await executeYugabyteSql<{ body: string; author_name: string | null; work_title: string | null; chapter_number: any }>(
+          `SELECT c.body, m.username AS author_name, w.title AS work_title, ch.number AS chapter_number
+             FROM comments c
+             LEFT JOIN members m ON m.id = c.user_id
+             LEFT JOIN works w ON w.id = c.work_id
+             LEFT JOIN chapters ch ON ch.id = c.chapter_id
+            WHERE c.id = $1 LIMIT 1;`,
+          [commentId],
+          platform?.env
+        ).catch(() => ({ rows: [] }));
+        const info = commInfo.rows[0];
+        snippet = info?.body;
+        if (info?.author_name) targetLabel = `@${info.author_name}`;
+        if (info?.work_title) {
+          contextLabel = info.chapter_number !== null && info.chapter_number !== undefined
+            ? `${info.work_title} — Cap. ${info.chapter_number}`
+            : info.work_title;
+        }
+      } else if (targetUserId) {
+        const userInfo = await executeYugabyteSql<{ username: string | null; display_name: string | null }>(
+          `SELECT username, display_name FROM public.members WHERE id = $1 LIMIT 1;`,
+          [targetUserId],
+          platform?.env
+        ).catch(() => ({ rows: [] }));
+        const u = userInfo.rows[0];
+        if (u) targetLabel = u.username ? `@${u.username}` : u.display_name || undefined;
       }
+
       await notifyAdminsForModeration({
         reason: cleanReason,
         details: cleanDetails,
         targetType: targetType,
+        reportId: inserted.id,
+        reporterName,
+        targetLabel,
+        contextLabel,
         commentSnippet: snippet,
         platform
       });
     } else {
       let targetTitle = 'Conteúdo';
+      let workTitle = 'Obra';
+      let chapterDisplay: string | null = null;
       if (targetType === 'CHAPTER' && chapterId) {
-        const chapTitleRes = await executeYugabyteSql<{ number: any; title: string; work_title: string }>(`
-          SELECT c.number, c.title, w.title AS work_title
-          FROM chapters c
-          LEFT JOIN works w ON w.id = c.work_id
-          WHERE c.id = $1 LIMIT 1;
-        `, [chapterId], platform?.env).catch(() => ({ rows: [] }));
+        const chapTitleRes = await executeYugabyteSql<{ number: any; display_number: string | null; title: string | null; work_title: string | null }>(
+          `SELECT c.number, c.display_number, c.title, w.title AS work_title
+           FROM chapters c
+           LEFT JOIN works w ON w.id = c.work_id
+           WHERE c.id = $1 LIMIT 1;`,
+          [chapterId],
+          platform?.env
+        ).catch(() => ({ rows: [] }));
         const chap = chapTitleRes.rows[0];
-        const num = chap?.number ?? '';
-        targetTitle = `${chap?.work_title || 'Obra'} — Cap. ${num}`;
+        const num = (chap?.display_number && chap.display_number.trim()) || (chap?.number !== null && chap?.number !== undefined ? String(chap.number) : '');
+        workTitle = chap?.work_title || 'Obra';
+        chapterDisplay = num ? `Cap. ${num}${chap?.title ? ` — ${chap.title}` : ''}` : chap?.title || null;
+        targetTitle = num ? `${workTitle} — Cap. ${num}` : workTitle;
       } else if (targetType === 'WORK' && workId) {
-        const wkTitleRes = await executeYugabyteSql<{ title: string }>(`
-          SELECT title FROM works WHERE id = $1 LIMIT 1;
-        `, [workId], platform?.env).catch(() => ({ rows: [] }));
-        targetTitle = wkTitleRes.rows[0]?.title || 'Obra';
+        const wkTitleRes = await executeYugabyteSql<{ title: string }>(
+          `SELECT title FROM works WHERE id = $1 LIMIT 1;`,
+          [workId],
+          platform?.env
+        ).catch(() => ({ rows: [] }));
+        workTitle = wkTitleRes.rows[0]?.title || 'Obra';
+        targetTitle = workTitle;
       }
       await notifyStaffForReport({
         reason: cleanReason,
         details: cleanDetails,
         targetTitle,
         targetType: targetType as 'WORK' | 'CHAPTER',
+        reportId: inserted.id,
+        workTitle,
+        chapterDisplay,
+        reporterName,
         platform
       });
     }

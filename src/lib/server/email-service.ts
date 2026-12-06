@@ -1,5 +1,5 @@
 import { getBrevoAccountQuota, sendBrevoEmail, type BrevoAccountQuotaSnapshot } from './brevo';
-import { getEnvValue, type EmailProviderId, type ProviderSendResult } from './email-guard';
+import { getEnvValue, type EmailFailureKind, type EmailProviderId, type ProviderSendResult } from './email-guard';
 import { assertSenderExclusivity, resolveEmailRoute } from './email-router';
 import { getSenderAccountHealth, sendSenderEmail, type SenderAccountHealthSnapshot } from './providers/sender';
 import {
@@ -43,7 +43,9 @@ function isTokenExpired(expiresAt: string | Date | number | null | undefined): b
       : expiresAt instanceof Date
         ? expiresAt.getTime()
         : Date.parse(String(expiresAt));
-  return Number.isFinite(ms) && ms <= Date.now();
+  // Fail-closed: malformed expiration timestamp is never sent.
+  if (!Number.isFinite(ms)) return true;
+  return ms <= Date.now();
 }
 
 function isControlledFallbackEnabled(platformEnv?: any): boolean {
@@ -51,14 +53,28 @@ function isControlledFallbackEnabled(platformEnv?: any): boolean {
   return raw === '1' || raw === 'true';
 }
 
-function isRetryableFallbackTrigger(result: ProviderSendResult): boolean {
+const PRE_ACCEPTANCE_FALLBACK_FAILURE_KINDS = new Set<EmailFailureKind>([
+  'PRE_ACCEPTANCE_CONFIG',
+  'PRE_ACCEPTANCE_QUOTA',
+  'PRE_ACCEPTANCE_DOMAIN',
+  'PRE_ACCEPTANCE_RATE_LIMIT',
+  'PRE_ACCEPTANCE_AUTH'
+]);
+
+/**
+ * Cross-provider fallback is ONLY safe when the primary provider deterministically
+ * rejected before acceptance (missing config, 401 auth, 402 quota, 403/422 unverified domain, 429 rate-limit).
+ * Never fall back on network timeouts, socket errors or upstream 5xx (`sentToNetwork: true` ambiguous state),
+ * as the primary may already have queued delivery and falling back would duplicate the email.
+ */
+function isPreAcceptanceFallbackEligible(result: ProviderSendResult): boolean {
   if (result.success) return false;
-  if (result.deliveryStage === 'BLOCKED') return false;
-  if (result.isDomainUnverified || result.isQuotaExhausted || result.isRateLimit) return true;
-  if (result.status >= 500 || result.status === 401 || result.status === 403 || result.status === 402 || result.status === 429) {
-    return true;
+  if (result.deliveryStage === 'BLOCKED' || result.deliveryStage === 'EXPIRED') return false;
+  if (result.failureKind === 'AMBIGUOUS_NETWORK_OR_5XX' || result.failureKind === 'PERMANENT_4XX') return false;
+  if (result.failureKind) {
+    return PRE_ACCEPTANCE_FALLBACK_FAILURE_KINDS.has(result.failureKind);
   }
-  return false;
+  return Boolean(result.sentToNetwork === false || result.isDomainUnverified || result.isQuotaExhausted || result.isRateLimit);
 }
 
 async function dispatchToProvider(
@@ -118,10 +134,12 @@ export async function sendTransactionalEmail(
       success: false,
       status: 403,
       provider: route.provider,
-      error: `Evento ${route.eventType} desabilitado para envio por e-mail pela política`,
+      error: `Evento ${route.eventType} desabilitado ou bloqueado para envio por e-mail pela política`,
       isPermanentFailure: true,
-      blockedReason: 'policy_email_disabled',
-      deliveryStage: 'BLOCKED'
+      blockedReason: route.category === 'DISABLED' ? 'policy_email_disabled' : 'unclassified_event_blocked',
+      deliveryStage: 'BLOCKED',
+      sentToNetwork: false,
+      failureKind: 'BLOCKED'
     };
   }
 
@@ -134,7 +152,9 @@ export async function sendTransactionalEmail(
       error: 'Link ou token expirado antes do envio',
       isPermanentFailure: true,
       blockedReason: 'expired_token',
-      deliveryStage: 'EXPIRED'
+      deliveryStage: 'EXPIRED',
+      sentToNetwork: false,
+      failureKind: 'EXPIRED'
     };
   }
 
@@ -148,7 +168,12 @@ export async function sendTransactionalEmail(
     entityType: params.entityType
   });
 
-  const primary = await dispatchToProvider(chosenProvider, params);
+  const primary = (await dispatchToProvider(chosenProvider, params)) ?? {
+    success: false,
+    status: 500,
+    provider: chosenProvider,
+    error: 'Resposta indefinida do provedor de e-mail'
+  };
   const primaryNormalized: ProviderSendResult = {
     ...primary,
     provider: primary.provider || chosenProvider,
@@ -174,10 +199,20 @@ export async function sendTransactionalEmail(
     return primaryNormalized;
   }
 
-  // Controlled fallback ONLY between Brevo and SendPulse when explicitly enabled
-  if (isControlledFallbackEnabled(params.platformEnv) && isRetryableFallbackTrigger(primaryNormalized)) {
+  // Controlled fallback ONLY between different providers (Brevo <-> SendPulse)
+  // when explicitly enabled AND the failure is deterministically pre-acceptance.
+  if (
+    route.fallbackProvider !== chosenProvider &&
+    isControlledFallbackEnabled(params.platformEnv) &&
+    isPreAcceptanceFallbackEligible(primaryNormalized)
+  ) {
     const fallbackProvider = route.fallbackProvider;
-    const secondary = await dispatchToProvider(fallbackProvider, params);
+    const secondary = (await dispatchToProvider(fallbackProvider, params)) ?? {
+      success: false,
+      status: 500,
+      provider: fallbackProvider,
+      error: 'Resposta indefinida do provedor de fallback'
+    };
     const secondaryNormalized: ProviderSendResult = {
       ...secondary,
       provider: secondary.provider || fallbackProvider,

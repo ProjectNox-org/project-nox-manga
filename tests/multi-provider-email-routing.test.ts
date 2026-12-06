@@ -7,31 +7,36 @@ import {
   resolveEmailRoute
 } from '../src/lib/server/email-router';
 
-describe('Multi-provider deterministic routing & Rule I (Sender exclusivity)', () => {
-  it('routes all Scans, Pipeline, Internal Scan Chat, Staff, Tickets, Moderation & Admin events exclusively to Sender with no fallback', () => {
-    const senderOnlyEvents = [
+describe('Multi-provider definitive catalog (N=38 active, 14 disabled) & Rule I', () => {
+  it('routes all 25 active Sender types exclusively to Sender with no fallback', () => {
+    const senderStaticTypes = [
       'STAGE_READY',
-      'PIPELINE_STAGE_AVAILABLE',
-      'TASK_ASSIGNED',
       'STAGE_DEVOLVED',
+      'SCAN_CHAPTER_PUBLISHED',
+      'TASK_ASSIGNED',
       'DEADLINE_WARNING',
       'DEADLINE_EXTENDED',
       'TASK_REMINDER_STALE',
       'STAGE_UNCLAIMED_REMINDER',
       'QC_ISSUE',
-      'REWORK',
+      'APPLICATION',
       'SCAN_INVITE',
       'SCAN_ROLE_UPDATED',
-      'APPLICATION',
+      'SCAN_MEMBER_REMOVED',
+      'SCAN_OWNERSHIP_TRANSFER',
+      'MURAL_POST',
+      'STAFF_ROLE_UPDATED',
       'TICKET_SCAN_APPLICATION',
       'TICKET_MODERATION',
       'TICKET_REPORT',
+      'TICKET_WORK_REQUEST',
+      'TICKET_ASSIGNED',
       'SYSTEM',
       'SYSTEM_ANNOUNCEMENT'
     ];
 
-    for (const ev of senderOnlyEvents) {
-      const route = resolveEmailRoute(ev);
+    for (const ev of senderStaticTypes) {
+      const route = resolveEmailRoute(ev, ev === 'MURAL_POST' ? { scanId: 'scan-1', entityType: 'SCAN_MURAL' } : undefined);
       expect(route.provider).toBe('sender');
       expect(route.immutableSender).toBe(true);
       expect(route.fallbackProvider).toBeNull();
@@ -41,32 +46,26 @@ describe('Multi-provider deterministic routing & Rule I (Sender exclusivity)', (
       expect(() => assertSenderExclusivity(ev, 'brevo')).toThrow(/SENDER_EXCLUSIVITY_VIOLATION/);
       expect(() => assertSenderExclusivity(ev, 'sendpulse')).toThrow(/SENDER_EXCLUSIVITY_VIOLATION/);
     }
-  });
 
-  it('routes internal scan chat mentions to Sender and keeps public comment mentions disabled', () => {
     const internalMention = resolveEmailRoute('MENTION', { scanId: 'scan-1', entityType: 'SCAN_CHAT' });
-    expect(internalMention).toMatchObject({
-      provider: 'sender',
-      immutableSender: true,
-      fallbackProvider: null,
-      sendEmail: true
-    });
-
+    const internalMuralMention = resolveEmailRoute('MENTION', { scanId: 'scan-1', entityType: 'MURAL' });
     const roleMention = resolveEmailRoute('ROLE_MENTION', { scanId: 'scan-1', entityType: 'CHAT' });
-    expect(roleMention).toMatchObject({
-      provider: 'sender',
-      immutableSender: true,
-      fallbackProvider: null,
-      sendEmail: true
-    });
+    for (const r of [internalMention, internalMuralMention, roleMention]) {
+      expect(r.provider).toBe('sender');
+      expect(r.immutableSender).toBe(true);
+      expect(r.fallbackProvider).toBeNull();
+      expect(r.sendEmail).toBe(true);
+    }
 
-    const publicCommentMention = resolveEmailRoute('MENTION', { scanId: null, entityType: 'COMMENT' });
-    expect(publicCommentMention.sendEmail).toBe(false);
-    expect(publicCommentMention.category).toBe('DISABLED');
+    // Fail-closed when public comment or missing internal scanId
+    expect(resolveEmailRoute('MENTION', { scanId: null, entityType: 'COMMENT' }).sendEmail).toBe(false);
+    expect(resolveEmailRoute('MENTION').sendEmail).toBe(false);
+    expect(resolveEmailRoute('ROLE_MENTION').sendEmail).toBe(false);
+    expect(resolveEmailRoute('MURAL_POST', { scanId: null, entityType: 'COMMENT' }).sendEmail).toBe(false);
   });
 
-  it('routes authentication events (even for Staff users) to Brevo, not Sender', () => {
-    for (const ev of ['AUTH_CONFIRMATION', 'AUTH_RECOVERY', 'AUTH_EMAIL_CHANGE', 'AUTH_INVITE']) {
+  it('routes all 3 Auth types (even for Staff users) to Brevo, not Sender', () => {
+    for (const ev of ['AUTH_CONFIRMATION', 'AUTH_RECOVERY', 'AUTH_EMAIL_CHANGE']) {
       const route = resolveEmailRoute(ev);
       expect(route.provider).toBe('brevo');
       expect(route.immutableSender).toBe(false);
@@ -75,14 +74,15 @@ describe('Multi-provider deterministic routing & Rule I (Sender exclusivity)', (
     }
   });
 
-  it('routes post-auth security alerts and external recruitment candidate notices to SendPulse', () => {
+  it('routes all 10 post-auth Security & External Recruitment types to SendPulse', () => {
     for (const ev of [
       'ACCOUNT_EMAIL_CHANGE_NOTICE',
       'SECURITY_PASSWORD_CHANGED',
-      'SECURITY_EMAIL_CHANGED',
       'SECURITY_2FA_ENABLED',
       'SECURITY_2FA_DISABLED',
       'SECURITY_RECOVERY_CODES_REGENERATED',
+      'ACCOUNT_STATUS_CHANGED',
+      'SECURITY_SESSIONS_REVOKED',
       'APPLICATION_RECEIVED',
       'APPLICATION_APPROVED',
       'APPLICATION_UPDATE'
@@ -95,8 +95,8 @@ describe('Multi-provider deterministic routing & Rule I (Sender exclusivity)', (
     }
   });
 
-  it('keeps all reader/social activity disabled from external email', () => {
-    for (const ev of [
+  it('keeps all 14 reader/social/dedup types permanently disabled from external email', () => {
+    const disabled14 = [
       'NEW_CHAPTER',
       'CHAPTER_PUBLISHED',
       'BULK_CHAPTERS',
@@ -104,34 +104,49 @@ describe('Multi-provider deterministic routing & Rule I (Sender exclusivity)', (
       'WORK_UPDATED',
       'REPLY_COMMENT',
       'COMMENT',
-      'MURAL_POST',
+      'REPLY_CHAT',
       'LEVEL_UP',
       'ACHIEVEMENT',
       'LIKE',
       'REACTION',
-      'GENERIC'
-    ]) {
+      'GENERIC',
+      'SECURITY_EMAIL_CHANGED'
+    ];
+    expect(disabled14).toHaveLength(14);
+    for (const ev of disabled14) {
       expect(EMAIL_EVENT_ROUTES[ev]).toBeDefined();
       expect(resolveEmailRoute(ev).sendEmail).toBe(false);
+      expect(resolveEmailRoute(ev).category).toBe('DISABLED');
     }
   });
 
-  it('infers legacy outbox rows safely without letting Scan/Staff rows escape Sender', () => {
+  it('blocks unknown, retired, and unclassified events by default while preserving consolidated legacy aliases', () => {
+    for (const unknownEv of ['UNKNOWN_EVENT', 'AUTH_INVITE', 'PIPELINE_STAGE_AVAILABLE', 'REWORK', 'BRAND_NEW_UNMAPPED', '']) {
+      const route = resolveEmailRoute(unknownEv);
+      expect(route.sendEmail).toBe(false);
+      expect(route.category).toBe('DISABLED');
+    }
+
+    // Legacy outbox rows preserve consolidated aliases and Rule I Sender exclusivity
+    expect(
+      inferLegacyOutboxRouting({ scan_id: 'scan-uuid', event_type: 'PIPELINE_STAGE_AVAILABLE' })
+    ).toMatchObject({ provider: 'sender', eventType: 'STAGE_READY', immutableSender: true });
+
+    expect(
+      inferLegacyOutboxRouting({ scan_id: 'scan-uuid', event_type: 'REWORK' })
+    ).toMatchObject({ provider: 'sender', eventType: 'STAGE_DEVOLVED', immutableSender: true });
+
+    expect(
+      inferLegacyOutboxRouting({ scan_id: null, subject: 'Random unknown row', provider: null, event_type: null })
+    ).toMatchObject({ eventType: 'UNKNOWN_LEGACY_OUTBOX', immutableSender: false });
+    expect(resolveEmailRoute('UNKNOWN_LEGACY_OUTBOX').sendEmail).toBe(false);
+
     expect(
       inferLegacyOutboxRouting({
         scan_id: 'scan-uuid',
         subject: '[Scan] Etapa Pronta para Produção',
         provider: null,
         event_type: null
-      })
-    ).toMatchObject({ provider: 'sender', immutableSender: true });
-
-    expect(
-      inferLegacyOutboxRouting({
-        scan_id: null,
-        subject: '[Project Nox] Moderação de Conteúdo: Spam',
-        provider: 'brevo',
-        event_type: 'TICKET_MODERATION'
       })
     ).toMatchObject({ provider: 'sender', immutableSender: true });
 

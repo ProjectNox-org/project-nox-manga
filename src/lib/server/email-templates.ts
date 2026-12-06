@@ -97,6 +97,36 @@ export function generateEmailHtml({
       headerNotice = 'Denúncia de conduta submetida para avaliação administrativa';
       break;
 
+    case 'TICKET_WORK_REQUEST':
+      badgeColor = '#dfc28d'; // Nox Gold
+      badgeBg = 'rgba(223, 194, 141, 0.14)';
+      badgeBorder = 'rgba(223, 194, 141, 0.45)';
+      badgeText = 'VÍNCULO DE OBRA';
+      defaultSubject = `[Project Nox] Solicitação de Obra: ${context || title}`;
+      defaultCtaLabel = 'Revisar Solicitação no Painel';
+      headerNotice = 'Nova solicitação de vínculo editorial aguardando análise';
+      break;
+
+    case 'TICKET_ASSIGNED':
+      badgeColor = '#8b5cf6'; // Violet
+      badgeBg = 'rgba(139, 92, 246, 0.14)';
+      badgeBorder = 'rgba(139, 92, 246, 0.4)';
+      badgeText = 'TICKET ATRIBUÍDO';
+      defaultSubject = `[Project Nox] Ticket Atribuído a Você: ${context || title}`;
+      defaultCtaLabel = 'Abrir Ticket no Painel';
+      headerNotice = 'Um chamado administrativo foi atribuído diretamente a você';
+      break;
+
+    case 'STAFF_ROLE_UPDATED':
+      badgeColor = '#dfc28d'; // Nox Gold
+      badgeBg = 'rgba(223, 194, 141, 0.14)';
+      badgeBorder = 'rgba(223, 194, 141, 0.45)';
+      badgeText = 'EQUIPE DO SITE';
+      defaultSubject = `[Project Nox] Atualização de Cargo na Staff: ${context || title}`;
+      defaultCtaLabel = 'Acessar Painel do Site';
+      headerNotice = 'Alteração oficial de cargo e permissões na plataforma';
+      break;
+
     // -------------------------------------------------------------------------
     // 2. Scans e Pipeline de Produção de Capítulos
     // -------------------------------------------------------------------------
@@ -120,14 +150,14 @@ export function generateEmailHtml({
       headerNotice = 'Etapa liberada para reivindicação no pipeline';
       break;
 
-    case 'PIPELINE_STAGE_AVAILABLE':
-      badgeColor = '#6366f1'; // Indigo
-      badgeBg = 'rgba(99, 102, 241, 0.14)';
-      badgeBorder = 'rgba(99, 102, 241, 0.4)';
-      badgeText = 'FILA DE PRODUÇÃO';
-      defaultSubject = `[Scan] Nova Etapa na Fila: ${context ? context + ' — ' : ''}${title}`;
-      defaultCtaLabel = 'Abrir Fila de Produção';
-      headerNotice = 'Nova etapa editorial aguardando um responsável na equipe';
+    case 'SCAN_CHAPTER_PUBLISHED':
+      badgeColor = '#10b981'; // Emerald
+      badgeBg = 'rgba(16, 185, 129, 0.14)';
+      badgeBorder = 'rgba(16, 185, 129, 0.4)';
+      badgeText = 'CAPÍTULO PUBLICADO';
+      defaultSubject = `[Scan] Capítulo Publicado: ${context ? context + ' — ' : ''}${title}`;
+      defaultCtaLabel = 'Ver Capítulo na Scan';
+      headerNotice = 'Capítulo produzido pela sua equipe já está no ar';
       break;
 
     case 'DEADLINE_WARNING':
@@ -200,6 +230,26 @@ export function generateEmailHtml({
       headerNotice = 'Atualização de funções e permissões editoriais na equipe';
       break;
 
+    case 'SCAN_MEMBER_REMOVED':
+      badgeColor = '#f97316'; // Orange
+      badgeBg = 'rgba(249, 115, 22, 0.14)';
+      badgeBorder = 'rgba(249, 115, 22, 0.4)';
+      badgeText = 'EQUIPE DA SCAN';
+      defaultSubject = `[Scan] Alteração de Vínculo na Equipe: ${context || title}`;
+      defaultCtaLabel = 'Ver Minhas Scans';
+      headerNotice = 'Atualização de vínculo como membro da Scan';
+      break;
+
+    case 'SCAN_OWNERSHIP_TRANSFER':
+      badgeColor = '#dfc28d'; // Nox Gold
+      badgeBg = 'rgba(223, 194, 141, 0.14)';
+      badgeBorder = 'rgba(223, 194, 141, 0.45)';
+      badgeText = 'POSSE DA SCAN';
+      defaultSubject = `[Scan] Transferência de Posse: ${context || title}`;
+      defaultCtaLabel = 'Gerenciar Transferência na Scan';
+      headerNotice = 'Solicitação ou decisão sobre liderança máxima da Scan';
+      break;
+
     case 'QC_ISSUE':
       badgeColor = '#f43f5e'; // Rose / QC Alert
       badgeBg = 'rgba(244, 63, 94, 0.14)';
@@ -208,16 +258,6 @@ export function generateEmailHtml({
       defaultSubject = `[Scan] Revisão de QC Pendente: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Verificar Observações de QC';
       headerNotice = 'Revisão e apontamentos de qualidade do capítulo';
-      break;
-
-    case 'REWORK':
-      badgeColor = '#ef4444'; // Red Rework
-      badgeBg = 'rgba(239, 68, 68, 0.14)';
-      badgeBorder = 'rgba(239, 68, 68, 0.4)';
-      badgeText = 'RETRABALHO SOLICITADO';
-      defaultSubject = `[Scan] Retrabalho Solicitado no Capítulo: ${context ? context + ' — ' : ''}${title}`;
-      defaultCtaLabel = 'Ver Instruções de Retrabalho';
-      headerNotice = 'Retrabalho obrigatório antes da aprovação final';
       break;
 
     case 'APPLICATION':
@@ -297,66 +337,8 @@ export function generateEmailHtml({
       headerNotice = 'Chamado coletivo para a sua função na scan';
       break;
 
-    case 'REPLY_CHAT':
-      badgeColor = '#38bdf8'; // Sky Blue
-      badgeBg = 'rgba(56, 189, 248, 0.14)';
-      badgeBorder = 'rgba(56, 189, 248, 0.4)';
-      badgeText = 'RESPOSTA NO CHAT';
-      defaultSubject = actorName
-        ? `${actorName} respondeu sua mensagem no chat${context ? ` (${context})` : ''} — Project Nox`
-        : `Nova resposta para você no chat${context ? ` (${context})` : ''} — Project Nox`;
-      defaultCtaLabel = 'Abrir Mensagem no Chat';
-      headerNotice = 'Nova resposta direta para você no chat interno da produção';
-      break;
-
-    case 'REPLY_COMMENT':
-      badgeColor = '#b59af5'; // Nox Purple
-      badgeBg = 'rgba(181, 154, 245, 0.14)';
-      badgeBorder = 'rgba(181, 154, 245, 0.4)';
-      badgeText = 'RESPOSTA EM COMENTÁRIO';
-      defaultSubject = actorName
-        ? `${actorName} respondeu seu comentário no Project Nox`
-        : `Nova resposta no seu comentário no Project Nox`;
-      defaultCtaLabel = 'Ver Resposta na Obra';
-      headerNotice = 'Novo comentário publicado na sua conversa';
-      break;
-
-    case 'NEW_CHAPTER':
-    case 'CHAPTER_PUBLISHED':
-    case 'BULK_CHAPTERS':
-      badgeColor = '#10b981'; // Emerald
-      badgeBg = 'rgba(16, 185, 129, 0.14)';
-      badgeBorder = 'rgba(16, 185, 129, 0.4)';
-      badgeText = type === 'BULK_CHAPTERS' ? 'NOVOS CAPÍTULOS' : 'NOVO CAPÍTULO';
-      defaultSubject = `${type === 'BULK_CHAPTERS' ? 'Novos Capítulos' : 'Novo Capítulo'}: ${context ? context + ' — ' : ''}${title}`;
-      defaultCtaLabel = 'Ler Capítulo Agora';
-      headerNotice = 'Novo lançamento disponível no catálogo oficial';
-      break;
-
-    // -------------------------------------------------------------------------
-    // 4. Progressão e Conquistas
-    // -------------------------------------------------------------------------
-    case 'LEVEL_UP':
-      badgeColor = '#eab308'; // Level Up Yellow
-      badgeBg = 'rgba(234, 179, 8, 0.14)';
-      badgeBorder = 'rgba(234, 179, 8, 0.4)';
-      badgeText = 'LEVEL UP!';
-      defaultSubject = `Parabéns! Você alcançou o Nível ${context || title} no Project Nox!`;
-      defaultCtaLabel = 'Ver Meu Perfil e Recompensas';
-      headerNotice = 'Evolução de patente reconhecida na comunidade';
-      break;
-
-    case 'ACHIEVEMENT':
-      badgeColor = '#dfc28d'; // Gold
-      badgeBg = 'rgba(223, 194, 141, 0.14)';
-      badgeBorder = 'rgba(223, 194, 141, 0.45)';
-      badgeText = 'CONQUISTA DESBLOQUEADA';
-      defaultSubject = `Nova Conquista: ${title} no Project Nox!`;
-      defaultCtaLabel = 'Ver Minhas Conquistas';
-      headerNotice = 'Nova insígnia conquistada na sua jornada';
-      break;
-
     case 'SYSTEM':
+    case 'SYSTEM_ANNOUNCEMENT':
       badgeColor = '#b59af5';
       badgeBg = 'rgba(181, 154, 245, 0.14)';
       badgeBorder = 'rgba(181, 154, 245, 0.4)';
@@ -399,16 +381,6 @@ export function generateEmailHtml({
       headerNotice = 'Atualização de credenciais de acesso';
       break;
 
-    case 'AUTH_INVITE':
-      badgeColor = '#dfc28d';
-      badgeBg = 'rgba(223, 194, 141, 0.14)';
-      badgeBorder = 'rgba(223, 194, 141, 0.45)';
-      badgeText = 'CONVITE DE MEMBRO';
-      defaultSubject = 'Você recebeu um convite especial para o Project Nox';
-      defaultCtaLabel = 'Aceitar Convite e Acessar';
-      headerNotice = 'Acesso exclusivo à comunidade Project Nox';
-      break;
-
     // -------------------------------------------------------------------------
     // 6. Alertas Críticos de Segurança da Conta
     // -------------------------------------------------------------------------
@@ -422,14 +394,24 @@ export function generateEmailHtml({
       headerNotice = 'Alteração de credenciais críticas na sua conta';
       break;
 
-    case 'SECURITY_EMAIL_CHANGED':
-      badgeColor = '#ef4444'; // Red Security Alert
+    case 'ACCOUNT_STATUS_CHANGED':
+      badgeColor = '#ef4444'; // Red Security / Account Alert
       badgeBg = 'rgba(239, 68, 68, 0.14)';
       badgeBorder = 'rgba(239, 68, 68, 0.4)';
+      badgeText = 'SITUAÇÃO DA CONTA';
+      defaultSubject = `[Project Nox] ${title}`;
+      defaultCtaLabel = 'Acessar Project Nox';
+      headerNotice = 'Comunicação oficial sobre a situação da sua conta';
+      break;
+
+    case 'SECURITY_SESSIONS_REVOKED':
+      badgeColor = '#f59e0b';
+      badgeBg = 'rgba(245, 158, 11, 0.14)';
+      badgeBorder = 'rgba(245, 158, 11, 0.4)';
       badgeText = 'ALERTA DE SEGURANÇA';
-      defaultSubject = '[Project Nox] Alerta de Segurança: Endereço de E-mail Alterado';
+      defaultSubject = '[Project Nox] Sessões da Sua Conta Foram Encerradas';
       defaultCtaLabel = 'Verificar Segurança da Minha Conta';
-      headerNotice = 'Alteração do endereço de e-mail principal da sua conta';
+      headerNotice = 'Todas as sessões anteriores da sua conta foram revogadas';
       break;
 
     case 'SECURITY_2FA_ENABLED':
@@ -504,11 +486,9 @@ export function generateEmailHtml({
   const currentYear = new Date().getFullYear();
   const cleanBaseUrl = baseUrl.replace(/\/$/, '');
   const logoUrl = `${cleanBaseUrl}/brand/nox-logo-email.png`;
-  const isMandatorySecurity = type.startsWith('AUTH_') || type.startsWith('SECURITY_');
-  const isLegacyReaderDigest = type === 'NEW_CHAPTER' || type === 'CHAPTER_PUBLISHED' || type === 'BULK_CHAPTERS';
+  const isMandatorySecurity = type.startsWith('AUTH_') || type.startsWith('SECURITY_') || type === 'ACCOUNT_STATUS_CHANGED';
   const preheaderSource = `${badgeText} — ${title}. ${body}`.replace(/\s+/g, ' ').trim();
   const preheaderText = preheaderSource.length > 140 ? `${preheaderSource.slice(0, 137)}...` : preheaderSource;
-  const prefsUrl = `${cleanBaseUrl}/me?tab=notifications#preferencias`;
 
   // Bulletproof HTML email markup (responsive, light/dark resilient, official logo)
   const html = `<!DOCTYPE html>
@@ -657,13 +637,13 @@ export function generateEmailHtml({
                 <tr>
                   <td align="center" style="border-radius: 10px; background-color: #7c3aed;">
                     <!--[if mso]>
-                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${fullUrl}" style="height:48px;v-text-anchor:middle;width:260px;" arcsize="20%" stroke="f" fillcolor="#7c3aed">
+                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${escapeHtml(fullUrl)}" style="height:48px;v-text-anchor:middle;width:260px;" arcsize="20%" stroke="f" fillcolor="#7c3aed">
                       <w:anchorlock/>
                       <center style="color:#ffffff;font-family:sans-serif;font-size:14px;font-weight:bold;">${ctaButtonHtml}</center>
                     </v:roundrect>
                     <![endif]-->
                     <!--[if !mso]><!-->
-                    <a href="${fullUrl}" target="_blank" class="cta-button" style="display: inline-block; padding: 14px 32px; font-size: 14.5px; font-weight: 700; color: #ffffff; text-decoration: none; border-radius: 10px; background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); border: 1px solid #9061f9; letter-spacing: 0.02em; text-align: center; box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);">
+                    <a href="${escapeHtml(fullUrl)}" target="_blank" class="cta-button" style="display: inline-block; padding: 14px 32px; font-size: 14.5px; font-weight: 700; color: #ffffff; text-decoration: none; border-radius: 10px; background: linear-gradient(135deg, #8b5cf6 0%, #6d28d9 100%); border: 1px solid #9061f9; letter-spacing: 0.02em; text-align: center; box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);">
                       ${ctaButtonHtml}
                     </a>
                     <!--<![endif]-->
@@ -699,15 +679,8 @@ export function generateEmailHtml({
               <p style="margin: 0 0 6px 0;">
                 ${isMandatorySecurity
                   ? 'Aviso obrigatório de segurança e acesso da sua conta <strong>Project Nox</strong>.'
-                  : isLegacyReaderDigest
-                    ? 'Você recebeu esta notificação conforme suas preferências no <strong>Project Nox</strong>.'
-                    : 'Comunicação operacional da equipe e plataforma <strong>Project Nox</strong>.'}
+                  : 'Comunicação operacional da equipe e plataforma <strong>Project Nox</strong>.'}
               </p>
-              ${isLegacyReaderDigest ? `
-              <p style="margin: 0 0 10px 0; font-size: 11.5px;">
-                <a href="${escapeHtml(prefsUrl)}" class="footer-link" style="color: #b59af5; text-decoration: underline;">Gerenciar preferências de notificação</a>
-              </p>
-              ` : ''}
               <p class="footer-tagline" style="margin: 0 0 10px 0; color: #94a3b8;">
                 Histórias que nascem nas sombras e conquistam a noite.
               </p>
@@ -728,9 +701,8 @@ export function generateEmailHtml({
     ? `${Object.entries(meta).map(([key, value]) => `${key}: ${value}`).join('\n')}\n\n`
     : '';
   const securityText = securityNotice ? `${securityNotice}\n\n` : '';
-  const prefsText = isLegacyReaderDigest ? `Gerenciar preferências: ${prefsUrl}\n\n` : '';
   const greetingText = cleanRecipientName ? `Olá, ${cleanRecipientName},` : 'Olá,';
-  const text = `${badgeText} — PROJECT NOX\n\n${greetingText}\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${metaText}${body}\n\nAcessar: ${fullUrl}\n\n${securityText}${prefsText}Project Nox — projectnox.org`;
+  const text = `${badgeText} — PROJECT NOX\n\n${greetingText}\n\n${title}\n\n${context ? `[${context}]\n\n` : ''}${metaText}${body}\n\nAcessar: ${fullUrl}\n\n${securityText}Project Nox — projectnox.org`;
 
   return { subject, html, text };
 }

@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import * as notificationsModule from './notifications';
 import { executeYugabyteSql } from './yugabyte';
 
 export async function inviteEditor(locals: App.Locals, email: string, platformEnv?: any) {
@@ -13,6 +14,36 @@ export async function inviteEditor(locals: App.Locals, email: string, platformEn
     [locals.user?.id || null, targetEmail],
     platformEnv
   );
+
+  // If the invited user already has a platform account, notify immediately via Sender
+  try {
+    const existing = await executeYugabyteSql<{ id: string }>(
+      `SELECT id FROM auth.users WHERE LOWER(email) = LOWER($1) LIMIT 1;`,
+      [targetEmail],
+      platformEnv
+    );
+    const targetUserId = existing.rows?.[0]?.id;
+    const createNotif = (notificationsModule as any).createNotification;
+    if (targetUserId && typeof createNotif === 'function') {
+      await createNotif({
+        recipientUserId: targetUserId,
+        actorUserId: locals.user?.id || null,
+        type: 'STAFF_ROLE_UPDATED',
+        title: 'Convite para integrar a Staff do Project Nox (Editor)',
+        body: 'Você foi convidado pela administração para assumir o cargo de Editor no Project Nox. Ao fazer login, sua promoção será aplicada automaticamente.',
+        deepLink: '/entrar',
+        context: 'Convite de Editor',
+        meta: {
+          'Cargo convidado': 'Editor'
+        },
+        priority: 'HIGH',
+        dedupeKey: `staff_invite:${targetUserId}:${new Date().toISOString().slice(0, 10)}`,
+        platform: platformEnv ? { env: platformEnv } : undefined
+      });
+    }
+  } catch {
+    // Non-fatal if invite target lookup is unavailable in isolated fixtures
+  }
 }
 
 export async function claimInvite(locals: App.Locals, platformEnv?: any) {
@@ -25,8 +56,8 @@ export async function claimInvite(locals: App.Locals, platformEnv?: any) {
       platformEnv
     );
     if (inviteRes.rows && inviteRes.rows.length > 0) {
-      await executeYugabyteSql(
-        `UPDATE public.access_roles SET role = 'EDITOR' WHERE user_id = $1 AND role = 'USER';`,
+      const updated = await executeYugabyteSql<{ user_id: string }>(
+        `UPDATE public.access_roles SET role = 'EDITOR' WHERE user_id = $1 AND role = 'USER' RETURNING user_id;`,
         [locals.user.id],
         platformEnv
       );
@@ -35,6 +66,24 @@ export async function claimInvite(locals: App.Locals, platformEnv?: any) {
         [locals.user.email],
         platformEnv
       );
+      const createNotif = (notificationsModule as any).createNotification;
+      if ((updated.rowCount ?? updated.rows?.length ?? 0) > 0 && typeof createNotif === 'function') {
+        await createNotif({
+          recipientUserId: locals.user.id,
+          actorUserId: null,
+          type: 'STAFF_ROLE_UPDATED',
+          title: 'Promoção confirmada: Editor no Project Nox',
+          body: 'Seu convite para Editor foi ativado com sucesso. Você já pode acessar as ferramentas editoriais.',
+          deepLink: '/admin',
+          context: 'Editor',
+          meta: {
+            'Cargo anterior': 'Leitor',
+            'Novo cargo': 'Editor'
+          },
+          priority: 'HIGH',
+          platform: platformEnv ? { env: platformEnv } : undefined
+        }).catch(() => {});
+      }
     }
   } catch (err: any) {
     console.error('[CLAIM_INVITE_ERROR]', err?.message || err);

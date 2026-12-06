@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   reconcileUncertainEmailOutbox: vi.fn(),
   countFailedScanEmailOutbox: vi.fn(),
   dispatchStaleTaskReminders: vi.fn(),
+  dispatchUnclaimedStageReminders: vi.fn(),
+  dispatchDeadlineWarnings: vi.fn(),
   runAccountOutboxIsolated: vi.fn(),
   countOutstandingAccountEmailFailures: vi.fn(),
   countChapterEmailStates: vi.fn(),
@@ -27,7 +29,9 @@ vi.mock('$lib/server/notifications', () => ({
   countChapterEmailRelayHealth: mocks.countChapterEmailRelayHealth
 }));
 vi.mock('$lib/server/pipeline-reminders', () => ({
-  dispatchStaleTaskReminders: mocks.dispatchStaleTaskReminders
+  dispatchStaleTaskReminders: mocks.dispatchStaleTaskReminders,
+  dispatchUnclaimedStageReminders: mocks.dispatchUnclaimedStageReminders,
+  dispatchDeadlineWarnings: mocks.dispatchDeadlineWarnings
 }));
 vi.mock('$lib/server/account-email-outbox', () => ({
   runAccountOutboxIsolated: mocks.runAccountOutboxIsolated,
@@ -52,6 +56,8 @@ beforeEach(() => {
   mocks.processPendingEmailOutbox.mockResolvedValue({ processed: 2, sent: 2, failed: 0, details: ['scan'] });
   mocks.reconcileUncertainEmailOutbox.mockResolvedValue({ reconciled: 1, retried: 0, waiting: 0, error: false });
   mocks.dispatchStaleTaskReminders.mockResolvedValue({ scanned: 0, reminded: 0, unassignedDueToRemoval: 0, dedupedOrSkipped: 0, details: [] });
+  mocks.dispatchUnclaimedStageReminders.mockResolvedValue({ scanned: 0, reminded: 0, dedupedOrSkipped: 0, details: [] });
+  mocks.dispatchDeadlineWarnings.mockResolvedValue({ scanned: 0, warned: 0, dedupedOrSkipped: 0, details: [] });
   mocks.runAccountOutboxIsolated.mockResolvedValue({ ...healthyAccount });
   mocks.countOutstandingAccountEmailFailures.mockResolvedValue({ failed: 0, error: false });
   mocks.countFailedScanEmailOutbox.mockResolvedValue({ failed: 0, error: false });

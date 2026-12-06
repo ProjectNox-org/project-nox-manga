@@ -11,9 +11,11 @@ export type ScanNotificationType =
   | 'ROLE_MENTION'
   | 'REPLY_CHAT'
   | 'REPLY_COMMENT'
+  | 'MURAL_POST'
   | 'TASK_ASSIGNED'
   | 'STAGE_READY'
   | 'PIPELINE_STAGE_AVAILABLE'
+  | 'SCAN_CHAPTER_PUBLISHED'
   | 'TASK_REMINDER_STALE'
   | 'STAGE_UNCLAIMED_REMINDER'
   | 'DEADLINE_WARNING'
@@ -22,6 +24,8 @@ export type ScanNotificationType =
   | 'REWORK'
   | 'SCAN_INVITE'
   | 'SCAN_ROLE_UPDATED'
+  | 'SCAN_MEMBER_REMOVED'
+  | 'SCAN_OWNERSHIP_TRANSFER'
   | 'QC_ISSUE'
   | 'APPLICATION'
   | 'APPLICATION_RECEIVED'
@@ -29,7 +33,7 @@ export type ScanNotificationType =
   | 'APPLICATION_UPDATE'
   | 'SYSTEM';
 
-export type ScanNotificationEventCategory = 'CHAT' | 'RECRUITMENT' | 'PIPELINE' | 'OPERATIONAL';
+export type ScanNotificationEventCategory = 'CHAT' | 'MURAL' | 'RECRUITMENT' | 'PIPELINE' | 'OPERATIONAL';
 
 export interface ScanNotificationParams {
   recipientUserId: string;
@@ -41,6 +45,10 @@ export interface ScanNotificationParams {
   scanId: string;
   context?: string;
   meta?: Record<string, string>;
+  entityType?: string;
+  entityId?: string;
+  expiresAt?: string | Date | null;
+  metadata?: Record<string, any> | null;
   priority?: 'URGENT' | 'NORMAL' | 'INFO';
   dedupeKey: string;
   eventCategory?: ScanNotificationEventCategory;
@@ -67,9 +75,11 @@ export async function createScanNotification(params: ScanNotificationParams) {
     'MENTION',
     'ROLE_MENTION',
     'REPLY_CHAT',
+    'MURAL_POST',
     'TASK_ASSIGNED',
     'STAGE_READY',
     'PIPELINE_STAGE_AVAILABLE',
+    'SCAN_CHAPTER_PUBLISHED',
     'TASK_REMINDER_STALE',
     'STAGE_UNCLAIMED_REMINDER',
     'DEADLINE_WARNING',
@@ -78,6 +88,8 @@ export async function createScanNotification(params: ScanNotificationParams) {
     'REWORK',
     'SCAN_INVITE',
     'SCAN_ROLE_UPDATED',
+    'SCAN_MEMBER_REMOVED',
+    'SCAN_OWNERSHIP_TRANSFER',
     'QC_ISSUE',
     'APPLICATION',
     'APPLICATION_RECEIVED',
@@ -148,13 +160,20 @@ export async function createScanNotification(params: ScanNotificationParams) {
 
   let emailQueued = false;
   let outboxId: string | undefined;
-  // Respostas em comentários públicos da página da Scan ficam apenas na central do site; pipeline/equipe/chat interno preservados.
+  // Respostas em comentários públicos da página da Scan e REPLY_CHAT ficam apenas na central do site;
+  // pipeline/equipe/menções internas (incluindo Mural interno)/avisos relevantes do Mural saem via Sender.
   const isChatEmail =
-    params.eventCategory === 'CHAT' ||
-    params.type === 'REPLY_CHAT' ||
-    (params.type === 'MENTION' && !params.eventCategory && !params.skipEmail);
+    (params.eventCategory === 'CHAT' || params.eventCategory === 'MURAL') &&
+    (params.type === 'MENTION' || params.type === 'ROLE_MENTION' || params.type === 'MURAL_POST');
+  const effectiveEntityType =
+    params.entityType || (params.eventCategory === 'MURAL' ? 'SCAN_MURAL' : params.eventCategory === 'CHAT' ? 'SCAN_CHAT' : undefined);
+  const routeDecision = resolveEmailRoute(params.type, {
+    scanId: params.scanId,
+    entityType: effectiveEntityType
+  });
+
   let rateLimited = false;
-  if (!params.skipEmail && isChatEmail) {
+  if (!params.skipEmail && isChatEmail && routeDecision.sendEmail) {
     try {
       const burst = await executeYugabyteSql<{ cnt: number }>(
         `SELECT count(*)::int AS cnt
@@ -178,7 +197,12 @@ export async function createScanNotification(params: ScanNotificationParams) {
       // Fail open for legitimate team chat notifications if count query errors in isolated mocks.
     }
   }
-  const effectiveSkipEmail = Boolean(params.skipEmail) || params.type === 'REPLY_COMMENT' || rateLimited;
+  const effectiveSkipEmail =
+    Boolean(params.skipEmail) ||
+    params.type === 'REPLY_COMMENT' ||
+    params.type === 'REPLY_CHAT' ||
+    !routeDecision.sendEmail ||
+    rateLimited;
   if (!effectiveSkipEmail) {
     const recipient = await resolveContact(params.recipientUserId, platformEnv);
     const blockedSynthetic =
@@ -200,19 +224,38 @@ export async function createScanNotification(params: ScanNotificationParams) {
         actorName: actor?.name,
         meta: params.meta
       });
-      const priority = ['MENTION', 'ROLE_MENTION', 'REPLY_CHAT', 'TASK_ASSIGNED', 'STAGE_READY', 'QC_ISSUE', 'APPLICATION_APPROVED'].includes(params.type)
+      const priority = [
+        'MENTION',
+        'ROLE_MENTION',
+        'MURAL_POST',
+        'TASK_ASSIGNED',
+        'STAGE_READY',
+        'DEADLINE_WARNING',
+        'QC_ISSUE',
+        'APPLICATION_APPROVED',
+        'SCAN_INVITE',
+        'SCAN_MEMBER_REMOVED',
+        'SCAN_OWNERSHIP_TRANSFER'
+      ].includes(params.type)
         ? 'HIGH'
         : params.priority || 'NORMAL';
       const idempotencyKey = isChatEmail
         ? `email:chat:${notification.notification_id}`
         : `email:${notification.notification_id}`;
-      const routeDecision = resolveEmailRoute(params.type, { scanId: params.scanId });
+      const expiresAtIso =
+        params.expiresAt instanceof Date
+          ? params.expiresAt.toISOString()
+          : typeof params.expiresAt === 'string' && params.expiresAt.trim()
+            ? params.expiresAt
+            : null;
+      const serializedMetadata = params.metadata ? JSON.stringify(params.metadata) : null;
       let queued: { rows: Array<{ id: string }> };
       try {
         queued = await executeYugabyteSql<{ id: string }>(
           `INSERT INTO public.scan_email_outbox_ysql
-            (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+            (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key,
+             event_type, provider, entity_type, entity_id, expires_at, metadata)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::timestamptz,$14::jsonb)
            ON CONFLICT (idempotency_key) DO NOTHING
            RETURNING id`,
           [
@@ -225,7 +268,11 @@ export async function createScanNotification(params: ScanNotificationParams) {
             priority,
             idempotencyKey,
             routeDecision.eventType,
-            routeDecision.provider
+            routeDecision.provider,
+            effectiveEntityType || null,
+            params.entityId || null,
+            expiresAtIso,
+            serializedMetadata
           ],
           platformEnv
         );
@@ -234,26 +281,53 @@ export async function createScanNotification(params: ScanNotificationParams) {
           try {
             queued = await executeYugabyteSql<{ id: string }>(
               `INSERT INTO public.scan_email_outbox_ysql
-                (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
                ON CONFLICT (idempotency_key) DO NOTHING
                RETURNING id`,
-              [params.scanId, params.recipientUserId, recipient.email, subject, html, text || null, priority, idempotencyKey],
+              [
+                params.scanId,
+                params.recipientUserId,
+                recipient.email,
+                subject,
+                html,
+                text || null,
+                priority,
+                idempotencyKey,
+                routeDecision.eventType,
+                routeDecision.provider
+              ],
               platformEnv
             );
-          } catch (legacyColErr: any) {
-            if (legacyColErr?.code === '42703') {
-              queued = await executeYugabyteSql<{ id: string }>(
-                `INSERT INTO public.scan_email_outbox_ysql
-                  (scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7)
-                 ON CONFLICT (idempotency_key) DO NOTHING
-                 RETURNING id`,
-                [params.scanId, params.recipientUserId, recipient.email, subject, html, priority, idempotencyKey],
-                platformEnv
-              );
+          } catch (midColErr: any) {
+            if (midColErr?.code === '42703') {
+              try {
+                queued = await executeYugabyteSql<{ id: string }>(
+                  `INSERT INTO public.scan_email_outbox_ysql
+                    (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                   ON CONFLICT (idempotency_key) DO NOTHING
+                   RETURNING id`,
+                  [params.scanId, params.recipientUserId, recipient.email, subject, html, text || null, priority, idempotencyKey],
+                  platformEnv
+                );
+              } catch (legacyColErr: any) {
+                if (legacyColErr?.code === '42703') {
+                  queued = await executeYugabyteSql<{ id: string }>(
+                    `INSERT INTO public.scan_email_outbox_ysql
+                      (scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7)
+                     ON CONFLICT (idempotency_key) DO NOTHING
+                     RETURNING id`,
+                    [params.scanId, params.recipientUserId, recipient.email, subject, html, priority, idempotencyKey],
+                    platformEnv
+                  );
+                } else {
+                  throw legacyColErr;
+                }
+              }
             } else {
-              throw legacyColErr;
+              throw midColErr;
             }
           }
         } else {

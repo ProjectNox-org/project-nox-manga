@@ -131,8 +131,8 @@ export async function notifyRawStageCreated(options: {
 }) {
   const { scanId, productionChapterId, actorId, platform } = options;
   const ctx = await resolveChapterContext(scanId, productionChapterId, platform?.env);
-  const stageRes = await executeYugabyteSql<{ id: string; status: string; availability_version: number }>(
-    `SELECT cs.stage_id AS id, cs.status, cs.availability_version
+  const stageRes = await executeYugabyteSql<{ row_id: string; id: string; status: string; availability_version: number }>(
+    `SELECT cs.id AS row_id, cs.stage_id AS id, cs.status, cs.availability_version
      FROM public.scan_chapter_stages cs
      JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
      WHERE cs.production_chapter_id = $1 AND ws.slug = 'raw'
@@ -165,6 +165,9 @@ export async function notifyRawStageCreated(options: {
         Capítulo: `#${ctx.chapter_number}`,
         Etapa: 'Raw Provider'
       },
+      entityType: 'STAGE',
+      entityId: rawStage.row_id,
+      metadata: { stageId: rawStage.row_id },
       priority: 'URGENT',
       dedupeKey: `raw_created:${productionChapterId}:${recipientUserId}:v${rawStage.availability_version}`,
       eventCategory: 'PIPELINE',
@@ -224,6 +227,9 @@ export async function notifyUnlockedStagesOnCompletion(options: {
           Capítulo: `#${ctx.chapter_number}`,
           Etapa: st.name
         },
+        entityType: 'STAGE',
+        entityId: st.chapter_stage_id,
+        metadata: { stageId: st.chapter_stage_id },
         priority: 'URGENT',
         dedupeKey: `stage_ready:${productionChapterId}:${st.slug}:${recipientUserId}:v${st.availability_version}`,
         eventCategory: 'PIPELINE',
@@ -249,9 +255,17 @@ export async function notifyStageReturnedForRework(options: {
     workflow_stage_id: string;
     name: string;
     previous_assigned_to: string | null;
+    previous_assigned_active: boolean | null;
     availability_version: number;
   }>(
-    `SELECT ws.id AS workflow_stage_id, ws.name, cs.previous_assigned_to, cs.availability_version
+    `SELECT ws.id AS workflow_stage_id, ws.name, cs.previous_assigned_to,
+            EXISTS(
+              SELECT 1 FROM public.scan_members sm
+               WHERE sm.scan_id = cs.scan_id
+                 AND sm.user_id = cs.previous_assigned_to
+                 AND COALESCE(sm.hidden_by_admin, false) = false
+            ) AS previous_assigned_active,
+            cs.availability_version
      FROM public.scan_chapter_stages cs
      JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
      WHERE cs.id = $1
@@ -266,7 +280,7 @@ export async function notifyStageReturnedForRework(options: {
   const recipients = new Set(
     await findEligibleUsersForWorkflowStage(scanId, st.workflow_stage_id, targetSlug, platform?.env)
   );
-  if (st.previous_assigned_to) recipients.add(st.previous_assigned_to);
+  if (st.previous_assigned_to && st.previous_assigned_active) recipients.add(st.previous_assigned_to);
 
   const deepLink = ctx.scan_slug
     ? `/scan/${ctx.scan_slug}?tab=pipeline&stage=${targetSlug}`
@@ -352,6 +366,9 @@ export async function notifyStageReleasedToQueue(options: {
         Capítulo: `#${ctx.chapter_number}`,
         Etapa: st.name
       },
+      entityType: 'STAGE',
+      entityId: stageId,
+      metadata: { stageId },
       priority: 'NORMAL',
       dedupeKey: `released:${stageId}:${recipientUserId}:v${st.availability_version}`,
       eventCategory: 'PIPELINE',
@@ -371,6 +388,7 @@ export async function notifyStageDeadlineExtended(options: {
     scan_id: string;
     production_chapter_id: string;
     assigned_to: string | null;
+    assigned_active: boolean | null;
     due_at: string | null;
     extension_count: number;
     slug: string;
@@ -379,6 +397,12 @@ export async function notifyStageDeadlineExtended(options: {
     `SELECT cs.scan_id,
             COALESCE(cs.production_chapter_id, cs.chapter_id) AS production_chapter_id,
             cs.assigned_to,
+            EXISTS(
+              SELECT 1 FROM public.scan_members sm
+               WHERE sm.scan_id = cs.scan_id
+                 AND sm.user_id = cs.assigned_to
+                 AND COALESCE(sm.hidden_by_admin, false) = false
+            ) AS assigned_active,
             cs.due_at,
             COALESCE(cs.extension_count, 1) AS extension_count,
             ws.slug,
@@ -406,7 +430,7 @@ export async function notifyStageDeadlineExtended(options: {
   ).catch(() => ({ rows: [] }));
 
   const recipients = new Set<string>(leadersRes.rows.map((r) => r.user_id));
-  if (st.assigned_to) recipients.add(st.assigned_to);
+  if (st.assigned_to && st.assigned_active) recipients.add(st.assigned_to);
 
   const deepLink = ctx.scan_slug
     ? `/scan/${ctx.scan_slug}?tab=calendario`
@@ -448,9 +472,15 @@ export async function notifyChapterPublished(options: {
 
   const recRes = await executeYugabyteSql<{ user_id: string }>(
     `SELECT DISTINCT u_id AS user_id FROM (
-       SELECT assigned_to AS u_id FROM public.scan_chapter_stages WHERE production_chapter_id = $1 AND assigned_to IS NOT NULL
+       SELECT cs.assigned_to AS u_id
+         FROM public.scan_chapter_stages cs
+         JOIN public.scan_members sm ON sm.scan_id = cs.scan_id AND sm.user_id = cs.assigned_to AND COALESCE(sm.hidden_by_admin, false) = false
+        WHERE cs.production_chapter_id = $1 AND cs.assigned_to IS NOT NULL
        UNION
-       SELECT completed_by AS u_id FROM public.scan_chapter_stages WHERE production_chapter_id = $1 AND completed_by IS NOT NULL
+       SELECT cs.completed_by AS u_id
+         FROM public.scan_chapter_stages cs
+         JOIN public.scan_members sm ON sm.scan_id = cs.scan_id AND sm.user_id = cs.completed_by AND COALESCE(sm.hidden_by_admin, false) = false
+        WHERE cs.production_chapter_id = $1 AND cs.completed_by IS NOT NULL
        UNION
        SELECT user_id AS u_id FROM public.scan_members WHERE scan_id = $2 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false
      ) t WHERE u_id IS NOT NULL`,
@@ -467,7 +497,7 @@ export async function notifyChapterPublished(options: {
     await createScanNotification({
       recipientUserId: row.user_id,
       actorUserId: actorId,
-      type: 'STAGE_READY',
+      type: 'SCAN_CHAPTER_PUBLISHED',
       title: `Capítulo publicado: ${ctx.work_title} Cap. #${ctx.chapter_number}`,
       body: `O capítulo #${ctx.chapter_number} de "${ctx.work_title}" foi publicado no catálogo oficial pela ${ctx.scan_name}.`,
       deepLink,

@@ -29,53 +29,60 @@ describe('authentication email templates', () => {
 });
 
 describe('transactional email generator (generateEmailHtml)', () => {
-  const allTypes = [
-    'TICKET_REPORT',
-    'TICKET_SCAN_APPLICATION',
-    'TICKET_MODERATION',
-    'TASK_ASSIGNED',
-    'STAGE_READY',
-    'QC_ISSUE',
-    'REWORK',
-    'APPLICATION',
+  const activeTemplateTypes = [
+    'AUTH_CONFIRMATION',
+    'AUTH_RECOVERY',
+    'AUTH_EMAIL_CHANGE',
+    'SECURITY_PASSWORD_CHANGED',
+    'SECURITY_2FA_ENABLED',
+    'SECURITY_2FA_DISABLED',
+    'SECURITY_RECOVERY_CODES_REGENERATED',
+    'ACCOUNT_STATUS_CHANGED',
+    'SECURITY_SESSIONS_REVOKED',
     'APPLICATION_RECEIVED',
     'APPLICATION_APPROVED',
     'APPLICATION_UPDATE',
-    'MURAL_POST',
-    'MENTION',
-    'ROLE_MENTION',
-    'REPLY_CHAT',
-    'REPLY_COMMENT',
-    'NEW_CHAPTER',
-    'LEVEL_UP',
-    'ACHIEVEMENT',
-    'SYSTEM',
-    'PIPELINE_STAGE_AVAILABLE',
+    'STAGE_READY',
+    'STAGE_DEVOLVED',
+    'SCAN_CHAPTER_PUBLISHED',
+    'TASK_ASSIGNED',
     'DEADLINE_WARNING',
     'DEADLINE_EXTENDED',
-    'STAGE_DEVOLVED',
     'TASK_REMINDER_STALE',
     'STAGE_UNCLAIMED_REMINDER',
+    'QC_ISSUE',
+    'APPLICATION',
     'SCAN_INVITE',
     'SCAN_ROLE_UPDATED',
-    'SECURITY_PASSWORD_CHANGED',
-    'SECURITY_EMAIL_CHANGED'
+    'SCAN_MEMBER_REMOVED',
+    'SCAN_OWNERSHIP_TRANSFER',
+    'MENTION',
+    'ROLE_MENTION',
+    'MURAL_POST',
+    'STAFF_ROLE_UPDATED',
+    'TICKET_REPORT',
+    'TICKET_SCAN_APPLICATION',
+    'TICKET_MODERATION',
+    'TICKET_WORK_REQUEST',
+    'TICKET_ASSIGNED',
+    'SYSTEM',
+    'SYSTEM_ANNOUNCEMENT'
   ];
 
-  for (const type of allTypes) {
-    it(`renders valid email for type ${type}`, () => {
+  for (const type of activeTemplateTypes) {
+    it(`renders approved HTML & text email cleanly for active type ${type}`, () => {
       const res = generateEmailHtml({
         type,
         title: `Teste de Notificação para ${type}`,
         body: `Corpo detalhado da mensagem de teste para ${type}.`,
-        deepLink: '/admin/tickets',
+        deepLink: '/admin/tickets?tab=relatorios&ticket=req-1',
         context: 'Distant Sky — Cap. #12',
         recipientName: 'Awerkori',
         actorName: 'Moderador Nox',
         meta: {
-          'Obra': 'Distant Sky',
-          'Capítulo': '12',
-          'Status': 'Pendente'
+          Obra: 'Distant Sky',
+          Capítulo: '12',
+          Status: 'Pendente'
         }
       });
 
@@ -87,67 +94,64 @@ describe('transactional email generator (generateEmailHtml)', () => {
       expect(res.html).toContain('#b59af5'); // Purple NOX
       expect(res.html).toContain('PROJECT');
       expect(res.html).toContain('NOX');
-      // Recipient name
+      // Recipient name & metadata
       expect(res.html).toContain('Awerkori');
-      // Metadata table
       expect(res.html).toContain('Distant Sky');
-      // Fallback link
-      expect(res.html).toContain('https://projectnox.org/admin/tickets');
+      // Properly escaped CTA link & query string
+      expect(res.html).toContain('href="https://projectnox.org/admin/tickets?tab=relatorios&amp;ticket=req-1"');
       // Button arrow rendering: clean single Unicode arrow, no double escaping or entity leakage
       expect(res.html).toContain(' →');
       expect(res.html).not.toContain('&amp;rarr;');
       expect(res.html).not.toContain('&rarr; →');
       expect(res.html).not.toContain('→ →');
       expect(res.html).not.toContain('&amp;amp;');
+      // No legacy reader preference footer link on active operational/security emails
+      expect(res.html).not.toContain('Gerenciar preferências de notificação');
       // Plain text version
       expect(res.text).toContain('Awerkori');
-      expect(res.text).toContain('https://projectnox.org/admin/tickets');
+      expect(res.text).toContain('https://projectnox.org/admin/tickets?tab=relatorios&ticket=req-1');
     });
   }
 
   it('renders a plain-text alternative with official identity, metadata and security notice', () => {
     const res = generateEmailHtml({
-      type: 'SECURITY_EMAIL_CHANGED',
-      title: 'E-mail alterado',
-      body: 'Seu novo e-mail <novo@example.com> foi confirmado & salvo.',
-      deepLink: '/me/settings',
+      type: 'SECURITY_PASSWORD_CHANGED',
+      title: 'Senha alterada',
+      body: 'A senha da conta <teste@example.com> foi alterada & sessões encerradas.',
+      deepLink: '/me?tab=settings',
       recipientName: 'Awerkori',
-      meta: { 'Endereço': 'novo@example.com' },
+      meta: { Conta: 'teste@example.com' },
       securityNotice: 'Se não foi você, redefina sua senha.'
     });
 
     expect(res.text).toContain('PROJECT NOX');
     expect(res.text).toContain('Project Nox — projectnox.org');
     expect(res.text).toContain('Awerkori');
-    expect(res.text).toContain('E-mail alterado');
-    expect(res.text).toContain('Endereço: novo@example.com');
-    expect(res.text).toContain('Seu novo e-mail <novo@example.com> foi confirmado & salvo.');
-    expect(res.text).toContain('Acessar: https://projectnox.org/me/settings');
+    expect(res.text).toContain('Senha alterada');
+    expect(res.text).toContain('Conta: teste@example.com');
+    expect(res.text).toContain('A senha da conta <teste@example.com> foi alterada & sessões encerradas.');
+    expect(res.text).toContain('Acessar: https://projectnox.org/me?tab=settings');
     expect(res.text).toContain('Se não foi você, redefina sua senha.');
-    // Plain text stays literal while the HTML variant escapes untrusted content.
-    expect(res.html).toContain('&lt;novo@example.com&gt;');
+    expect(res.html).toContain('&lt;teste@example.com&gt;');
     expect(res.html).toContain('&amp;');
     expect(res.text).not.toContain('&lt;');
   });
 
-  it('meta rows wrap long unbroken e-mail addresses instead of clipping them', () => {
-    const longEmail = 'endereco.novo.muito.extenso.da.conta@subdominio.example.invalid';
+  it('meta rows wrap long unbroken tokens instead of clipping them', () => {
+    const longToken = 'endereco.novo.muito.extenso.da.conta@subdominio.example.invalid';
     const res = generateEmailHtml({
-      type: 'SECURITY_EMAIL_CHANGED',
-      title: 'Seu e-mail foi alterado',
-      body: 'O e-mail da conta foi alterado.',
-      deepLink: '/me/settings',
+      type: 'ACCOUNT_STATUS_CHANGED',
+      title: 'Situação da conta atualizada',
+      body: 'Status atualizado.',
+      deepLink: '/me',
       recipientName: 'Awerkori',
-      meta: { 'Novo e-mail': longEmail, 'Data': '30/11/2026 19:00' }
+      meta: { Referência: longToken, Data: '06/12/2026 19:00' }
     });
 
-    // Regression: the meta value cell must allow long tokens to wrap; a fixed-layout
-    // table with overflow:hidden otherwise clips an unbreakable address at the edge.
-    expect(res.html).toContain(longEmail);
+    expect(res.html).toContain(longToken);
     expect(res.html).toMatch(
       /<td[^>]*overflow-wrap: anywhere; word-break: break-word;[^>]*>\s*endereco\.novo\.muito\.extenso/
     );
-    // Both the meta value cell and the highlighted body box must wrap long tokens.
     expect(res.html.match(/overflow-wrap: anywhere; word-break: break-word;/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
   });
 });

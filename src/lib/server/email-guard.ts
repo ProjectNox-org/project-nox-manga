@@ -16,11 +16,22 @@ export type EmailDeliveryStage =
   | 'EXPIRED'
   | 'SINK_CAPTURED';
 
+export type EmailFailureKind =
+  | 'PRE_ACCEPTANCE_CONFIG'
+  | 'PRE_ACCEPTANCE_QUOTA'
+  | 'PRE_ACCEPTANCE_DOMAIN'
+  | 'PRE_ACCEPTANCE_RATE_LIMIT'
+  | 'PRE_ACCEPTANCE_AUTH'
+  | 'AMBIGUOUS_NETWORK_OR_5XX'
+  | 'PERMANENT_4XX'
+  | 'EXPIRED'
+  | 'BLOCKED';
+
 /**
  * Reserved / unroutable TLDs and domains (RFC 2606 / RFC 6762) that must never
  * leave the application toward any real email provider API.
  */
-const UNROUTABLE_TLDS = ['.invalid', '.local', '.localhost', '.test', '.internal', '.arpa'] as const;
+const UNROUTABLE_TLDS = ['.invalid', '.local', '.localhost', '.test', '.internal', '.arpa', '.example'] as const;
 const EXAMPLE_DOMAINS = new Set(['example.com', 'example.net', 'example.org']);
 
 const SYNTHETIC_DISPOSABLE_QA_PATTERNS = [
@@ -67,6 +78,39 @@ export interface ProviderSendResult {
   deliveryStage?: EmailDeliveryStage;
   latencyMs?: number;
   fallbackUsed?: boolean;
+  sentToNetwork?: boolean;
+  failureKind?: EmailFailureKind;
+}
+
+/**
+ * Parses `Retry-After` (delta seconds or HTTP-date) and `X-RateLimit-Reset`
+ * into bounded positive seconds. Shared across all email provider adapters.
+ */
+export function parseRetryAfterSeconds(res: Response, fallbackSeconds = 60): number {
+  const retryAfter = res.headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    if (/^\d+$/.test(retryAfter)) {
+      const parsed = parseInt(retryAfter, 10);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.min(86400, parsed);
+    } else {
+      const dateMs = Date.parse(retryAfter);
+      if (Number.isFinite(dateMs)) {
+        const deltaSec = Math.ceil((dateMs - Date.now()) / 1000);
+        if (deltaSec > 0) return Math.min(86400, deltaSec);
+      }
+    }
+  }
+
+  const reset = res.headers.get('x-ratelimit-reset')?.trim();
+  if (reset) {
+    const resetEpoch = parseInt(reset, 10);
+    if (Number.isFinite(resetEpoch)) {
+      const diff = Math.ceil(resetEpoch - Date.now() / 1000);
+      if (diff > 0 && diff <= 3600) return diff;
+    }
+  }
+
+  return fallbackSeconds;
 }
 
 const MAX_SINK_BUFFER = 250;
@@ -232,7 +276,9 @@ export function evaluateOutboundEmailGuard({
       error: `Envio real para ${provider} bloqueado em ambiente de teste`,
       isPermanentFailure: true,
       blockedReason: provider === 'brevo' ? 'test_runtime_brevo_blocked' : `test_runtime_${provider}_blocked`,
-      deliveryStage: 'BLOCKED'
+      deliveryStage: 'BLOCKED',
+      sentToNetwork: false,
+      failureKind: 'BLOCKED'
     };
   }
 
@@ -248,7 +294,9 @@ export function evaluateOutboundEmailGuard({
       error: `Destinatário ou payload sintético/de teste bloqueado antes da API ${provider}`,
       isPermanentFailure: true,
       blockedReason: 'synthetic_or_test_recipient_blocked',
-      deliveryStage: 'BLOCKED'
+      deliveryStage: 'BLOCKED',
+      sentToNetwork: false,
+      failureKind: 'BLOCKED'
     };
   }
 

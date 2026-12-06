@@ -146,14 +146,17 @@ export const actions: Actions = {
 
     const serializedMeta = JSON.stringify(meta);
 
+    let requestId: string | null;
     try {
-      await executeYugabyteSql(
+      const insRes = await executeYugabyteSql<{ id: string }>(
         `INSERT INTO public.scan_partner_requests
            (user_id, scan_name, scan_slug, description, discord, fluxer, website, sample_links, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING')`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING')
+         RETURNING id`,
         [locals.user.id, name, slug, description, discord, fluxer, website, serializedMeta],
         platform?.env
       );
+      requestId = insRes.rows[0]?.id || null;
     } catch (insertErr: any) {
       console.error('Failed to insert scan_partner_request:', insertErr?.message);
       return fail(500, { message: 'Não foi possível registrar sua solicitação no momento. Tente novamente.' });
@@ -166,6 +169,7 @@ export const actions: Actions = {
         scanName: name,
         applicantName,
         scanSlug: slug,
+        requestId,
         platform
       });
     } catch (notifErr: any) {

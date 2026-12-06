@@ -6,6 +6,7 @@ import {
   isEmailSinkEnabled,
   isFetchMocked,
   isAutomatedTestRuntime,
+  parseRetryAfterSeconds,
   type ProviderSendResult
 } from '../email-guard';
 
@@ -38,23 +39,6 @@ const HEALTH_CACHE_TTL_MS = 60_000;
 
 export function clearSenderHealthCache(): void {
   cachedHealth = null;
-}
-
-function parseRetryAfterSeconds(res: Response): number {
-  const retryAfter = res.headers.get('retry-after');
-  if (retryAfter) {
-    const parsed = parseInt(retryAfter, 10);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  const reset = res.headers.get('x-ratelimit-reset');
-  if (reset) {
-    const resetEpoch = parseInt(reset, 10);
-    if (Number.isFinite(resetEpoch)) {
-      const diff = Math.ceil(resetEpoch - Date.now() / 1000);
-      if (diff > 0 && diff <= 3600) return diff;
-    }
-  }
-  return 60;
 }
 
 export async function getSenderAccountHealth({
@@ -203,7 +187,9 @@ export async function sendSenderEmail(
       provider: 'sender',
       error: 'Chave API do Sender ausente',
       isPermanentFailure: false,
-      deliveryStage: 'FAILED'
+      deliveryStage: 'RETRYABLE',
+      sentToNetwork: false,
+      failureKind: 'PRE_ACCEPTANCE_CONFIG'
     };
   }
 
@@ -240,19 +226,49 @@ export async function sendSenderEmail(
     const data: any = await res.json().catch(() => ({}));
 
     if (res.status === 200 || res.status === 201 || res.status === 202) {
-      const msgId = data?.data?.id || data?.id || data?.messageId || data?.message_id;
+      if (data?.success === false) {
+        const rawErr = String(data?.message || data?.error || '').toLowerCase();
+        const isDomainUnverified = /(domain|verify|verified|sender|dkim|spf|from)/.test(rawErr);
+        console.error('[SENDER_LOGICAL_REJECT]', { status: res.status, isDomainUnverified });
+        return {
+          success: false,
+          status: 422,
+          provider: 'sender',
+          error: isDomainUnverified
+            ? 'Domínio remetente ainda não verificado no Sender'
+            : 'Envio recusado pelo Sender',
+          isDomainUnverified,
+          isPermanentFailure: !isDomainUnverified,
+          retryAfterSeconds: isDomainUnverified ? 900 : undefined,
+          deliveryStage: isDomainUnverified ? 'RETRYABLE' : 'FAILED',
+          latencyMs,
+          sentToNetwork: true,
+          failureKind: isDomainUnverified ? 'PRE_ACCEPTANCE_DOMAIN' : 'PERMANENT_4XX'
+        };
+      }
+
+      const msgId =
+        data?.emailId ||
+        data?.data?.emailId ||
+        data?.data?.message_id ||
+        data?.data?.messageId ||
+        data?.data?.id ||
+        data?.message_id ||
+        data?.messageId ||
+        data?.id;
       return {
         success: true,
         status: res.status,
         provider: 'sender',
-        messageId: msgId ? String(msgId) : `sender-accepted-${Date.now()}`,
+        messageId: msgId ? String(msgId) : undefined,
         deliveryStage: 'PROVIDER_ACCEPTED',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true
       };
     }
 
     if (res.status === 429) {
-      const retryAfterSeconds = parseRetryAfterSeconds(res);
+      const retryAfterSeconds = parseRetryAfterSeconds(res, 60);
       console.warn('[SENDER_429]', { retryAfterSeconds });
       return {
         success: false,
@@ -263,27 +279,51 @@ export async function sendSenderEmail(
         retryAfterSeconds,
         isPermanentFailure: false,
         deliveryStage: 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_RATE_LIMIT'
       };
     }
 
-    if (res.status === 402) {
-      console.warn('[SENDER_402_QUOTA_EXHAUSTED]');
+    if (res.status === 401) {
+      console.error('[SENDER_AUTH_ERROR]', { status: 401 });
       return {
         success: false,
-        status: 402,
+        status: 401,
         provider: 'sender',
-        error: 'Cota mensal do Sender esgotada (HTTP 402)',
+        error: 'Credencial do Sender rejeitada (HTTP 401)',
+        isPermanentFailure: false,
+        retryAfterSeconds: 300,
+        deliveryStage: 'RETRYABLE',
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_AUTH'
+      };
+    }
+
+    const rawMsg = String(data?.message || data?.error || '').toLowerCase();
+    const isQuota =
+      res.status === 402 ||
+      ((res.status === 403 || res.status === 422) && /(quota|credit|monthly limit|plan limit)/.test(rawMsg));
+
+    if (isQuota) {
+      console.warn('[SENDER_QUOTA_EXHAUSTED]', { status: res.status });
+      return {
+        success: false,
+        status: res.status,
+        provider: 'sender',
+        error: `Cota mensal do Sender esgotada (HTTP ${res.status})`,
         isRateLimit: true,
         isQuotaExhausted: true,
         retryAfterSeconds: 3600,
         isPermanentFailure: false,
         deliveryStage: 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_QUOTA'
       };
     }
 
-    const rawMsg = String(data?.message || data?.error || '').toLowerCase();
     const isDomainUnverified =
       (res.status === 400 || res.status === 403 || res.status === 422) &&
       /(domain|verify|verified|sender|dkim|spf|from)/.test(rawMsg);
@@ -291,7 +331,14 @@ export async function sendSenderEmail(
     // Never echo raw provider message (may contain recipient PII)
     console.error('[SENDER_ERROR]', { status: res.status, isDomainUnverified });
 
-    const isPermanent = !isDomainUnverified && (res.status === 400 || res.status === 401 || res.status === 422);
+    const isPermanent = !isDomainUnverified && (res.status === 400 || res.status === 422);
+    const failureKind = isDomainUnverified
+      ? 'PRE_ACCEPTANCE_DOMAIN'
+      : res.status >= 500
+        ? 'AMBIGUOUS_NETWORK_OR_5XX'
+        : isPermanent
+          ? 'PERMANENT_4XX'
+          : 'PRE_ACCEPTANCE_DOMAIN';
     return {
       success: false,
       status: res.status,
@@ -303,7 +350,9 @@ export async function sendSenderEmail(
       isPermanentFailure: isPermanent,
       retryAfterSeconds: isDomainUnverified ? 900 : undefined,
       deliveryStage: isPermanent ? 'FAILED' : 'RETRYABLE',
-      latencyMs
+      latencyMs,
+      sentToNetwork: true,
+      failureKind
     };
   } catch (err: any) {
     const latencyMs = Date.now() - startedAt;
@@ -316,7 +365,9 @@ export async function sendSenderEmail(
       error: aborted ? 'Timeout na conexão com o Sender' : 'Falha de rede ao contatar o Sender',
       isPermanentFailure: false,
       deliveryStage: 'RETRYABLE',
-      latencyMs
+      latencyMs,
+      sentToNetwork: true,
+      failureKind: 'AMBIGUOUS_NETWORK_OR_5XX'
     };
   }
 }

@@ -32,8 +32,10 @@ describe('scheduled email outbox with a controlled local store', () => {
       pending: {
         id: 'pending',
         recipient_email: 'member@example.test',
-        subject: 'Controlled pending message',
+        subject: 'Confirmação de Cadastro — Project Nox',
         html_body: '<p>body</p>',
+        event_type: 'AUTH_CONFIRMATION',
+        provider: 'brevo',
         priority: 'NORMAL',
         attempts: 0,
         status: 'PENDING',
@@ -54,7 +56,7 @@ describe('scheduled email outbox with a controlled local store', () => {
         return { rows: [records.pending] };
       }
       // Safe reconciliation: read-only count, never a requeue.
-      if (sql.includes('SELECT id FROM public.scan_email_outbox_ysql')) {
+      if (sql.includes('FROM public.scan_email_outbox_ysql') && sql.includes('WHERE status = \'DELIVERY_UNCERTAIN\'')) {
         return { rows: [{ id: 'uncertain' }] };
       }
       if (sql.includes('UPDATE public.scan_email_outbox_ysql')) {

@@ -863,14 +863,36 @@ export const actions: Actions = {
       `UPDATE public.reports r
           SET assigned_to = $1, assigned_at = now(), updated_at = now(),
               status = CASE WHEN r.status = 'NOVO' THEN 'EM_ANALISE' ELSE r.status END
-         FROM (SELECT id, assigned_to AS old FROM public.reports WHERE id = $2 AND deleted_at IS NULL FOR UPDATE) o
+         FROM (SELECT id, assigned_to AS old, target_type, reason, priority FROM public.reports WHERE id = $2 AND deleted_at IS NULL FOR UPDATE) o
         WHERE r.id = o.id AND r.status NOT IN ('RESOLVIDO', 'REJEITADO')
-      RETURNING o.old;`,
+      RETURNING o.old, o.target_type, o.reason, o.priority;`,
       [assigneeId, reportId],
       platform?.env
     );
     if (!rows[0]) return fail(409, { error: 'Ticket não encontrado ou já encerrado. Reabra antes de atribuir.' });
     await auditReport(platform?.env, locals.user.id, 'report_assign', reportId, { from: rows[0].old, to: assigneeId });
+    if (assigneeId !== locals.user.id) {
+      const isModTarget = ['COMMENT', 'USER'].includes(String(rows[0].target_type || '').toUpperCase());
+      const tab = isModTarget ? 'moderacao' : 'relatorios';
+      await createNotification({
+        recipientUserId: assigneeId,
+        actorUserId: locals.user.id,
+        type: 'TICKET_ASSIGNED',
+        title: `Ticket atribuído: ${rows[0].reason || rows[0].target_type || 'Chamado'}`,
+        body: `Um chamado (${rows[0].target_type || 'TICKET'}) foi atribuído diretamente a você para análise.\n\nMotivo: ${rows[0].reason || 'Verificar no painel'}\nPrioridade: ${rows[0].priority || 'NORMAL'}`,
+        deepLink: `/admin/tickets?tab=${tab}&ticket=${encodeURIComponent(reportId)}`,
+        context: rows[0].reason || rows[0].target_type || 'Ticket',
+        meta: {
+          Ticket: reportId,
+          Tipo: String(rows[0].target_type || 'TICKET'),
+          Prioridade: String(rows[0].priority || 'NORMAL')
+        },
+        entityType: 'REPORT',
+        entityId: reportId,
+        priority: 'HIGH',
+        platform
+      }).catch(() => {});
+    }
     invalidateAdminTicketsCache();
     return { success: true };
   },
@@ -1238,7 +1260,28 @@ export const actions: Actions = {
     }
 
     if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
-    if (outcome.suspensionTarget) invalidateMemberSuspension(outcome.suspensionTarget);
+    if (outcome.suspensionTarget) {
+      invalidateMemberSuspension(outcome.suspensionTarget);
+      const isSuspended = actionType === 'suspend_user';
+      const reasonText = notes ? String(notes).trim().slice(0, 300) : '';
+      await createNotification({
+        recipientUserId: outcome.suspensionTarget,
+        actorUserId: locals.user.id,
+        type: 'ACCOUNT_STATUS_CHANGED',
+        title: isSuspended ? 'Sua conta foi suspensa pela moderação' : 'Sua conta foi reativada pela moderação',
+        body: isSuspended
+          ? `Sua conta no Project Nox foi suspensa durante análise de moderação.${reasonText ? `\n\nMotivo: ${reasonText}` : ''}`
+          : `Sua conta no Project Nox foi reativada pela moderação.${reasonText ? `\n\nObservações: ${reasonText}` : ''}`,
+        deepLink: '/me',
+        context: isSuspended ? 'Conta Suspensa' : 'Conta Reativada',
+        meta: {
+          Situação: isSuspended ? 'Suspensa' : 'Ativa',
+          ...(reasonText ? { Motivo: reasonText } : {})
+        },
+        priority: 'URGENT',
+        platform
+      }).catch(() => {});
+    }
     invalidateAdminTicketsCache();
     return { success: true, action: actionType };
   },
@@ -1627,7 +1670,12 @@ export const actions: Actions = {
     }
     if (reason.length > 1000) return fail(400, { message: 'Motivo muito longo (máximo 1000 caracteres).' });
 
-    type Outcome = { ok: true; notify: { userId: string; body: string }[]; title: string; scanName: string } | { ok: false; status: number; message: string };
+    type Outcome = {
+      ok: true;
+      notify: { userId: string; title: string; body: string; dedupeKey: string }[];
+      title: string;
+      scanName: string;
+    } | { ok: false; status: number; message: string };
     let outcome: Outcome;
     try {
       outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
@@ -1660,13 +1708,38 @@ export const actions: Actions = {
           [user.id, op === 'revoke' ? 'work_scan_revoke' : 'work_scan_set_primary', workId, JSON.stringify(meta)]
         );
         const leaders = (await client.query(
-          `SELECT user_id FROM public.scan_members WHERE scan_id = $1::uuid AND role IN ('OWNER', 'ADMIN')`,
+          `SELECT user_id FROM public.scan_members WHERE scan_id = $1::uuid AND role IN ('OWNER', 'ADMIN') AND COALESCE(hidden_by_admin, false) = false`,
           [scanId]
         )).rows.map((r: any) => r.user_id);
         const body = op === 'revoke'
           ? `O vínculo da obra "${link.title}" com a scan "${link.scan_name}" foi revogado pela administração. Motivo: ${reason}`
           : `A scan "${link.scan_name}" agora é a responsável pela obra "${link.title}".`;
-        return { ok: true, notify: leaders.map((id: string) => ({ userId: id, body })), title: link.title, scanName: link.scan_name };
+        const stamp = Date.now();
+        const notify: { userId: string; title: string; body: string; dedupeKey: string }[] = leaders.map((id: string) => ({
+          userId: id,
+          title: op === 'revoke' ? 'Vínculo de obra revogado' : 'Scan responsável atualizada',
+          body,
+          dedupeKey: `work_scan:${op}:${workId}:${scanId}:${id}:${stamp}`
+        }));
+
+        if (op === 'set_primary' && previousPrimary.length > 0) {
+          const prevLeaders = (await client.query(
+            `SELECT user_id FROM public.scan_members WHERE scan_id = ANY($1::uuid[]) AND role IN ('OWNER', 'ADMIN') AND COALESCE(hidden_by_admin, false) = false`,
+            [previousPrimary]
+          )).rows.map((r: any) => r.user_id);
+          for (const prevId of prevLeaders) {
+            if (!leaders.includes(prevId)) {
+              notify.push({
+                userId: prevId,
+                title: 'Responsabilidade principal de obra transferida',
+                body: `A responsabilidade principal pela obra "${link.title}" foi transferida para a scan "${link.scan_name}" pela administração.`,
+                dedupeKey: `work_scan:displaced:${workId}:${prevId}:${stamp}`
+              });
+            }
+          }
+        }
+
+        return { ok: true, notify, title: link.title, scanName: link.scan_name };
       });
     } catch (err: any) {
       console.error('[TICKETS_WORK_LINK_FAIL]', err?.message || err);
@@ -1674,17 +1747,20 @@ export const actions: Actions = {
     }
     if (!outcome.ok) return fail(outcome.status, { message: outcome.message });
 
-    const stamp = Date.now();
     for (const n of outcome.notify) {
       try {
         await createNotification({
           recipientUserId: n.userId,
           actorUserId: user.id,
           type: 'SYSTEM',
-          title: op === 'revoke' ? 'Vínculo de obra revogado' : 'Scan responsável atualizada',
+          title: n.title,
           body: n.body,
           deepLink: '/scan?tab=obras',
-          dedupeKey: `work_scan:${op}:${workId}:${scanId}:${stamp}`
+          meta: {
+            Obra: outcome.title,
+            Scan: outcome.scanName
+          },
+          dedupeKey: n.dedupeKey
         }, platform);
       } catch (e: any) {
         console.warn('Failed to send work link notification:', e?.message);

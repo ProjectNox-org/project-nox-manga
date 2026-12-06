@@ -44,6 +44,15 @@
 
   // M20: ticket detail dialog (conversation, attachments, priority, assignment).
   let detailReportId = $state<string | null>(null);
+  const TICKET_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  let lastOpenedUrlTicket = $state<string | null>(null);
+  $effect(() => {
+    const t = page.url.searchParams.get('ticket');
+    if (t && TICKET_UUID_RE.test(t) && t !== lastOpenedUrlTicket) {
+      lastOpenedUrlTicket = t;
+      detailReportId = t;
+    }
+  });
   const PRIORITY_RANK: Record<string, number> = { BAIXA: 0, NORMAL: 1, ALTA: 2, URGENTE: 3 };
   const PRIORITY_LABEL: Record<string, string> = { BAIXA: 'Baixa', ALTA: 'Alta', URGENTE: 'Urgente' };
   function clusterPriority(cluster: any): string {

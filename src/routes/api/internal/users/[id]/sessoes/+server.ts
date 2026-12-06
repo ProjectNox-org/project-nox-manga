@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { withYugabyteTransaction } from '$lib/server/yugabyte';
 import { evaluateSuspensionPermission } from '$lib/server/admin-rbac';
+import { createNotification } from '$lib/server/notifications';
 import { invalidateUserSession } from '$lib/server/session-cache';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -32,7 +33,25 @@ export const POST = async ({ locals, params, platform }: any) => {
       );
       return { status: 200, body: { ok: true, revoked: res.rowCount ?? 0 } };
     });
-    if (out.status === 200) invalidateUserSession(params.id);
+    if (out.status === 200) {
+      invalidateUserSession(params.id);
+      const revokedCount = Number((out.body as any)?.revoked ?? 0);
+      await createNotification({
+        recipientUserId: params.id,
+        actorUserId: locals.user.id,
+        type: 'SECURITY_SESSIONS_REVOKED',
+        title: 'Sessões da sua conta foram encerradas pela administração',
+        body: `Todas as sessões ativas (${revokedCount}) da sua conta no Project Nox foram encerradas por um administrador de segurança.\n\nCaso não esperasse esta ação, faça login novamente e revise sua senha e 2FA.`,
+        deepLink: '/me?tab=settings',
+        context: 'Segurança da Conta',
+        meta: {
+          Origem: 'Administração do Site',
+          'Sessões encerradas': String(revokedCount)
+        },
+        priority: 'URGENT',
+        platform
+      }).catch(() => {});
+    }
     return json(out.body, { status: out.status });
   } catch (e: any) {
     console.error('[MEMBER_SESSIONS_REVOKE_FAIL]', e?.message || e);

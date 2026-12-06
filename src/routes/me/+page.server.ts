@@ -780,6 +780,20 @@ export const actions: Actions = {
     if (!currentSessionId) return fail(400, { error: 'Não foi possível determinar a sessão atual.' });
     await revokeAllSessions(locals.user.id, currentSessionId, platform?.env);
     invalidateUserSession(locals.user.id);
+    await createNotification({
+      recipientUserId: locals.user.id,
+      actorUserId: locals.user.id,
+      type: 'SECURITY_SESSIONS_REVOKED',
+      title: 'Outras sessões da sua conta foram encerradas',
+      body: 'Você encerrou todas as outras sessões conectadas à sua conta Project Nox. Caso não reconheça este acesso, altere sua senha imediatamente.',
+      deepLink: '/me?tab=settings',
+      context: 'Segurança da Conta',
+      meta: {
+        Origem: 'Minha Conta'
+      },
+      priority: 'URGENT',
+      platform
+    }).catch(() => {});
     return { success: true };
   },
   updateNotificationPreferences: async ({ request, locals, platform }: any) => {

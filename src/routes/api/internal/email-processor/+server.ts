@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { getAllEmailProvidersHealth } from '$lib/server/email-service';
 import { processPendingEmailOutbox, reconcileUncertainEmailOutbox, countFailedScanEmailOutbox, countChapterEmailStates, countChapterEmailRelayHealth } from '$lib/server/notifications';
-import { dispatchStaleTaskReminders } from '$lib/server/pipeline-reminders';
+import { dispatchStaleTaskReminders, dispatchUnclaimedStageReminders, dispatchDeadlineWarnings } from '$lib/server/pipeline-reminders';
 import { runAccountOutboxIsolated, countOutstandingAccountEmailFailures } from '$lib/server/account-email-outbox';
 
 function safeTokenCompare(provided: string, expected: string): boolean {
@@ -96,10 +96,12 @@ async function composeEmailProcessor(url: URL, platform: App.Platform | undefine
     : 25;
   const id = url.searchParams.get('id') || undefined;
 
-  const [scan, reconResult, staleReminders, accountOutbox] = await Promise.all([
+  const [scan, reconResult, staleReminders, unclaimedReminders, deadlineWarnings, accountOutbox] = await Promise.all([
     runScanOutbox(limit, id, platform?.env),
     reconcileUncertainEmailOutbox(10, platform?.env).catch(() => ({ reconciled: 0, retried: 0, waiting: 0, error: true })),
     dispatchStaleTaskReminders({ platform }).catch(() => ({ scanned: 0, reminded: 0, unassignedDueToRemoval: 0, dedupedOrSkipped: 0, details: [] })),
+    dispatchUnclaimedStageReminders({ platform }).catch(() => ({ scanned: 0, reminded: 0 })),
+    dispatchDeadlineWarnings({ platform }).catch(() => ({ scanned: 0, reminded: 0 })),
     // Never rejects (see runAccountOutboxIsolated), so scan behaviour is unchanged.
     runAccountOutboxIsolated({ env: platform?.env, workerId: 'email-processor-endpoint', limit })
   ]);
@@ -176,6 +178,8 @@ async function composeEmailProcessor(url: URL, platform: App.Platform | undefine
       scanOutbox: { available: scan.available, error: scan.error },
       reconciliation: reconResult,
       staleReminders,
+      unclaimedReminders,
+      deadlineWarnings,
       accountOutbox,
       chapterEmailRelay: {
         ok: chapterEmailRelay.ok,

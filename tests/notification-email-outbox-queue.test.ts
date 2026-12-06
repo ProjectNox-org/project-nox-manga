@@ -2,13 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   executeYugabyteSql: vi.fn(),
-  sendBrevoEmail: vi.fn()
+  sendBrevoEmail: vi.fn(),
+  sendSenderEmail: vi.fn()
 }));
 
 vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: mocks.executeYugabyteSql }));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
+vi.mock('$lib/server/providers/sender', () => ({ sendSenderEmail: mocks.sendSenderEmail }));
 vi.mock('$lib/server/email-templates', () => ({
-  generateEmailHtml: () => ({ subject: 'Novo capítulo', html: '<p>Novo capítulo</p>' })
+  generateEmailHtml: ({ type, title }: any) => ({
+    subject: type === 'AUTH_CONFIRMATION' ? 'Boas-vindas ao Project Nox' : `[Scan] ${title}`,
+    html: `<p>${title}</p>`,
+    text: title
+  })
 }));
 
 import { createNotification, processPendingEmailOutbox } from '../src/lib/server/notifications';
@@ -20,9 +26,10 @@ describe('notification email outbox routing', () => {
   beforeEach(() => {
     mocks.executeYugabyteSql.mockReset();
     mocks.sendBrevoEmail.mockReset();
+    mocks.sendSenderEmail.mockReset();
   });
 
-  it('writes preserved scan pipeline emails to the YSQL outbox and dispatches via Brevo', async () => {
+  it('writes preserved scan pipeline emails to the YSQL outbox and dispatches via Sender (Rule I)', async () => {
     const queued: Record<string, any> = {};
 
     mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
@@ -36,10 +43,16 @@ describe('notification email outbox routing', () => {
         const id = 'outbox-1';
         queued[id] = {
           id,
+          scan_id: params[0],
+          recipient_user_id: params[1],
           recipient_email: params[2],
           subject: params[3],
           html_body: params[4],
-          priority: params[5],
+          text_body: params[5],
+          priority: params[6],
+          idempotency_key: params[7],
+          event_type: params[8],
+          provider: params[9],
           attempts: 1,
           status: 'PROCESSING',
           delivery_status: 'QUEUED'
@@ -51,7 +64,7 @@ describe('notification email outbox routing', () => {
       }
       return { rows: [] };
     });
-    mocks.sendBrevoEmail.mockResolvedValue({ success: true, status: 201, messageId: 'brevo-1' });
+    mocks.sendSenderEmail.mockResolvedValue({ success: true, status: 201, provider: 'sender', messageId: 'sender-1' });
 
     const created = await createNotification(
       {
@@ -68,20 +81,22 @@ describe('notification email outbox routing', () => {
     expect(created).toMatchObject({ notificationId: 'notification-1', emailQueued: true, outboxId: 'outbox-1' });
     expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO public.scan_email_outbox_ysql'),
-      expect.arrayContaining(['email:notification-1']),
+      expect.arrayContaining(['email:notification-1', 'STAGE_READY', 'sender']),
       expect.anything()
     );
 
     const processed = await processPendingEmailOutbox(10, undefined, { HYPERDRIVE: { connectionString: 'postgres://isolated' } });
 
     expect(processed).toMatchObject({ processed: 1, sent: 1, failed: 0 });
-    expect(mocks.sendBrevoEmail).toHaveBeenCalledOnce();
-    expect(mocks.sendBrevoEmail).toHaveBeenCalledWith(
-      expect.objectContaining({ toEmail: 'typer@example.test', subject: 'Novo capítulo' })
+    expect(mocks.sendSenderEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendSenderEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ toEmail: 'typer@example.test', subject: '[Scan] Etapa Pronta para Typeset' }),
+      expect.anything()
     );
+    expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
   });
 
-  it('keeps reader NEW_CHAPTER in-app only with zero outbox writes and zero Brevo calls', async () => {
+  it('keeps reader NEW_CHAPTER in-app only with zero outbox writes and zero provider calls', async () => {
     mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
       if (sql.includes('INSERT INTO public.notifications')) {
         return { rows: [{ id: 'notification-reader-1' }] };
@@ -104,5 +119,6 @@ describe('notification email outbox routing', () => {
     const sqlCalls = mocks.executeYugabyteSql.mock.calls.map((c) => String(c[0]));
     expect(sqlCalls.some((s) => s.includes('scan_email_outbox_ysql'))).toBe(false);
     expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
+    expect(mocks.sendSenderEmail).not.toHaveBeenCalled();
   });
 });

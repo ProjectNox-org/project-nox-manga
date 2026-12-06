@@ -6,6 +6,7 @@ import {
   isAutomatedTestRuntime,
   isEmailSinkEnabled,
   isFetchMocked,
+  parseRetryAfterSeconds,
   type EmailDeliveryStage,
   type ProviderSendResult
 } from './email-guard';
@@ -173,7 +174,9 @@ export async function sendBrevoEmail(
       provider: 'brevo',
       error: 'Chave API da Brevo ausente',
       isPermanentFailure: false,
-      deliveryStage: 'FAILED'
+      deliveryStage: 'RETRYABLE',
+      sentToNetwork: false,
+      failureKind: 'PRE_ACCEPTANCE_CONFIG'
     };
   }
 
@@ -216,18 +219,31 @@ export async function sendBrevoEmail(
     const data: any = await res.json().catch(() => ({}));
 
     if (res.status === 201 || res.status === 200) {
+      const msgId =
+        data?.messageId || (Array.isArray(data?.messageIds) ? data.messageIds[0] : undefined);
       return {
         success: true,
         status: res.status,
         provider: 'brevo',
-        messageId: data?.messageId || undefined,
+        messageId: msgId ? String(msgId) : undefined,
         // HTTP 201 proves provider acceptance only, never final inbox delivery.
         deliveryStage: 'PROVIDER_ACCEPTED',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true
       };
     } else if (res.status === 402) {
       console.warn('[BREVO_402_QUOTA_EXHAUSTED]');
       cachedQuota = null;
+      const nowDate = new Date();
+      const nextUtcMidnight = Date.UTC(
+        nowDate.getUTCFullYear(),
+        nowDate.getUTCMonth(),
+        nowDate.getUTCDate() + 1,
+        0,
+        5,
+        0
+      );
+      const retryUntilReset = Math.max(900, Math.min(86400, Math.ceil((nextUtcMidnight - Date.now()) / 1000)));
       return {
         success: false,
         status: 402,
@@ -235,39 +251,71 @@ export async function sendBrevoEmail(
         error: 'Cota diária Brevo esgotada (HTTP 402)',
         isRateLimit: true,
         isQuotaExhausted: true,
-        retryAfterSeconds: 900,
+        retryAfterSeconds: retryUntilReset,
         isPermanentFailure: false,
         deliveryStage: 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_QUOTA'
       };
     } else if (res.status === 429) {
-      const retryAfterHeader = res.headers.get('retry-after');
-      const retryAfterSeconds = retryAfterHeader ? parseInt(retryAfterHeader, 10) : 60;
+      const retryAfterSeconds = parseRetryAfterSeconds(res, 60);
       // Provider messages can echo the recipient address: never log or return them.
-      console.warn('[BREVO_429]', { retryAfterSeconds: isNaN(retryAfterSeconds) ? 60 : retryAfterSeconds });
+      console.warn('[BREVO_429]', { retryAfterSeconds });
       return {
         success: false,
         status: 429,
         provider: 'brevo',
         error: 'Rate limit temporário excedido na API da Brevo (HTTP 429)',
         isRateLimit: true,
-        retryAfterSeconds: isNaN(retryAfterSeconds) ? 60 : retryAfterSeconds,
+        retryAfterSeconds,
         isPermanentFailure: false,
         deliveryStage: 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_RATE_LIMIT'
+      };
+    } else if (res.status === 401) {
+      console.error('[BREVO_AUTH_ERROR]', { status: res.status });
+      return {
+        success: false,
+        status: 401,
+        provider: 'brevo',
+        error: 'Credencial da Brevo rejeitada (HTTP 401)',
+        isPermanentFailure: false,
+        retryAfterSeconds: 300,
+        deliveryStage: 'RETRYABLE',
+        latencyMs,
+        sentToNetwork: true,
+        failureKind: 'PRE_ACCEPTANCE_AUTH'
       };
     } else {
       // Brevo echoes the rejected address in `message`: log the status only.
-      console.error('[BREVO_ERROR]', { status: res.status });
-      const isPermanent = res.status === 400 || res.status === 401;
+      const rawMsg = String(data?.message || data?.code || '').toLowerCase();
+      const isDomainUnverified =
+        (res.status === 400 || res.status === 403 || res.status === 422) &&
+        /(domain|sender|verified|dkim|spf|unauthorized sender)/.test(rawMsg);
+      console.error('[BREVO_ERROR]', { status: res.status, isDomainUnverified });
+      const isPermanent = !isDomainUnverified && (res.status === 400 || res.status === 404 || res.status === 422);
+      const failureKind = isDomainUnverified
+        ? 'PRE_ACCEPTANCE_DOMAIN'
+        : res.status >= 500
+          ? 'AMBIGUOUS_NETWORK_OR_5XX'
+          : isPermanent
+            ? 'PERMANENT_4XX'
+            : 'PRE_ACCEPTANCE_DOMAIN';
       return {
         success: false,
         status: res.status,
         provider: 'brevo',
         error: `Falha no envio pela Brevo (HTTP ${res.status})`,
+        isDomainUnverified,
+        retryAfterSeconds: isDomainUnverified ? 900 : undefined,
         isPermanentFailure: isPermanent,
         deliveryStage: isPermanent ? 'FAILED' : 'RETRYABLE',
-        latencyMs
+        latencyMs,
+        sentToNetwork: true,
+        failureKind
       };
     }
   } catch (err: any) {
@@ -282,7 +330,9 @@ export async function sendBrevoEmail(
       error: aborted ? 'Timeout na conexão com a Brevo' : 'Falha de rede ao contatar a Brevo',
       isPermanentFailure: false,
       deliveryStage: 'RETRYABLE',
-      latencyMs
+      latencyMs,
+      sentToNetwork: true,
+      failureKind: 'AMBIGUOUS_NETWORK_OR_5XX'
     };
   }
 }
@@ -297,19 +347,21 @@ export interface BrevoEventRecord {
   ip?: string;
 }
 
-export async function queryBrevoEvents({
+export async function queryBrevoEventsChecked({
   email,
   startDate,
   endDate,
-  limit = 20
+  limit = 20,
+  platformEnv
 }: {
   email?: string;
   startDate?: string;
   endDate?: string;
   limit?: number;
-}): Promise<BrevoEventRecord[]> {
-  const apiKey = privateEnv.BREVO_API_KEY || process.env.BREVO_API_KEY;
-  if (!apiKey) return [];
+  platformEnv?: any;
+}): Promise<{ ok: true; events: BrevoEventRecord[] } | { ok: false; status: number }> {
+  const apiKey = getEnvValue(platformEnv, 'BREVO_API_KEY') || privateEnv.BREVO_API_KEY;
+  if (!apiKey) return { ok: false, status: 500 };
 
   const params = new URLSearchParams();
   if (email) params.set('email', email);
@@ -329,13 +381,30 @@ export async function queryBrevoEvents({
     });
     if (!res.ok) {
       console.warn('[BREVO_EVENTS_QUERY_FAILED]', res.status);
-      return [];
+      return { ok: false, status: res.status };
     }
     const data: any = await res.json().catch(() => ({}));
-    return Array.isArray(data?.events) ? data.events : [];
+    return { ok: true, events: Array.isArray(data?.events) ? data.events : [] };
   } catch (err: any) {
     // The request URL embeds the address being queried: log the class only.
     console.error('[BREVO_EVENTS_QUERY_ERROR]', err?.name || 'request_failed');
-    return [];
+    return { ok: false, status: 500 };
   }
+}
+
+export async function queryBrevoEvents({
+  email,
+  startDate,
+  endDate,
+  limit = 20,
+  platformEnv
+}: {
+  email?: string;
+  startDate?: string;
+  endDate?: string;
+  limit?: number;
+  platformEnv?: any;
+}): Promise<BrevoEventRecord[]> {
+  const res = await queryBrevoEventsChecked({ email, startDate, endDate, limit, platformEnv });
+  return res.ok ? res.events : [];
 }
