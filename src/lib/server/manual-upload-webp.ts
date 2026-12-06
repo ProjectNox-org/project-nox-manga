@@ -4,7 +4,29 @@ import { isRealWebpMagic, transcodeImageToWebp } from '$lib/server/scan-chapter-
 
 const SLICE_HEIGHT = 16_000;
 const MAX_SINGLE_PAGE_BYTES = 19_000_000;
+const MAX_INPUT_PIXELS = 80_000_000;
+const MAX_IMAGE_WIDTH = 10_000;
+const MAX_IMAGE_HEIGHT = 60_000;
+const MAX_CHAPTER_SLICES = 8;
+const MAX_SHARP_CONCURRENCY = 4;
 const CHAPTER_IMAGE_PURPOSES = new Set(['staff_manual', 'staff_chapter', 'scan_chapter']);
+
+let sharpActive = 0;
+const sharpWaiters: Array<() => void> = [];
+
+async function withSharpSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (sharpActive >= MAX_SHARP_CONCURRENCY) {
+    await new Promise<void>((resolve) => sharpWaiters.push(resolve));
+  }
+  sharpActive++;
+  try {
+    return await fn();
+  } finally {
+    sharpActive--;
+    const next = sharpWaiters.shift();
+    if (next) next();
+  }
+}
 
 export interface ConvertedChapterPage {
   bytes: Uint8Array;
@@ -89,39 +111,52 @@ export async function ensureChapterPageWebp(inputBytes: Uint8Array): Promise<Cha
 
   const sharp = await getSharp();
   if (sharp) {
-    const base = sharp(inputBytes, { limitInputPixels: false, failOn: 'none' }).rotate();
-    const meta = await base.metadata();
-    const width = meta.width || info.width;
-    const height = meta.height || info.height;
-    if (!width || !height || width > WEBP_MAX_SIDE) {
-      throw new Error(`Dimensões inválidas para página (${width}x${height}).`);
-    }
+    return await withSharpSlot(async () => {
+      const base = sharp(inputBytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'none' }).rotate();
+      const meta = await base.metadata();
+      const width = meta.width || info.width;
+      const height = meta.height || info.height;
+      if (
+        !width ||
+        !height ||
+        width > Math.min(WEBP_MAX_SIDE, MAX_IMAGE_WIDTH) ||
+        height > MAX_IMAGE_HEIGHT ||
+        width * height > MAX_INPUT_PIXELS
+      ) {
+        throw new Error(`Dimensões inválidas para página (${width}x${height}).`);
+      }
 
-    const pages: ConvertedChapterPage[] = [];
-    let finalBytes = 0;
+      const sliceCount = Math.ceil(height / SLICE_HEIGHT);
+      if (sliceCount > MAX_CHAPTER_SLICES) {
+        throw new Error(`Página excede o máximo de ${MAX_CHAPTER_SLICES} fatias verticais.`);
+      }
 
-    if (height <= WEBP_MAX_SIDE) {
-      const buf = await encodeSharpSlice(sharp, inputBytes, null);
-      const outInfo = inspectImage(buf);
-      pages.push({ bytes: buf, width: outInfo.width, height: outInfo.height, mime: 'image/webp' });
-      finalBytes += buf.byteLength;
-    } else {
-      for (let top = 0; top < height; top += SLICE_HEIGHT) {
-        const sliceHeight = Math.min(SLICE_HEIGHT, height - top);
-        const buf = await encodeSharpSlice(sharp, inputBytes, { left: 0, top, width, height: sliceHeight });
+      const pages: ConvertedChapterPage[] = [];
+      let finalBytes = 0;
+
+      if (height <= WEBP_MAX_SIDE) {
+        const buf = await encodeSharpSlice(sharp, inputBytes, null);
         const outInfo = inspectImage(buf);
         pages.push({ bytes: buf, width: outInfo.width, height: outInfo.height, mime: 'image/webp' });
         finalBytes += buf.byteLength;
+      } else {
+        for (let top = 0; top < height; top += SLICE_HEIGHT) {
+          const sliceHeight = Math.min(SLICE_HEIGHT, height - top);
+          const buf = await encodeSharpSlice(sharp, inputBytes, { left: 0, top, width, height: sliceHeight });
+          const outInfo = inspectImage(buf);
+          pages.push({ bytes: buf, width: outInfo.width, height: outInfo.height, mime: 'image/webp' });
+          finalBytes += buf.byteLength;
+        }
       }
-    }
 
-    return {
-      pages,
-      converted: true,
-      originalMime: info.mime,
-      originalBytes: inputBytes.byteLength,
-      finalBytes
-    };
+      return {
+        pages,
+        converted: true,
+        originalMime: info.mime,
+        originalBytes: inputBytes.byteLength,
+        finalBytes
+      };
+    });
   }
 
   // Fallback path (non-native / test runtime): @jsquash/webp via scan-chapter-publisher
@@ -159,7 +194,7 @@ async function encodeSharpSlice(
   region: { left: number; top: number; width: number; height: number } | null
 ): Promise<Uint8Array> {
   const buildPipeline = () => {
-    const base = sharp(inputBytes, { limitInputPixels: false, failOn: 'none' }).rotate();
+    const base = sharp(inputBytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'none' }).rotate();
     return region ? base.extract(region) : base;
   };
 

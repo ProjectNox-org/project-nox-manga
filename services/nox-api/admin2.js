@@ -37,30 +37,38 @@ export default async function admin2Routes(app, pool) {
     r.rows[0].papel = papelDe(r.rows);
     return r.rows[0];
   }
-  const GESTAO = ['ADMIN', 'STAFF_SITE', 'EDITOR', 'GERENTE'];
+  const GESTAO = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE']);
+  const ADMIN_ONLY_SECOES = new Set(['health', 'staff', 'gestao']);
+  const MODERATOR_SECOES = new Set(['reports']);
 
   app.get('/api/admin/secao/:secao', async (req, reply) => {
     const u = await usuario(req);
     if (!u) return reply.code(401).send({ erro: 'nao_autenticado' });
-    if (!GESTAO.includes(u.papel)) return reply.code(403).send({ erro: 'sem_permissao' });
+    if (!u.papel || !GESTAO.has(u.papel)) return reply.code(403).send({ erro: 'sem_permissao' });
     const secao = String(req.params.secao || '');
+    if (ADMIN_ONLY_SECOES.has(secao) && u.papel !== 'ADMIN') {
+      return reply.code(403).send({ erro: 'sem_permissao' });
+    }
+    if (MODERATOR_SECOES.has(secao) && !['ADMIN', 'MODERATOR'].includes(u.papel)) {
+      return reply.code(403).send({ erro: 'sem_permissao' });
+    }
     const q = (sql, p) => pool.query(sql, p);
     const tabs = {
-      obras: { cols: ['slug','titulo','status','views'], rows: (await q(`SELECT slug, title, status, views_total FROM public.works ORDER BY views_total DESC NULLS LAST LIMIT 15`)).rows.map(r => [r.slug, r.title, r.status, r.views_total]) },
-      loja: { cols: ['id','nome','tipo','preço XP','ativo'], rows: (await q(`SELECT id, name, kind, price_xp, is_active FROM public.shop_items ORDER BY order_index NULLS LAST LIMIT 20`)).rows.map(r => [r.id, r.name, r.kind, r.price_xp, r.is_active]) },
-      rankings: { cols: ['posição','usuário','XP'], rows: (await q(`SELECT username, display_name, xp FROM public.members WHERE xp > 0 ORDER BY xp DESC LIMIT 10`)).rows.map((r,i) => [i+1, r.display_name || r.username, r.xp]) },
-      reports: { cols: ['tipo','motivo','status','criado'], rows: (await q(`SELECT target_type, reason, status, created_at FROM public.reports ORDER BY created_at DESC LIMIT 20`)).rows.map(r => [r.target_type, r.reason, r.status, r.created_at]) },
-      scans: { cols: ['slug','nome','status','oficial'], rows: (await q(`SELECT slug, name, status, is_official FROM public.scans ORDER BY created_at LIMIT 20`)).rows.map(r => [r.slug, r.name, r.status, r.is_official]) },
-      staff: { cols: ['papel','suspenso'], rows: (await q(`SELECT role, suspended FROM public.access_roles ORDER BY role LIMIT 20`)).rows.map(r => [r.role, r.suspended]) },
-      tags: { cols: ['tag','obras'], rows: (await q(`SELECT t.name, count(*) n FROM public.tags t JOIN public.work_tags wt ON wt.tag_id = t.id GROUP BY t.name ORDER BY n DESC LIMIT 20`)).rows.map(r => [r.name, r.n]) },
+      obras: async () => ({ cols: ['slug','titulo','status','views'], rows: (await q(`SELECT slug, title, status, views_total FROM public.works ORDER BY views_total DESC NULLS LAST LIMIT 15`)).rows.map(r => [r.slug, r.title, r.status, r.views_total]) }),
+      loja: async () => ({ cols: ['id','nome','tipo','preço XP','ativo'], rows: (await q(`SELECT id, name, kind, price_xp, is_active FROM public.shop_items ORDER BY order_index NULLS LAST LIMIT 20`)).rows.map(r => [r.id, r.name, r.kind, r.price_xp, r.is_active]) }),
+      rankings: async () => ({ cols: ['posição','usuário','XP'], rows: (await q(`SELECT username, display_name, xp FROM public.members WHERE xp > 0 ORDER BY xp DESC LIMIT 10`)).rows.map((r,i) => [i+1, r.display_name || r.username, r.xp]) }),
+      reports: async () => ({ cols: ['tipo','motivo','status','criado'], rows: (await q(`SELECT target_type, reason, status, created_at FROM public.reports ORDER BY created_at DESC LIMIT 20`)).rows.map(r => [r.target_type, r.reason, r.status, r.created_at]) }),
+      scans: async () => ({ cols: ['slug','nome','status','oficial'], rows: (await q(`SELECT slug, name, status, is_official FROM public.scans ORDER BY created_at LIMIT 20`)).rows.map(r => [r.slug, r.name, r.status, r.is_official]) }),
+      staff: async () => ({ cols: ['papel','suspenso'], rows: (await q(`SELECT role, suspended FROM public.access_roles ORDER BY role LIMIT 20`)).rows.map(r => [r.role, r.suspended]) }),
+      tags: async () => ({ cols: ['tag','obras'], rows: (await q(`SELECT t.name, count(*) n FROM public.tags t JOIN public.work_tags wt ON wt.tag_id = t.id GROUP BY t.name ORDER BY n DESC LIMIT 20`)).rows.map(r => [r.name, r.n]) }),
     };
     try {
-      if (tabs[secao]) return { ok: true, secao, ...tabs[secao] };
-      const fn = SECOES[secao];
+      if (Object.hasOwn(tabs, secao)) return { ok: true, secao, ...(await tabs[secao]()) };
+      const fn = Object.hasOwn(SECOES, secao) ? SECOES[secao] : null;
       if (!fn) return reply.code(404).send({ erro: 'secao_desconhecida' });
       return { ok: true, secao, cols: ['métrica','valor'], rows: await fn(q) };
-    } catch (e) {
-      return reply.code(500).send({ erro: 'erro_interno', detalhe: String(e.message || e) });
+    } catch {
+      return reply.code(500).send({ erro: 'erro_interno' });
     }
   });
 }

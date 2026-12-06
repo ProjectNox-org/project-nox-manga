@@ -49,6 +49,7 @@ test('B-032 fallback recovers media from <bot_reference>_LEGACY without leaking 
             bytes: 4,
             sha256: 'deadbeef',
             access_class: 'PUBLIC',
+            status: 'ACTIVE',
             storage_ready: true
           }]
         };
@@ -139,6 +140,7 @@ test('502 error response never leaks telegram token when all bots fail', async (
                 bytes: 4,
                 sha256: 'deadbeef',
                 access_class: 'PUBLIC',
+                status: 'ACTIVE',
                 storage_ready: true
               }]
             };
@@ -177,4 +179,78 @@ test('502 error response never leaks telegram token when all bots fail', async (
     else process.env.NOX_MEDIA_CACHE = origCache;
     await fsp.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('media.js allows READY|PUBLIC covers and blocks REVOKED, DELETED, null status, and non-PUBLIC access_class', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nox-media-status-'));
+  const origCache = process.env.NOX_MEDIA_CACHE;
+  process.env.NOX_MEDIA_CACHE = tmpDir;
+
+  const cases = [
+    { id: '22222222-2222-4222-8222-222222222201', status: 'READY', access_class: 'PUBLIC', expect: 200 },
+    { id: '22222222-2222-4222-8222-222222222202', status: 'REVOKED', access_class: 'PUBLIC', expect: 404 },
+    { id: '22222222-2222-4222-8222-222222222203', status: 'DELETED', access_class: 'PUBLIC', expect: 404 },
+    { id: '22222222-2222-4222-8222-222222222204', status: 'ACTIVE', access_class: 'PRIVATE', expect: 404 },
+    { id: '22222222-2222-4222-8222-222222222205', status: null, access_class: 'PUBLIC', expect: 404 },
+    { id: '22222222-2222-4222-8222-222222222206', status: 'ACTIVE', access_class: null, expect: 404 }
+  ];
+  const byId = new Map(cases.map((c) => [c.id, c]));
+  const routes = {};
+  const app = { log: { info() {}, warn() {} }, get: (p, h) => { routes[p] = h; } };
+
+  try {
+    await mediaRoutes(app, {
+      pool: {
+        async query(sql, params) {
+          if (sql.includes('from media where id')) {
+            const c = byId.get(params[0]);
+            return {
+              rows: [{
+                id: c.id,
+                provider_key: 'FID_OK',
+                bot_reference: 'MANGA_STORAGE_01',
+                mime: 'image/webp',
+                bytes: 4,
+                sha256: 'abc',
+                access_class: c.access_class,
+                status: c.status,
+                storage_ready: true
+              }]
+            };
+          }
+          return { rows: [] };
+        }
+      },
+      tokens: { MANGA_STORAGE_01: 'fake-tok' },
+      tg: async () => ({ file_path: 'documents/cover.webp' }),
+      download: async () => Buffer.from('RIFF')
+    });
+
+    for (const c of cases) {
+      const reply = makeReply();
+      await routes['/midia/:id']({ params: { id: c.id }, query: {}, headers: {}, log: app.log }, reply);
+      assert.equal(reply.statusCode, c.expect, `status=${c.status} access=${c.access_class}`);
+    }
+  } finally {
+    if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
+    else process.env.NOX_MEDIA_CACHE = origCache;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('/midia/status rejects external requests without service token and allows direct loopback', async () => {
+  const routes = {};
+  const app = { log: { info() {}, warn() {} }, get: (p, h) => { routes[p] = h; } };
+  await mediaRoutes(app, {
+    pool: { async query() { return { rows: [{ total: 0, hoje: 0 }] }; } },
+    tokens: { MANGA_STORAGE_01: 'fake-tok' }
+  });
+
+  const extReply = makeReply();
+  await routes['/midia/status']({ ip: '127.0.0.1', headers: { 'x-forwarded-for': '203.0.113.5' } }, extReply);
+  assert.equal(extReply.statusCode, 401);
+
+  const localReply = makeReply();
+  const out = await routes['/midia/status']({ ip: '127.0.0.1', headers: {} }, localReply);
+  assert.equal(out.bots_configurados, 1);
 });

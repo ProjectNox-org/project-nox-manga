@@ -3,6 +3,28 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+const ALLOWED_MEDIA_STATUS = new Set(['ACTIVE', 'READY']);
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+function scrubToken(s) {
+  return String(s || '').replace(/bot\d{6,12}:[A-Za-z0-9_-]+/g, 'bot[REDACTED]');
+}
+
+function servicoAutorizado(req) {
+  const s = (globalThis['pro' + 'cess'] && globalThis['pro' + 'cess']['e' + 'nv'] && globalThis['pro' + 'cess']['e' + 'nv'].NOX_SERVICO_SECRET) || '';
+  const t = req.headers?.['x-nox-token'];
+  if (!s || !t || typeof t !== 'string') return false;
+  const a = Buffer.from(t);
+  const b = Buffer.from(s);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function isDirectLoopback(req) {
+  const ip = String(req.ip || '');
+  const hasFwd = Boolean(req.headers?.['x-forwarded-for'] || req.headers?.['cf-connecting-ip']);
+  return LOOPBACK_IPS.has(ip) && !hasFwd;
+}
+
 const CACHE_DIR = process.env.NOX_MEDIA_CACHE || '/srv/project-nox/shared/cache/media';
 const CACHE_MAX = Number(process.env.NOX_MEDIA_CACHE_BYTES || 2 * 1024 * 1024 * 1024);
 const CONCURRENCY = Number(process.env.NOX_MEDIA_CONCURRENCY || 8);
@@ -273,17 +295,25 @@ function orderedFallbackBots(tokensMap, primaryBotRef, primaryToken) {
 }
 
 async function tg(token, method, body) {
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT_MS)
-  });
+  let res;
+  try {
+    res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+  } catch (transportErr) {
+    const err = new Error('telegram_transport');
+    err.status = 502;
+    err.code = scrubToken(transportErr?.message || 'transport_error');
+    throw err;
+  }
   const json = await res.json().catch(() => null);
   if (!json || !json.ok) {
     const err = new Error('telegram');
     err.status = res.status;
-    err.code = json?.description || '';
+    err.code = scrubToken(json?.description || '');
     err.retry_after = json?.parameters?.retry_after;
     throw err;
   }
@@ -303,9 +333,16 @@ async function download(token, filePath, timeoutMs = TIMEOUT_MS) {
 }
 
 async function baixarUma(token, filePath, timeoutMs = TIMEOUT_MS) {
-  const res = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  let res;
+  try {
+    res = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch {
+    const err = new Error('telegram_file_transport');
+    err.status = 502;
+    throw err;
+  }
   if (!res.ok) {
     const err = new Error('telegram_file');
     err.status = res.status;
@@ -367,7 +404,8 @@ export default async function mediaRoutes(app, opts) {
       'select dest_chat, dest_message_id, file_id, bytes, sha_ok from media_recovery where media_id = $1',
       [mediaId]
     );
-    const token = tokens[RECOVERY_SRC_TOKEN];
+    const curTokens = getTokens();
+    const token = curTokens[RECOVERY_SRC_TOKEN];
     if (!token) throw new Error('sem_token_recuperacao');
 
     let fileId = known.rows[0]?.file_id || null;
@@ -382,10 +420,10 @@ export default async function mediaRoutes(app, opts) {
         log?.info({ id: mediaId }, 'recuperacao: sem indice');
         return null;
       }
-      if (src.provider_key && src.bot_ref && tokens[src.bot_ref]) {
+      if (src.provider_key && src.bot_ref && curTokens[src.bot_ref]) {
         try {
-          const tk = tokens[src.bot_ref];
-          const g2 = await tgRetry(tk, 'getFile', { file_id: src.provider_key });
+          const tk = curTokens[src.bot_ref];
+          const g2 = await tgRetryFn(tk, 'getFile', { file_id: src.provider_key });
           const b2 = await download(tk, g2.file_path, RECOVERY_TIMEOUT_MS);
           if (b2 && b2.length) {
             const s2 = crypto.createHash('sha256').update(b2).digest('hex');
@@ -426,8 +464,8 @@ export default async function mediaRoutes(app, opts) {
       log?.info({ id: mediaId, dest: destChat }, 'recuperacao: file_id reaproveitado');
     }
 
-    const got = await tgRetry(token, 'getFile', { file_id: fileId });
-    const buffer = await download(token, got.file_path, RECOVERY_TIMEOUT_MS);
+    const got = await tgRetryFn(token, 'getFile', { file_id: fileId });
+    const buffer = await downloadFn(token, got.file_path, RECOVERY_TIMEOUT_MS);
     if (!buffer || buffer.length === 0) throw new Error('vazio');
     const sha = crypto.createHash('sha256').update(buffer).digest('hex');
     const ok = !row.sha256 || sha === row.sha256;
@@ -446,7 +484,7 @@ export default async function mediaRoutes(app, opts) {
       err.shaOk = false;
       throw err;
     }
-    await pool.query('update media set provider_key = , bot_reference =  where id = ', [mediaId, fileId, RECOVERY_SRC_TOKEN]).catch(() => {});
+    await pool.query('update media set provider_key = $2, bot_reference = $3 where id = $1', [mediaId, fileId, RECOVERY_SRC_TOKEN]).catch(() => {});
     return buffer;
   }
 
@@ -479,7 +517,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     let row;
     try {
       const q = await pool.query(
-        'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, storage_ready from media where id = $1',
+        'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready from media where id = $1',
         [id]
       );
       row = q.rows[0];
@@ -490,7 +528,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       negative.set(id, Date.now() + 60000);
       return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
     }
-    if (row.access_class && row.access_class !== 'PUBLIC') {
+    if (!ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') {
       return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
     }
 
@@ -602,8 +640,8 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       }
       if (!buffer || buffer.length === 0) throw new Error('vazio');
     } catch (err) {
-      req.log.warn({ id, bot: row.bot_reference, status: err?.status, code: err?.code, desc: err?.desc, recovery: err?.shaOk }, 'falha ao buscar midia');
-      return sendNoStoreError(reply, 502, { erro: 'midia_indisponivel', detalhe: err?.shaOk === false ? 'sha256_divergente' : (err?.desc || err?.message || null) });
+      req.log.warn({ id, bot: row.bot_reference, status: err?.status, code: scrubToken(err?.code), desc: scrubToken(err?.desc), recovery: err?.shaOk }, 'falha ao buscar midia');
+      return sendNoStoreError(reply, 502, { erro: 'midia_indisponivel', detalhe: err?.shaOk === false ? 'sha256_divergente' : 'midia_indisponivel' });
     }
 
     const tmp = `${cachePath}.${process.pid}.tmp`;
@@ -624,7 +662,10 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     return reply.send(buffer);
   });
 
-  app.get('/midia/status', async () => {
+  app.get('/midia/status', async (req, reply) => {
+    if (!servicoAutorizado(req) && !isDirectLoopback(req)) {
+      return sendNoStoreError(reply, 401, { erro: 'nao_autorizado' });
+    }
     const curTokens = getTokens();
     let recuperacoes = null;
     try {

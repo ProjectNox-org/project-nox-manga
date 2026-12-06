@@ -9,6 +9,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
 
+const JOB_PUBLIC_COLUMNS = `j.id, j.work_id, j.created_by, j.mode, j.conflict_mode, j.status,
+  j.source_filename, j.source_size_bytes, j.uploaded_bytes,
+  j.total_chapters, j.processed_chapters, j.published_chapters, j.replaced_chapters,
+  j.skipped_chapters, j.failed_chapters, j.total_pages, j.processed_pages,
+  j.converted_webp_pages, j.original_bytes, j.final_bytes, j.error_message,
+  j.started_at, j.finished_at, j.created_at, j.updated_at`;
+const MAX_ACTIVE_JOBS_PER_USER = 5;
+const MAX_ACTIVE_JOBS_GLOBAL = 20;
+
 export const GET = async ({ url, locals, platform }: any) => {
   editor(locals);
   ensureManualUploadWorkerBooted();
@@ -16,7 +25,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   if (!UUID_RE.test(workId)) error(400, 'workId inválido.');
 
   const res = await executeYugabyteSql(
-    `SELECT j.*,
+    `SELECT ${JOB_PUBLIC_COLUMNS},
             COALESCE(
               (SELECT json_agg(
                 json_build_object(
@@ -79,6 +88,23 @@ export const POST = async ({ request, locals, platform }: any) => {
   if (!work) error(404, 'Obra não encontrada.');
   if (!work.cover_id || !work.has_syn) {
     error(400, 'Preencha a capa e a sinopse da obra antes de importar capítulos.');
+  }
+
+  const activeRes = await executeYugabyteSql<{ user_cnt: number; global_cnt: number }>(
+    `SELECT
+       COUNT(*) FILTER (WHERE created_by = $1::uuid)::int AS user_cnt,
+       COUNT(*)::int AS global_cnt
+     FROM public.manual_upload_jobs
+     WHERE status IN ('UPLOADING', 'PLANNING', 'AWAITING_CONFIRM')`,
+    [userId],
+    platform?.env
+  );
+  const counts = activeRes.rows?.[0];
+  if (Number(counts?.user_cnt || 0) >= MAX_ACTIVE_JOBS_PER_USER) {
+    error(429, 'Limite de envios simultâneos por usuário atingido. Finalize ou cancele um lote ativo.');
+  }
+  if (Number(counts?.global_cnt || 0) >= MAX_ACTIVE_JOBS_GLOBAL) {
+    error(429, 'Servidor com muitos lotes em preparação no momento. Tente novamente em instantes.');
   }
 
   const jobId = crypto.randomUUID();

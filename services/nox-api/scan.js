@@ -1,3 +1,5 @@
+import { temAcessoScan, usuario } from './scan-auth.js';
+
 export default async function scanRoutes(app, pool) {
   app.get('/api/scan', async () => {
     const { rows } = await pool.query(
@@ -15,13 +17,21 @@ export default async function scanRoutes(app, pool) {
               pause_uploads, emergency_mode, emergency_reason, status_reason
          FROM scans WHERE slug = $1 LIMIT 1`, [req.params.slug]
     );
-    const scan = rows[0];
-    if (!scan) return reply.code(404).send({ ok: false, erro: 'scan_nao_encontrado' });
+    const rawScan = rows[0];
+    if (!rawScan) return reply.code(404).send({ ok: false, erro: 'scan_nao_encontrado' });
+
+    const u = await usuario(req, pool);
+    const authorized = u ? await temAcessoScan(pool, u.id, rawScan.id) : false;
 
     const estagios = (await pool.query(
       `SELECT slug, name, description, color, display_order, is_active, required
-         FROM scan_workflow_stages WHERE scan_id = $1 ORDER BY display_order ASC`, [scan.id]
+         FROM scan_workflow_stages WHERE scan_id = $1 ORDER BY display_order ASC`, [rawScan.id]
     )).rows;
+
+    if (!authorized) {
+      const { emergency_reason: _er, status_reason: _sr, ...publicScan } = rawScan;
+      return { ok: true, scan: publicScan, estagios, capitulos: [], total_capitulos: 0 };
+    }
 
     const capitulos = (await pool.query(
       `SELECT c.id, c.chapter_number, c.chapter_label, c.chapter_title, c.status,
@@ -30,9 +40,9 @@ export default async function scanRoutes(app, pool) {
          FROM scan_production_chapters c
          LEFT JOIN works w ON w.id = c.work_id
         WHERE c.scan_id = $1
-        ORDER BY c.updated_at DESC NULLS LAST LIMIT 200`, [scan.id]
+        ORDER BY c.updated_at DESC NULLS LAST LIMIT 200`, [rawScan.id]
     )).rows;
 
-    return { ok: true, scan, estagios, capitulos, total_capitulos: capitulos.length };
+    return { ok: true, scan: rawScan, estagios, capitulos, total_capitulos: capitulos.length };
   });
 }

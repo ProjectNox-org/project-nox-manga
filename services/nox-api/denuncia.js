@@ -1,5 +1,8 @@
 
+import crypto from 'node:crypto';
+
 const TIPOS = new Set(['WORK','CHAPTER','COMMENT','USER']);
+const INVITE_ROLES = new Set(['MEMBER', 'TRANSLATOR', 'TYPESETTER', 'CLEANER', 'REDRAWER', 'PROOFREADER', 'QC', 'EDITOR']);
 
 async function usuario(req, pool) {
   const token = req.cookies?.['nox-auth-token'];
@@ -93,12 +96,14 @@ export default async function denunciaRoutes(app, pool) {
     if (!GESTAO.has(p)) return reply.code(403).send({ erro: 'sem_permissao' });
     const scan = (req.body || {}).scan_id || null;
     if (scan && !/^[0-9a-f-]{36}$/i.test(scan)) return reply.code(400).send({ erro: 'scan_id_invalido' });
-    const code = 'NX' + Math.random().toString(36).slice(2, 10).toUpperCase();
+    const rawRole = String((req.body || {}).role || 'MEMBER').trim().toUpperCase();
+    if (!INVITE_ROLES.has(rawRole)) return reply.code(400).send({ erro: 'papel_convite_invalido' });
+    const code = 'NX' + crypto.randomBytes(6).toString('base64url').toUpperCase();
     const { rows } = await pool.query(
       `INSERT INTO public.scan_invites (scan_id, code, role, created_by, expires_at, revoked, status)
        VALUES (COALESCE($1, (SELECT id FROM public.scans ORDER BY created_at LIMIT 1)),$2,$3,$4, now() + interval '7 days', false, 'PENDING')
        RETURNING id, code, role, expires_at, status`,
-      [scan, code, String((req.body || {}).role || 'MEMBER').toUpperCase().slice(0, 20), u.id]);
+      [scan, code, rawRole, u.id]);
     return reply.code(201).send({ ok: true, convite: rows[0] });
   });
 }

@@ -57,16 +57,26 @@ export async function ensureJobStagingDir(jobId: string): Promise<string> {
   const root = resolveManualUploadRootDir();
   const dir = path.join(root, jobId);
   try {
-    await fsp.mkdir(dir, { recursive: true });
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
     return dir;
   } catch (err: any) {
     if (err?.code === 'EACCES' || err?.code === 'EROFS' || err?.code === 'ENOENT') {
       const fallback = path.join(os.tmpdir(), 'nox-manual-uploads', jobId);
-      await fsp.mkdir(fallback, { recursive: true });
+      await fsp.mkdir(fallback, { recursive: true, mode: 0o700 });
       return fallback;
     }
     throw err;
   }
+}
+
+function sanitizeWorkerError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (!raw) return fallback;
+  // Never persist internal DB/filesystem/stack details into editor-visible columns.
+  if (/(postgres|yugabyte|relation |column |syntax error|ENOENT|EACCES|EROFS|connect E|ETIMEDOUT|\/srv\/)/i.test(raw)) {
+    return fallback;
+  }
+  return raw.slice(0, 300);
 }
 
 export async function cleanupJobStagingDir(stagingPath: string | null | undefined): Promise<void> {
@@ -127,6 +137,9 @@ export function ensureManualUploadWorkerBooted(): void {
     await purgeExpiredManualStagingDirs().catch(() => {});
     kickManualUploadWorker();
   })();
+  setInterval(() => {
+    void purgeExpiredManualStagingDirs().catch(() => {});
+  }, 3_600_000).unref();
 }
 
 async function pumpQueue(): Promise<void> {
@@ -491,19 +504,20 @@ async function runJob(job: ManualJobRow): Promise<void> {
         }
       } catch (err) {
         await cleanupOrphanMediaIds(uploadedMediaIds);
-        const msg = (err as Error)?.message || 'Erro ao processar capítulo.';
-        if (msg === 'JOB_CANCELED') {
+        const rawMsg = (err as Error)?.message || '';
+        if (rawMsg === 'JOB_CANCELED') {
           await executeYugabyteSql(
             `UPDATE public.manual_upload_job_chapters SET status = 'CANCELED', finished_at = now(), updated_at = now() WHERE id = $1`,
             [ch.id]
           );
           return;
         }
+        console.error('MANUAL_UPLOAD_CHAPTER_ERROR', ch.id, rawMsg);
         await executeYugabyteSql(
           `UPDATE public.manual_upload_job_chapters
            SET status = 'FAILED', error_message = $2, finished_at = now(), updated_at = now()
            WHERE id = $1`,
-          [ch.id, msg.slice(0, 300)]
+          [ch.id, sanitizeWorkerError(err, 'Erro interno ao processar capítulo.')]
         );
         await executeYugabyteSql(
           `UPDATE public.manual_upload_jobs
@@ -545,11 +559,12 @@ async function runJob(job: ManualJobRow): Promise<void> {
     invalidateLancamentosCache();
     invalidateObraAuxCache(job.work_id);
   } catch (fatal) {
+    console.error('MANUAL_UPLOAD_JOB_ERROR', job.id, (fatal as Error)?.message || fatal);
     await executeYugabyteSql(
       `UPDATE public.manual_upload_jobs
        SET status = 'FAILED', error_message = $2, finished_at = now(), updated_at = now()
        WHERE id = $1 AND status <> 'CANCELED'`,
-      [job.id, String((fatal as Error)?.message || 'Falha inesperada no lote.').slice(0, 300)]
+      [job.id, sanitizeWorkerError(fatal, 'Falha inesperada no processamento do lote.')]
     ).catch(() => {});
   } finally {
     if (loader) await loader.close();

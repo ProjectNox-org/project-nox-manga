@@ -7,8 +7,13 @@ const REGRAS = [
   { re: /^\/api\/comentarios$/, max: 20, ms: 60000, rotulo: 'comentarios' },
 ];
 function ip(req) {
-  return String(req.headers['cf-connecting-ip'] || req.ip || '')
-    .split(',')[0].trim() || 'desconhecido';
+  const peer = String(req.ip || '').trim();
+  const isLoopbackPeer = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1' || peer.startsWith('127.');
+  if (isLoopbackPeer) {
+    const cfIp = String(req.headers?.['cf-connecting-ip'] || '').split(',')[0].trim();
+    if (cfIp) return cfIp;
+  }
+  return peer || 'desconhecido';
 }
 export default async function seguranca(app) {
   app.addHook('onRequest', async (req, reply) => {
