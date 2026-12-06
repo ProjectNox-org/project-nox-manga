@@ -485,6 +485,9 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .assignment-pill.is-overdue {
@@ -890,6 +893,8 @@
     min-height: 38px;
     display: flex;
     align-items: center;
+    width: 100%;
+    min-width: 0;
   }
 
   .assignment-pill {
@@ -897,6 +902,9 @@
     align-items: center;
     gap: 0.45rem;
     width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
     padding: 0.42rem 0.65rem;
     border-radius: 8px;
     background: #171a27;

@@ -104,7 +104,17 @@
             <div class="rank-num">#{i + 1}</div>
             <div class="work-info">
               <span class="work-title">{work.title}</span>
-              <span class="work-status {work.project_status.toLowerCase()}">{work.project_status}</span>
+              <span class="work-status {work.project_status.toLowerCase()}">
+                {work.project_status === 'ACTIVE'
+                  ? 'Ativo'
+                  : work.project_status === 'ONGOING'
+                    ? 'Em andamento'
+                    : work.project_status === 'COMPLETED'
+                      ? 'Concluído'
+                      : work.project_status === 'HIATUS'
+                        ? 'Hiato'
+                        : work.project_status}
+              </span>
             </div>
             <div class="progress-col">
               <div class="progress-bar">

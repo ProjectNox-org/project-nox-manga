@@ -3986,4 +3986,70 @@
       box-sizing: border-box;
     }
   }
+
+  /* Desktop-only medium-to-large readability restoration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .obras-page-header {
+      padding: 20px 24px;
+    }
+
+    .header-title {
+      font-size: 1.55rem;
+    }
+
+    .works-count-pill {
+      font-size: 0.82rem;
+      padding: 4px 11px;
+    }
+
+    .header-description {
+      font-size: 0.94rem;
+    }
+
+    .btn-action-primary,
+    .btn-manage-work,
+    .btn-view-catalog {
+      min-height: 38px;
+      padding: 8px 15px;
+      font-size: 0.88rem;
+    }
+
+    .search-text-field,
+    .sorter-select {
+      min-height: 40px;
+      font-size: 0.9rem;
+    }
+
+    .status-pill-btn {
+      min-height: 36px;
+      padding: 6px 14px;
+      font-size: 0.86rem;
+    }
+
+    .column-heading {
+      font-size: 1.08rem;
+    }
+
+    .work-title-heading {
+      font-size: 1.06rem;
+    }
+
+    .project-status-badge,
+    .primary-scan-badge,
+    .kind-tag-badge,
+    .ch-badge-number,
+    .ch-read-pill,
+    .ch-stage-pill {
+      font-size: 0.8125rem;
+      padding: 3px 9px;
+    }
+
+    .ch-item-title {
+      font-size: 0.95rem;
+    }
+
+    .ch-work-name {
+      font-size: 0.86rem;
+    }
+  }
 </style>

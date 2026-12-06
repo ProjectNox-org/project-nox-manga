@@ -558,7 +558,7 @@
 
         <div class="mini-month-grid">
           <div class="weekdays-row">
-            <span>D</span><span>S</span><span>T</span><span>Q</span><span>Q</span><span>S</span><span>S</span>
+            <span>Dom</span><span>Seg</span><span>Ter</span><span>Qua</span><span>Qui</span><span>Sex</span><span>Sáb</span>
           </div>
           <div class="days-grid">
             {#each calendarCells as cell, idx (`${viewYear}-${viewMonth}-${idx}`)}
@@ -1318,5 +1318,35 @@
     border: 1px solid rgba(167, 139, 250, 0.4);
     background: linear-gradient(135deg, #8b5cf6, #6d28d9);
     color: #ffffff;
+  }
+
+  @media (max-width: 768px) {
+    .cal-select-group {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+      gap: 6px;
+    }
+
+    .cal-select-group select {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .deadline-item {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.4rem;
+      padding: 0.7rem 0.8rem;
+    }
+
+    .deadline-date {
+      min-width: 0;
+    }
+
+    .deadline-title {
+      white-space: normal;
+      line-height: 1.35;
+    }
   }
 </style>

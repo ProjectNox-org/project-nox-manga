@@ -240,7 +240,15 @@
         </button>
       </div>
 
-      <form method="POST" action={editingPage ? '?/updateWikiPage' : '?/createWikiPage'} use:enhance={() => { closeEditorModal(); }} class="modal-form">
+      <form
+        method="POST"
+        action={editingPage ? '?/updateWikiPage' : '?/createWikiPage'}
+        use:enhance={() => async ({ result, update }) => {
+          await update();
+          if (result.type === 'success') closeEditorModal();
+        }}
+        class="modal-form"
+      >
         {#if editingPage}
           <input type="hidden" name="page_id" value={editingPage.id} />
         {/if}

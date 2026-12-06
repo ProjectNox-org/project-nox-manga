@@ -238,14 +238,14 @@
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   }
 
-  function parseMarkdownBlocks(raw: string): Array<{ type: string; content: string; items?: string[] }> {
+  function parseMarkdownBlocks(raw: string): Array<{ type: string; content: string; items?: string[]; checkItems?: Array<{ checked: boolean; text: string }> }> {
     if (!raw) return [];
     const normalized = raw
       .replace(/\\r\\n/g, '\n')
       .replace(/\\n/g, '\n')
       .replace(/\r\n/g, '\n');
     const rawBlocks = normalized.split(/\n\s*\n/);
-    const result: Array<{ type: string; content: string; items?: string[] }> = [];
+    const result: Array<{ type: string; content: string; items?: string[]; checkItems?: Array<{ checked: boolean; text: string }> }> = [];
 
     for (const block of rawBlocks) {
       const trimmed = block.trim();
@@ -260,11 +260,20 @@
       } else if (trimmed.startsWith('> ')) {
         result.push({ type: 'callout', content: trimmed.replace(/^>\s+/, '') });
       } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-        const lines = trimmed.split('\n');
-        const items = lines
-          .map(l => l.replace(/^[-*]\s+/, '').trim())
-          .filter(Boolean);
-        result.push({ type: 'ul', content: '', items });
+        const lines = trimmed.split('\n').map((l) => l.replace(/^[-*]\s+/, '').trim()).filter(Boolean);
+        const allChecklist = lines.length > 0 && lines.every((l) => /^\[([ xX])\]\s+/.test(l));
+        if (allChecklist) {
+          result.push({
+            type: 'checklist',
+            content: '',
+            checkItems: lines.map((l) => {
+              const m = l.match(/^\[([ xX])\]\s+(.*)$/);
+              return { checked: Boolean(m && m[1].toLowerCase() === 'x'), text: m ? m[2] : l };
+            })
+          });
+        } else {
+          result.push({ type: 'ul', content: '', items: lines });
+        }
       } else {
         result.push({ type: 'p', content: trimmed });
       }
@@ -370,13 +379,21 @@
           <p class="empty-guides-txt">Nenhum tutorial encontrado para este filtro.</p>
         {:else}
           {#each filteredTutorials as tut (tut.id)}
-            <button
-              type="button"
+            <div
+              role="button"
+              tabindex="0"
               class="guide-nav-item"
               class:active={activeTutorial?.id === tut.id}
               onclick={() => {
                 activeTutorial = tut;
                 mobileShowReader = true;
+              }}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  activeTutorial = tut;
+                  mobileShowReader = true;
+                }
               }}
             >
               <div class="guide-item-meta">
@@ -388,7 +405,7 @@
                 {/if}
 
                 {#if isOwnerOrAdmin}
-                  <div class="guide-nav-actions" onclick={(e) => e.stopPropagation()}>
+                  <div class="guide-nav-actions" role="presentation" onclick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
                       class="btn-icon-tiny"
@@ -409,7 +426,7 @@
                 {/if}
               </div>
               <h4 class="guide-item-title">{tut.title}</h4>
-            </button>
+            </div>
           {/each}
         {/if}
       </div>
@@ -497,6 +514,15 @@
                 <h2 class="md-h2">{@render inlineContent(block.content)}</h2>
               {:else if block.type === 'h3'}
                 <h3 class="md-h3">{@render inlineContent(block.content)}</h3>
+              {:else if block.type === 'checklist'}
+                <ul class="md-checklist">
+                  {#each block.checkItems || [] as ck, itemIdx (`${blockIdx}:${itemIdx}`)}
+                    <li class="md-check-item" class:is-checked={ck.checked}>
+                      <span class="md-check-box" aria-hidden="true">{ck.checked ? '✓' : ''}</span>
+                      <span class="md-check-text">{@render inlineContent(ck.text)}</span>
+                    </li>
+                  {/each}
+                </ul>
               {:else if block.type === 'ul'}
                 <ul class="md-ul">
                   {#each block.items || [] as item, itemIdx (`${blockIdx}:${itemIdx}`)}
@@ -1189,6 +1215,53 @@
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+  }
+
+  .md-checklist {
+    list-style: none;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    background: rgba(15, 23, 42, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .md-check-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.55rem;
+    color: #e2e8f0;
+    font-size: 0.9rem;
+    line-height: 1.45;
+  }
+
+  .md-check-box {
+    width: 18px;
+    height: 18px;
+    margin-top: 2px;
+    border-radius: 5px;
+    border: 1.5px solid rgba(148, 163, 184, 0.45);
+    background: rgba(255, 255, 255, 0.04);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 800;
+    color: #ffffff;
+    flex-shrink: 0;
+  }
+
+  .md-check-item.is-checked .md-check-box {
+    background: #10b981;
+    border-color: #34d399;
+  }
+
+  .md-check-item.is-checked .md-check-text {
+    color: #94a3b8;
+    text-decoration: line-through;
   }
 
   .md-callout {

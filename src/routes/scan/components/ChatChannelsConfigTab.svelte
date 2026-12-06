@@ -811,7 +811,7 @@
                           <span class="badge-type announcements">Escrita restrita</span>
                         {/if}
                         {#if typeof ch.message_count === 'number'}
-                          <span class="badge-msgs">{ch.message_count} msgs</span>
+                          <span class="badge-msgs">{ch.message_count} {Number(ch.message_count) === 1 ? 'msg' : 'msgs'}</span>
                         {/if}
                       </div>
 

@@ -34,9 +34,8 @@
 
   $effect(() => {
     if (open) {
-      const fallback = deadlineOptions[Math.min(1, Math.max(0, deadlineOptions.length - 1))]?.dueIso || '';
       const isValidPreselect = deadlineOptions.some((o) => o.dueIso === defaultDueIso);
-      selectedDueIso = isValidPreselect ? defaultDueIso : fallback;
+      selectedDueIso = isValidPreselect ? defaultDueIso : '';
       notes = '';
     }
   });
@@ -130,7 +129,7 @@
 
       <form class="p0-modal-form" onsubmit={handleSubmit}>
         <fieldset class="p0-date-fieldset" disabled={busy}>
-          <legend class="p0-field-label">Prazo de entrega (até 23:59 BRT)</legend>
+          <legend class="p0-field-label">Prazo de entrega (até 23:59 BRT) — seleção obrigatória</legend>
           <div class="p0-date-grid">
             {#each deadlineOptions as opt (opt.dueIso)}
               <label class="p0-date-option" class:is-selected={selectedDueIso === opt.dueIso}>
@@ -146,6 +145,9 @@
               </label>
             {/each}
           </div>
+          {#if !selectedDueIso}
+            <p class="p0-field-hint">Selecione uma data acima para confirmar a assunção.</p>
+          {/if}
         </fieldset>
 
         <div class="p0-field-group">

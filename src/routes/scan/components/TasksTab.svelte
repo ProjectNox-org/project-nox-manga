@@ -21,7 +21,8 @@
     Briefcase,
     Info,
     CalendarPlus,
-    Trash2
+    Trash2,
+    Eye
   } from '@lucide/svelte';
   import { tick } from 'svelte';
   import { enhance } from '$app/forms';
@@ -55,6 +56,7 @@
     userRole = 'MEMBER',
     isOwnerOrAdmin = false,
     onOpenChapter = null,
+    onOpenQcReader = null,
     initialView = 'MINE',
   } = $props();
   $effect(() => {
@@ -317,7 +319,7 @@
     if (s.includes('trad') || s.includes('trans')) return '🌐';
     if (s.includes('type') || s.includes('letr')) return '✒️';
     if (s.includes('qc') || s.includes('revis')) return '🔎';
-    if (s.includes('raw')) return '📦';
+    if (s === 'raw' || s === 'raw_provider') return '📦';
     return '💼';
   }
 
@@ -328,7 +330,7 @@
     if (s.includes('trad') || s.includes('trans')) return '#3b82f6';
     if (s.includes('type') || s.includes('letr')) return '#eab308';
     if (s.includes('qc') || s.includes('revis')) return '#a855f7';
-    if (s.includes('raw')) return '#94a3b8';
+    if (s === 'raw' || s === 'raw_provider') return '#94a3b8';
     return '#8b5cf6';
   }
 
@@ -1066,6 +1068,19 @@
 
                 <!-- Bottom Region (Mobile) / Right Column (Desktop): Action Buttons -->
                 <div class="card-actions-col">
+                  {#if item.type === 'stage' && item.chapter && onOpenQcReader && (['revisor_qc', 'qc', 'revisao'].includes((item.stageSlug || '').toLowerCase()) || ((item.stageSlug || '').toLowerCase() === 'pre_aprovado' && isOwnerOrAdmin))}
+                    <button
+                      type="button"
+                      class="btn-action-reader-direct"
+                      data-testid="btn-queue-direct-reader"
+                      onclick={() => onOpenQcReader(item.chapter, (item.stageSlug || '').toLowerCase() === 'pre_aprovado' ? 'pre_aprovado' : 'revisor_qc')}
+                      title="Abrir leitor interno do capítulo diretamente"
+                    >
+                      <Eye size={13} />
+                      <span>Visualizar capítulo</span>
+                    </button>
+                  {/if}
+
                   <button
                     type="button"
                     class="btn-action-continue"
@@ -1392,16 +1407,29 @@
 
                 <!-- Right / Bottom: Actions -->
                 <div class="card-actions-col">
-                  <button
-                    type="button"
-                    class="btn-action-claim"
-                    disabled={taskActionBusyId === item.id}
-                    onclick={() => (item.type === 'stage' ? openClaimModal(item) : handleClaimGeneralTask(item))}
-                    title={item.type === 'stage' ? 'Escolher prazo (Hoje até +3 dias) e assumir tarefa' : 'Assumir esta tarefa geral para sua fila'}
-                  >
-                    <Zap size={14} />
-                    <span>{taskActionBusyId === item.id ? 'Assumindo...' : 'Pegar Tarefa'}</span>
-                  </button>
+                  {#if item.type === 'stage' && item.chapter && onOpenQcReader && (item.stageSlug || '').toLowerCase() === 'pre_aprovado' && isOwnerOrAdmin}
+                    <button
+                      type="button"
+                      class="btn-action-reader-direct"
+                      data-testid="btn-queue-pre-direct-reader"
+                      onclick={() => onOpenQcReader(item.chapter, 'pre_aprovado')}
+                      title="Abrir leitor privado para conferência da Pré-aprovação"
+                    >
+                      <Eye size={13} />
+                      <span>Visualizar capítulo</span>
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      class="btn-action-claim"
+                      disabled={taskActionBusyId === item.id}
+                      onclick={() => (item.type === 'stage' ? openClaimModal(item) : handleClaimGeneralTask(item))}
+                      title={item.type === 'stage' ? 'Escolher prazo (Hoje até +3 dias) e assumir tarefa' : 'Assumir esta tarefa geral para sua fila'}
+                    >
+                      <Zap size={14} />
+                      <span>{taskActionBusyId === item.id ? 'Assumindo...' : 'Pegar Tarefa'}</span>
+                    </button>
+                  {/if}
 
                   {#if item.chapter}
                     <button
@@ -2786,6 +2814,32 @@
     width: auto;
   }
 
+  .btn-action-reader-direct {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: rgba(139, 92, 246, 0.16);
+    border: 1px solid rgba(139, 92, 246, 0.45);
+    color: #e9d5ff;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+  }
+
+  .btn-action-reader-direct:hover {
+    background: rgba(139, 92, 246, 0.28);
+    border-color: #a855f7;
+    color: #ffffff;
+  }
+
   .btn-action-continue:hover,
   .btn-action-claim:hover {
     filter: brightness(1.12);
@@ -3643,40 +3697,44 @@
     }
 
     .card-actions-col {
-      display: flex;
-      flex-direction: row;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
       gap: 8px;
       width: 100%;
-      padding-top: 6px;
+      padding-top: 8px;
       margin-top: 2px;
       border-top: 1px solid rgba(255, 255, 255, 0.05);
       align-items: stretch;
     }
 
     .card-actions-col .action-form-full {
-      flex: 1.2 1 0%;
+      grid-column: 1 / -1;
       display: flex;
     }
 
     .btn-action-continue,
-    .btn-action-claim {
-      flex: 1.2 1 0%;
-      height: 44px;
-      min-height: 44px;
+    .btn-action-claim,
+    .btn-action-reader-direct {
+      grid-column: 1 / -1;
+      height: 42px;
+      min-height: 42px;
       padding: 0 12px;
       justify-content: center;
       font-size: 0.8125rem;
       width: 100%;
+      box-sizing: border-box;
     }
 
     .btn-toggle-expand,
-    .btn-timeline-ghost {
-      flex: 1 1 0%;
-      height: 44px;
-      min-height: 44px;
+    .btn-timeline-ghost,
+    .card-actions-col .btn-card-inline-op {
+      height: 40px;
+      min-height: 40px;
       padding: 0 10px;
       justify-content: center;
       font-size: 0.8125rem;
+      width: 100%;
+      box-sizing: border-box;
     }
 
     .btn-timeline-ghost.full-mobile {
@@ -3796,5 +3854,79 @@
 
   .extend-summary-box strong {
     color: var(--scan-text-primary, #f8fafc);
+  }
+
+  /* Desktop-only medium-to-large readability & anti-orphan action bar (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .queue-header-bar {
+      padding: 22px 26px;
+    }
+
+    .tab-title {
+      font-size: 1.6rem;
+    }
+
+    .tab-desc {
+      font-size: 0.96rem;
+    }
+
+    .active-tasks-pill {
+      font-size: 0.88rem;
+      padding: 6px 14px;
+    }
+
+    .queue-tab-btn {
+      min-height: 42px;
+      padding: 8px 18px;
+      font-size: 0.94rem;
+    }
+
+    .queue-counter-badge {
+      font-size: 0.82rem;
+      padding: 2px 9px;
+    }
+
+    .desktop-search {
+      flex: 1.5 1 340px;
+      max-width: 540px;
+    }
+
+    .filter-input,
+    .filter-select {
+      min-height: 42px;
+      font-size: 0.94rem;
+    }
+
+    .cards-vertical-list {
+      grid-template-columns: repeat(auto-fit, minmax(540px, 1fr));
+      gap: 18px;
+    }
+
+    .cards-vertical-list > :only-child {
+      max-width: 100%;
+    }
+
+    .task-work-name {
+      font-size: 1.08rem;
+    }
+
+    .meta-pill {
+      font-size: 0.84rem;
+      padding: 4px 11px;
+    }
+
+    .card-actions-col {
+      gap: 8px;
+    }
+
+    .btn-action-continue,
+    .btn-action-claim,
+    .btn-action-reader-direct,
+    .btn-toggle-expand,
+    .btn-card-inline-op {
+      min-height: 38px;
+      padding: 7px 12px;
+      font-size: 0.88rem;
+    }
   }
 </style>

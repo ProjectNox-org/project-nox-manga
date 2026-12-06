@@ -27,6 +27,7 @@
     userRole?: string;
     fromStage?: string;
     onBack?: () => void;
+    onRefreshIssues?: () => Promise<void> | void;
   }
 
   let {
@@ -38,7 +39,8 @@
     currentUserId = '',
     userRole = 'MEMBER',
     fromStage = 'revisor_qc',
-    onBack = () => {}
+    onBack = () => {},
+    onRefreshIssues = undefined
   }: Props = $props();
   $effect(() => {
     void scan;
@@ -865,6 +867,7 @@
                         if (result.type !== 'failure' && result.type !== 'error') {
                           showToast(wasOpen ? 'Apontamento marcado como resolvido.' : 'Apontamento reaberto.');
                         }
+                        await onRefreshIssues?.();
                       };
                     }}>
                       <input type="hidden" name="issueId" value={issue.id} />
@@ -887,6 +890,7 @@
                     <form method="POST" action="?/deleteQcIssue" use:enhance={() => {
                       return async ({ update }) => {
                         await update();
+                        await onRefreshIssues?.();
                         showToast('Apontamento excluído com sucesso.');
                       };
                     }}>
@@ -968,6 +972,7 @@
               if (result.type !== 'failure' && result.type !== 'error') {
                 showToast(`Problema apontado na página ${reportedPage}.`);
               }
+              await onRefreshIssues?.();
             };
           }}
           class="qc-issue-form"
@@ -1128,6 +1133,7 @@
               submittingAction = false;
               showReworkModal = false;
               await update();
+              await onRefreshIssues?.();
               showToast('Correções solicitadas aos responsáveis.');
               onBack();
             };
@@ -1251,6 +1257,7 @@
               submittingAction = false;
               showApproveModal = false;
               await update();
+              await onRefreshIssues?.();
               showToast('Capítulo aprovado pelo QC com sucesso!');
               onBack();
             };
@@ -3102,6 +3109,19 @@
     to {
       opacity: 1;
       transform: translate(-50%, 0);
+    }
+  }
+
+  /* Keep fixed comic reader exact 1:1 viewport dimensions while preserving readable toolbar */
+  @media (min-width: 1280px) {
+    .qc-reader-root {
+      zoom: calc(1 / var(--scan-desk-zoom, 1));
+    }
+
+    .qc-top-bar {
+      height: 64px;
+      padding: 0 24px;
+      font-size: 15px;
     }
   }
 </style>

@@ -2298,7 +2298,6 @@
   }
 
   .logo-upload-card {
-    max-width: 660px;
     width: 100%;
   }
 

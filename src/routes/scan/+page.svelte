@@ -1586,6 +1586,7 @@
                 userRole={data.userRole}
                 fromStage={activeQcReaderFromStage || page.url.searchParams.get('from_stage') || 'revisor_qc'}
                 onBack={handleBackFromQcReader}
+                onRefreshIssues={() => ensureModuleLoaded('pipeline_files', true)}
               />
             {:else if activeWorkspaceChapter || currentWorkspaceTab === 'capitulo'}
               {@const urlChId = page.url.searchParams.get('id') || page.url.searchParams.get('chapter_id') || page.url.searchParams.get('chapterId') || ''}
@@ -1658,8 +1659,9 @@
                 currentUserId={data.userId}
                 currentScanId={data.currentScan?.id || ''}
                 userRole={data.userRole}
-                isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+                isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                 onOpenChapter={handleOpenChapter}
+                onOpenQcReader={handleOpenQcReader}
                 initialView="MINE"
               />
             {:else if currentWorkspaceTab === 'pipeline'}
@@ -2638,8 +2640,9 @@
           currentUserId={data.userId}
           currentScanId={data.currentScan?.id || ''}
           userRole={data.userRole}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
           onOpenChapter={handleOpenChapter}
+          onOpenQcReader={handleOpenQcReader}
           initialView="ALL"
         />
 
@@ -7877,6 +7880,21 @@
 
   .composer-body-area {
     margin-bottom: 0.85rem;
+    width: 100%;
+  }
+
+  .composer-body-area .dash-form-textarea {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0.75rem 0.9rem;
+    border-radius: 10px;
+    background: rgba(9, 11, 20, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #f1f5f9;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    resize: vertical;
   }
 
   .composer-controls-row {
@@ -8591,6 +8609,105 @@
     background: rgba(245, 158, 11, 0.12);
     border: 1px solid rgba(245, 158, 11, 0.3);
     color: #fde68a;
+  }
+
+  /* Desktop-only centering, edge breathing room & QHD proportion restoration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .workspace-app-shell {
+      max-width: 1360px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 0 20px;
+      min-height: calc((100dvh - 78px) / var(--scan-desk-zoom, 1));
+    }
+
+    .workspace-main-area {
+      min-height: calc((100dvh - 78px) / var(--scan-desk-zoom, 1));
+    }
+
+    .desktop-workspace-utility-bar {
+      padding: 12px 40px;
+      min-height: 54px;
+      top: calc(78px / var(--scan-desk-zoom, 1));
+    }
+
+    .desktop-utility-site-link,
+    .desktop-utility-public-link,
+    .desktop-utility-bell-btn {
+      padding: 8px 15px;
+      font-size: 0.9rem;
+      gap: 8px;
+      border-radius: 9px;
+    }
+
+    .utility-bell-badge {
+      font-size: 0.75rem;
+      min-width: 20px;
+      height: 20px;
+    }
+
+    .workspace-view-content {
+      max-width: 1320px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 30px 40px 60px;
+    }
+
+    .settings-workspace-stack {
+      max-width: 1080px;
+      gap: 1.5rem;
+    }
+
+    .settings-page-header h2,
+    .section-top h2,
+    .requests-card-header h2 {
+      font-size: 1.45rem;
+    }
+
+    .settings-page-header p,
+    .settings-card-heading p,
+    .form-field label,
+    .member-display,
+    .dash-ch-item,
+    .track-desc {
+      font-size: 0.94rem;
+    }
+
+    .settings-card-heading h3 {
+      font-size: 1.14rem;
+    }
+
+    .btn-save {
+      min-height: 40px;
+      padding: 0.55rem 1.25rem;
+      font-size: 0.94rem;
+    }
+  }
+
+  @media (min-width: 1600px) {
+    .workspace-app-shell {
+      max-width: 1460px;
+      padding: 0 24px;
+    }
+
+    .workspace-view-content {
+      max-width: 1300px;
+      padding: 32px 42px 64px;
+    }
+  }
+
+  @media (min-width: 2200px) {
+    .workspace-app-shell {
+      max-width: 1600px;
+      padding: 0 28px;
+      border-left: 1px solid rgba(255, 255, 255, 0.06);
+      border-right: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .workspace-view-content {
+      max-width: 1300px;
+      padding: 34px 44px 68px;
+    }
   }
 
 </style>

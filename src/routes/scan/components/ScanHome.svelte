@@ -185,7 +185,7 @@
     if (s.includes('trad') || s.includes('trans')) return '🌐';
     if (s.includes('type') || s.includes('letr')) return '✒️';
     if (s.includes('qc') || s.includes('revis')) return '🔎';
-    if (s.includes('raw')) return '📦';
+    if (s === 'raw' || s === 'raw_provider') return '📦';
     return '💼';
   }
 
@@ -196,7 +196,7 @@
     if (s.includes('trad') || s.includes('trans')) return '#3b82f6';
     if (s.includes('type') || s.includes('letr')) return '#eab308';
     if (s.includes('qc') || s.includes('revis')) return '#a855f7';
-    if (s.includes('raw')) return '#94a3b8';
+    if (s === 'raw' || s === 'raw_provider') return '#94a3b8';
     return '#8b5cf6';
   }
 
@@ -2789,6 +2789,80 @@
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
+    }
+  }
+
+  /* Desktop-only medium-to-large readability restoration (>= 1025px; mobile untouched) */
+  @media (min-width: 1025px) {
+    .workspace-header {
+      padding: 20px 24px;
+    }
+
+    .header-purple-accent {
+      font-size: 0.78rem;
+    }
+
+    .header-title {
+      font-size: 1.6rem;
+    }
+
+    .header-stats-row {
+      font-size: 0.94rem;
+    }
+
+    .btn-queue-cta {
+      min-height: 42px;
+      padding: 0 18px;
+      font-size: 0.92rem;
+    }
+
+    .section-heading {
+      font-size: 1.15rem;
+    }
+
+    .section-caption {
+      font-size: 0.88rem;
+    }
+
+    .badge-count-active,
+    .badge-count-available,
+    .badge-role-context {
+      font-size: 0.8125rem;
+      padding: 3px 10px;
+    }
+
+    .task-work-name {
+      font-size: 1.04rem;
+    }
+
+    .meta-pill,
+    .avail-stage-meta,
+    .promoted-count-pill {
+      font-size: 0.8125rem;
+      padding: 4px 10px;
+    }
+
+    .promoted-stage-title {
+      font-size: 1rem;
+    }
+
+    .promoted-stage-desc,
+    .no-pos-desc {
+      font-size: 0.88rem;
+    }
+
+    .btn-continue-task,
+    .btn-claim-action,
+    .btn-avail-action {
+      min-height: 38px;
+      padding: 0 16px;
+      font-size: 0.9rem;
+    }
+
+    .btn-home-card-action {
+      min-height: 36px;
+      padding: 6px 12px;
+      font-size: 0.85rem;
     }
   }
 </style>

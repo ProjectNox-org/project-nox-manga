@@ -165,7 +165,7 @@ export async function notifyRawStageCreated(options: {
         Capítulo: `#${ctx.chapter_number}`,
         Etapa: 'Raw Provider'
       },
-      priority: 'HIGH',
+      priority: 'URGENT',
       dedupeKey: `raw_created:${productionChapterId}:${recipientUserId}:v${rawStage.availability_version}`,
       eventCategory: 'PIPELINE',
       platform
@@ -224,7 +224,7 @@ export async function notifyUnlockedStagesOnCompletion(options: {
           Capítulo: `#${ctx.chapter_number}`,
           Etapa: st.name
         },
-        priority: 'HIGH',
+        priority: 'URGENT',
         dedupeKey: `stage_ready:${productionChapterId}:${st.slug}:${recipientUserId}:v${st.availability_version}`,
         eventCategory: 'PIPELINE',
         platform

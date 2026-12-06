@@ -710,6 +710,27 @@
 
   let lastMarkedMessageByChannel: Record<string, string> = {};
 
+  function getChannelUnreadCount(channelId: string): number {
+    if (!channelId || channelId === activeChannelId) return 0;
+    const state = chatReadStates.find((s: any) => s.channel_id === channelId);
+    const readAt = state?.last_read_at ? new Date(state.last_read_at).getTime() : 0;
+    let count = 0;
+    for (const m of chatMessages) {
+      if (m.channel_id !== channelId || m.deleted_at) continue;
+      if (m.user_id === currentUserId || m.user?.id === currentUserId) continue;
+      if (!readAt || new Date(m.created_at).getTime() > readAt) count++;
+    }
+    return count;
+  }
+
+  let totalOtherUnread = $derived.by(() => {
+    let total = 0;
+    for (const ch of chatChannels) {
+      total += getChannelUnreadCount(ch.id);
+    }
+    return total;
+  });
+
   async function markCurrentChannelRead() {
     if (!activeChannelId || displayedMessages.length === 0) return;
     const latest = displayedMessages[displayedMessages.length - 1];
@@ -1663,8 +1684,6 @@
         <div class="category-block" data-category-id={section.id}>
           <div
             class="category-header-row"
-            role={isOwnerOrAdmin && section.id !== 'NONE' ? 'button' : undefined}
-            tabindex={isOwnerOrAdmin && section.id !== 'NONE' ? 0 : undefined}
             oncontextmenu={(e) => {
               if (isOwnerOrAdmin && section.id !== 'NONE') openAdminContextMenu(e, 'category', section);
             }}
@@ -1715,6 +1734,7 @@
           {#if !isCollapsed}
             <div class="category-channels">
               {#each section.channels as ch, chIdx (ch.id)}
+                {@const unreadCount = getChannelUnreadCount(ch.id)}
                 <div
                   class="channel-nav-item-wrapper"
                   class:is-dragged={draggedChannelId === ch.id}
@@ -1769,6 +1789,9 @@
                       <Hash size={14} class="channel-icon" />
                     {/if}
                     <span class="channel-label">{ch.name}</span>
+                    {#if unreadCount > 0}
+                      <span class="channel-unread-pill">{unreadCount > 99 ? '99+' : unreadCount}</span>
+                    {/if}
                     {#if ch.effective_is_private ?? ch.is_private}
                       <Shield size={11} class="private-badge" title="Canal Privado" />
                     {/if}
@@ -1829,31 +1852,41 @@
     {/if}
     <!-- Channel Header -->
     <header class="channel-header-bar">
-      <div class="channel-header-info">
-        <div class="channel-title-row">
-          {#if activeChannel?.type === 'ANNOUNCEMENT'}
-            <Megaphone size={18} class="title-icon icon-announcement" />
-          {:else}
-            <Hash size={18} class="title-icon" />
-          {/if}
-          <h2 class="channel-heading">{activeChannel?.name || 'geral'}</h2>
-        </div>
-        {#if activeChannel?.description}
-          <p class="channel-subdesc">{activeChannel.description}</p>
-        {/if}
-      </div>
-
-      <div class="channel-header-controls">
+      <div class="channel-header-left">
         <button
           type="button"
           class="btn-control-pill btn-mobile-channels"
           data-testid="btn-mobile-channels-drawer"
           title="Categorias e canais"
+          aria-label="Abrir categorias e canais"
           onclick={() => (showMobileChannelsDrawer = true)}
         >
-          <Menu size={13} />
+          <Menu size={15} />
           <span>Canais</span>
+          {#if totalOtherUnread > 0}
+            <span class="mobile-unread-dot">{totalOtherUnread > 99 ? '99+' : totalOtherUnread}</span>
+          {/if}
         </button>
+
+        <div class="channel-header-info">
+          <div class="channel-title-row">
+            {#if activeChannel?.type === 'ANNOUNCEMENT'}
+              <Megaphone size={17} class="title-icon icon-announcement" />
+            {:else}
+              <Hash size={17} class="title-icon" />
+            {/if}
+            <h2 class="channel-heading">{activeChannel?.name || 'geral'}</h2>
+            {#if activeChannel?.effective_is_private ?? activeChannel?.is_private}
+              <Shield size={12} class="private-badge" title="Canal Privado" />
+            {/if}
+          </div>
+          {#if activeChannel?.description}
+            <p class="channel-subdesc">{activeChannel.description}</p>
+          {/if}
+        </div>
+      </div>
+
+      <div class="channel-header-controls">
         <button
           type="button"
           class="btn-control-pill"
@@ -1930,7 +1963,7 @@
               {@const authorUsername = resolveMessageAuthorUsername(msg)}
               {@const authorDisplay = msg.user?.display_name || msg.user?.username || 'Membro'}
               {@const authorProfile = resolveMessageAuthorProfile(msg)}
-              {@const authorCommentBanner = !isGrouped ? resolveEquippedCommentBannerVisual(authorProfile) : null}
+              {@const authorCommentBanner = resolveEquippedCommentBannerVisual(authorProfile)}
               {@const authorColor = getNameColorInfo(authorProfile.name_color)}
               <div
                 class="message-card"
@@ -2038,9 +2071,18 @@
                         bind:value={editingContent}
                         class="edit-msg-textarea"
                         rows={2}
+                        onkeydown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            saveEditedMessage(msg.id);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            editingMessageId = null;
+                          }
+                        }}
                       ></textarea>
                       <div class="edit-actions-row">
-                        <span class="edit-hint">Enter para salvar • Cancelar para sair</span>
+                        <span class="edit-hint">Enter para salvar • Shift+Enter quebra linha • Esc cancela</span>
                         <div class="edit-btns">
                           <button
                             type="button"
@@ -2720,12 +2762,26 @@
     </div>
   {/if}
 
-  <!-- Mobile Channels & Categories Drawer -->
+  <!-- Mobile Channels & Categories Slide-In Drawer (Discord-style ergonomics, Nox identity) -->
   {#if showMobileChannelsDrawer}
-    <div class="modal-backdrop" role="presentation" onclick={(e) => dismissBackdrop(e, () => (showMobileChannelsDrawer = false))}>
-      <div class="modal-card-sm modal-card-wide mobile-channels-drawer-card" data-testid="mobile-channels-drawer" role="dialog" aria-modal="true" aria-label="Categorias e Canais" tabindex="-1">
-        <div class="modal-header">
-          <h3 class="modal-title">Categorias e Canais</h3>
+    <div
+      class="modal-backdrop mobile-channels-backdrop"
+      role="presentation"
+      onclick={(e) => dismissBackdrop(e, () => (showMobileChannelsDrawer = false))}
+    >
+      <aside
+        class="mobile-channels-drawer-card"
+        data-testid="mobile-channels-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Categorias e Canais"
+        tabindex="-1"
+      >
+        <div class="drawer-top-bar">
+          <div class="drawer-title-group">
+            <span class="drawer-eyebrow">Canais da Scan</span>
+            <h3 class="drawer-title">Categorias e Canais</h3>
+          </div>
           <div class="drawer-header-actions">
             {#if isOwnerOrAdmin}
               <button type="button" class="btn-icon-xs" title="Nova Categoria" onclick={() => { showMobileChannelsDrawer = false; openCategoryModal(); }}>
@@ -2742,6 +2798,7 @@
         </div>
         <div class="drawer-sections-scroll">
           {#each groupedChannelSections as sec (sec.id)}
+            {@const isSecCollapsed = Boolean(collapsedCategories[sec.id])}
             <div class="drawer-section">
               <div
                 class="drawer-section-head"
@@ -2750,7 +2807,22 @@
                 ontouchend={cancelLongPress}
                 ontouchcancel={cancelLongPress}
               >
-                <span class="drawer-section-title">{sec.name}</span>
+                <button
+                  type="button"
+                  class="drawer-cat-toggle"
+                  aria-expanded={!isSecCollapsed}
+                  onclick={() => toggleCategoryCollapsed(sec.id)}
+                >
+                  {#if isSecCollapsed}
+                    <ChevronRight size={13} />
+                  {:else}
+                    <ChevronDown size={13} />
+                  {/if}
+                  <span class="drawer-section-title">{sec.name}</span>
+                  {#if sec.raw?.is_private}
+                    <Shield size={11} class="private-badge" title="Categoria restrita" />
+                  {/if}
+                </button>
                 {#if isOwnerOrAdmin && sec.id !== 'NONE'}
                   <button
                     type="button"
@@ -2762,47 +2834,64 @@
                   </button>
                 {/if}
               </div>
-              <div class="drawer-channel-list">
-                {#each sec.channels as ch (ch.id)}
-                  <div
-                    class="drawer-channel-row"
-                    ontouchstart={(e) => startAdminLongPress(e, 'channel', ch)}
-                    ontouchmove={handleLongPressMove}
-                    ontouchend={cancelLongPress}
-                    ontouchcancel={cancelLongPress}
-                  >
-                    <button
-                      type="button"
-                      class="channel-nav-item"
-                      class:active={ch.id === activeChannelId}
-                      onclick={() => {
-                        activeChannelId = ch.id;
-                        showMobileChannelsDrawer = false;
-                      }}
+              {#if !isSecCollapsed}
+                <div class="drawer-channel-list">
+                  {#each sec.channels as ch (ch.id)}
+                    {@const unreadCount = getChannelUnreadCount(ch.id)}
+                    <div
+                      class="drawer-channel-row"
+                      ontouchstart={(e) => startAdminLongPress(e, 'channel', ch)}
+                      ontouchmove={handleLongPressMove}
+                      ontouchend={cancelLongPress}
+                      ontouchcancel={cancelLongPress}
                     >
-                      <Hash size={14} />
-                      <span class="channel-label">{ch.name}</span>
-                      {#if ch.effective_is_private ?? ch.is_private}
-                        <Shield size={11} class="private-badge" />
-                      {/if}
-                    </button>
-                    {#if isOwnerOrAdmin}
                       <button
                         type="button"
-                        class="btn-icon-xs"
-                        aria-label="Configurar canal {ch.name}"
-                        onclick={() => (mobileAdminContext = { kind: 'channel', target: ch })}
+                        class="channel-nav-item drawer-channel-btn"
+                        class:active={ch.id === activeChannelId}
+                        onclick={() => {
+                          activeChannelId = ch.id;
+                          showOnlyPinned = false;
+                          activeThreadMessage = null;
+                          replyingTo = null;
+                          editingMessageId = null;
+                          showMobileChannelsDrawer = false;
+                        }}
                       >
-                        <Edit2 size={12} />
+                        {#if ch.type === 'ANNOUNCEMENT'}
+                          <Megaphone size={14} class="channel-icon icon-announcement" />
+                        {:else}
+                          <Hash size={14} class="channel-icon" />
+                        {/if}
+                        <span class="channel-label">{ch.name}</span>
+                        {#if unreadCount > 0}
+                          <span class="channel-unread-pill">{unreadCount > 99 ? '99+' : unreadCount}</span>
+                        {/if}
+                        {#if ch.effective_is_private ?? ch.is_private}
+                          <Shield size={11} class="private-badge" title="Canal Privado" />
+                        {/if}
+                        {#if (ch.effective_write_mode ?? ch.write_mode) === 'READ_ONLY'}
+                          <Lock size={11} class="private-badge" title="Somente leitura" />
+                        {/if}
                       </button>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
+                      {#if isOwnerOrAdmin}
+                        <button
+                          type="button"
+                          class="btn-icon-xs"
+                          aria-label="Configurar canal {ch.name}"
+                          onclick={() => (mobileAdminContext = { kind: 'channel', target: ch })}
+                        >
+                          <Edit2 size={12} />
+                        </button>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
             </div>
           {/each}
         </div>
-      </div>
+      </aside>
     </div>
   {/if}
 
@@ -3306,13 +3395,79 @@
     gap: 0.25rem;
   }
 
+  .category-header-row {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0 0.25rem 0.25rem;
+  }
+
+  .category-toggle-btn {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: transparent;
+    border: none;
+    color: #71717a;
+    cursor: pointer;
+    padding: 0.2rem 0.25rem;
+    text-align: left;
+  }
+
+  .category-toggle-btn:hover {
+    color: #d4d4d8;
+  }
+
   .category-name {
     font-size: 0.6875rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
+    color: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .btn-cat-add-ch {
+    flex-shrink: 0;
+    background: transparent;
+    border: none;
     color: #71717a;
-    padding: 0 0.5rem 0.25rem;
+    cursor: pointer;
+    padding: 0.2rem;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .btn-cat-add-ch:hover {
+    background: #18181b;
+    color: #e4e4e7;
+  }
+
+  :global(.private-badge) {
+    color: #a78bfa;
+    flex-shrink: 0;
+    margin-left: 2px;
+  }
+
+  .channel-unread-pill {
+    flex-shrink: 0;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #ffffff;
+    font-size: 0.65rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .category-channels {
@@ -3383,7 +3538,7 @@
   }
 
   .channel-label {
-    flex: 1;
+    flex: 0 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -3456,25 +3611,59 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.65rem;
     padding: 0.875rem 1.25rem;
     border-bottom: 1px solid #27272a;
     background: #0c0c0e;
   }
 
+  .channel-header-left {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .channel-header-info {
+    min-width: 0;
+    flex: 1;
+  }
+
   .channel-title-row {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.45rem;
+    min-width: 0;
   }
 
   .title-icon {
     color: #818cf8;
+    flex-shrink: 0;
   }
 
   .channel-heading {
     font-size: 1rem;
     font-weight: 700;
     color: #f4f4f5;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-unread-dot {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #ef4444;
+    color: #ffffff;
+    font-size: 0.625rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .channel-subdesc {
@@ -3623,6 +3812,12 @@
   .message-card.is-grouped {
     padding-top: 2px;
     padding-bottom: 2px;
+  }
+
+  .message-card.is-grouped.has-comment-banner {
+    padding: 0.48rem 0.85rem;
+    margin-top: 2px;
+    margin-bottom: 2px;
   }
 
   .message-card:hover {
@@ -4972,11 +5167,69 @@
   }
 
   .drawer-sections-scroll {
-    max-height: 68dvh;
+    flex: 1;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 0.85rem;
+    gap: 0.9rem;
+    padding: 0.85rem 0.75rem calc(1.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mobile-channels-backdrop {
+    align-items: stretch !important;
+    justify-content: flex-start !important;
+    padding: 0 !important;
+  }
+
+  .mobile-channels-drawer-card {
+    width: min(320px, 86vw);
+    height: 100dvh;
+    max-height: 100dvh;
+    background: #0e0f14;
+    border-right: 1px solid rgba(129, 140, 248, 0.22);
+    border-radius: 0 16px 16px 0;
+    box-shadow: 18px 0 48px rgba(0, 0, 0, 0.75);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: slideDrawerLeft 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes slideDrawerLeft {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(0); }
+  }
+
+  .drawer-top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: calc(0.9rem + env(safe-area-inset-top, 0px)) 0.9rem 0.8rem;
+    border-bottom: 1px solid #27272a;
+    background: #12131a;
+  }
+
+  .drawer-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .drawer-eyebrow {
+    font-size: 0.65rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #818cf8;
+  }
+
+  .drawer-title {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #f4f4f5;
   }
 
   .drawer-section-head {
@@ -4986,12 +5239,29 @@
     padding: 0.2rem 0.25rem;
   }
 
+  .drawer-cat-toggle {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    background: transparent;
+    border: none;
+    color: #a1a1aa;
+    cursor: pointer;
+    padding: 0.25rem 0.15rem;
+    text-align: left;
+  }
+
   .drawer-section-title {
     font-size: 0.72rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: #a1a1aa;
+    color: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .drawer-channel-list {
@@ -5006,9 +5276,30 @@
     gap: 0.35rem;
   }
 
+  .drawer-channel-btn {
+    min-height: 40px;
+    padding: 0.45rem 0.65rem;
+    border-radius: 8px;
+  }
+
+  .drawer-channel-btn.active {
+    background: rgba(99, 102, 241, 0.18);
+    border: 1px solid rgba(129, 140, 248, 0.35);
+    color: #ffffff;
+  }
+
   @media (max-width: 768px) {
     .btn-mobile-channels {
       display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      min-height: 34px;
+      padding: 0.35rem 0.65rem;
+      background: #18181f;
+      border-color: rgba(129, 140, 248, 0.3);
+      color: #e4e4e7;
+      font-weight: 600;
+      flex-shrink: 0;
     }
     .chat-module-root {
       flex-direction: column;
@@ -5017,23 +5308,20 @@
       max-height: var(--chat-mobile-height, calc(100dvh - 108px - env(safe-area-inset-bottom, 0px)));
     }
     .chat-channels-sidebar {
-      width: 100%;
-      height: auto;
-      max-height: 52px;
-      border-right: none;
-      border-bottom: 1px solid #1f1f23;
-      flex-direction: row;
-      overflow-x: auto;
+      display: none;
     }
     .channel-header-bar {
-      padding: 0.45rem 0.75rem;
-      min-height: 40px;
+      padding: 0.5rem 0.7rem;
+      min-height: 46px;
     }
     .channel-heading {
-      font-size: 0.9rem;
+      font-size: 0.92rem;
     }
     .channel-subdesc {
       display: none;
+    }
+    .messages-feed-viewport {
+      padding: 0.75rem 0.75rem 1rem;
     }
     .grouped-hover-time {
       display: none;
@@ -5297,5 +5585,70 @@
     max-height: 78dvh;
     object-fit: contain;
     border-radius: 6px;
+  }
+
+  /* Desktop-only medium-to-large readability & zoom-safe composer height (>= 1025px; mobile drawer untouched) */
+  @media (min-width: 1025px) {
+    .chat-module-root {
+      height: calc((100dvh - 180px) / var(--scan-desk-zoom, 1));
+      max-height: calc((100dvh - 160px) / var(--scan-desk-zoom, 1));
+    }
+
+    .chat-channels-sidebar {
+      width: 260px;
+      min-width: 260px;
+    }
+
+    .channels-header-title {
+      font-size: 0.8rem;
+    }
+
+    .category-header-row {
+      font-size: 0.78rem;
+      padding: 8px 10px 4px;
+    }
+
+    .channel-nav-item {
+      font-size: 0.9375rem;
+      padding: 7px 10px;
+    }
+
+    .channel-heading {
+      font-size: 1.1rem;
+    }
+
+    .channel-subdesc {
+      font-size: 0.88rem;
+    }
+
+    .btn-control-pill {
+      min-height: 36px;
+      padding: 6px 13px;
+      font-size: 0.88rem;
+    }
+
+    .author-name {
+      font-size: 0.96rem;
+    }
+
+    .msg-timestamp {
+      font-size: 0.78rem;
+    }
+
+    .message-content-text {
+      font-size: 0.96rem;
+      line-height: 1.55;
+    }
+
+    .composer-textarea {
+      font-size: 0.95rem;
+      line-height: 1.5;
+    }
+
+    .btn-composer-send-rich {
+      min-height: 38px;
+      padding: 7px 16px;
+      font-size: 0.9rem;
+    }
   }
 </style>

@@ -38,6 +38,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
     });
     const fd = new FormData();
     fd.set('chapter_stage_id', 'stage-1');
+    fd.set('due_at', new Date(Date.now() + 86400_000).toISOString());
     const res: any = await scanActions.claimStage({
       request: { formData: async () => fd },
       locals: { user: { id: 'user-owner' }, role: 'ADMIN' },
