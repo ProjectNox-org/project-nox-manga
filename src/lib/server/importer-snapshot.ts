@@ -4,7 +4,6 @@ const YUGABYTE_BASE_ENV_SYMBOL = Symbol.for('nox.yugabyte.baseEnv');
 function detachYugabyteReadSession<T = any>(platformEnv: T): T {
   return (platformEnv as any)?.[YUGABYTE_BASE_ENV_SYMBOL] ?? platformEnv;
 }
-import { invalidateAdminAuxPanelCache } from '$lib/server/admin-cache';
 import { classifyEnabledSource } from '$lib/importer-sources';
 import { computePriorityProgress, type PriorityProgressStats } from '$lib/importer-priority';
 
@@ -162,12 +161,16 @@ export function calculatePublicationRateTelemetry(
 export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Date.now()): Promise<CanonicalPublicationSnapshot> {
   const since = new Date(nowMs - 65 * 60_000).toISOString();
   try {
-    const [publishedResult, pipelineResult, exactResult] = await Promise.allSettled([
+    const [publishedResult, pipelineResult] = await Promise.allSettled([
       executeYugabyteSql(
         `SELECT date_trunc('minute', published_at) AS bucket_minute,
                 MAX(published_at) AS latest_published_at,
                 COUNT(*)::int AS visible_published,
-                COUNT(*) FILTER (WHERE COALESCE(is_fresh_release, false))::int AS fresh_visible
+                COUNT(*) FILTER (WHERE COALESCE(is_fresh_release, false))::int AS fresh_visible,
+                COUNT(*) FILTER (WHERE published_at >= now() - interval '1 minute' AND published_at <= now())::int AS n1_cnt,
+                COUNT(*) FILTER (WHERE published_at >= now() - interval '5 minutes' AND published_at <= now())::int AS n5_cnt,
+                COUNT(*) FILTER (WHERE published_at >= now() - interval '10 minutes' AND published_at <= now())::int AS n10_cnt,
+                COUNT(*) FILTER (WHERE published_at >= now() - interval '30 minutes' AND published_at <= now())::int AS n30_cnt
          FROM public.chapters
          WHERE published_at >= $1::timestamptz
            -- B-087: Importer throughput only; panel/Scans chapters default to origin MANUAL (both casings exist)
@@ -185,18 +188,6 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
         [since],
         platform?.env,
       ),
-      // Exact windows: minute buckets only count a minute that started inside the window, so a chapter published 30 s ago
-      // in the previous minute made "agora" read 0 (M11 harness, 2026-12-04).
-      executeYugabyteSql(
-        `SELECT count(*) FILTER (WHERE published_at >= now() - interval '1 minute')::int AS n1,
-                count(*) FILTER (WHERE published_at >= now() - interval '5 minutes')::int AS n5,
-                count(*) FILTER (WHERE published_at >= now() - interval '10 minutes')::int AS n10,
-                count(*)::int AS n30
-         FROM public.chapters
-         WHERE published_at >= now() - interval '30 minutes' AND published_at <= now() AND lower(origin) = 'importer'`,
-        [],
-        platform?.env,
-      ),
     ]);
 
     // Canonical publication is the source of truth for cap/min. A secondary
@@ -212,8 +203,13 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
     }
 
     const byMinute = new Map<string, Record<string, any>>();
+    const exactAgg = { n1: 0, n5: 0, n10: 0, n30: 0 };
     for (const row of publishedRes.rows || []) {
       const key = new Date(row.bucket_minute).toISOString();
+      exactAgg.n1 += Number(row.n1_cnt || 0);
+      exactAgg.n5 += Number(row.n5_cnt || 0);
+      exactAgg.n10 += Number(row.n10_cnt || 0);
+      exactAgg.n30 += Number(row.n30_cnt || 0);
       byMinute.set(key, {
         bucket_minute: key,
         latest_published_at: row.latest_published_at,
@@ -241,7 +237,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
         ? new Date(publishedRes.rows[0].latest_published_at).toISOString()
         : null,
       source: 'YSQL_CANONICAL',
-      exact: exactResult.status === 'fulfilled' ? (exactResult.value?.rows?.[0] as any) ?? null : null,
+      exact: exactAgg,
     };
   } catch (error: any) {
     console.warn('[CANONICAL_PUBLICATION_TELEMETRY_UNAVAILABLE]', error?.message || error);
@@ -252,13 +248,25 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
 export async function loadYsqlImporterHeartbeat(platform: any): Promise<any | null> {
   try {
     const result = await executeYugabyteSql(
-      `SELECT value FROM public.settings WHERE key = 'importer_heartbeat' LIMIT 1`,
+      `SELECT value, updated_at FROM public.settings WHERE key = 'importer_heartbeat' LIMIT 1`,
       [],
       platform?.env,
     );
-    const value = result.rows?.[0]?.value;
+    const row = result.rows?.[0];
+    const value = row?.value;
     if (!value) return null;
-    return typeof value === 'string' ? JSON.parse(value) : value;
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    if (parsed && typeof parsed === 'object') {
+      const resolvedObservedAt =
+        parsed.observedAt ||
+        parsed.telemetry?.created_at ||
+        parsed.created_at ||
+        (row?.updated_at ? new Date(row.updated_at).toISOString() : null);
+      if (resolvedObservedAt && !parsed.observedAt) {
+        parsed.observedAt = resolvedObservedAt;
+      }
+    }
+    return parsed;
   } catch (error: any) {
     console.warn('[YSQL_HEARTBEAT_FETCH_WARN]', error?.message || error);
     return null;
@@ -267,7 +275,9 @@ export async function loadYsqlImporterHeartbeat(platform: any): Promise<any | nu
 
 const SNAPSHOT_FRESH_TTL_MS = 20_000;
 const SNAPSHOT_STALE_TTL_MS = 120_000;
+const SNAPSHOT_LKG_MAX_AGE_MS = 600_000;
 const AUX_METADATA_TTL_MS = 45_000;
+const WORKER_ACTIVE_THRESHOLD_MS = 300_000;
 
 let cachedSnapshotEntry: { at: number; data: any } | null = null;
 let inFlightSnapshotPromise: Promise<any> | null = null;
@@ -277,7 +287,6 @@ let inFlightAuxMetadataPromise: Promise<any> | null = null;
 export function invalidateImporterSnapshotCache(): void {
   cachedSnapshotEntry = null;
   cachedAuxMetadataEntry = null;
-  invalidateAdminAuxPanelCache();
 }
 
 function parseJsonSafe(raw: unknown): Record<string, any> {
@@ -358,91 +367,53 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
   }
 
   const promise = (async () => {
-    try {
-      const [staffRequestsRes, workHealthRes, staffAuditRes, recentManifestRes, stagedRes, stagedCountRes] = await Promise.all([
-        executeYugabyteSql(
-          `SELECT r.*,
-                  json_build_object('id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id) AS works,
-                  json_build_object('id', req.id, 'username', req.username, 'display_name', req.display_name) AS requester,
-                  json_build_object('id', can.id, 'username', can.username, 'display_name', can.display_name) AS canceller
-           FROM public.importer_staff_requests r
-           LEFT JOIN public.works w ON w.id = r.work_id
-           LEFT JOIN public.members req ON req.id = r.requested_by
-           LEFT JOIN public.members can ON can.id = r.cancelled_by
-           WHERE r.status <> 'CANCELLED'
-           ORDER BY r.created_at DESC
-           LIMIT 12;`,
-          [],
-          platformEnv
-        ),
-        executeYugabyteSql(
-          `SELECT h.*,
-                  json_build_object('id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id) AS works
-           FROM public.importer_work_health h
-           LEFT JOIN public.works w ON w.id = h.work_id
-           ORDER BY h.last_reconciled_at DESC NULLS LAST
-           LIMIT 36;`,
-          [],
-          platformEnv
-        ),
-        executeYugabyteSql(
-          `SELECT a.*,
-                  json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name) AS actor
-           FROM public.importer_staff_audit a
-           LEFT JOIN public.members m ON m.id = a.actor_id
-           ORDER BY a.created_at DESC
-           LIMIT 10;`,
-          [],
-          platformEnv
-        ),
-        executeYugabyteSql(
-          `SELECT id, work_id, chapter_number, chapter_sort_key, status, selected_source, available_sources, page_count, last_checked_at
-           FROM public.importer_chapter_manifest
-           ORDER BY chapter_sort_key ASC
-           LIMIT 40;`,
-          [],
-          platformEnv
-        ),
-        executeYugabyteSql(
-          `SELECT m.*,
-                  json_build_object('id', w.id, 'title', w.title, 'cover_id', w.cover_id) AS works
-           FROM public.importer_chapter_mappings m
-           LEFT JOIN public.works w ON w.id = m.work_id
-           WHERE m.status = 'STAGED'
-           ORDER BY m.chapter_sort_key ASC
-           LIMIT 8;`,
-          [],
-          platformEnv
-        ),
-        executeYugabyteSql(
-          `SELECT count(*)::int AS cnt FROM public.importer_chapter_mappings WHERE status = 'STAGED';`,
-          [],
-          platformEnv
-        )
-      ]);
+    const settled = await Promise.allSettled([
+      executeYugabyteSql(
+        `SELECT r.*,
+                json_build_object('id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id) AS works,
+                json_build_object('id', req.id, 'username', req.username, 'display_name', req.display_name) AS requester,
+                json_build_object('id', can.id, 'username', can.username, 'display_name', can.display_name) AS canceller
+         FROM public.importer_staff_requests r
+         LEFT JOIN public.works w ON w.id = r.work_id
+         LEFT JOIN public.members req ON req.id = r.requested_by
+         LEFT JOIN public.members can ON can.id = r.cancelled_by
+         WHERE r.status <> 'CANCELLED'
+         ORDER BY (r.status IN ('QUEUED', 'IMPORTING', 'RETRYING', 'ACTIVE', 'BLOCKED')) DESC, r.created_at DESC
+         LIMIT 20;`,
+        [],
+        platformEnv,
+      ),
+      executeYugabyteSql(
+        `SELECT a.*,
+                json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name) AS actor
+         FROM public.importer_staff_audit a
+         LEFT JOIN public.members m ON m.id = a.actor_id
+         ORDER BY a.created_at DESC
+         LIMIT 10;`,
+        [],
+        platformEnv,
+      ),
+    ]);
 
-      const data = {
-        staffRequests: staffRequestsRes.rows || [],
-        workHealthRaw: workHealthRes.rows || [],
-        staffAudit: staffAuditRes.rows || [],
-        chapterManifest: recentManifestRes.rows || [],
-        stagedChapters: stagedRes.rows || [],
-        stagedCount: stagedCountRes.rows[0]?.cnt || (stagedRes.rows || []).length,
-      };
-      cachedAuxMetadataEntry = { at: Date.now(), data };
-      return data;
-    } catch (err: any) {
-      console.warn('[IMPORTER_AUX_YSQL_WARN]', err?.message || err);
-      return {
-        failed: true,
-        staffRequests: [],
-        workHealthRaw: [],
-        staffAudit: [],
-        chapterManifest: [],
-        stagedChapters: [],
-        stagedCount: 0
-      };
+    const staffRes = settled[0];
+    const auditRes = settled[1];
+    const staffFailed = staffRes.status === 'rejected';
+    if (staffFailed) {
+      console.warn('[IMPORTER_AUX_STAFF_WARN]', staffRes.reason?.message || staffRes.reason);
     }
+    if (auditRes.status === 'rejected') {
+      console.warn('[IMPORTER_AUX_AUDIT_WARN]', auditRes.reason?.message || auditRes.reason);
+    }
+
+    const data = {
+      failed: staffFailed,
+      staffRequests: staffRes.status === 'fulfilled' ? staffRes.value.rows || [] : [],
+      staffAudit: auditRes.status === 'fulfilled' ? auditRes.value.rows || [] : [],
+    };
+    if (!staffFailed) {
+      cachedAuxMetadataEntry = { at: Date.now(), data };
+    }
+    return data;
   })().finally(() => {
     if (inFlightAuxMetadataPromise === promise) {
       inFlightAuxMetadataPromise = null;
@@ -540,10 +511,20 @@ async function buildSnapshot(
     // in parallel with bounded, cached Supabase operational metadata. Never invoke
     // legacy 215k-row `importer_queue` or `admin_importer_queue_counts` scans.
     const detachedEnv = detachYugabyteReadSession(platform?.env);
+    const useSharedPoolDirectly =
+      !isTestEnv &&
+      typeof process !== 'undefined' &&
+      Boolean(process.versions?.node) &&
+      Boolean(detachedEnv?.HYPERDRIVE?.connectionString || process.env?.DATABASE_URL);
+    const runWithEnv = async <T>(fn: (sessionEnv: any) => Promise<T>): Promise<T> => {
+      if (useSharedPoolDirectly) {
+        return fn(detachedEnv);
+      }
+      return withYugabyteReadSession(detachedEnv, fn, 3);
+    };
+
     const [ysqlBundle, auxMeta] = await Promise.all([
-      withYugabyteReadSession(
-        detachedEnv,
-        async (sessionEnv) => {
+      runWithEnv(async (sessionEnv) => {
           const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
           const sqlFailures = new Set<string>();
           const safeSql = async (name: string, sql: string, params: unknown[] = []) => {
@@ -570,6 +551,7 @@ async function buildSnapshot(
             pendingNewWorksTotalRows,
             reltuplesRows,
             taskCountRows,
+            gapsMetaRows,
           ] = await Promise.all([
             timed('canonical_publications', () => loadCanonicalPublicationSnapshot(sessionPlatform)),
             timed('ysql_heartbeat', () => loadYsqlImporterHeartbeat(sessionPlatform)),
@@ -592,17 +574,14 @@ async function buildSnapshot(
                ORDER BY lease_until ASC NULLS LAST, next_run_at ASC NULLS LAST
                LIMIT 20`,
             ),
-            // Uses importer_lite_tasks_work_pending_chapter_order_idx
+            // Uses importer_lite_tasks_ready_chapter_order_idx (priority, next_run_at, id)
             safeSql(
               'ready_tasks',
               `SELECT id, task_type, work_id, work_key, chapter_key, priority, state, attempts,
                       next_run_at, lease_owner, lease_until, reason, payload, checkpoint, created_at, updated_at
                FROM public.importer_lite_tasks
                WHERE task_type IN ('IMPORT_CHAPTER', 'PUBLISH') AND state = 'READY'
-               -- Same order the Importer claims in (repository.ts: priority ASC, next_run_at ASC). It used to be
-               -- work_key ASC, which listed alphabetically first works, not the next to run. ~140 ms on PG18
-               -- (top-12 sort over ~310k READY rows, index-only scan), behind the 20 s snapshot cache.
-               ORDER BY priority ASC, next_run_at ASC, work_key ASC, id ASC
+               ORDER BY priority ASC, next_run_at ASC, id ASC
                LIMIT 12`,
             ),
             // Uses importer_lite_tasks_blocked_work_idx (WHERE state = 'BLOCKED')
@@ -660,9 +639,7 @@ async function buildSnapshot(
                FROM pg_class
                WHERE relname IN ('importer_lite_tasks', 'chapters')`,
             ),
-            // B-092: retry = tasks that failed (monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule:
-            // 65,113 of the 67,956 in production). B-089: the counters used to be lengths of the LIMITed lists above (retries ≤ 20, failures from 36 rows
-            // ordered by work): production had 67,956 RETRY_WAIT and 279 BLOCKED in 24 h. ~110 ms on PG18 (2026-12-04).
+            // B-092 + importer_lite_tasks_error_active_idx: predicate matches the partial index exactly
             safeSql(
               'task_counts',
               `SELECT count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry,
@@ -671,6 +648,7 @@ async function buildSnapshot(
                       count(*) FILTER (WHERE state = 'BLOCKED' AND updated_at > now() - interval '24 hours')::int AS blocked_24h
                FROM public.importer_lite_tasks
                WHERE state IN ('RETRY_WAIT', 'BLOCKED')
+                 AND (state = 'BLOCKED' OR reason IS NOT NULL OR attempts > 0)
                  AND NOT (
                    task_type = 'IMPORT_CHAPTER'
                    AND work_id IS NOT NULL
@@ -683,6 +661,17 @@ async function buildSnapshot(
                        AND EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id)
                    )
                  )`,
+            ),
+            safeSql(
+              'gaps_meta',
+              `SELECT computed_at,
+                      (SELECT count(*)::int FROM public.importer_gaps_summary WHERE gaps > 0) AS works_with_gaps,
+                      (SELECT coalesce(sum(gaps), 0)::int FROM public.importer_gaps_summary WHERE gaps > 0) AS total_gaps,
+                      (SELECT coalesce(sum(blocked), 0)::int FROM public.importer_gaps_summary) AS total_blocked,
+                      (SELECT coalesce(sum(reconciling), 0)::int FROM public.importer_gaps_summary) AS total_reconciling
+               FROM public.importer_gaps_summary_meta
+               WHERE id = 1
+               LIMIT 1`,
             ),
           ]);
 
@@ -718,12 +707,11 @@ async function buildSnapshot(
             pendingNewWorksTotalRows,
             reltuplesRows,
             taskCountRows,
+            gapsMetaRows,
             jobWorksRows,
             sqlFailures,
           };
-        },
-        3,
-      ),
+        }),
       timed('aux_ysql_meta', () => loadAuxYsqlMetadata(detachedEnv, forceRefresh)),
     ]);
 
@@ -740,6 +728,7 @@ async function buildSnapshot(
       pendingNewWorksTotalRows,
       reltuplesRows,
       taskCountRows,
+      gapsMetaRows,
       jobWorksRows,
       sqlFailures,
     } = ysqlBundle;
@@ -866,6 +855,7 @@ async function buildSnapshot(
         r.status === 'QUEUED' ||
         r.status === 'IMPORTING' ||
         r.status === 'RETRYING' ||
+        r.status === 'ACTIVE' ||
         r.status === 'BLOCKED',
     ).length;
     const activeFocus =
@@ -874,6 +864,7 @@ async function buildSnapshot(
           r.status === 'QUEUED' ||
           r.status === 'IMPORTING' ||
           r.status === 'RETRYING' ||
+          r.status === 'ACTIVE' ||
           r.status === 'BLOCKED',
       ) || null;
 
@@ -912,7 +903,7 @@ async function buildSnapshot(
              FROM public.chapters
              WHERE work_id = $1::uuid AND published_at IS NOT NULL`,
             [focusWorkId, activeFocus.created_at],
-            platform?.env,
+            detachedEnv,
           ),
           executeYugabyteSql(
             `SELECT
@@ -938,7 +929,7 @@ async function buildSnapshot(
              FROM public.importer_lite_tasks t
              WHERE t.work_id = $1::uuid`,
             [focusWorkId],
-            platform?.env,
+            detachedEnv,
           ),
         ]);
         catalogPublished = Number(pubRes.rows?.[0]?.total_cnt || 0);
@@ -1022,8 +1013,22 @@ async function buildSnapshot(
         reltuplesMap.chapters ??
         0,
     );
+    const gapsMetaRow = (gapsMetaRows as any[])?.[0] || null;
+    const gapsMeta = gapsMetaRow
+      ? {
+          computedAt: gapsMetaRow.computed_at ? new Date(gapsMetaRow.computed_at).toISOString() : null,
+          worksWithGaps: Number(gapsMetaRow.works_with_gaps ?? 0),
+          totalGaps: Number(gapsMetaRow.total_gaps ?? 0),
+          totalBlocked: Number(gapsMetaRow.total_blocked ?? 0),
+          totalReconciling: Number(gapsMetaRow.total_reconciling ?? 0),
+        }
+      : null;
 
-    const workHealthRaw = auxMeta.workHealthRaw || [];
+    const heartbeatObservedMs = telemetry?.created_at ? Date.parse(telemetry.created_at) : NaN;
+    const heartbeatAgeMs = Number.isFinite(heartbeatObservedMs) ? Math.max(0, nowMs - heartbeatObservedMs) : null;
+    const workerActive = heartbeatAgeMs !== null && heartbeatAgeMs < WORKER_ACTIVE_THRESHOLD_MS;
+
+    const workHealthRaw: any[] = [];
     const snapshotDurationMs = Math.round(performance.now() - snapshotStartedAt);
     if (profileEnabled) {
       console.info(
@@ -1037,10 +1042,13 @@ async function buildSnapshot(
 
     return {
       snapshotMeta: {
-        generatedAt: new Date().toISOString(),
+        generatedAt: new Date(nowMs).toISOString(),
         durationMs: snapshotDurationMs,
       },
       telemetry,
+      workerActive,
+      heartbeatAgeSec: heartbeatAgeMs !== null ? Math.round(heartbeatAgeMs / 1000) : null,
+      gapsMeta,
       rateTelemetry,
       rateBuckets: bucketRows,
       adaptiveCapacity,
@@ -1056,7 +1064,7 @@ async function buildSnapshot(
         paused: pausedJobs.length,
         cancelled: 0,
         blockedByUpstream: blockedMapped.length,
-        staged: auxMeta.stagedCount || 0,
+        staged: 0,
         completed: completedTotal,
         // B-087: total since ever (not the active window); pg_class reltuples is an estimate, the heartbeat count is exact
         completedEstimated: heartbeatData?.ysqlTelemetry?.completedChapters == null,
@@ -1083,6 +1091,8 @@ async function buildSnapshot(
         ...(heartbeatData ? [] : ['heartbeat']),
         ...((auxMeta as any)?.failed ? ['staff_aux'] : []),
       ],
+      staleParts: [] as string[],
+      lastHealthyAt: null as string | null,
       sourceHealthSummary: summarizeSourceHealth(sourcesList, nowMs),
       cooldownSources,
       recentFailures: blockedMapped.slice(0, 6),
@@ -1106,40 +1116,21 @@ async function buildSnapshot(
         ...j,
         work: j.payload?.workId ? worksMap[j.payload.workId] || null : null,
       })),
-      stagedChapters: auxMeta.stagedChapters || [],
+      stagedChapters: [],
       catalogWorks,
       pendingNewWorks: pendingNewWorksRows || [],
       pendingNewWorksTotal: pendingNewWorksTotalRows?.[0]?.total ?? null,
-      workHealth: workHealthRaw.map((h: any) => ({
-        ...h,
-        work: h.works,
-        gapCount: Array.isArray(h.gaps) ? h.gaps.length : 0,
-        unresolvedGapCount: Array.isArray(h.unresolved_gaps) ? h.unresolved_gaps.length : 0,
-        gaps: Array.isArray(h.gaps) ? h.gaps.slice(0, 8) : [],
-        unresolved_gaps: Array.isArray(h.unresolved_gaps) ? h.unresolved_gaps.slice(0, 3) : [],
-      })),
-      chapterManifest: auxMeta.chapterManifest || [],
+      workHealth: workHealthRaw,
+      chapterManifest: [],
       healthMetrics: {
-        healthyCount: workHealthRaw.filter((h: any) => h.health_status === 'HEALTHY').length,
-        incompleteCount: workHealthRaw.filter((h: any) => h.health_status === 'INCOMPLETE').length,
-        reconcilingCount: workHealthRaw.filter((h: any) => h.health_status === 'RECONCILING').length,
-        unverifiedCount: workHealthRaw.filter((h: any) => h.health_status === 'UNVERIFIED').length,
-        totalGaps: workHealthRaw.reduce(
-          (acc: number, h: any) => acc + (Array.isArray(h.gaps) ? h.gaps.length : 0),
-          0,
-        ),
-        totalUnresolvedGaps: workHealthRaw.reduce(
-          (acc: number, h: any) => acc + (Array.isArray(h.unresolved_gaps) ? h.unresolved_gaps.length : 0),
-          0,
-        ),
-        totalKnownChapters: workHealthRaw.reduce(
-          (acc: number, h: any) => acc + (h.total_known_chapters || 0),
-          0,
-        ),
-        totalImportedChapters: workHealthRaw.reduce(
-          (acc: number, h: any) => acc + (h.total_imported_chapters || 0),
-          0,
-        ),
+        healthyCount: 0,
+        incompleteCount: 0,
+        reconcilingCount: 0,
+        unverifiedCount: 0,
+        totalGaps: 0,
+        totalUnresolvedGaps: 0,
+        totalKnownChapters: 0,
+        totalImportedChapters: 0,
       },
     };
   };
@@ -1148,18 +1139,114 @@ async function buildSnapshot(
     return runSnapshot();
   }
 
-  const flight = runSnapshot()
-    .then((data) => {
-      const prevUnavailable = cachedSnapshotEntry?.data?.unavailableParts?.length ?? 0;
-      const nextUnavailable = data.unavailableParts?.length ?? 0;
-      if (
-        nextUnavailable >= 4
-        && cachedSnapshotEntry
-        && prevUnavailable === 0
-        && Date.now() - cachedSnapshotEntry.at < 300_000
-      ) {
-        return cachedSnapshotEntry.data;
+  const mergeWithLkg = (fresh: any, lkgEntry: { at: number; data: any } | null) => {
+    const unavailable = Array.isArray(fresh.unavailableParts) ? fresh.unavailableParts : [];
+    if (!lkgEntry || unavailable.length === 0 || Date.now() - lkgEntry.at >= SNAPSHOT_LKG_MAX_AGE_MS) {
+      return fresh;
+    }
+    const lkg = lkgEntry.data;
+    const lkgUnavail = new Set<string>(Array.isArray(lkg?.unavailableParts) ? lkg.unavailableParts : []);
+    const merged: any = {
+      ...fresh,
+      counts: { ...(fresh.counts || {}) },
+    };
+    const remainingUnavailable: string[] = [];
+    const staleParts: string[] = [];
+
+    for (const part of unavailable) {
+      if (lkgUnavail.has(part)) {
+        remainingUnavailable.push(part);
+        continue;
       }
+      staleParts.push(part);
+      switch (part) {
+        case 'cap_min':
+          merged.rateTelemetry = lkg.rateTelemetry;
+          merged.rateBuckets = lkg.rateBuckets;
+          break;
+        case 'heartbeat':
+          merged.telemetry = lkg.telemetry;
+          merged.workerActive = lkg.workerActive;
+          merged.heartbeatAgeSec = lkg.heartbeatAgeSec;
+          merged.adaptiveCapacity = lkg.adaptiveCapacity;
+          merged.pipelineCapacity = lkg.pipelineCapacity;
+          merged.eligibleBacklog = lkg.eligibleBacklog;
+          merged.counts.queued = lkg.counts?.queued ?? merged.counts.queued;
+          merged.counts.importing = lkg.counts?.importing ?? merged.counts.importing;
+          merged.counts.completed = lkg.counts?.completed ?? merged.counts.completed;
+          merged.counts.completedEstimated = lkg.counts?.completedEstimated ?? merged.counts.completedEstimated;
+          break;
+        case 'task_counts':
+          merged.counts.retry = lkg.counts?.retry ?? null;
+          merged.counts.failed = lkg.counts?.failed ?? null;
+          merged.counts.failed1h = lkg.counts?.failed1h ?? null;
+          merged.counts.failed24h = lkg.counts?.failed24h ?? null;
+          break;
+        case 'staff_aux':
+          merged.staffRequests = lkg.staffRequests;
+          merged.activePrioritiesCount = lkg.activePrioritiesCount;
+          merged.activeFocus = lkg.activeFocus;
+          merged.recentAudit = lkg.recentAudit;
+          break;
+        case 'gaps_meta':
+          merged.gapsMeta = lkg.gapsMeta;
+          break;
+        case 'ysql_sources':
+          merged.sources = lkg.sources;
+          merged.operationalSources = lkg.operationalSources;
+          merged.upstreamBlockedSources = lkg.upstreamBlockedSources;
+          merged.excludedByPolicySources = lkg.excludedByPolicySources;
+          merged.activeSourcesCount = lkg.activeSourcesCount;
+          merged.operationalSourcesCount = lkg.operationalSourcesCount;
+          merged.upstreamBlockedSourcesCount = lkg.upstreamBlockedSourcesCount;
+          merged.excludedByPolicySourcesCount = lkg.excludedByPolicySourcesCount;
+          merged.totalSourcesCount = lkg.totalSourcesCount;
+          merged.sourcesQueryFailed = false;
+          merged.sourceHealthSummary = lkg.sourceHealthSummary;
+          merged.cooldownSources = lkg.cooldownSources;
+          merged.providerBlockers = lkg.providerBlockers;
+          break;
+        case 'running_tasks':
+          merged.importingJobs = lkg.importingJobs;
+          merged.activeJobs = [...(lkg.importingJobs || []), ...(merged.retryJobs || [])];
+          break;
+        case 'retry_tasks':
+          merged.retryJobs = lkg.retryJobs;
+          merged.activeJobs = [...(merged.importingJobs || []), ...(lkg.retryJobs || [])];
+          break;
+        case 'ready_tasks':
+          merged.queuedJobs = lkg.queuedJobs;
+          break;
+        case 'blocked_tasks':
+          merged.recentFailures = lkg.recentFailures;
+          merged.blockedCountBySource = lkg.blockedCountBySource;
+          merged.counts.blockedByUpstream = lkg.counts?.blockedByUpstream ?? merged.counts.blockedByUpstream;
+          break;
+        case 'pending_new_works':
+          merged.pendingNewWorks = lkg.pendingNewWorks;
+          break;
+        case 'pending_new_works_total':
+          merged.pendingNewWorksTotal = lkg.pendingNewWorksTotal;
+          break;
+        case 'catalog_works':
+          merged.catalogWorks = lkg.catalogWorks;
+          break;
+        default:
+          break;
+      }
+    }
+
+    merged.unavailableParts = remainingUnavailable;
+    merged.staleParts = staleParts;
+    merged.lastHealthyAt = staleParts.length > 0 ? lkg?.snapshotMeta?.generatedAt ?? null : null;
+    return merged;
+  };
+
+  const flight = runSnapshot()
+    .then((rawData) => {
+      const data = mergeWithLkg(rawData, cachedSnapshotEntry);
+      const prevUnavailable = cachedSnapshotEntry?.data?.unavailableParts?.length ?? 0;
+      const nextUnavailable = rawData.unavailableParts?.length ?? 0;
       if (nextUnavailable === 0 || !cachedSnapshotEntry || nextUnavailable <= prevUnavailable) {
         cachedSnapshotEntry = { at: Date.now(), data };
       }

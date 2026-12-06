@@ -12,6 +12,7 @@ import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type
 import { renewSessionExpiry, touchSessionLastSeen } from '$lib/server/account-security';
 import { isSiteAdminRole } from '$lib/role-labels';
 import { ensureManualUploadWorkerBooted } from '$lib/server/manual-upload-worker';
+import { ensureImporterPanelWarmerBooted } from '$lib/server/importer-panel-warmer';
 
 // During a session DB outage only prerendered static documents and the
 // intentional local-only logout are safe to release. They have no server-side
@@ -52,6 +53,7 @@ function ensureNodeIpv4Order() {
   if (typeof process !== 'undefined' && process.versions?.node) {
     vpsIpv4Configured = true;
     ensureManualUploadWorkerBooted();
+    ensureImporterPanelWarmerBooted();
     void import('node:dns')
       .then((dns) => dns.default?.setDefaultResultOrder?.('ipv4first') ?? dns.setDefaultResultOrder?.('ipv4first'))
       .catch(() => {});

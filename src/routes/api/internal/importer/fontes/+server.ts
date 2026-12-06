@@ -43,6 +43,13 @@ WITH t_running AS (
   FROM public.importer_lite_tasks
   WHERE state = 'DONE' AND task_type = 'IMPORT_CHAPTER' AND updated_at > now() - interval '7 days'
   GROUP BY 1
+), unassigned_agg AS (
+  SELECT json_build_object(
+           'blocked', COALESCE(blocked, 0),
+           'retry', COALESCE(retry, 0)
+         ) AS unassigned
+  FROM t_err
+  WHERE src IS NULL
 )
 SELECT s.id, s.name, s.base_url, s.enabled, s.status, s.rate_limit_per_second::float AS rate_limit_per_second,
        s.sync_interval_minutes, s.cooldown_until AS source_cooldown_until, s.blocked_reason, s.last_health_check_at,
@@ -68,7 +75,8 @@ SELECT s.id, s.name, s.base_url, s.enabled, s.status, s.rate_limit_per_second::f
        h.next_probe_at,
        coalesce(tr.running, 0) AS running, coalesce(tr.workers, 0) AS workers,
        coalesce(te.blocked, 0) AS blocked, coalesce(te.retry, 0) AS retry,
-       coalesce(d.chapters_7d, 0) AS chapters_7d, d.last_chapter_at
+       coalesce(d.chapters_7d, 0) AS chapters_7d, d.last_chapter_at,
+       (SELECT unassigned FROM unassigned_agg LIMIT 1) AS unassigned_summary
 FROM public.importer_sources s
 LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
 LEFT JOIN t_running tr ON tr.src = s.id
@@ -76,13 +84,6 @@ LEFT JOIN t_err te ON te.src = s.id
 LEFT JOIN d ON d.src = s.id
 WHERE s.enabled = true OR coalesce(s.status, 'ACTIVE') <> 'DISABLED'
 ORDER BY s.name ASC`;
-
-const UNASSIGNED_SQL = `
-SELECT count(*) FILTER (WHERE t.state = 'BLOCKED' AND NOT ${RESOLVED_EXISTS_SQL})::int AS blocked,
-       count(*) FILTER (WHERE t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0) AND NOT ${RESOLVED_EXISTS_SQL})::int AS retry
-FROM public.importer_lite_tasks t
-WHERE (t.state = 'BLOCKED' OR (t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0)))
-  AND ${TASK_SRC_SQL} IS NULL`;
 
 export const GET = async ({ locals, platform, url }: any) => {
   if (!locals.user || !ALLOWED.includes(locals.role || '')) {
@@ -95,11 +96,10 @@ export const GET = async ({ locals, platform, url }: any) => {
   }
   try {
     const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, 'fontes', 60_000, async () => {
-      const [list, unassigned] = await Promise.all([
-        executeYugabyteSql(SQL, [], platform?.env),
-        executeYugabyteSql(UNASSIGNED_SQL, [], platform?.env),
-      ]);
-      return { computedAt: new Date().toISOString(), sources: list.rows, unassigned: unassigned.rows[0] || { blocked: 0, retry: 0 } };
+      const list = await executeYugabyteSql(SQL, [], platform?.env);
+      const unassigned = list.rows?.[0]?.unassigned_summary || { blocked: 0, retry: 0 };
+      const sources = (list.rows || []).map(({ unassigned_summary: _u, ...rest }: any) => rest);
+      return { computedAt: new Date().toISOString(), sources, unassigned };
     });
     return json(payload);
   } catch (e: any) {

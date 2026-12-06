@@ -485,6 +485,8 @@ export async function executeYugabyteSql<T = any>(
     throw new Error(sieveCheck.error);
   }
 
+  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const customTimeout = options?.queryTimeoutMs ? Math.min(45_000, Math.max(1000, Math.floor(options.queryTimeoutMs))) : null;
   const activeSession = platformEnv?.[YUGABYTE_READ_SESSION_KEY] as YugabyteReadSession | undefined;
   if (activeSession) {
     if (activeSession.isClosed()) {
@@ -492,18 +494,18 @@ export async function executeYugabyteSql<T = any>(
       // fallback connection after its request-scoped session has been closed.
       throw new Error('YUGABYTE_READ_SESSION_CLOSED');
     }
-    return activeSession.query<T>(query, params, signal);
+    if (!isNode || !customTimeout || customTimeout <= 8000) {
+      return activeSession.query<T>(query, params, signal);
+    }
   }
 
   // Strategy 1: Hyperdrive native pooled connection if available (or Node DATABASE_URL fallback)
-  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
   const connectionString =
     platformEnv?.HYPERDRIVE?.connectionString ||
     (isNode ? process.env?.DATABASE_URL : undefined);
   if (connectionString) {
     if (isNode) {
       if (signal?.aborted) throw new Error(QUERY_ABORTED);
-      const customTimeout = options?.queryTimeoutMs ? Math.min(45_000, Math.max(1000, Math.floor(options.queryTimeoutMs))) : null;
       if (customTimeout) {
         const client = new Client({
           connectionString,

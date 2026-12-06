@@ -54,6 +54,7 @@ WITH e AS (
 const SQL = `${FILTERED}
 SELECT
   (SELECT count(*)::int FROM e WHERE resolved) AS resolved,
+  (SELECT count(*)::int FROM public.importer_lite_tasks WHERE state IN ('READY', 'RUNNING') AND monitoring = false AND (checkpoint ? 'manualRecoveryRunId' OR checkpoint ? 'recoveryAttempts')) AS recovery_in_flight,
   (SELECT json_build_object('total', count(*), 'blocked', count(*) FILTER (WHERE state = 'BLOCKED'),
      'retry', count(*) FILTER (WHERE state = 'RETRY_WAIT'), 'limite', count(*) FILTER (WHERE kind = 'limite'),
      'unsafe', count(*) FILTER (WHERE unsafe)) FROM f) AS totals,
@@ -120,6 +121,7 @@ export const GET = async ({ locals, platform, url }: any) => {
       return {
         computedAt: row.computed_at,
         resolved: row.resolved ?? 0,
+        recovery_in_flight: row.recovery_in_flight ?? 0,
         totals: row.totals,
         groups: row.groups,
         sources: row.sources,

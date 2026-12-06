@@ -30,11 +30,12 @@ export const POST = async ({ locals, platform, request }: any) => {
     const workId = typeof body?.workId === 'string' && UUID_RE.test(body.workId.trim()) ? body.workId.trim() : null;
     const pattern = typeof body?.pattern === 'string' && body.pattern.trim() ? body.pattern.trim() : null;
     const estado = typeof body?.estado === 'string' && ['RETRY_WAIT', 'BLOCKED'].includes(body.estado) ? body.estado : null;
-    const isContextual = Boolean(source || workId || pattern || estado);
+    const tipo = typeof body?.tipo === 'string' && ['transitorio', 'permanente', 'limite'].includes(body.tipo) ? body.tipo : null;
+    const isContextual = Boolean(source || workId || pattern || estado || tipo);
 
     const res = await triggerRecoveryRun(platform?.env, {
       triggerType: isContextual ? 'MANUAL_CONTEXTUAL' : 'MANUAL_GLOBAL',
-      scope: { source, workId, pattern, estado },
+      scope: { source, workId, pattern, estado, tipo },
       actorId: locals.user.id,
     });
     invalidateImporterSnapshotCache();
