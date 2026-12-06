@@ -732,7 +732,7 @@
           <span class="stat-value">{data.contentStatusCounts.RESOLVIDO}</span>
         </div>
         <span class="stat-pill clean">
-          {data.contentStatusCounts.RESOLVIDO} corrigidos
+          {data.contentStatusCounts.RESOLVIDO} {data.contentStatusCounts.RESOLVIDO === 1 ? 'corrigido' : 'corrigidos'}
         </span>
       </div>
 
@@ -4997,8 +4997,9 @@
   }
 
   .toolbar-search-wrap {
-    flex: 1;
-    max-width: 320px;
+    flex: 1 1 240px;
+    min-width: min(220px, 100%);
+    max-width: 340px;
   }
   .filter-search-input {
     width: 100%;
@@ -5548,6 +5549,8 @@
       justify-content: center;
     }
     .toolbar-search-wrap {
+      flex: 1 1 100%;
+      min-width: 100%;
       max-width: 100%;
       width: 100%;
     }

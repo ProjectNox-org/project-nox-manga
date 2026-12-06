@@ -361,10 +361,10 @@
       >
         {#if currentFit === 'cover'}
           <Minimize2 size={14} />
-          <span>Mostrar Inteira (Conter)</span>
+          <span>Mostrar tudo (sem cortar)</span>
         {:else}
           <Maximize2 size={14} />
-          <span>Preencher (Cobrir)</span>
+          <span>Preencher espaço</span>
         {/if}
       </button>
 

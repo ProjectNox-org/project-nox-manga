@@ -291,6 +291,17 @@
     selectedModalItem = null;
   }
 
+  function portalToBody(node: HTMLElement) {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.appendChild(node);
+    }
+    return {
+      destroy() {
+        node.remove();
+      }
+    };
+  }
+
   // Mobile & responsive categories scrolling
   let categoriesNavEl = $state<HTMLElement | null>(null);
   let canScrollLeft = $state(false);
@@ -989,7 +1000,7 @@
       {@const rarityConf = RARITY_CONFIG[item.rarity || 'COMUM'] || RARITY_CONFIG.COMUM}
       {@const remainingXp = currentXp - item.price_xp}
 
-      <div class="modal-backdrop" onclick={closePreviewModal} role="presentation">
+      <div class="modal-backdrop" use:portalToBody onclick={closePreviewModal} role="presentation">
         <!-- Stop click propagation on modal card -->
         <div class="modal-card" onclick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="modal-item-title">
           <!-- Close Button -->
@@ -2618,14 +2629,13 @@
   .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.85);
+    background: rgba(4, 6, 14, 0.9);
     backdrop-filter: blur(14px);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 1.5rem;
-    z-index: 200;
-    animation: modalFadeIn 0.2s ease-out;
+    z-index: 9999;
   }
 
   .modal-card {
@@ -2635,9 +2645,10 @@
     width: 100%;
     max-width: 880px;
     position: relative;
+    z-index: 1;
+    isolation: isolate;
     box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.95), 0 0 40px rgba(139, 92, 246, 0.12);
     overflow: hidden;
-    animation: modalScaleUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   @keyframes modalFadeIn {
@@ -3415,11 +3426,11 @@
     }
 
     .modal-backdrop {
-      padding: 0.75rem;
+      padding: 0.75rem 0.75rem calc(1rem + env(safe-area-inset-bottom, 0px));
     }
 
     .modal-card {
-      max-height: 90vh;
+      max-height: calc(100dvh - 1.75rem);
       overflow-y: auto;
     }
 

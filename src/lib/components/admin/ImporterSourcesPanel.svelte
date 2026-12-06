@@ -100,9 +100,9 @@
 
   {#if data}
     <p class="src-summary">
-      <strong>{operationalCount}</strong> operacionais de <strong>{enabledCount}</strong> habilitadas ·
+      <strong>{operationalCount}</strong> operacionais de <strong>{enabledCount}</strong> habilitadas
       {#each Object.entries(SOURCE_STATE_LABELS) as [key, label] (key)}
-        {#if counts[key]}<span class="src-count">{counts[key]} {label.toLowerCase()}</span>{/if}
+        {#if counts[key]} · <span class="src-count">{counts[key]} {label.toLowerCase()}</span>{/if}
       {/each}
       · {rows.length} cadastradas · dados de {when(data.computedAt)}
     </p>
@@ -177,7 +177,7 @@
                   <br /><strong class="src-warn">O último erro aponta para outro domínio ({s.otherHost}): a fonte pode ter mudado de endereço.</strong>
                 {/if}
               </dd>
-              <dt>Espera (cooldown)</dt>
+              <dt>Em espera</dt>
               <dd>
                 {#if s.waiting}até {when(new Date(s.deadline).toISOString())}
                 {:else if s.status === 'COOLDOWN'}prazo vencido em {when(s.deadline ? new Date(s.deadline).toISOString() : null)}: liberada para novo teste no próximo ciclo

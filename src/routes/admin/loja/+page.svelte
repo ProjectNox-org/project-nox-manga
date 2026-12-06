@@ -379,6 +379,10 @@
     return { isGif: false, isAnimated: false };
   }
 
+  function formatSizeKb(bytes: number): string {
+    return bytes < 1024 ? '< 1 KB' : `${Math.round(bytes / 1024)} KB`;
+  }
+
   async function handleFileUpload(e: Event) {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
@@ -396,7 +400,7 @@
       const { isGif, isAnimated } = await detectAnimatedImage(file);
       if (isGif || isAnimated) {
         fd.append('file', file);
-        uploadResumo = `${isGif ? 'GIF' : 'WebP animado'} preservado sem perda de animação (${Math.round(file.size / 1024)} KB).`;
+        uploadResumo = `${isGif ? 'GIF' : 'WebP animado'} preservado sem perda de animação (${formatSizeKb(file.size)}).`;
       } else {
         // Lossless WebP only when it saves >= 5 %, otherwise the original without metadata (M09 rule).
         const prepared = await preparePage(file, true);
@@ -406,7 +410,7 @@
         }
         const ext = blob.type.split('/')[1].replace('jpeg', 'jpg');
         fd.append('file', blob, `${file.name.replace(/\.[^/.]+$/, '')}.${ext}`);
-        uploadResumo = `Original ${Math.round(prepared.originalBytes / 1024)} KB → enviado ${Math.round(prepared.finalBytes / 1024)} KB`;
+        uploadResumo = `Original ${formatSizeKb(prepared.originalBytes)} → enviado ${formatSizeKb(prepared.finalBytes)}`;
       }
       fd.append('purpose', 'cosmetic');
 
@@ -1748,7 +1752,7 @@
                 {:else if formAssetUrl}
                   <CheckCircle2 size={24} class="dropzone-icon success" />
                   <div class="dropzone-text-group">
-                    <strong class="dropzone-text file-set">Asset carregado com sucesso</strong>
+                    <strong class="dropzone-text file-set">Imagem carregada com sucesso</strong>
                     <span class="dropzone-sub font-mono">{formAssetUrl}</span>
                   </div>
                   <span class="btn-replace-pill">Substituir</span>
@@ -1794,7 +1798,7 @@
             <summary class="advanced-summary">
               <span class="summary-left">
                 <Layers size={14} />
-                <span>Configurações Técnicas Avançadas (JSON CSS & Ordem)</span>
+                <span>Configurações Avançadas (Ordem e Estilo)</span>
               </span>
             </summary>
             <div class="advanced-body">
@@ -2030,8 +2034,13 @@
 
   .loja-kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
+  }
+  @media (max-width: 900px) {
+    .loja-kpi-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
 
   .loja-kpi {

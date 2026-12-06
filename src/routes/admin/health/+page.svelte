@@ -1108,6 +1108,11 @@
       backdrop-filter: none !important;
       background: rgba(14, 17, 28, 0.95) !important;
     }
+    .status-pill {
+      white-space: nowrap;
+      font-size: 0.72rem;
+      padding: 4px 8px;
+    }
   }
   .timestamp-label.stale { color: #fbbf24; }
 </style>

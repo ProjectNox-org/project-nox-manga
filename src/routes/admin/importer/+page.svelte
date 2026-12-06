@@ -155,7 +155,7 @@
    */
   function revealActiveTab() {
     requestAnimationFrame(() =>
-      document.querySelector('.importer-tab-link.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+      document.querySelector('.importer-tab-link.active')?.scrollIntoView({ block: 'nearest', inline: 'center' }),
     );
   }
 
@@ -582,7 +582,7 @@
       <AlertOctagon size={15} />
       <span>Erros</span>
       {#if (data.counts?.retry ?? 0) + (data.counts?.failed ?? 0) > 0}
-        <span class="tab-badge warning">{(data.counts?.retry ?? 0) + (data.counts?.failed ?? 0)}</span>
+        <span class="tab-badge warning">{((data.counts?.retry ?? 0) + (data.counts?.failed ?? 0)).toLocaleString('pt-BR')}</span>
       {/if}
     </button>
     <button type="button" role="tab" aria-selected={currentTab === 'fontes'} data-importer-tab="fontes" class="importer-tab-link" class:active={currentTab === 'fontes'} onclick={() => selectTab('fontes')}>
@@ -651,7 +651,7 @@
       <div class="cap-kpis-grid">
         <div class="cap-kpi-card highlight-rate">
           <div class="cap-kpi-header">
-            <span class="cap-kpi-label">CAP/MIN CANÔNICO — AGORA (1 MIN)</span>
+            <span class="cap-kpi-label">VELOCIDADE ATUAL (1 MIN)</span>
             <span class="pulse-indicator" class:unavailable={data.rateTelemetry?.source !== 'YSQL_CANONICAL'}>
               <span class="pulse-dot" class:green={data.rateTelemetry?.source === 'YSQL_CANONICAL'}></span>
               {data.rateTelemetry?.source === 'YSQL_CANONICAL' ? 'LIVE' : 'YSQL indisponível'}
@@ -690,7 +690,7 @@
 
         <div class="cap-kpi-card">
           <div class="cap-kpi-header">
-            <span class="cap-kpi-label">TENDÊNCIA CANÔNICA</span>
+            <span class="cap-kpi-label">MÉDIA RECENTE</span>
             <Clock size={15} class="text-zinc-400" />
           </div>
           <div class="cap-kpi-val-row">
@@ -717,7 +717,7 @@
           </div>
           <div class="cap-kpi-val-row">
             <span class="cap-kpi-number">{data.adaptiveCapacity?.concurrency ?? data.telemetry?.concurrency ?? "—"}</span>
-            <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? "—"} permits</span>
+            <span class="cap-kpi-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? "—"} tarefas simultâneas</span>
           </div>
           <div class="cap-kpi-details">
             <span class="capacity-status-pill status-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
@@ -829,7 +829,7 @@
                   PRIORIDADE ABSOLUTA ATIVA
                 </span>
                 <span class="focus-pause-badge">
-                  Recebe prioridade de seleção · P0 mantém oportunidade limitada
+                  Recebe prioridade de seleção · lançamentos novos continuam sendo verificados
                 </span>
               {/if}
             </div>

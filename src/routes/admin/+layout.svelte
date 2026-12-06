@@ -38,19 +38,19 @@
   const sectionLabel = $derived.by(() => {
     if (currentPath === '/admin') return 'Início';
     if (currentPath.startsWith('/admin/tickets') || currentPath.startsWith('/admin/reports') || currentPath.startsWith('/admin/relatorios')) {
-      if (currentTab === 'scans') return 'Inscrições de Scans';
+      if (currentTab === 'scans') return 'Inscrições';
       if (currentTab === 'moderacao') return 'Moderação';
-      if (currentTab === 'obras') return 'Adesão de Obras';
-      return 'Chamados e Moderação';
+      if (currentTab === 'obras') return 'Adesões';
+      return 'Chamados';
     }
-    if (currentPath.startsWith('/admin/obras')) return 'Obras e Capítulos';
-    if (currentPath.startsWith('/admin/tags')) return 'Gêneros e Tags';
-    if (currentPath.startsWith('/admin/loja')) return 'Loja de Cosméticos';
+    if (currentPath.startsWith('/admin/obras')) return 'Obras';
+    if (currentPath.startsWith('/admin/tags')) return 'Tags';
+    if (currentPath.startsWith('/admin/loja')) return 'Loja';
     if (currentPath.startsWith('/admin/importer')) return 'Importer';
-    if (currentPath.startsWith('/admin/rankings')) return 'Temporadas e Ranking';
-    if (currentPath.startsWith('/admin/scans')) return 'Scans Parceiras';
-    if (currentPath.startsWith('/admin/staff')) return 'Equipe do Site';
-    if (currentPath.startsWith('/admin/health') || currentPath.startsWith('/admin/sistema')) return 'Saúde do Sistema';
+    if (currentPath.startsWith('/admin/rankings')) return 'Rankings';
+    if (currentPath.startsWith('/admin/scans')) return 'Scans';
+    if (currentPath.startsWith('/admin/staff')) return 'Equipe';
+    if (currentPath.startsWith('/admin/health') || currentPath.startsWith('/admin/sistema')) return 'Sistema';
     if (currentPath.startsWith('/admin/gestao/configuracoes') || currentPath.startsWith('/admin/configuracoes')) return 'Configurações';
     if (currentPath.startsWith('/admin/gestao')) return 'Membros';
     return currentPath.replace(/^\/admin\/?/, '').replace(/\//g, ' / ') || 'Painel';
