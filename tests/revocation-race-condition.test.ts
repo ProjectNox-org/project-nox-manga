@@ -987,6 +987,31 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     expect(cache.put).not.toHaveBeenCalled();
   });
 
+  it('16b. B-063: verified MINOR profile is not overridden by a self-declared ADULT cookie', async () => {
+    mocks.mediaStore.set(testMediaId, {
+      id: testMediaId, provider: 'telegram', provider_key: 'file_adult_page_123', storage_ready: true,
+      status: 'ACTIVE', access_class: 'PUBLIC', purpose: 'chapter_page', mime: 'image/webp', bytes: 12,
+      work_content_rating: 'ADULT_18'
+    });
+    mocks.extractFullAuthCookie.mockReturnValue('session-token');
+    mocks.decodeSessionJwt.mockReturnValue({ jwt: { sub: 'minor-1', session_id: 's' }, accessToken: 'session-token' });
+    mocks.resolveSessionData.mockResolvedValue({ role: 'USER', user: { id: 'minor-1' }, profile: { age_status: 'MINOR' } });
+    const cookies = {
+      getAll: () => [{ name: 'nox-age-status', value: 'ADULT' }],
+      get: (name: string) => (name === 'nox-age-status' ? 'ADULT' : undefined)
+    };
+    for (const route of [getPublicMediaRoute, getPrivateMediaRoute]) {
+      const res = await route({
+        params: { id: testMediaId },
+        request: new Request(`https://projectnox.org/media/${testMediaId}`, { method: 'GET' }),
+        platform: { env: { COVER_THUMBNAILS: createMockKv() }, caches: { default: createMockCache() }, context: { waitUntil: (p: Promise<any>) => p } },
+        cookies
+      } as any);
+      expect(res.status).toBe(403);
+    }
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
   it('17. Active Public Cover: prewarming benefits strictly preserved with 0 Telegram calls when verified ACTIVE and PUBLIC in DB', async () => {
     const thumbBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
     const kv = createMockKv(
