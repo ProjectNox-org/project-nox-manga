@@ -17,6 +17,7 @@
   } from '@lucide/svelte';
   import { relativeTime, kindLabels } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
+  import { adminWorkHref, adminChapterHref } from '$lib/admin-urls';
 
   let { data } = $props();
 
@@ -208,7 +209,7 @@
             <div class="draft-row-card">
               <!-- Mini cover or fallback -->
               <a
-                href="/admin/obras/{draft.works?.id}/capitulos/{draft.id}"
+                href={adminChapterHref(draft.works, draft)}
                 class="draft-thumb-link"
                 tabindex="-1"
               >
@@ -229,7 +230,7 @@
               <!-- Chapter Info -->
               <div class="draft-info">
                 <div class="draft-top">
-                  <a href="/admin/obras/{draft.works?.id}" class="draft-work-title">
+                  <a href={adminWorkHref(draft.works)} class="draft-work-title">
                     {draft.works?.title || 'Obra'}
                   </a>
                   <span class="status-chip draft-chip">Rascunho</span>
@@ -251,7 +252,7 @@
 
               <!-- Action Link -->
               <a
-                href="/admin/obras/{draft.works?.id}/capitulos/{draft.id}"
+                href={adminChapterHref(draft.works, draft)}
                 class="btn-edit-draft"
               >
                 <span>Editar</span>
@@ -309,7 +310,7 @@
                 </div>
 
                 <a
-                  href="/admin/obras/{pub.works?.id}/capitulos/{pub.id}"
+                  href={adminChapterHref(pub.works, pub)}
                   class="pub-action-btn"
                   title="Revisar capítulo"
                 >
@@ -339,7 +340,7 @@
         {#if data.recentWorks && data.recentWorks.length > 0}
           <div class="mini-works-list">
             {#each data.recentWorks as work (work.id)}
-              <a href="/admin/obras/{work.id}" class="mini-work-card">
+              <a href={adminWorkHref(work)} class="mini-work-card">
                 <div class="mini-work-thumb">
                   {#if work.cover_id}
                     <img onerror={coverFallback} src="/media/{work.cover_id}?size=thumb&v=3" alt="" width="36" height="50" loading="lazy" decoding="async" class="mini-work-img" />

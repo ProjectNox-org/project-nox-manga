@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
+  import { adminWorkHref, adminChapterHref } from '$lib/admin-urls';
   import { action } from '$lib/actions';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey, chapterIdentityLabel } from '$lib/chapter-identity';
   import { expandFiles, preparePage } from '$lib/uploads';
@@ -343,7 +344,14 @@
       if (!data.chapter) {
         savedNavigation = true;
         try {
-          await goto(`/admin/obras/${data.work.id}/capitulos/${result.id}`);
+          await goto(adminChapterHref(data.work, result.chapterSlug || result.id));
+        } finally {
+          savedNavigation = false;
+        }
+      } else if (result.chapterSlug && data.chapterSlug && result.chapterSlug !== data.chapterSlug) {
+        savedNavigation = true;
+        try {
+          await goto(adminChapterHref(data.work, result.chapterSlug), { replaceState: true });
         } finally {
           savedNavigation = false;
         }
@@ -411,7 +419,7 @@
   <!-- Top Breadcrumb & Status Bar -->
   <header class="editor-header">
     <div class="breadcrumb">
-      <a href="/admin/obras/{data.work.id}">{data.work.title}</a>
+      <a href={adminWorkHref(data.work)}>{data.work.title}</a>
       <span>/</span>
       <span>{data.chapter ? `Capítulo ${number || 'Especial'}` : 'Adicionar capítulo'}</span>
       {#if data.chapter}
@@ -864,7 +872,7 @@
         id={data.chapter.id}
         label={`Capítulo ${chapterIdentityLabel(data.chapter)}`}
         kind="chapter"
-        destination={`/admin/obras/${data.work.id}`}
+        destination={adminWorkHref(data.work)}
       />
     {/if}
   </div>

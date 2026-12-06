@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { enhance } from '$app/forms';
   import { gapState, GAP_FILTERS, type GapFilter } from '$lib/importer-gaps';
+  import { adminChapterHref, adminWorkHref } from '$lib/admin-urls';
   import { humanizeImporterError } from '$lib/importer-errors';
 
   const LABELS: Record<GapFilter, string> = {
@@ -221,7 +222,7 @@
             <div class="gp-row">
               <div class="gp-title">
                 <a href={`/obra/${w.slug}`} target="_blank" rel="noopener">{w.title}</a>
-                <code class="gp-id">{w.work_id}</code>
+                <a class="gp-admin-link" href={adminWorkHref(w)}>Admin</a>
               </div>
               <div class="gp-states">
                 {#if w.gaps === 0}<span class="st-ok">Saudável</span>{:else}<span class="st-gap">{n(w.gaps)} faltando</span>{/if}
@@ -250,7 +251,7 @@
                         {busy === 'prio' ? 'Priorizando…' : 'Priorizar obra no Importer'}
                       </button>
                     </form>
-                    <a class="gp-btn" href={`/admin/obras/${w.work_id}#capitulos`}>Enviar capítulo manualmente</a>
+                    <a class="gp-btn" href={adminWorkHref(w, '#capitulos')}>Enviar capítulo manualmente</a>
                     <button type="button" class="gp-btn" disabled={imgs?.running} onclick={() => verificarImagens(w.work_id)}>
                       {imgs?.running ? `Verificando imagens… ${imgs.done} de ${imgs.total || '?'}` : 'Verificar imagens'}
                     </button>
@@ -262,7 +263,7 @@
                         <p>{imgs.broken.length} {imgs.broken.length === 1 ? 'página não abre' : 'páginas não abrem'} no leitor</p>
                         <ul class="gp-recovered">
                           {#each imgs.broken as b (b.chapter_id + ':' + b.position)}
-                            <li>Capítulo {b.display_number} · página {b.position}: {b.motivo} · <a href={`/admin/obras/${w.work_id}/capitulos/${b.chapter_id}`}>Editar capítulo</a></li>
+                            <li>Capítulo {b.display_number} · página {b.position}: {b.motivo} · <a href={adminChapterHref(w, b)}>Editar capítulo</a></li>
                           {/each}
                         </ul>
                       </div>
@@ -276,7 +277,7 @@
                   {:else}
                     <ul class="gp-chapters">
                       {#each detalhe.chapters as ch (ch.chapter_key)}
-                        {@const st = gapState(ch.state)}
+                        {@const st = gapState(ch.state, ch.reason)}
                         {@const humanErr = ch.reason ? humanizeImporterError(ch.reason) : null}
                         <li class={`gp-ch st-${st.key}`}>
                           <strong>{ch.special ? 'Extra' : 'Capítulo'} {ch.number}</strong>
@@ -306,7 +307,7 @@
                                 <button type="submit" class="gp-btn" disabled={busy !== ''}>{busy === ch.task_id ? 'Reenviando…' : 'Tentar de novo'}</button>
                               </form>
                             {/if}
-                            {#if ch.chapter_id}<a class="gp-btn" href={`/admin/obras/${w.work_id}/capitulos/${ch.chapter_id}`}>Editar capítulo</a>{/if}
+                            {#if ch.chapter_id}<a class="gp-btn" href={adminChapterHref(w, { id: ch.chapter_id, display_number: ch.display_number ?? ch.number, chapter_kind: ch.chapter_kind, edition: ch.edition, language: ch.language, title: ch.title })}>Editar capítulo</a>{/if}
                           </div>
                         </li>
                       {/each}

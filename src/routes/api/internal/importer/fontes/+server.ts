@@ -8,19 +8,32 @@ const store = new Map();
 const flights = new Map();
 let lastForcedAt = 0;
 
-// Fontes tab (M12): every source, enabled or not, with an explicit field list (config holds Importer-internal endpoints).
-// Task counts by payload->>'source' (~130 ms on PG18, 2026-12-04); chapters imported in 7 days by checkpoint->>'selectedSource'
-// (~180 ms, seq scan over DONE rows). Cached 2 min.
+const RESOLVED_EXISTS_SQL = `(
+  t.task_type = 'IMPORT_CHAPTER'
+  AND t.work_id IS NOT NULL
+  AND t.chapter_key IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM public.chapters c
+    WHERE c.work_id = t.work_id
+      AND c.canonical_chapter_key = t.chapter_key
+      AND c.published_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id)
+  )
+)`;
+
+const TASK_SRC_SQL = `coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource')`;
+
+// Fontes tab (M12): operational + paused sources only (permanently retired DISABLED sources removed).
 const SQL = `
 WITH t AS (
-  SELECT payload->>'source' AS src,
-         count(*) FILTER (WHERE state = 'RUNNING')::int AS running,
-         count(DISTINCT lease_owner) FILTER (WHERE state = 'RUNNING')::int AS workers,
-         count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked,
+  SELECT ${TASK_SRC_SQL} AS src,
+         count(*) FILTER (WHERE t.state = 'RUNNING')::int AS running,
+         count(DISTINCT t.lease_owner) FILTER (WHERE t.state = 'RUNNING')::int AS workers,
+         count(*) FILTER (WHERE t.state = 'BLOCKED' AND NOT ${RESOLVED_EXISTS_SQL})::int AS blocked,
          -- B-093: failed retries only; monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule
-         count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry
-  FROM public.importer_lite_tasks
-  WHERE state IN ('RUNNING', 'BLOCKED', 'RETRY_WAIT')
+         count(*) FILTER (WHERE t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0) AND NOT ${RESOLVED_EXISTS_SQL})::int AS retry
+  FROM public.importer_lite_tasks t
+  WHERE t.state IN ('RUNNING', 'BLOCKED', 'RETRY_WAIT')
   GROUP BY 1
 ), d AS (
   SELECT checkpoint->>'selectedSource' AS src, count(*)::int AS chapters_7d, max(updated_at) AS last_chapter_at
@@ -34,6 +47,22 @@ SELECT s.id, s.name, s.base_url, s.enabled, s.status, s.rate_limit_per_second::f
        s.config->>'sourceRetirementReason' AS retirement_reason,
        h.health AS health_state, h.consecutive_failures, h.cooldown_until, left(h.last_error, 300) AS last_error,
        h.updated_at AS health_updated_at,
+       h.adaptive_rps::float AS adaptive_rps,
+       h.adaptive_concurrency,
+       coalesce(h.min_interval_ms, 0) AS min_interval_ms,
+       coalesce(h.batch_size_factor, 1.0)::float AS batch_size_factor,
+       coalesce(h.recovery_stage, 'STEADY') AS recovery_stage,
+       coalesce(h.recovery_success_streak, 0) AS recovery_success_streak,
+       coalesce(h.degradation_count_24h, 0) AS degradation_count_24h,
+       h.last_degraded_at,
+       h.last_recovered_at,
+       h.learned_safe_rps::float AS learned_safe_rps,
+       h.learned_safe_concurrency,
+       coalesce(h.paused_task_types, '{}'::text[]) AS paused_task_types,
+       coalesce(h.success_count_window, 0) AS success_count_window,
+       coalesce(h.failure_count_window, 0) AS failure_count_window,
+       h.ewma_latency_ms,
+       h.next_probe_at,
        coalesce(t.running, 0) AS running, coalesce(t.workers, 0) AS workers,
        coalesce(t.blocked, 0) AS blocked, coalesce(t.retry, 0) AS retry,
        coalesce(d.chapters_7d, 0) AS chapters_7d, d.last_chapter_at
@@ -41,11 +70,15 @@ FROM public.importer_sources s
 LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
 LEFT JOIN t ON t.src = s.id
 LEFT JOIN d ON d.src = s.id
+WHERE s.enabled = true OR coalesce(s.status, 'ACTIVE') <> 'DISABLED'
 ORDER BY s.name ASC`;
 
 const UNASSIGNED_SQL = `
-SELECT count(*) FILTER (WHERE state = 'BLOCKED')::int AS blocked, count(*) FILTER (WHERE state = 'RETRY_WAIT' AND (reason IS NOT NULL OR attempts > 0))::int AS retry
-FROM public.importer_lite_tasks WHERE state IN ('BLOCKED', 'RETRY_WAIT') AND NOT (payload ? 'source')`;
+SELECT count(*) FILTER (WHERE t.state = 'BLOCKED' AND NOT ${RESOLVED_EXISTS_SQL})::int AS blocked,
+       count(*) FILTER (WHERE t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0) AND NOT ${RESOLVED_EXISTS_SQL})::int AS retry
+FROM public.importer_lite_tasks t
+WHERE t.state IN ('BLOCKED', 'RETRY_WAIT')
+  AND ${TASK_SRC_SQL} IS NULL`;
 
 export const GET = async ({ locals, platform, url }: any) => {
   if (!locals.user || !ALLOWED.includes(locals.role || '')) {

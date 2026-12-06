@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { PRIORITY_LABELS, PRIORITY_NAMES, UPCOMING_PAGE } from '$lib/importer-upcoming';
+  import { adminWorkHref } from '$lib/admin-urls';
 
   let { vista }: { vista: 'obras' | 'capitulos' } = $props();
 
@@ -262,7 +263,7 @@
             <div class="up-row">
               <span class="up-pos">#{(pagina - 1) * UPCOMING_PAGE + i + 1}</span>
               {#if it.work_id}
-                <a class="up-title" href={`/admin/obras/${it.work_id}`}>{it.title || it.work_id}</a>
+                <a class="up-title" href={adminWorkHref({ id: it.work_id, slug: it.slug })}>{it.title || it.work_id}</a>
               {:else}
                 <span class="up-title">{it.work_key}</span>
               {/if}
@@ -292,7 +293,7 @@
           <li class="up-item">
             <div class="up-row">
               {#if it.work_id}
-                <a class="up-title" href={`/admin/obras/${it.work_id}`}>{it.work_title || it.work_id}</a>
+                <a class="up-title" href={adminWorkHref({ id: it.work_id, slug: it.work_slug })}>{it.work_title || it.work_id}</a>
               {:else}
                 <span class="up-title">Obra ainda não cadastrada</span>
               {/if}

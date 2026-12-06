@@ -7,6 +7,7 @@ export type SourceState =
   | 'healthy'
   | 'degraded'
   | 'rateLimited'
+  | 'recovering'
   | 'broken'
   | 'cooldown'
   | 'blocked'
@@ -16,19 +17,31 @@ export type SourceState =
 export const SOURCE_STATE_LABELS: Record<SourceState, string> = {
   healthy: 'Saudável',
   degraded: 'Degradada',
-  rateLimited: 'Com limite de requisições',
-  broken: 'Quebrada',
-  cooldown: 'Em espera (cooldown)',
-  blocked: 'Bloqueada / pausada',
+  rateLimited: 'Degradada (429)',
+  recovering: 'Em recuperação',
+  broken: 'Indisponível temporariamente',
+  cooldown: 'Em cooldown',
+  blocked: 'Indisponível temporariamente',
   unmeasured: 'Sem medição',
   disabled: 'Desativada',
 };
 
+// Coherent 5-bucket UI taxonomy (keeps underlying state codes for fine diagnostics)
+export const COHERENT_SOURCE_FILTERS: ReadonlyArray<{ key: string; label: string; states: SourceState[] }> = [
+  { key: 'healthy', label: 'Saudáveis', states: ['healthy'] },
+  { key: 'recovering', label: 'Em recuperação', states: ['recovering'] },
+  { key: 'degraded', label: 'Degradadas', states: ['degraded', 'rateLimited'] },
+  { key: 'cooldown', label: 'Em cooldown', states: ['cooldown'] },
+  { key: 'unavailable', label: 'Indisponíveis temporariamente', states: ['broken', 'blocked', 'unmeasured'] },
+];
+
 // A source waiting on a deadline (its own COOLDOWN or a health cooldown) is never counted as operational.
 export function classifyEnabledSource(row: any, nowMs: number): Exclude<SourceState, 'disabled'> {
   const deadline = cooldownDeadline(row);
-  // An administrative COOLDOWN stays here after its deadline until the Importer's recovery probe moves it (cooldownExpired says which).
-  if (row.status === 'COOLDOWN' || (deadline != null && deadline > nowMs)) return 'cooldown';
+  if (row.status === 'COOLDOWN' || row.recovery_stage === 'COOLING' || (deadline != null && deadline > nowMs)) return 'cooldown';
+  if (row.status === 'PROBING' || row.health_state === 'RECOVERING' || row.recovery_stage === 'RAMP_1' || row.recovery_stage === 'RAMP_2') {
+    return 'recovering';
+  }
   if (BLOCKED_SOURCE_STATUSES.has(row.status)) return 'blocked';
   switch (row.health_state) {
     case 'HEALTHY':
@@ -37,6 +50,8 @@ export function classifyEnabledSource(row: any, nowMs: number): Exclude<SourceSt
       return 'degraded';
     case 'RATE_LIMITED':
       return 'rateLimited';
+    case 'RECOVERING':
+      return 'recovering';
     case 'BROKEN':
       return 'broken';
     case 'DISABLED':

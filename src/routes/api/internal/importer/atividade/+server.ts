@@ -17,7 +17,7 @@ WITH f AS (
          CASE WHEN t.state = 'DONE' AND t.task_type = 'IMPORT_CHAPTER' AND NOT t.checkpoint ? 'publishedAt' THEN 'pendente'
               WHEN t.state = 'DONE' THEN 'sucesso' WHEN t.state = 'BLOCKED' THEN 'erro' WHEN t.state = 'RETRY_WAIT' THEN 'retry'
               WHEN t.state = 'RUNNING' THEN 'executando' ELSE 'fila' END AS status,
-         w.title AS work_title
+         w.title AS work_title, w.slug AS work_slug
   FROM public.importer_lite_tasks t
   LEFT JOIN public.works w ON w.id = t.work_id
   WHERE t.updated_at >= now() - $1::interval
@@ -30,7 +30,7 @@ const pageSql = (asc: boolean) => `${BASE}
 SELECT
   (SELECT coalesce(json_object_agg(status, n), '{}') FROM (SELECT status, count(*)::int AS n FROM f GROUP BY 1) c) AS totals,
   (SELECT coalesce(json_agg(p ORDER BY p.updated_at ${asc ? 'ASC' : 'DESC'}, p.id ${asc ? 'ASC' : 'DESC'}), '[]') FROM (
-     SELECT id, task_type, status, work_id, work_title, chapter_number, source, attempts, max_attempts, reason, created_at, updated_at
+     SELECT id, task_type, status, work_id, work_title, work_slug, chapter_number, source, attempts, max_attempts, reason, created_at, updated_at
      FROM f
      WHERE ($6::text IS NULL OR status = $6)
        AND ($7::timestamptz IS NULL OR (updated_at, id) ${asc ? '>' : '<'} ($7::timestamptz, $8::uuid))
@@ -45,7 +45,7 @@ FROM f WHERE ($6::text IS NULL OR status = $6) ORDER BY updated_at DESC, id DESC
 // Detail: explicit fields only. Raw payload/checkpoint (source URLs, cookies of some providers) and the Telegram
 // storage coordinates of each page (channel, message, bot) never leave the server.
 const DETAIL_SQL = `
-SELECT t.id, t.task_type, t.state, t.work_id, w.title AS work_title, t.chapter_key, t.payload->>'displayNumber' AS chapter_number,
+SELECT t.id, t.task_type, t.state, t.work_id, w.title AS work_title, w.slug AS work_slug, t.chapter_key, t.payload->>'displayNumber' AS chapter_number,
        t.payload->>'source' AS requested_source, t.checkpoint->>'selectedSource' AS selected_source,
        t.checkpoint->>'publishedAt' AS published_at, t.priority, t.attempts, t.max_attempts, t.reason, t.lease_owner,
        t.lease_until, t.next_run_at, t.created_at, t.updated_at,

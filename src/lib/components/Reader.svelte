@@ -4,6 +4,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { SvelteSet, SvelteMap } from 'svelte/reactivity';
+  import { adminWorkHref } from '$lib/admin-urls';
   import {
     ArrowLeft,
     ArrowRight,
@@ -57,7 +58,9 @@
   const nextHref = $derived(chapterReaderHref(data.next, '', data.chapter?.works?.slug));
   const workHref = $derived(
     data.preview
-      ? (data.chapter?.work_id ? `/admin/obras/${data.chapter.work_id}` : '/admin/obras')
+      ? (data.chapter?.work_id
+          ? adminWorkHref({ id: data.chapter.work_id, slug: data.chapter?.works?.slug })
+          : '/admin/obras')
       : (data.chapter?.works?.slug
           ? `/obra/${data.chapter.works.slug}`
           : (data.chapter?.work_id ? `/obra/${data.chapter.work_id}` : '/catalogo'))

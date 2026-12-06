@@ -4,15 +4,51 @@
 // RETRY_WAIT with no reason and 0 attempts as their schedule (65,113 in production, 2026-12-04): they are not errors.
 export const ERROR_TASK_SQL = `(t.state = 'BLOCKED' OR (t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0)))`;
 
-// Reasons the Importer itself never wakes from BLOCKED (project-nox-importer src/lite/repository.ts wakeCatalogBlocked):
-// replaying them can duplicate an upload whose outcome is unknown or collide with a published chapter.
+// Unsafe for immediate raw manual per-task replay; stale (>5m) UPLOAD_OUTCOME_UNKNOWN is safely recovered after cleaning unconfirmed intents via /api/admin/importer/recuperar.
 export const UNSAFE_REASON_PREFIXES = [
   'UPLOAD_OUTCOME_UNKNOWN',
   'CHAPTER_DISPLAY_NUMBER',
   'CHAPTER_NUMBER_COLLISION',
+  'CHAPTER_OWNED_BY_OTHER_ORIGIN',
   'SOURCE_PAGE_MANIFEST_CHANGED_AFTER_PARTIAL_STORAGE',
   'PARTIAL_UPLOAD_SOURCE_ROUTE_UNAVAILABLE',
 ] as const;
+
+export type ErrorLifecycleCategory =
+  | 'active'
+  | 'auto_recovering'
+  | 'waiting_conditions'
+  | 'external_blocked'
+  | 'human_action';
+
+export const ERROR_CATEGORY_LABELS: Record<ErrorLifecycleCategory, string> = {
+  active: 'Erro ativo',
+  auto_recovering: 'Em recuperação automática',
+  waiting_conditions: 'Aguardando condições da fonte',
+  external_blocked: 'Impedimento externo',
+  human_action: 'Exige ação humana',
+};
+
+export function errorLifecycleCategory(task: { state: string; reason?: string | null }): ErrorLifecycleCategory {
+  const reason = String(task.reason || '');
+  if (
+    /Conflict or low confidence|CHAPTER_NUMBER_COLLISION|CHAPTER_DISPLAY_NUMBER|METADATA_SOURCE_MAPPING_CONFLICT|CHAPTER_OWNED_BY_OTHER_ORIGIN/i.test(
+      reason,
+    )
+  ) {
+    return 'human_action';
+  }
+  if (/CLIENT_SIDE_ANTI_SCRAPE_BLOCKED|WORK_PROSE_NOVEL|CHAPTER_CONTENT_INVALID_PLACEHOLDER|LICENSED|WORK_PRESENTATION_INCOMPLETE|INVALID_EDITORIAL_TITLE/i.test(reason)) {
+    return 'external_blocked';
+  }
+  if (isRateLimited(reason) || /SOURCE_NOT_READY|ALL_ROUTES_UNHEALTHY|COOLDOWN|DEGRADED/i.test(reason)) {
+    return 'waiting_conditions';
+  }
+  if (task.state === 'RETRY_WAIT') {
+    return 'auto_recovering';
+  }
+  return 'active';
+}
 
 export const UNSAFE_REASON_SQL = `(${UNSAFE_REASON_PREFIXES.map((p) => `coalesce(t.reason, '') LIKE '${p}%'`).join(' OR ')})`;
 export const RATE_LIMIT_SQL = `(coalesce(t.reason, '') ~* '(SOURCE_RATE_LIMITED|RATE_?LIMIT|(^|[^0-9])429([^0-9]|$)|too many requests)')`;
@@ -74,6 +110,22 @@ export function humanizeImporterError(rawReason: string | null | undefined): Hum
     };
   }
   const code = raw.replace(/https?:\/\/\S+/g, '<url>');
+  if (/Conflict or low confidence|METADATA_SOURCE_MAPPING_CONFLICT/i.test(raw)) {
+    return {
+      title: 'Correspondência ambígua precisa de revisão',
+      summary: 'Mais de uma obra parecida foi encontrada com confiança insuficiente para vincular sozinho.',
+      suggestion: 'Ação da Staff: revise os títulos/aliases na edição da obra ou confirme o mapeamento.',
+      technicalCode: code,
+    };
+  }
+  if (/CLIENT_SIDE_ANTI_SCRAPE_BLOCKED/i.test(raw)) {
+    return {
+      title: 'Leitor protegido na fonte original',
+      summary: 'A fonte protege este capítulo contra leitura automática; o Importer busca fontes alternativas compatíveis.',
+      suggestion: 'Sem ação manual se existir outra fonte; caso contrário, envio manual pela Staff.',
+      technicalCode: code,
+    };
+  }
   if (/(SOURCE_RATE_LIMITED|RATE_?LIMIT|429|too many requests)/i.test(raw)) {
     return {
       title: 'Limite temporário da fonte (429)',

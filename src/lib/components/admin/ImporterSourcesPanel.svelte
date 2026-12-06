@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import {
+    COHERENT_SOURCE_FILTERS,
     SOURCE_STATE_LABELS,
     classifySourceError,
     cooldownDeadline,
@@ -9,11 +10,19 @@
     type SourceState
   } from '$lib/importer-sources';
 
+  const STAGE_LABELS: Record<string, string> = {
+    STEADY: 'Estável',
+    COOLING: 'Em cooldown',
+    PROBING: 'Testando retorno',
+    RAMP_1: 'Retomada gradual (1/2)',
+    RAMP_2: 'Retomada gradual (2/2)',
+  };
+
   let data = $state<any>(null);
   let error = $state('');
   let loading = $state(false);
   let notice = $state<{ ok: boolean; text: string } | null>(null);
-  let filterState = $state<'all' | 'operational' | SourceState>('all');
+  let filterState = $state<string>('all');
   let filterName = $state('');
   let filterRate = $state<'all' | 'low' | 'mid' | 'high'>('all');
   let now = $state(Date.now());
@@ -57,18 +66,24 @@
       {} as Record<string, number>
     )
   );
-  const operationalCount = $derived((counts.healthy || 0) + (counts.degraded || 0));
+  const operationalCount = $derived((counts.healthy || 0) + (counts.degraded || 0) + (counts.recovering || 0));
   const enabledCount = $derived(rows.filter((r) => r.enabled === true).length);
+  const coherentCount = (states: SourceState[]) => states.reduce((sum, st) => sum + (counts[st] || 0), 0);
   const rateBand = (r: number) => (r <= 1 ? 'low' : r <= 2 ? 'mid' : 'high');
   const fold = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const visible = $derived(
-    rows.filter(
-      (r) =>
-        (filterState === 'all' ||
-          (filterState === 'operational' ? r.state === 'healthy' || r.state === 'degraded' : r.state === filterState)) &&
-        (filterRate === 'all' || rateBand(Number(r.rate_limit_per_second)) === filterRate) &&
+    rows.filter((r) => {
+      if (filterState === 'operational') {
+        if (r.state !== 'healthy' && r.state !== 'degraded' && r.state !== 'recovering') return false;
+      } else if (filterState !== 'all') {
+        const bucket = COHERENT_SOURCE_FILTERS.find((b) => b.key === filterState);
+        if (bucket ? !bucket.states.includes(r.state) : r.state !== filterState) return false;
+      }
+      return (
+        (filterRate === 'all' || rateBand(Number(r.adaptive_rps ?? r.rate_limit_per_second)) === filterRate) &&
         (!filterName.trim() || fold(`${r.name} ${r.id} ${r.base_url || ''}`).includes(fold(filterName.trim())))
-    )
+      );
+    })
   );
   // newest health write across sources: when the Importer stops, every state shown is as old as this
   const healthAgeMin = $derived.by(() => {
@@ -124,10 +139,10 @@
       <label>
         Estado
         <select bind:value={filterState}>
-          <option value="all">Todos ({rows.length})</option>
+          <option value="all">Todas ({rows.length})</option>
           <option value="operational">Operacionais ({operationalCount})</option>
-          {#each Object.entries(SOURCE_STATE_LABELS) as [key, label] (key)}
-            <option value={key}>{label} ({counts[key] || 0})</option>
+          {#each COHERENT_SOURCE_FILTERS as bucket (bucket.key)}
+            <option value={bucket.key}>{bucket.label} ({coherentCount(bucket.states)})</option>
           {/each}
         </select>
       </label>
@@ -157,19 +172,23 @@
             <summary>
               <span class="src-name">{s.name}</span>
               <span class="src-tag state-{s.state}">{SOURCE_STATE_LABELS[s.state as SourceState]}</span>
+              {#if s.recovery_stage && s.recovery_stage !== 'STEADY'}
+                <span class="src-tag">{STAGE_LABELS[s.recovery_stage] || s.recovery_stage}</span>
+              {/if}
               {#if s.err && s.state !== 'healthy'}<span class="src-tag err">{s.err.label}</span>{/if}
-              <span class="src-meta">{s.chapters_7d.toLocaleString('pt-BR')} cap. em 7 dias · {Number(s.rate_limit_per_second)} req/s</span>
+              <span class="src-meta">
+                {s.chapters_7d.toLocaleString('pt-BR')} cap. em 7 dias · {Number(s.adaptive_rps ?? s.rate_limit_per_second)} req/s
+              </span>
             </summary>
             <dl class="src-dl">
-              <dt>ID interno</dt><dd><code>{s.id}</code></dd>
-              <dt>Endereço</dt><dd>{s.base_url || '—'}</dd>
-              <dt>Estado no Importer</dt><dd>{s.status}{s.health_state ? ` · saúde ${s.health_state}` : ' · sem medição de saúde'}</dd>
-              {#if !s.enabled}
-                <dt>Desativada</dt><dd>{s.retirement_reason || s.blocked_reason || 'sem motivo registrado'}</dd>
-              {:else if s.blocked_reason}
-                <dt>Motivo do bloqueio</dt><dd>{s.blocked_reason}</dd>
-              {/if}
-              <dt>Falhas seguidas</dt><dd>{s.consecutive_failures ?? '—'}</dd>
+              <dt>Taxa efetiva / limite</dt>
+              <dd>
+                {Number(s.adaptive_rps ?? s.rate_limit_per_second)} req/s
+                {#if s.learned_safe_rps}(teto aprendido: {Number(s.learned_safe_rps)} req/s){/if}
+                · concorrência {s.adaptive_concurrency ?? 'padrão'}{#if s.learned_safe_concurrency} / {s.learned_safe_concurrency}{/if}
+              </dd>
+              <dt>Estágio de recuperação</dt>
+              <dd>{STAGE_LABELS[s.recovery_stage || 'STEADY'] || s.recovery_stage} · degradações 24h: {s.degradation_count_24h ?? 0}</dd>
               <dt>Último erro</dt>
               <dd>
                 {#if s.last_error}{s.err?.label}: <span class="src-err">{s.last_error}</span>{:else}nenhum registrado{/if}
@@ -177,20 +196,33 @@
                   <br /><strong class="src-warn">O último erro aponta para outro domínio ({s.otherHost}): a fonte pode ter mudado de endereço.</strong>
                 {/if}
               </dd>
-              <dt>Em espera</dt>
+              <dt>Em espera / próxima tentativa</dt>
               <dd>
                 {#if s.waiting}até {when(new Date(s.deadline).toISOString())}
-                {:else if s.status === 'COOLDOWN'}prazo vencido em {when(s.deadline ? new Date(s.deadline).toISOString() : null)}: liberada para novo teste no próximo ciclo
+                {:else if s.status === 'COOLDOWN'}prazo vencido em {when(s.deadline ? new Date(s.deadline).toISOString() : null)}: retomada gradual no próximo ciclo
                 {:else}sem espera{/if}
               </dd>
               <dt>Último capítulo importado</dt><dd>{s.last_chapter_at ? `${when(s.last_chapter_at)} (${ago(s.last_chapter_at)})` : 'nenhum nos últimos 7 dias'}</dd>
-              <dt>Último teste de saúde</dt><dd>{when(s.last_health_check_at)}</dd>
-              <dt>Saúde gravada em</dt><dd>{when(s.health_updated_at)}</dd>
-              <dt>Em execução agora</dt><dd>{s.running} tarefa(s) em {s.workers} worker(s)</dd>
-              <dt>Tarefas da fonte</dt><dd>{s.blocked.toLocaleString('pt-BR')} bloqueadas · {s.retry.toLocaleString('pt-BR')} aguardando nova tentativa</dd>
-              <dt>Captura</dt><dd>capítulos {s.chapter_ingestion_enabled === false ? 'desligada' : 'ligada'} · descoberta de obras {s.catalog_discovery_enabled === false ? 'desligada' : 'ligada'} · ciclo {s.sync_interval_minutes} min</dd>
-              <dt>Cadastro alterado em</dt><dd>{when(s.updated_at)}</dd>
+              <dt>Última verificação</dt><dd>{when(s.last_health_check_at)}</dd>
+              <dt>Tarefas associadas</dt><dd>{s.running} em execução · {s.blocked.toLocaleString('pt-BR')} bloqueadas · {s.retry.toLocaleString('pt-BR')} em retry</dd>
             </dl>
+            <details class="src-tech">
+              <summary>Configuração e métricas técnicas</summary>
+              <dl class="src-dl">
+                <dt>ID interno</dt><dd><code>{s.id}</code></dd>
+                <dt>Endereço</dt><dd>{s.base_url || '—'}</dd>
+                <dt>Estado bruto</dt><dd>{s.status}{s.health_state ? ` · saúde ${s.health_state}` : ''}</dd>
+                {#if !s.enabled}
+                  <dt>Pausa</dt><dd>{s.retirement_reason || s.blocked_reason || 'pausada temporariamente'}</dd>
+                {:else if s.blocked_reason}
+                  <dt>Motivo registrado</dt><dd>{s.blocked_reason}</dd>
+                {/if}
+                <dt>Falhas seguidas</dt><dd>{s.consecutive_failures ?? 0}</dd>
+                <dt>Latência EWMA / janela</dt><dd>{s.ewma_latency_ms ? `${s.ewma_latency_ms} ms` : '—'} · sucessos {s.success_count_window ?? 0} / falhas {s.failure_count_window ?? 0}</dd>
+                <dt>Captura</dt><dd>capítulos {s.chapter_ingestion_enabled === false ? 'desligada' : 'ligada'} · descoberta {s.catalog_discovery_enabled === false ? 'desligada' : 'ligada'} · ciclo {s.sync_interval_minutes} min</dd>
+                <dt>Saúde gravada em</dt><dd>{when(s.health_updated_at)}</dd>
+              </dl>
+            </details>
             {#if s.waiting}
               <form
                 method="POST"
@@ -240,7 +272,10 @@
   .src-meta { color: #a1a1aa; font-size: 0.8rem; margin-left: auto; }
   .src-tag { font-size: 0.72rem; padding: 0.15rem 0.5rem; border-radius: 999px; background: rgba(255,255,255,0.08); }
   .src-tag.state-healthy { background: rgba(34,197,94,0.15); color: #86efac; }
+  .src-tag.state-recovering { background: rgba(56,189,248,0.15); color: #7dd3fc; }
   .src-tag.state-degraded, .src-tag.state-rateLimited, .src-tag.state-cooldown { background: rgba(245,158,11,0.15); color: #fcd34d; }
+  .src-tech { margin: 0.4rem 0; }
+  .src-tech > summary { cursor: pointer; color: #a1a1aa; font-size: 0.8rem; min-height: 36px; display: inline-flex; align-items: center; }
   .src-tag.state-broken, .src-tag.state-blocked, .src-tag.err { background: rgba(239,68,68,0.15); color: #fca5a5; }
   .src-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.8rem; margin: 0.6rem 0; font-size: 0.85rem; }
   .src-dl dt { color: #a1a1aa; }

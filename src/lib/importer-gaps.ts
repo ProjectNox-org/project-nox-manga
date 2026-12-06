@@ -32,10 +32,34 @@ export function filterGapWorks(works: GapWork[], filter: GapFilter, q = ''): Gap
 }
 
 // state of one missing chapter, from the Importer task that would fill it
-export function gapState(state: string | null): { key: 'reconciliando' | 'irresolvivel' | 'detectada'; label: string } {
-  if (state === 'READY' || state === 'RUNNING' || state === 'RETRY_WAIT') return { key: 'reconciliando', label: 'Reconciliando (na fila do Importer)' };
-  if (state === 'BLOCKED') return { key: 'irresolvivel', label: 'Irresolvível agora (tarefa bloqueada)' };
-  return { key: 'detectada', label: state === 'DONE' ? 'Detectada (tarefa concluída, mas o leitor não tem o capítulo)' : 'Detectada (sem tarefa no Importer)' };
+export function gapState(
+  state: string | null,
+  reason?: string | null,
+): { key: 'reconciliando' | 'irresolvivel' | 'detectada'; detailKey: 'reconciliando' | 'auto_recuperando' | 'aguardando_fonte' | 'impedimento_externo' | 'acao_humana' | 'detectada'; label: string } {
+  if (state === 'READY' || state === 'RUNNING') {
+    return { key: 'reconciliando', detailKey: 'reconciliando', label: 'Em importação / fila do Importer' };
+  }
+  if (state === 'RETRY_WAIT') {
+    return { key: 'reconciliando', detailKey: 'auto_recuperando', label: 'Em recuperação automática (aguardando nova tentativa)' };
+  }
+  if (state === 'BLOCKED') {
+    const r = String(reason || '');
+    if (/Conflict or low confidence|CHAPTER_NUMBER_COLLISION|CHAPTER_DISPLAY_NUMBER|CHAPTER_OWNED_BY_OTHER_ORIGIN/i.test(r)) {
+      return { key: 'irresolvivel', detailKey: 'acao_humana', label: 'Exige ação humana (conflito/revisão)' };
+    }
+    if (/CLIENT_SIDE_ANTI_SCRAPE_BLOCKED|WORK_PROSE_NOVEL|CHAPTER_CONTENT_INVALID_PLACEHOLDER|LICENSED/i.test(r)) {
+      return { key: 'irresolvivel', detailKey: 'impedimento_externo', label: 'Impedimento externo na fonte' };
+    }
+    if (/ALL_ROUTES_UNHEALTHY|SOURCE_NOT_READY|429|RATE_?LIMIT|COOLDOWN/i.test(r)) {
+      return { key: 'irresolvivel', detailKey: 'aguardando_fonte', label: 'Aguardando fonte / alternativa compatível' };
+    }
+    return { key: 'irresolvivel', detailKey: 'auto_recuperando', label: 'Elegível para recuperação automática / multi-fonte' };
+  }
+  return {
+    key: 'detectada',
+    detailKey: 'detectada',
+    label: state === 'DONE' ? 'Detectada (tarefa concluída, mas o leitor não tem o capítulo)' : 'Detectada (sem tarefa no Importer)',
+  };
 }
 
 // M19 B-098: format of an image from its first bytes (what /media/{id} actually serves), null if it is not one

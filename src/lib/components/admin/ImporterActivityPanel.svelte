@@ -5,6 +5,7 @@
     TASK_TYPE_LABELS,
     type ActivityStatus
   } from '$lib/importer-activity';
+  import { adminWorkHref } from '$lib/admin-urls';
 
   const REFRESH_MS = 15_000;
 
@@ -213,7 +214,7 @@
               <dt>Job ID</dt><dd><code>{j.id}</code></dd>
               <dt>Tipo</dt><dd>{TASK_TYPE_LABELS[j.task_type] || j.task_type} · estado {j.state} · prioridade P{j.priority}</dd>
               <dt>Obra</dt>
-              <dd>{#if j.work_id}<a href={`/admin/obras/${j.work_id}`}>{j.work_title || j.work_id}</a>{:else}ainda não cadastrada{/if}</dd>
+              <dd>{#if j.work_id}<a href={adminWorkHref({ id: j.work_id, slug: j.work_slug })}>{j.work_title || j.work_id}</a>{:else}ainda não cadastrada{/if}</dd>
               <dt>Capítulo</dt><dd>{j.chapter_number ?? '—'}{#if j.chapter_key} · <code>{j.chapter_key}</code>{/if}</dd>
               <dt>Fonte</dt><dd>{j.selected_source || j.requested_source || '—'}{#if !j.selected_source && j.requested_source} (pedida; ainda não usada){:else if j.requested_source && j.requested_source !== j.selected_source} (pedida: {j.requested_source}){/if}</dd>
               <dt>Tentativas</dt><dd>{j.attempts} de {j.max_attempts}</dd>
