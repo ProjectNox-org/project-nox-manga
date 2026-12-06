@@ -76,12 +76,14 @@ export const load = async ({ locals, platform, url }: any) => {
 
       const [metricsRes, contendersRes, inventoryRes] = await Promise.all([
         executeYugabyteSql(
-          `SELECT count(*)::int AS active_count, coalesce(sum(GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0))), 0)::bigint AS total_xp
+          `SELECT count(*) FILTER (WHERE ${RANK_XP_SQL} > 0)::int AS active_count,
+                  coalesce(sum(${RANK_XP_SQL}) FILTER (WHERE ${RANK_XP_SQL} > 0), 0)::bigint AS total_season_xp,
+                  coalesce(sum(COALESCE(lifetime_xp, xp, 0)), 0)::bigint AS total_lifetime_xp
            FROM members
-           WHERE GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) > 0 AND (is_test IS NULL OR is_test = false);`,
+           WHERE is_test IS NULL OR is_test = false;`,
           [],
           platform?.env
-        ).catch(failed({ rows: [{ active_count: null, total_xp: null }] })),
+        ).catch(failed({ rows: [{ active_count: null, total_season_xp: null, total_lifetime_xp: null }] })),
 
         executeYugabyteSql(
           // M27 B27-014/015: public order (XP, older account, id); suspended members flagged, never hidden here.
@@ -103,7 +105,7 @@ export const load = async ({ locals, platform, url }: any) => {
         ).catch(failed({ rows: [{ inventory_count: null }] }))
       ]);
 
-      const m = metricsRes.rows[0] || { active_count: null, total_xp: null };
+      const m = metricsRes.rows[0] || { active_count: null, total_season_xp: null, total_lifetime_xp: null };
       const topContenders = contendersRes.rows || [];
       const totalInventory = inventoryRes.rows[0]?.inventory_count ?? 0;
 
@@ -117,12 +119,15 @@ export const load = async ({ locals, platform, url }: any) => {
         history: historyRes.rows,
         timezone: SEASON_TZ,
         resets: resetsRes.rows,
+        resetEnabled: Boolean(
+          platform?.env?.SEASON_RESET_ENABLED === 'true' || process.env.SEASON_RESET_ENABLED === 'true'
+        ),
         metrics: {
           activeSeasonalMembers: m.active_count,
-          totalSeasonXp: m.total_xp == null ? null : Number(m.total_xp),
+          totalSeasonXp: m.total_season_xp == null ? null : Number(m.total_season_xp),
           topContenders: topContenders.slice(0, 5),
           leaderboard: topContenders,
-          totalLifetimeXp: m.total_xp == null ? null : Number(m.total_xp),
+          totalLifetimeXp: m.total_lifetime_xp == null ? null : Number(m.total_lifetime_xp),
           totalInventoryItems: totalInventory
         }
       };

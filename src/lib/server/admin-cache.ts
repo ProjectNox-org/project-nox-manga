@@ -98,8 +98,21 @@ export function invalidateAdminStaffCache(): void {
 // Public /loja catalog (5 min); cleared with the admin caches so an archived or repriced item leaves the store at once.
 export const publicShopCache: { entry: { timestamp: number; data: any[] } | null } = { entry: null };
 
+const layoutCosmeticInvalidators = new Set<() => void>();
+
+export function registerLayoutCosmeticInvalidator(fn: () => void): void {
+  layoutCosmeticInvalidators.add(fn);
+}
+
 export function invalidateAdminCatalogCaches(): void {
   adminAuxPanelCache.clear();
   publicShopCache.entry = null;
   adminLayoutCache.clear();
+  for (const fn of layoutCosmeticInvalidators) {
+    try {
+      fn();
+    } catch (err) {
+      void err;
+    }
+  }
 }

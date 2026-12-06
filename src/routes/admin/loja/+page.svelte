@@ -88,6 +88,20 @@
   // Modal state
   let showModal = $state(false);
   let editingItem = $state<any>(null);
+  let modalError = $state('');
+  let existingItemIds = $derived(new Set((data.items || []).map((i: any) => String(i.id))));
+  let existingIdCollision = $derived(
+    !editingItem && formId.trim()
+      ? (data.items || []).find((i: any) => String(i.id) === formId.trim()) ?? null
+      : null
+  );
+  function uniqueItemId(baseId: string): string {
+    const clean = baseId || 'item';
+    if (!existingItemIds.has(clean)) return clean;
+    let n = 2;
+    while (existingItemIds.has(`${clean}_${n}`)) n += 1;
+    return `${clean}_${n}`;
+  }
 
   // Form fields
   let formId = $state('');
@@ -175,7 +189,7 @@
     const val = (e.target as HTMLInputElement).value;
     formName = val;
     if (!slugTouched && !editingItem) {
-      formId = slugify(val);
+      formId = uniqueItemId(slugify(val));
     }
   }
 
@@ -338,6 +352,23 @@
     }
   }
 
+  const MAX_COSMETIC_BYTES = 20 * 1024 * 1024;
+
+  async function detectAnimatedImage(file: File): Promise<{ isGif: boolean; isAnimated: boolean }> {
+    const isGif = file.type === 'image/gif' || file.name.toLowerCase().endsWith('.gif');
+    if (isGif) return { isGif: true, isAnimated: true };
+    const isWebp = file.type === 'image/webp' || file.name.toLowerCase().endsWith('.webp');
+    if (!isWebp) return { isGif: false, isAnimated: false };
+    try {
+      const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+      const ascii = (start: number, len: number) => String.fromCharCode(...head.slice(start, start + len));
+      if (head.length >= 21 && ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP' && ascii(12, 4) === 'VP8X') {
+        return { isGif: false, isAnimated: Boolean(head[20] & 2) };
+      }
+    } catch {}
+    return { isGif: false, isAnimated: false };
+  }
+
   async function handleFileUpload(e: Event) {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
@@ -347,14 +378,22 @@
     uploadError = '';
     uploadResumo = '';
     try {
+      if (file.size > MAX_COSMETIC_BYTES) {
+        throw new Error('Arquivo muito grande (máximo de 20 MB para cosméticos). Reduza o tamanho ou a resolução e tente novamente.');
+      }
+
       const fd = new FormData();
-      const isGif = file.type === 'image/gif' || file.name.toLowerCase().endsWith('.gif');
-      if (isGif) {
+      const { isGif, isAnimated } = await detectAnimatedImage(file);
+      if (isGif || isAnimated) {
         fd.append('file', file);
+        uploadResumo = `${isGif ? 'GIF' : 'WebP animado'} preservado sem perda de animação (${Math.round(file.size / 1024)} KB).`;
       } else {
         // Lossless WebP only when it saves >= 5 %, otherwise the original without metadata (M09 rule).
         const prepared = await preparePage(file, true);
         const blob = prepared.blobs[0];
+        if (blob.size > MAX_COSMETIC_BYTES) {
+          throw new Error('Arquivo otimizado ainda ultrapassa 20 MB. Envie uma imagem menor.');
+        }
         const ext = blob.type.split('/')[1].replace('jpeg', 'jpg');
         fd.append('file', blob, `${file.name.replace(/\.[^/.]+$/, '')}.${ext}`);
         uploadResumo = `Original ${Math.round(prepared.originalBytes / 1024)} KB → enviado ${Math.round(prepared.finalBytes / 1024)} KB`;
@@ -368,13 +407,19 @@
 
       if (!res.ok) {
         const result = await res.json().catch(() => ({}));
-        throw new Error(result.message || result.error || 'Falha no upload do arquivo.');
+        if (res.status === 413) {
+          throw new Error('O arquivo ultrapassou o limite de tamanho permitido (20 MB).');
+        }
+        if (res.status === 415) {
+          throw new Error('Formato de imagem não suportado. Use PNG, JPEG, WebP, GIF ou AVIF.');
+        }
+        throw new Error(result.message || result.error || `Falha no envio (${res.status}). Tente novamente.`);
       }
 
       const result = await res.json();
       formAssetUrl = `/media/${result.id}`;
 
-      if (result.isAnimated || file.name.toLowerCase().endsWith('.gif') || file.type === 'image/gif') {
+      if (result.isAnimated || isGif || isAnimated) {
         formIsAnimated = true;
       }
 
@@ -447,8 +492,31 @@
     return new Intl.NumberFormat('pt-BR').format(n);
   }
 
+  let formTitleColor = $state<string>('#dfc28d');
+
+  function extractGradientStops(styleObj: Record<string, any> | null | undefined): string | null {
+    const raw = String(styleObj?.style || styleObj?.gradient || '');
+    const match = raw.match(/linear-gradient\(\s*[^,]+,\s*(.+?)\s*\)/i);
+    return match?.[1]?.trim() || null;
+  }
+
+  function cardColorInfo(item: any) {
+    const s = item.style_data || {};
+    if (s.style || s.color || s.gradient || s.animationClass) {
+      const className = s.animationClass || (s.gradient || s.isGradient ? 'nox-anim-grad-flow' : 'nox-color-static');
+      const styleStr =
+        s.style ||
+        (s.gradient
+          ? `background-image: ${s.gradient};`
+          : `color: ${s.color || '#ffffff'}; text-shadow: 0 0 8px ${s.color || '#ffffff'}66;`);
+      return { className, style: styleStr };
+    }
+    return getNameColorInfo(item.id);
+  }
+
   function openCreateModal() {
     editingItem = null;
+    modalError = '';
     slugTouched = false;
     formId = '';
     formName = '';
@@ -462,6 +530,7 @@
     formOrderIndex = (data.items?.length || 0) + 1;
     formAssetUrl = '';
     formStyleJson = '{}';
+    formTitleColor = '#dfc28d';
     formColorVariants = formKind === 'AVATAR_FRAME' ? [
       { id: 'default', label: 'Padrão', color: '#a78bfa' }
     ] : [];
@@ -475,12 +544,14 @@
     formColorHex = '#a78bfa';
     formGradientStops = '#a78bfa, #38bdf8, #fbbf24';
     uploadError = '';
+    uploadResumo = '';
     showModal = true;
     notice = '';
   }
 
   function openEditModal(it: any) {
     editingItem = it;
+    modalError = '';
     slugTouched = true;
     formId = it.id;
     formName = it.name;
@@ -494,7 +565,9 @@
     formOrderIndex = it.order_index ?? 99;
     formAssetUrl = it.asset_url || '';
     formStyleJson = JSON.stringify(it.style_data || {}, null, 2);
+    formTitleColor = it.style_data?.color || '#dfc28d';
     uploadError = '';
+    uploadResumo = '';
     selectedPreviewVariantColor = null;
 
     // Load frame framing parameters
@@ -514,6 +587,7 @@
       const regInfo = getNameColorInfo(it.id);
       formAnimEngine = parsed.animationClass || regInfo.className || (it.is_animated ? 'nox-anim-grad-flow' : 'nox-color-static');
       formColorHex = parsed.color || regInfo.rawColor || '#c084fc';
+      formGradientStops = extractGradientStops(parsed) || extractGradientStops({ style: regInfo.style }) || '#a855f7, #ec4899, #3b82f6, #a855f7';
       formIsAnimated = formAnimEngine !== 'nox-color-static';
     }
 
@@ -523,19 +597,21 @@
 
   function duplicateItem(it: any) {
     editingItem = null;
+    modalError = '';
     slugTouched = true;
-    formId = `${it.id}_copy`;
+    formId = uniqueItemId(`${it.id}_copy`);
     formName = `${it.name} (Cópia)`;
     formDescription = it.description || '';
-    formKind = it.kind;
+    formKind = it.kind === 'PROFILE_BANNER' ? 'COMMENT_BANNER' : it.kind;
     formRarity = it.rarity || 'COMUM';
     formPriceXp = it.price_xp;
     formMinLevel = it.min_level;
     formIsAnimated = Boolean(it.is_animated);
-    formStatus = 'ACTIVE';
+    formStatus = 'DRAFT';
     formOrderIndex = (data.items?.length || 0) + 1;
     formAssetUrl = it.asset_url || '';
     formStyleJson = JSON.stringify(it.style_data || {}, null, 2);
+    formTitleColor = it.style_data?.color || '#dfc28d';
     formFrameScale = Number(it.style_data?.frame_scale ?? 1.25);
     formFrameOffsetX = Number(it.style_data?.frame_offset_x ?? 0);
     formFrameOffsetY = Number(it.style_data?.frame_offset_y ?? 0);
@@ -543,32 +619,39 @@
     showCircleGuide = false;
     const variants = it.color_variants || it.style_data?.color_variants || [];
     formColorVariants = Array.isArray(variants) ? variants.map((v: any) => ({ ...v })) : [];
+    if (formKind === 'NAME_COLOR') {
+      const parsed = it.style_data || {};
+      const regInfo = getNameColorInfo(it.id);
+      formAnimEngine = parsed.animationClass || regInfo.className || (it.is_animated ? 'nox-anim-grad-flow' : 'nox-color-static');
+      formColorHex = parsed.color || regInfo.rawColor || '#c084fc';
+      formGradientStops = extractGradientStops(parsed) || '#a855f7, #ec4899, #3b82f6, #a855f7';
+      formIsAnimated = formAnimEngine !== 'nox-color-static';
+    }
     uploadError = '';
+    uploadResumo = '';
     showModal = true;
-    notice = 'Item duplicado no formulário. Ajuste os campos e clique em Salvar.';
+    notice = 'Item duplicado no formulário. Ajuste os campos e clique em Criar Cosmético.';
     noticeType = 'info';
   }
 
   async function handleSaveItem(e: SubmitEvent) {
     e.preventDefault();
+    modalError = '';
     if (!formId.trim() || !formName.trim()) {
-      notice = 'ID e Nome são obrigatórios.';
-      noticeType = 'error';
+      modalError = 'ID e Nome são obrigatórios.';
       return;
     }
 
     let parsedStyle: Record<string, any> = {};
     try {
-      parsedStyle = JSON.parse(formStyleJson);
+      parsedStyle = JSON.parse(formStyleJson || '{}');
     } catch {
-      notice = 'O campo Estilo (JSON) contém formato inválido.';
-      noticeType = 'error';
+      modalError = 'O campo Estilo (JSON) contém formato inválido.';
       return;
     }
 
     if (formKind === 'NAME_COLOR' && !formIsAnimated && !hexValid) {
-      notice = 'Use #RRGGBB para a cor do nome.';
-      noticeType = 'error';
+      modalError = 'Use o formato #RRGGBB para a cor do nome.';
       return;
     }
 
@@ -585,6 +668,22 @@
         parsedStyle.color = formColorHex;
         parsedStyle.style = `color: ${formColorHex}; text-shadow: 0 0 8px ${formColorHex}66;`;
         parsedStyle.isGradient = false;
+        delete parsedStyle.gradient;
+      } else {
+        let gradAngle = '90deg';
+        if (formAnimEngine === 'nox-anim-grad-shift') gradAngle = '45deg';
+        if (formAnimEngine === 'nox-anim-grad-flow') gradAngle = '135deg';
+        if (!parsedStyle.style || !String(parsedStyle.style).includes('gradient')) {
+          parsedStyle.style = `background-image: linear-gradient(${gradAngle}, ${formGradientStops});`;
+        }
+        parsedStyle.isGradient = true;
+        if (!parsedStyle.color || !/^#[0-9a-f]{6}$/i.test(String(parsedStyle.color))) {
+          delete parsedStyle.color;
+        }
+      }
+    } else if (formKind === 'TITLE') {
+      if (formTitleColor && /^#[0-9a-f]{6}$/i.test(formTitleColor)) {
+        parsedStyle.color = formTitleColor;
       }
     }
 
@@ -614,11 +713,7 @@
       notice = `Cosmético "${formName}" salvo com sucesso!`;
       noticeType = 'success';
     } catch (err: any) {
-      // action() throws a plain Error (no status); the server's 409 text is "Já existe um registro..."
-      notice = /Já existe/.test(err.message || '')
-        ? `Já existe um item com o ID "${formId.trim()}". Escolha outro ID.`
-        : err.message || 'Erro ao salvar item da loja.';
-      noticeType = 'error';
+      modalError = err.message || 'Erro ao salvar item da loja.';
     } finally {
       busy = false;
     }
@@ -898,8 +993,9 @@
   <div class="items-grid">
     {#each sortedItems.slice(0, itemsLimit) as item (item.id)}
       {@const style = item.style_data || {}}
-      {@const isArchived = !item.is_active || item.status === 'ARCHIVED'}
-      {@const colorInfo = item.kind === 'NAME_COLOR' ? getNameColorInfo(item.id) : null}
+      {@const isDraft = item.status === 'DRAFT'}
+      {@const isArchived = !isDraft && (!item.is_active || item.status === 'ARCHIVED')}
+      {@const colorInfo = item.kind === 'NAME_COLOR' ? cardColorInfo(item) : null}
       <div class="item-card" class:is-archived={isArchived}>
         <!-- Visual Preview Box -->
         <div class="item-preview-box">
@@ -955,7 +1051,9 @@
             {#if item.is_animated}
               <span class="anim-tag">Animado</span>
             {/if}
-            {#if isArchived}
+            {#if isDraft}
+              <span class="status-badge-mini draft">Rascunho</span>
+            {:else if isArchived}
               <span class="status-badge-mini archived">Inativo</span>
             {:else}
               <span class="status-badge-mini active">Disponível</span>
@@ -1192,7 +1290,7 @@
 
             {:else if formKind === 'TITLE'}
               <div class="modal-title-preview-box">
-                <span class="preview-title-badge" style="color: {parseStyle(formStyleJson).color || '#dfc28d'}">
+                <span class="preview-title-badge" style="color: {formTitleColor || '#dfc28d'}">
                   <Crown size={15} />
                   <span>{formName || 'Título Cósmico'}</span>
                 </span>
@@ -1211,28 +1309,30 @@
             {/if}
           </div>
 
-          <!-- 5. Disponibilidade na Loja Switch -->
+          <!-- 5. Disponibilidade na Loja (3 estados: ACTIVE / DRAFT / ARCHIVED) -->
           <div class="availability-switch-card">
             <div class="switch-info">
               <span class="switch-title">Disponibilidade na Loja</span>
               <span class="switch-sub">
-                {formStatus === 'ACTIVE' ? '✓ Ativo e visível para compra por leitores na Loja Cósmica' : '✗ Desativado / Oculto na Loja (inventários de compradores continuam protegidos)'}
+                {#if formStatus === 'ACTIVE'}
+                  ✓ Ativo e visível para compra por leitores na Loja Cósmica
+                {:else if formStatus === 'DRAFT'}
+                  📝 Rascunho — salvo no painel, ainda oculto dos leitores
+                {:else}
+                  ✗ Desativado / Oculto na Loja (inventários de compradores continuam protegidos)
+                {/if}
               </span>
             </div>
-            <button
-              type="button"
-              class="switch-toggle-btn"
-              class:is-active={formStatus === 'ACTIVE'}
-              onclick={() => (formStatus = formStatus === 'ACTIVE' ? 'ARCHIVED' : 'ACTIVE')}
+            <select
+              aria-label="Disponibilidade na Loja"
+              class="form-select"
+              style="max-width: 190px;"
+              bind:value={formStatus}
             >
-              {#if formStatus === 'ACTIVE'}
-                <ToggleRight size={32} class="toggle-icon on" />
-                <span class="toggle-text">Disponível</span>
-              {:else}
-                <ToggleLeft size={32} class="toggle-icon off" />
-                <span class="toggle-text">Inativo</span>
-              {/if}
-            </button>
+              <option value="ACTIVE">Disponível na loja</option>
+              <option value="DRAFT">Rascunho (oculto)</option>
+              <option value="ARCHIVED">Desativado / Inativo</option>
+            </select>
           </div>
 
           <!-- 1. Alterar Nome & ID -->
@@ -1266,6 +1366,20 @@
                 disabled={Boolean(editingItem)}
                 required
               />
+              {#if editingItem}
+                <span class="form-hint">Identificador fixo ao editar para proteger compras e inventários.</span>
+              {:else if existingIdCollision}
+                <span class="field-error">
+                  Já existe um item com este ID ({existingIdCollision.name}).
+                  <button
+                    type="button"
+                    class="btn-link-inline"
+                    onclick={() => openEditModal(existingIdCollision)}
+                  >
+                    Editar item existente
+                  </button>
+                </span>
+              {/if}
             </div>
           </div>
 
@@ -1407,6 +1521,32 @@
             </div>
           {/if}
 
+          {#if formKind === 'TITLE'}
+            <div class="name-color-editor-section">
+              <div class="section-header-row">
+                <div>
+                  <h4 class="section-title">Cor do Título</h4>
+                  <p class="section-subtitle">Escolha a cor de destaque exibida no perfil e comentários.</p>
+                </div>
+              </div>
+              <div class="color-picker-input-wrap">
+                <input
+                  type="color"
+                  id="title-color-picker"
+                  class="form-color-picker"
+                  bind:value={formTitleColor}
+                />
+                <input
+                  type="text"
+                  class="form-input font-mono"
+                  bind:value={formTitleColor}
+                  placeholder="#dfc28d"
+                  pattern={'#[0-9a-fA-F]{6}'}
+                />
+              </div>
+            </div>
+          {/if}
+
           <!-- 9. Selecionar Animações/Efeitos Suportados por Dropdown (NAME_COLOR) -->
           {#if formKind === 'NAME_COLOR'}
             <div class="name-color-editor-section">
@@ -1518,7 +1658,7 @@
               <input
                 type="file"
                 id="cosmetic-upload"
-                accept="image/*,.gif,.webp"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                 class="sr-only"
                 onchange={handleFileUpload}
                 disabled={uploading}
@@ -1541,7 +1681,7 @@
                   <Upload size={24} class="dropzone-icon" />
                   <div class="dropzone-text-group">
                     <strong class="dropzone-text">Clique para selecionar imagem ou GIF</strong>
-                    <span class="dropzone-sub">Suporta GIF animado, WebP, PNG e SVG</span>
+                    <span class="dropzone-sub">Suporta GIF animado, WebP, PNG, JPEG e AVIF (até 20 MB)</span>
                   </div>
                 {/if}
               </label>
@@ -1731,6 +1871,13 @@
               </div>
             </div>
           </details>
+
+          {#if modalError}
+            <div class="notice-bar error" role="alert" style="margin-top: 4px;">
+              <AlertTriangle size={16} />
+              <span>{modalError}</span>
+            </div>
+          {/if}
 
           <div class="modal-actions">
             <button
@@ -3250,4 +3397,18 @@
     border: 0;
   }
   .items-show-more { margin-top: 16px; min-height: 44px; width: 100%; border-radius: 10px; border: 1px dashed rgba(255,255,255,.18); background: transparent; color: inherit; cursor: pointer; }
+  .status-badge-mini.draft {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+  }
+  .btn-link-inline {
+    background: none;
+    border: none;
+    padding: 0 0 0 6px;
+    color: #a78bfa;
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
+  }
 </style>

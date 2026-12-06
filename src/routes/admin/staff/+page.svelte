@@ -35,6 +35,7 @@
   let selectedUser = $state<any | null>(null);
   let selectedNewRole = $state<'STAFF_SITE' | 'MODERATOR' | 'ADMIN'>('STAFF_SITE');
   let searchDebounceTimeout: any = null;
+  let userSearchSeq = 0;
 
   function canManageStaffMember(member: any): boolean {
     if (!member || member.userId === data.currentUserId) return false;
@@ -65,6 +66,7 @@
     const val = (e.target as HTMLInputElement).value;
     userSearchInput = val;
     clearTimeout(searchDebounceTimeout);
+    const seq = ++userSearchSeq;
     if (val.trim().length < 2) {
       userSearchResults = [];
       userSearchLoading = false;
@@ -77,12 +79,14 @@
       try {
         const res = await fetch(`/api/admin/users/search?q=${encodeURIComponent(val.trim())}`);
         const json = await res.json();
+        if (seq !== userSearchSeq) return;
         if (!res.ok) throw new Error(json.message || 'Falha ao buscar usuários.');
         userSearchResults = json.users || [];
       } catch (err: any) {
+        if (seq !== userSearchSeq) return;
         userSearchError = err.message || 'Erro de conexão na busca.';
       } finally {
-        userSearchLoading = false;
+        if (seq === userSearchSeq) userSearchLoading = false;
       }
     }, 280);
   }

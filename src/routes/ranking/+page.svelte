@@ -135,11 +135,11 @@
         type="button"
         class="header-action-btn btn-rules"
         onclick={() => (showRulesModal = true)}
-        title="Ver regras do ciclo de 90 dias e reset sazonal"
+        title="Ver regras do ciclo semestral (6 meses) e reset sazonal"
       >
         <HelpCircle size={16} class="text-violet" />
         <span class="action-btn-text">Regras do Ciclo</span>
-        <span class="action-btn-chip violet">90 dias</span>
+        <span class="action-btn-chip violet">6 meses</span>
       </button>
     </div>
   </header>
@@ -795,7 +795,7 @@
           <ShieldCheck size={22} class="text-violet" />
           <div>
             <h3 id="modal-rules-heading">Regras do Ciclo e Temporadas Cósmicas</h3>
-            <p>Entenda o funcionamento dos ciclos trimestrais de 90 dias e do reset de XP.</p>
+            <p>Entenda o funcionamento dos ciclos semestrais de 6 meses e do reset sazonal.</p>
           </div>
         </div>
         <button type="button" class="btn-close-modal" onclick={() => (showRulesModal = false)} aria-label="Fechar">
@@ -804,20 +804,19 @@
       </div>
 
       <div class="modal-body rules-modal-body">
-        <!-- Rule 1: Ciclo de 90 dias -->
+        <!-- Rule 1: Ciclo de 6 meses -->
         <div class="rules-modal-card">
           <div class="rules-card-icon">
             <Clock size={20} class="text-violet" />
           </div>
           <div class="rules-card-content">
-            <h4>Ciclo Competitivo Trimestral (90 Dias)</h4>
+            <h4>Ciclo Competitivo Semestral (6 Meses)</h4>
             <p>
-              Cada temporada no Project Nox possui duração exata de 90 dias. Todos os leitores competem em igualdade de condições para alcançar o topo do ranking cósmico e registrar seus nomes no Hall da Fama perpétuo.
+              Cada temporada no Project Nox possui duração semestral de 6 meses. Todos os leitores competem em igualdade de condições para alcançar o topo do ranking cósmico e registrar seus nomes no Hall da Fama perpétuo.
             </p>
             <div class="rules-dates-chip-row">
-              <span class="dates-chip"><Calendar size={13} /> Início: <strong>01/10/2026</strong></span>
-              <span class="dates-chip"><Clock size={13} /> Encerramento: <strong>31/12/2026 às 23h59</strong></span>
-              <span class="dates-chip highlight"><Sparkles size={13} /> Reset: <strong>01/01/2027 às 00h00</strong></span>
+              <span class="dates-chip"><Calendar size={13} /> Início: <strong>{data.season?.starts_at ? new Date(data.season.starts_at).toLocaleDateString('pt-BR') : '—'}</strong></span>
+              <span class="dates-chip"><Clock size={13} /> Encerramento: <strong>{data.season?.ends_at ? new Date(data.season.ends_at).toLocaleDateString('pt-BR') : '—'}</strong></span>
             </div>
           </div>
         </div>
@@ -833,6 +832,7 @@
               <div class="comparison-column col-permanent">
                 <span class="column-badge badge-permanent">✦ 100% Permanente</span>
                 <ul>
+                  <li><strong>XP Geral & Saldo da Loja:</strong> Seu XP histórico e saldo disponível para gastar na Loja Cósmica nunca são apagados.</li>
                   <li><strong>Cosméticos da Loja:</strong> Todas as molduras, banners, cores de nome e títulos adquiridos na Loja Cósmica ficam salvos para sempre no seu inventário.</li>
                   <li><strong>Hall da Fama Eterno:</strong> Os 3 primeiros colocados da temporada recebem títulos exclusivos e lugar de honra perpétuo no Hall da Fama.</li>
                   <li><strong>Histórico de Obras:</strong> Sua biblioteca, favoritos, curtidas e avaliações permanecem intactos.</li>
@@ -841,8 +841,8 @@
               <div class="comparison-column col-seasonal">
                 <span class="column-badge badge-seasonal">↺ Resetado no Fim da Temporada</span>
                 <ul>
-                  <li><strong>Saldo de XP:</strong> O saldo de XP é zerado para o início da nova temporada.</li>
-                  <li><strong>Nível Competitivo:</strong> O nível de leitor reinicia no Nível 1 (0 XP) para garantir disputa justa a novos e veteranos.</li>
+                  <li><strong>XP da Temporada:</strong> A pontuação competitiva da temporada reinicia em 0 XP a cada 6 meses.</li>
+                  <li><strong>Nível Competitivo Sazonal:</strong> O ranking da nova temporada recomeça do zero para disputa justa entre novos e veteranos.</li>
                   <li><strong>Trilha de Conquistas:</strong> Os 11 títulos por marco da temporada são reabertos para novas conquistas.</li>
                 </ul>
               </div>
@@ -850,15 +850,15 @@
           </div>
         </div>
 
-        <!-- Rule 3: Gaste seu XP na Loja Cósmica -->
+        <!-- Rule 3: Loja Cósmica -->
         <div class="rules-modal-card alert-card">
           <div class="rules-card-icon">
             <Sparkles size={20} class="text-gold" />
           </div>
           <div class="rules-card-content">
-            <h4>Aviso Crucial: Gaste seu XP antes do Reset!</h4>
+            <h4>Aproveite seu saldo na Loja Cósmica</h4>
             <p>
-              Como o saldo de XP zera ao término dos 90 dias, <strong>utilize seu XP acumulado na Loja Cósmica</strong> antes de 31/12/2026. Todos os itens comprados são seus para sempre!
+              Todo XP ganho também soma ao seu saldo da Loja e ao seu XP Geral permanente. <strong>Use seu saldo quando quiser na Loja Cósmica</strong> — todos os cosméticos comprados são seus para sempre!
             </p>
             <div class="rules-cta-row">
               <a href="/loja" class="btn-rules-cta primary">

@@ -15,7 +15,8 @@ describe('XP Rules & Shop/Ranking/Audit Contracts', () => {
     expect(ratingTs).toContain(`award_xp($1::uuid, 'RATE_WORK', 50, $2::uuid, NULL, NULL, 0, 10)`);
 
     const rankingTs = read('src/routes/ranking/+page.server.ts');
-    expect(rankingTs).toContain('GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp');
+    expect(rankingTs).toContain('COALESCE(season_xp, 0) AS season_xp');
+    expect(rankingTs).not.toContain('GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0))');
     expect(rankingTs).not.toContain('xp AS season_xp');
   });
 

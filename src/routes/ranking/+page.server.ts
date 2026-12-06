@@ -6,10 +6,10 @@ const DEFAULT_SEASON = {
   name: 'Temporada 1 — Despertar Cósmico',
   number: 1,
   starts_at: '2026-10-01T00:00:00.000Z',
-  ends_at: '2026-12-31T23:59:59.000Z',
+  ends_at: '2027-04-01T00:00:00.000Z',
   is_active: true,
   rules_text:
-    'Pontos de Temporada, Nível e saldo de XP são zerados a cada ciclo trimestral (90 dias). Cosméticos comprados na Loja Cósmica e títulos exclusivos do Hall da Fama são permanentes.'
+    'Pontos de Temporada (season_xp) são zerados a cada ciclo semestral (6 meses). Seu XP Geral (lifetime_xp), saldo da Loja e cosméticos comprados na Loja Cósmica e títulos do Hall da Fama são permanentes.'
 };
 
 const PAGE_SIZE = 20;
@@ -63,16 +63,16 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   const currentPage = Math.min(requestedPage, totalPages);
   const offset = (currentPage - 1) * PAGE_SIZE;
 
-  // 3. Fetch leaderboard members for current page with deterministic ordering
+  // 3. Fetch leaderboard members for current page with deterministic ordering (seasonal XP only)
   let rawMembers: any[];
   {
     const pageRes = await executeYugabyteSql(`
-      SELECT id, username, display_name, xp, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+      SELECT id, username, display_name, xp, COALESCE(season_xp, 0) AS season_xp,
              COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
       FROM members
       WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
-      ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC
+      ORDER BY COALESCE(season_xp, 0) DESC, created_at ASC, id ASC
       LIMIT $1 OFFSET $2;
     `, [PAGE_SIZE, offset], platform?.env).catch(() => ({ rows: [] }));
     rawMembers = pageRes.rows || [];
@@ -99,12 +99,12 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     top3 = members.slice(0, 3);
   } else {
     const top3Res = await executeYugabyteSql(`
-      SELECT id, username, display_name, xp, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+      SELECT id, username, display_name, xp, COALESCE(season_xp, 0) AS season_xp,
              COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
       FROM members
       WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
-      ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC
+      ORDER BY COALESCE(season_xp, 0) DESC, created_at ASC, id ASC
       LIMIT 3;
     `, [], platform?.env).catch(() => ({ rows: [] }));
 
@@ -133,9 +133,9 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     const userRes = await executeYugabyteSql(`
       WITH ranked AS (
         SELECT id, username, display_name, xp, COALESCE(lifetime_xp, xp) AS lifetime_xp,
-               GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp, avatar_id, avatar_crop,
+               COALESCE(season_xp, 0) AS season_xp, avatar_id, avatar_crop,
                avatar_frame_id, name_color, created_at, equipped_badge_id, equipped_title_id,
-               ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC) AS rank
+               ROW_NUMBER() OVER (ORDER BY COALESCE(season_xp, 0) DESC, created_at ASC, id ASC) AS rank
         FROM members
         WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       )
@@ -158,10 +158,10 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     const cleanQ = searchQuery.startsWith('@') ? searchQuery.slice(1) : searchQuery;
     const searchRes = await executeYugabyteSql(`
       WITH ranked AS (
-        SELECT id, username, display_name, xp, GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) AS season_xp,
+        SELECT id, username, display_name, xp, COALESCE(season_xp, 0) AS season_xp,
                COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
                avatar_frame_id, name_color, created_at, equipped_badge_id,
-               ROW_NUMBER() OVER (ORDER BY GREATEST(COALESCE(season_xp, 0), COALESCE(xp, 0)) DESC, created_at ASC, id ASC) AS rank
+               ROW_NUMBER() OVER (ORDER BY COALESCE(season_xp, 0) DESC, created_at ASC, id ASC) AS rank
         FROM members
         WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended)
       )

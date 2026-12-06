@@ -1,6 +1,7 @@
 import { withTimeout } from '$lib/server/resilience';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { siteSettingsCache } from '$lib/server/site-settings-cache';
+import { registerLayoutCosmeticInvalidator } from '$lib/server/admin-cache';
 
 const DEFAULT_CONFIG: Record<string, string> = {
   site_name: 'Project Nox',
@@ -15,8 +16,16 @@ const SETTINGS_CACHE_TTL_MS = 300_000;
 // Uploaded (image/GIF) avatar frames need their asset + framing metadata on every
 // page where an equipped frame can appear (comments, profiles, header...).
 type CustomFrame = { id: string; asset_url: string; style_data: Record<string, any> };
-let cachedCustomFrames: { timestamp: number; frames: CustomFrame[] } = { timestamp: 0, frames: [] };
+type DynamicCosmeticOverride = { id: string; kind: string; name?: string; asset_url: string; style_data: Record<string, any> };
+let cachedCustomFrames: { timestamp: number; frames: CustomFrame[]; cosmetics: DynamicCosmeticOverride[] } = {
+  timestamp: 0,
+  frames: [],
+  cosmetics: []
+};
 const CUSTOM_FRAMES_TTL_MS = 300_000;
+registerLayoutCosmeticInvalidator(() => {
+  cachedCustomFrames = { timestamp: 0, frames: [], cosmetics: [] };
+});
 const MAX_LAYOUT_FLIGHT_AGE_MS = 3_000;
 // Bound public layout data so a hung database cannot block the response. This
 // never covers session validation (already done in hooks.server.ts) and only
@@ -63,27 +72,37 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
       const run: Promise<void> = (async () => {
         try {
           const ybRes = await executeYugabyteSql(
-            `SELECT id, asset_url, style_data FROM shop_items WHERE kind = 'AVATAR_FRAME' AND asset_url IS NOT NULL AND asset_url != '';`,
+            `SELECT id, kind, name, asset_url, style_data
+             FROM shop_items
+             WHERE kind IN ('AVATAR_FRAME', 'NAME_COLOR', 'COMMENT_BANNER', 'PROFILE_BANNER');`,
             [],
             platform?.env,
             controller.signal
           );
           if (Array.isArray(ybRes?.rows)) {
+            const parsed = ybRes.rows.map((f: any) => {
+              let styleData = f.style_data || {};
+              if (typeof styleData === 'string') {
+                try {
+                  styleData = JSON.parse(styleData);
+                } catch {
+                  styleData = {};
+                }
+              }
+              return {
+                id: f.id,
+                kind: f.kind,
+                name: f.name,
+                asset_url: f.asset_url || '',
+                style_data: styleData
+              };
+            });
             cachedCustomFrames = {
               timestamp: Date.now(),
-              frames: ybRes.rows
-                .filter((f: any) => f.asset_url)
-                .map((f: any) => {
-                  let styleData = f.style_data || {};
-                  if (typeof styleData === 'string') {
-                    try {
-                      styleData = JSON.parse(styleData);
-                    } catch {
-                      styleData = {};
-                    }
-                  }
-                  return { id: f.id, asset_url: f.asset_url, style_data: styleData };
-                })
+              frames: parsed
+                .filter((f: any) => f.kind === 'AVATAR_FRAME' && f.asset_url)
+                .map((f: any) => ({ id: f.id, asset_url: f.asset_url, style_data: f.style_data })),
+              cosmetics: parsed.filter((f: any) => f.kind !== 'AVATAR_FRAME')
             };
           }
         } catch (err: any) {
@@ -251,6 +270,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
     blurNsfw,
     siteUrl: url.origin,
     userScans,
-    customFrames: cachedCustomFrames.frames
+    customFrames: cachedCustomFrames.frames,
+    customCosmetics: cachedCustomFrames.cosmetics
   };
 };

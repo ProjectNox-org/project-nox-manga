@@ -58,9 +58,9 @@ export const POST = async ({ request, locals, platform }: any) => {
     error(400, 'Este item não está disponível no momento.');
   }
 
-  // 2. Check user balance and level
-  const memberRes = await executeYugabyteSql<{ id: string; xp: number }>(
-    `SELECT id, COALESCE(xp, 0) AS xp FROM members WHERE id = $1 LIMIT 1;`,
+  // 2. Check user balance and permanent level (spending XP or seasonal resets never de-level)
+  const memberRes = await executeYugabyteSql<{ id: string; xp: number; lifetime_xp: number }>(
+    `SELECT id, COALESCE(xp, 0) AS xp, COALESCE(lifetime_xp, xp, 0) AS lifetime_xp FROM members WHERE id = $1 LIMIT 1;`,
     [userId],
     platform?.env
   );
@@ -71,9 +71,10 @@ export const POST = async ({ request, locals, platform }: any) => {
   }
 
   const currentXp = Number(memberRow.xp) || 0;
+  const lifetimeXp = Number(memberRow.lifetime_xp) || 0;
   const priceXp = Number(item.price_xp) || 0;
   const minLevel = Number(item.min_level) || 1;
-  const userLevel = Math.floor(Math.sqrt(1 + currentXp / 50));
+  const userLevel = Math.floor(Math.sqrt(1 + Math.max(lifetimeXp, currentXp) / 50));
 
   if (userLevel < minLevel) {
     error(400, `Nível insuficiente. Você precisa do Nível ${minLevel} para desbloquear este item.`);

@@ -32,6 +32,17 @@
   let title = $state(initial.work?.title || '');
   let slug = $state(initial.work?.slug || '');
   let cover = $state(initial.work?.cover_id || '');
+  let expectedEditorialVersion = $state<number | null>(
+    initial.work?.editorial_version != null ? Number(initial.work.editorial_version) : null
+  );
+  let conflictError = $state(false);
+  let lastSavedForm: HTMLFormElement | null = null;
+  $effect(() => {
+    const v = data.work?.editorial_version != null ? Number(data.work.editorial_version) : null;
+    if (v != null && (expectedEditorialVersion == null || v > expectedEditorialVersion)) {
+      expectedEditorialVersion = v;
+    }
+  });
   // M31: copy with a faithful message; when the clipboard is refused the value stays on screen to copy by hand.
   let copyMsg = $state('');
   async function copyText(value: string, label: string) {
@@ -114,19 +125,36 @@
 
     applyingScans = true;
     notice = '';
+    conflictError = false;
     try {
       // First save the work's scans
       const scansPayload = selectedScanIds.map((sid) => ({
         scan_id: sid,
         is_primary: sid === primaryScanId
       }));
-      await action('editor', 'work', {
+      const result = await action('editor', 'work', {
         id: data.work.id,
         title: title,
         slug: slug,
+        kind: data.work.kind || 'MANHWA',
+        status: data.work.status || 'ONGOING',
+        year: data.work.year ?? undefined,
+        age_rating: data.work.age_rating ?? 12,
+        content_rating: data.work.content_rating ?? 'GENERAL',
+        synopsis: data.work.synopsis ?? '',
+        description: data.work.description ?? '',
+        author: data.work.author ?? '',
+        artist: data.work.artist ?? '',
+        aliases: data.work.aliases ?? [],
+        tags: selected,
+        cover_id: cover,
+        expected_editorial_version: expectedEditorialVersion,
         scans: scansPayload,
         apply_to_chapters: true
       });
+      if (result.editorial_version != null) {
+        expectedEditorialVersion = Number(result.editorial_version);
+      }
       await invalidateAll();
       noticeType = 'success';
       notice = 'Scans aplicadas com sucesso a todos os capítulos da obra!';
@@ -201,17 +229,20 @@
     else dirty = false;
   });
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
+  async function submitWorkSave(formEl: HTMLFormElement, forceOverwrite = false) {
+    lastSavedForm = formEl;
     busy = true;
     saveState = 'saving';
     notice = '';
+    conflictError = false;
     try {
-      const fields = Object.fromEntries(new FormData(event.currentTarget as HTMLFormElement));
+      const fields = Object.fromEntries(new FormData(formEl));
       const result = await action('editor', 'work', {
         ...fields,
         id: data.work?.id,
+        expected_editorial_version: expectedEditorialVersion,
         expected_updated_at: data.work?.updated_at ?? null,
+        force_overwrite: forceOverwrite,
         aliases: String(fields.aliases)
           .split('\n')
           .map((s) => s.trim())
@@ -225,6 +256,9 @@
         apply_to_chapters: applyToExistingChapters
       });
 
+      if (result.editorial_version != null) {
+        expectedEditorialVersion = Number(result.editorial_version);
+      }
       dirty = false;
       if (!data.work) {
         goto(`/admin/obras/${result.id}`);
@@ -242,12 +276,19 @@
         }, 3000);
       }
     } catch (e) {
-      notice = (e as Error).message;
+      const msg = (e as Error).message || 'Erro ao salvar a obra.';
+      notice = msg;
       noticeType = 'error';
       saveState = 'error';
+      conflictError = msg.includes('alterada em outra aba') || msg.includes('outra pessoa');
     } finally {
       busy = false;
     }
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    await submitWorkSave(event.currentTarget as HTMLFormElement, false);
   }
 
   async function archive() {
@@ -342,6 +383,23 @@
         <AlertCircle size={16} />
       {/if}
       <span>{notice}</span>
+      {#if conflictError}
+        <div class="conflict-actions" style="display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;">
+          <button type="button" class="btn-view-public" onclick={() => location.reload()}>
+            Recarregar versão atual
+          </button>
+          {#if lastSavedForm}
+            <button
+              type="button"
+              class="btn-prioritize-importer"
+              disabled={busy}
+              onclick={() => lastSavedForm && submitWorkSave(lastSavedForm, true)}
+            >
+              Salvar mesmo assim (sobrescrever)
+            </button>
+          {/if}
+        </div>
+      {/if}
     </div>
   {/if}
 

@@ -21,21 +21,34 @@
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import AchievementNotifier from '$lib/components/AchievementNotifier.svelte';
   import XpProgressionToast from '$lib/components/XpProgressionToast.svelte';
-  import { getNameColorInfo } from '$lib/name-colors';
+  import { getNameColorInfo, registerDynamicNameColor, clearDynamicNameColors } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
+  import { registerDynamicBanner, clearDynamicBanners } from '$lib/cosmetic-banners';
   import { page, updated } from '$app/state';
   import { beforeNavigate, invalidateAll } from '$app/navigation';
 
   let { data, children } = $props();
 
-  // Register uploaded frames before children render (SSR + hydration consistent).
-  function registerCustomFrames(frames: any[] | undefined) {
+  // Register uploaded frames and DB cosmetic overrides before children render (SSR + hydration consistent).
+  function registerCustomCosmetics(frames: any[] | undefined, cosmetics: any[] | undefined) {
     for (const f of frames || []) registerDynamicFrame(f.id, { asset_url: f.asset_url, style_data: f.style_data || {} });
+    if (Array.isArray(cosmetics)) {
+      clearDynamicNameColors();
+      clearDynamicBanners();
+      for (const c of cosmetics) {
+        if (c.kind === 'NAME_COLOR') {
+          registerDynamicNameColor(c.id, c.style_data, c.name);
+        } else if (c.kind === 'COMMENT_BANNER' || c.kind === 'PROFILE_BANNER') {
+          registerDynamicBanner(c.id, c.asset_url, c.style_data);
+        }
+      }
+    }
   }
   const initialCustomFrames = data?.customFrames;
-  registerCustomFrames(initialCustomFrames);
+  const initialCustomCosmetics = (data as any)?.customCosmetics;
+  registerCustomCosmetics(initialCustomFrames, initialCustomCosmetics);
   $effect.pre(() => {
-    registerCustomFrames(data.customFrames);
+    registerCustomCosmetics(data.customFrames, (data as any)?.customCosmetics);
   });
   let currentPath = $derived(page.url.pathname);
   let userMenuOpen = $state(false);
