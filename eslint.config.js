@@ -17,6 +17,8 @@ export default ts.config(
   },
   { files: ['**/*.svelte'], languageOptions: { parserOptions: { parser: ts.parser } } },
   { files: ['supabase/functions/**'], languageOptions: { globals: { Deno: 'readonly' } } },
+  // services/nox-api mirrors the deployed api-01 byte for byte; style rules stay off so the repo and the VPS cannot drift.
+  { files: ['services/nox-api/**/*.js'], rules: { 'no-empty': 'off', 'no-control-regex': 'off', '@typescript-eslint/no-unused-vars': 'off' } },
   {
     ignores: [
       '.svelte-kit/**',

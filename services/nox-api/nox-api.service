@@ -1,0 +1,24 @@
+[Unit]
+Description=Project Nox API (Fastify)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=noxapp
+Group=noxapp
+WorkingDirectory=/srv/project-nox/releases/api-01
+EnvironmentFile=/etc/nox/api.conf
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/project-nox/releases/api-01
+LimitNOFILE=8192
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target
