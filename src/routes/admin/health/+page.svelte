@@ -672,6 +672,13 @@
     display: flex;
     gap: 18px;
     align-items: center;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .header-main > div {
+    min-width: 0;
+    flex: 1;
   }
 
   .header-icon-wrap {
@@ -1097,6 +1104,12 @@
     .health-header {
       flex-direction: column;
       gap: 16px;
+      padding: 16px;
+    }
+    .header-main {
+      align-items: flex-start;
+      gap: 12px;
+      width: 100%;
     }
     .subsystems-grid {
       grid-template-columns: 1fr;
@@ -1109,9 +1122,12 @@
       background: rgba(14, 17, 28, 0.95) !important;
     }
     .status-pill {
-      white-space: nowrap;
+      white-space: normal;
+      max-width: 100%;
+      line-height: 1.3;
+      border-radius: 12px;
       font-size: 0.72rem;
-      padding: 4px 8px;
+      padding: 5px 10px;
     }
   }
   .timestamp-label.stale { color: #fbbf24; }
