@@ -61,6 +61,13 @@
   ]);
   const normalizeTab = (tab: string | null) => importerTabs.has(tab || '') ? tab! : 'resumo';
   let currentTab = $state(normalizeTab(page.url.searchParams.get('tab')));
+  $effect(() => {
+    const urlTab = normalizeTab(page.url.searchParams.get('tab'));
+    if (urlTab !== currentTab) {
+      currentTab = urlTab;
+      revealActiveTab();
+    }
+  });
   let snapshotRefreshing = $state(false);
   // Real gaps come from Importer V3 lite tasks; loaded only when the tab is opened (heavy query).
   let liteGaps = $state<any>(null);
@@ -150,6 +157,9 @@
     if (nextTab === currentTab) return;
     currentTab = nextTab;
     const url = new URL(window.location.href);
+    for (const k of ['depois', 'pagina', 'ordem', 'filtro', 'prioridade', 'obra', 'capitulo', 'q', 'estado', 'tipo', 'fonte', 'padrao']) {
+      url.searchParams.delete(k);
+    }
     if (nextTab === 'resumo') url.searchParams.delete('tab');
     else url.searchParams.set('tab', nextTab);
     pushState(`${url.pathname}${url.search}`, page.state);
@@ -598,8 +608,8 @@
     <button type="button" class="importer-tab-link" class:active={currentTab === 'capitulos-faltando'} onclick={() => selectTab('capitulos-faltando')}>
       <AlertTriangle size={15} />
       <span>Capítulos Faltando</span>
-      {#if (data.healthMetrics?.incompleteCount ?? 0) > 0}
-        <span class="tab-badge alert">{data.healthMetrics?.incompleteCount}</span>
+      {#if (liteGaps?.worksWithGaps ?? 0) > 0}
+        <span class="tab-badge alert">{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</span>
       {/if}
     </button>
   </nav>
@@ -896,7 +906,7 @@
 
   {#if currentTab === 'prioridades'}
     <!-- M16: search by title/alias/typo or link, confirmation with cover and ID, active request with its queue, history -->
-    <section class="panel-card" style="margin-top: 24px;"><ImporterPriorityPanel /></section>
+    <section class="panel-card" style="margin-top: 24px;"><ImporterPriorityPanel onChanged={() => refreshSnapshot(true)} /></section>
   {/if}
   {#if currentTab === 'resumo' || currentTab === ''}
   <!-- Hero: Prioridade Absoluta Ativa (Modo Foco) -->
@@ -1161,7 +1171,10 @@
     {#if liteGapsLoading}
       <p class="lite-gaps-muted">Calculando lacunas…</p>
     {:else if liteGapsError}
-      <p class="lite-gaps-muted" role="alert">{liteGapsError}</p>
+      <div class="lite-gaps-muted" role="alert" style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;">
+        <span>{liteGapsError}</span>
+        <button type="button" class="btn-tiny" onclick={loadLiteGaps}>Tentar novamente</button>
+      </div>
     {:else if liteGaps}
       <div class="resumo-gaps-row">
         <span><strong>{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</strong> obras com lacunas</span>
@@ -2305,8 +2318,8 @@
                     {#if q.chapter_sort_key}
                       <span class="ch-tag">Cap. {q.chapter_sort_key}</span>
                     {/if}
-                    <span class="prio-tag" class:high={q.priority >= 100}>
-                      {q.priority >= 1000 ? 'STAFF' : q.priority >= 100 ? 'P0 FRESH' : q.priority >= 90 ? 'P1 GAP' : q.priority >= 70 ? 'P1 BACKFILL' : q.priority >= 40 ? 'P2 NOVA' : q.priority >= 20 ? 'P3 DISCOVERY' : 'P:' + q.priority}
+                    <span class="prio-tag" class:high={q.priority >= 500}>
+                      {q.priority >= 1000 ? 'P0 · Lançamento' : q.priority >= 500 ? 'STAFF · Pedido da Equipe' : q.priority >= 90 ? 'P1 · Lacuna' : q.priority >= 70 ? 'P1 · Completar' : q.priority >= 40 ? 'P2 · Manutenção' : q.priority >= 20 ? 'P3 · Descoberta' : 'P:' + q.priority}
                     </span>
                   </div>
                 </div>

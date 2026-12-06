@@ -170,7 +170,10 @@
   {/if}
 
   {#if error}
-    <p class="gp-alert" role="alert">{error}</p>
+    <div class="gp-alert" role="alert">
+      <span>{error}</span>
+      <button type="button" class="gp-btn" onclick={() => load(true)} disabled={loading}>Tentar novamente</button>
+    </div>
   {:else if !data}
     <p class="gp-muted">Calculando lacunas a partir das fontes confirmadas e do leitor…</p>
   {:else}
@@ -239,7 +242,7 @@
                   <p class="gp-muted">Verificando a obra agora…</p>
                 {:else}
                   <div class="gp-detail-actions">
-                    <form method="POST" action="?/prioritize" use:enhance={after('prio', w.work_id)}>
+                    <form method="POST" action="?/prioritize&tab=capitulos-faltando" use:enhance={after('prio', w.work_id)}>
                       <input type="hidden" name="work_id" value={w.work_id} />
                       <input type="hidden" name="reason" value="Capítulos faltando" />
                       <button type="submit" class="gp-btn" disabled={busy !== '' || detalhe.chapters.length === 0}>
@@ -283,7 +286,7 @@
                           {#if ch.reason}<span>Motivo: <code>{ch.reason}</code></span>{/if}
                           <div class="gp-ch-actions">
                             {#if ch.state === 'BLOCKED'}
-                              <form method="POST" action="?/retryTask" use:enhance={after(ch.task_id, w.work_id)}>
+                              <form method="POST" action="?/retryTask&tab=capitulos-faltando" use:enhance={after(ch.task_id, w.work_id)}>
                                 <input type="hidden" name="task_id" value={ch.task_id} />
                                 <button type="submit" class="gp-btn" disabled={busy !== ''}>{busy === ch.task_id ? 'Reenviando…' : 'Tentar de novo'}</button>
                               </form>

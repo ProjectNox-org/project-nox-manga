@@ -16,6 +16,8 @@
   let loading = $state(false);
   let notice = $state<{ ok: boolean; text: string } | null>(null);
   let busyId = $state('');
+  let listHeadingEl = $state<HTMLElement | null>(null);
+  let scrollOnNextLoad = false;
 
   const query = (cursor?: string | null) =>
     [...Object.entries(filters), ['depois', cursor || '']]
@@ -36,12 +38,27 @@
       data = body;
       items = more ? [...items, ...body.items] : body.items;
       next = body.next;
+      if (scrollOnNextLoad && !more) {
+        scrollOnNextLoad = false;
+        requestAnimationFrame(() => listHeadingEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+      }
     } catch {
       error = 'Sem conexão com o servidor. Nada foi alterado; tente novamente.';
     } finally {
       loading = false;
     }
   }
+
+  function pickPattern(pattern: string) {
+    const nextPattern = filters.padrao === pattern ? '' : pattern;
+    scrollOnNextLoad = Boolean(nextPattern);
+    filters.padrao = nextPattern;
+  }
+
+  const formatDomain = (url: string | null | undefined) => {
+    if (!url) return '';
+    try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+  };
 
   $effect(() => {
     void [filters.estado, filters.tipo, filters.fonte, filters.padrao];
@@ -118,7 +135,7 @@
       {#each data.groups as g (g.pattern + g.kind)}
         <li>
           <button type="button" class="err-group" class:active={filters.padrao === g.pattern} aria-pressed={filters.padrao === g.pattern}
-            onclick={() => (filters.padrao = filters.padrao === g.pattern ? '' : g.pattern)}>
+            onclick={() => pickPattern(g.pattern)}>
             <span class="err-count">{n(g.n)}</span>
             <span class="err-pattern">{g.pattern}</span>
             <span class="err-tag kind-{g.kind}">{KIND_LABELS[g.kind]}</span>
@@ -128,7 +145,7 @@
       {/each}
     </ul>
 
-    <form method="POST" action="?/retryErrors" class="err-bulk"
+    <form method="POST" action="?/retryErrors&tab=erros" class="err-bulk"
       use:enhance={({ cancel }) => {
         if (!confirm(`Reenviar até 100 erros deste filtro (${n(data.totals?.total)} no total)? Os que não podem ser reenviados são ignorados.`)) return cancel();
         return after('bulk')();
@@ -139,6 +156,16 @@
       </button>
     </form>
 
+    <div class="err-list-head" bind:this={listHeadingEl}>
+      <h4 class="err-sub" style="margin:0;">Ocorrências ({n(data.totals?.total)})</h4>
+      {#if filters.padrao}
+        <span class="err-chip">
+          Filtro: <code>{filters.padrao}</code>
+          <button type="button" class="err-link" onclick={() => (filters.padrao = '')}>Limpar padrão</button>
+        </span>
+      {/if}
+    </div>
+
     {#if items.length === 0}<p class="err-muted">Nenhum erro com esses filtros.</p>{/if}
     <ul class="err-list">
       {#each items as t (t.id)}
@@ -147,22 +174,39 @@
             <summary>
               <span class="err-title">{t.work_title || 'Obra não vinculada'}{t.chapter_number ? ` · cap. ${t.chapter_number}` : ''}</span>
               <span class="err-tag kind-{t.kind}">{KIND_LABELS[t.kind]}</span>
-              <span class="err-muted">{t.source || 'sem fonte fixa'} · tentativa {t.attempts} de {t.max_attempts} · {when(t.updated_at)}</span>
+              <span class="err-muted">
+                {t.source_name || t.source || 'sem fonte identificada'}{#if formatDomain(t.source_home)} ({formatDomain(t.source_home)}){/if}
+                · tentativa {t.attempts} de {t.max_attempts} · {when(t.updated_at)}
+              </span>
             </summary>
-            <dl class="err-dl">
-              <dt>Tarefa</dt><dd><code>{t.id}</code> · {TASK_TYPE_LABELS[t.task_type] || t.task_type}</dd>
-              <dt>Estado</dt><dd>{t.state === 'BLOCKED' ? 'Bloqueada' : 'Aguardando nova tentativa'}</dd>
-              <dt>Tentativas</dt><dd>{t.attempts} de {t.max_attempts}</dd>
-              <dt>Último erro</dt><dd class="err-reason">{t.reason || 'sem motivo registrado'}</dd>
-              <dt>Padrão</dt><dd>{t.pattern}</dd>
-              <dt>Próxima tentativa</dt><dd>{t.state === 'BLOCKED' ? 'nenhuma (bloqueada)' : when(t.next_run_at)}</dd>
-              {#if t.source_waiting_until}<dt>Fonte em espera até</dt><dd>{when(t.source_waiting_until)}</dd>{/if}
-              <dt>Criada em</dt><dd>{when(t.created_at)}</dd>
-            </dl>
+            {#if t.kind === 'limite'}
+              <p class="err-info" role="note">
+                A fonte {t.source_name || t.source || 'deste capítulo'} pediu uma pausa temporária por excesso de acessos — nova tentativa automática {t.state === 'BLOCKED' ? 'bloqueada' : `em ${when(t.rate_limited_until || t.source_waiting_until || t.next_run_at)}`}.
+              </p>
+            {/if}
+            <div class="err-links">
+              {#if t.work_id}<a class="err-link" href={`/admin/obras/${t.work_id}`}>Abrir obra no Admin</a>{/if}
+              {#if t.work_slug}<a class="err-link" href={`/obra/${t.work_slug}`} target="_blank" rel="noopener noreferrer">Ver no Nox</a>{/if}
+              {#if t.source_home}<a class="err-link" href={t.source_home} target="_blank" rel="noopener noreferrer">Abrir site da fonte</a>{/if}
+            </div>
+            <details class="err-tech">
+              <summary>Detalhes técnicos (código e ID)</summary>
+              <dl class="err-dl">
+                <dt>Tarefa</dt><dd><code>{t.id}</code> · {TASK_TYPE_LABELS[t.task_type] || t.task_type}</dd>
+                <dt>Estado</dt><dd>{t.state === 'BLOCKED' ? 'Bloqueada' : 'Aguardando nova tentativa'}</dd>
+                <dt>Tentativas</dt><dd>{t.attempts} de {t.max_attempts}</dd>
+                {#if t.cooling_sources?.length}<dt>Fontes em pausa</dt><dd>{t.cooling_sources.join(', ')}</dd>{/if}
+                <dt>Último erro</dt><dd class="err-reason">{t.reason || 'sem motivo registrado'}</dd>
+                <dt>Padrão</dt><dd>{t.pattern}</dd>
+                <dt>Próxima tentativa</dt><dd>{t.state === 'BLOCKED' ? 'nenhuma (bloqueada)' : when(t.next_run_at)}</dd>
+                {#if t.source_waiting_until}<dt>Fonte em espera até</dt><dd>{when(t.source_waiting_until)}</dd>{/if}
+                <dt>Criada em</dt><dd>{when(t.created_at)}</dd>
+              </dl>
+            </details>
             {#if t.blocker}
               <p class="err-muted" role="note">Não pode ser reenviada agora: {t.blocker}</p>
             {:else}
-              <form method="POST" action="?/retryTask" use:enhance={after(t.id)}>
+              <form method="POST" action="?/retryTask&tab=erros" use:enhance={after(t.id)}>
                 <input type="hidden" name="task_id" value={t.id} />
                 <button type="submit" class="err-btn" disabled={busyId !== ''}>
                   {busyId === t.id ? 'Reenviando…' : t.state === 'BLOCKED' ? 'Desbloquear e tentar agora' : 'Tentar agora'}
@@ -212,5 +256,11 @@
   .err-dl dt { color: #a1a1aa; }
   .err-dl dd { margin: 0; overflow-wrap: anywhere; }
   .err-reason { font-family: monospace; font-size: 0.8rem; white-space: pre-wrap; }
+  .err-list-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.8rem 0 0.4rem; }
+  .err-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; padding: 0.2rem 0.6rem; border-radius: 999px; background: rgba(212,175,55,0.12); border: 1px solid rgba(212,175,55,0.35); font-size: 0.8rem; }
+  .err-info { margin: 0.5rem 0; padding: 0.5rem 0.7rem; border-radius: 8px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); color: #bae6fd; font-size: 0.85rem; }
+  .err-links { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0.3rem 0; }
+  .err-tech { margin: 0.4rem 0; }
+  .err-tech > summary { cursor: pointer; color: #a1a1aa; font-size: 0.8rem; min-height: 36px; display: inline-flex; align-items: center; }
   @media (max-width: 480px) { .err-dl { grid-template-columns: 1fr; } }
 </style>

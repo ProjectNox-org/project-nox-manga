@@ -44,29 +44,75 @@ const GAP_ROWS = `
     ) t ON true
   )`;
 
-// per-work aggregates of every analyzed work (a work is analyzed once a source confirms one of its chapters and the
-// reader has at least one of its chapters); the panel filters and pages these in memory
+// Direct optimized fallback summary (used when persistent cache table is absent, e.g. isolated fixtures)
 export const GAPS_SUMMARY_SQL = `
-WITH ${GAP_ROWS},
-analyzed AS (
-  SELECT lp.work_id FROM last_pos lp
-  WHERE EXISTS (SELECT 1 FROM public.importer_lite_chapter_sources s WHERE s.work_id = lp.work_id AND s.confirmed AND s.has_chapter)
+WITH empty_pub AS MATERIALIZED (
+  SELECT c.id FROM public.chapters c
+  WHERE c.published_at IS NOT NULL
+    AND ($1::uuid IS NULL OR c.work_id = $1::uuid)
+    AND NOT EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id)
+),
+readable AS MATERIALIZED (
+  SELECT c.work_id, ${POS('c.chapter_order_key')} AS pos
+  FROM public.chapters c
+  WHERE c.published_at IS NOT NULL
+    AND ($1::uuid IS NULL OR c.work_id = $1::uuid)
+    AND c.id NOT IN (SELECT id FROM empty_pub)
+),
+last_pos AS MATERIALIZED (SELECT work_id, max(pos) AS max_pos FROM readable GROUP BY work_id),
+missing AS MATERIALIZED (
+  SELECT s.work_id, ${POS('s.order_key')} AS pos, min(s.canonical_chapter_key) AS chapter_key,
+         bool_or(split_part(s.canonical_chapter_key, '|', 3) = 'special') AS special
+  FROM public.importer_lite_chapter_sources s
+  JOIN last_pos lp ON lp.work_id = s.work_id
+  WHERE s.confirmed AND s.has_chapter
+    AND s.order_key < lp.max_pos
+    AND ${POS('s.order_key')} < lp.max_pos
+    AND NOT EXISTS (SELECT 1 FROM readable r WHERE r.work_id = s.work_id AND r.pos = ${POS('s.order_key')})
+  GROUP BY 1, 2
+),
+open_tasks AS MATERIALIZED (
+  SELECT DISTINCT ON (t.work_id, t.chapter_key) t.work_id, t.chapter_key, t.state
+  FROM public.importer_lite_tasks t
+  WHERE t.task_type = 'IMPORT_CHAPTER'
+    AND t.state IN ('READY', 'RUNNING', 'RETRY_WAIT', 'BLOCKED')
+    AND t.work_id IN (SELECT DISTINCT work_id FROM missing)
+  ORDER BY t.work_id, t.chapter_key, t.updated_at DESC
 ),
 per_work AS (
-  SELECT g.work_id,
-         (count(*) FILTER (WHERE NOT g.special))::int AS gaps,
-         (count(*) FILTER (WHERE NOT g.special AND g.state IN ('READY', 'RUNNING', 'RETRY_WAIT')))::int AS reconciling,
-         (count(*) FILTER (WHERE NOT g.special AND g.state = 'BLOCKED'))::int AS blocked,
-         (count(*) FILTER (WHERE g.special))::int AS specials,
-         (array_agg(split_part(g.chapter_key, '|', 4) ORDER BY g.pos) FILTER (WHERE NOT g.special))[1:6] AS first_missing
-  FROM gap g GROUP BY g.work_id
+  SELECT m.work_id,
+         (count(*) FILTER (WHERE NOT m.special))::int AS gaps,
+         (count(*) FILTER (WHERE NOT m.special AND ot.state IN ('READY', 'RUNNING', 'RETRY_WAIT')))::int AS reconciling,
+         (count(*) FILTER (WHERE NOT m.special AND ot.state = 'BLOCKED'))::int AS blocked,
+         (count(*) FILTER (WHERE m.special))::int AS specials,
+         coalesce((array_agg(split_part(m.chapter_key, '|', 4) ORDER BY m.pos) FILTER (WHERE NOT m.special))[1:6], '{}'::text[]) AS first_missing
+  FROM missing m
+  LEFT JOIN open_tasks ot ON ot.work_id = m.work_id AND ot.chapter_key = m.chapter_key
+  GROUP BY m.work_id
+),
+analyzed AS (
+  SELECT DISTINCT s.work_id
+  FROM public.importer_lite_chapter_sources s
+  JOIN last_pos lp ON lp.work_id = s.work_id
+  WHERE s.confirmed AND s.has_chapter
 )
 SELECT a.work_id, w.title, w.slug,
        coalesce(p.gaps, 0) AS gaps, coalesce(p.reconciling, 0) AS reconciling, coalesce(p.blocked, 0) AS blocked,
-       coalesce(p.specials, 0) AS specials, coalesce(p.first_missing, '{}') AS first_missing
+       coalesce(p.specials, 0) AS specials, coalesce(p.first_missing, '{}'::text[]) AS first_missing
 FROM analyzed a
 JOIN public.works w ON w.id = a.work_id
 LEFT JOIN per_work p ON p.work_id = a.work_id`;
+
+export const GAPS_SUMMARY_META_SQL = `
+SELECT computed_at, duration_ms, analyzed_works, works_with_gaps
+FROM public.importer_gaps_summary_meta
+WHERE id = 1`;
+
+export const GAPS_SUMMARY_TABLE_SQL = `
+SELECT work_id, title, slug, gaps, reconciling, blocked, specials, first_missing
+FROM public.importer_gaps_summary`;
+
+export const GAPS_SUMMARY_REFRESH_SQL = `SELECT public.refresh_importer_gaps_summary() AS computed_at`;
 
 // every missing chapter of one work, with its sources and the Importer task that would fill it
 export const GAPS_WORK_SQL = `

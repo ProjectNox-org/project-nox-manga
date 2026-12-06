@@ -477,7 +477,8 @@ export async function executeYugabyteSql<T = any>(
   query: string,
   params: any[] = [],
   platformEnv?: any,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { queryTimeoutMs?: number }
 ): Promise<SqlResponse<T>> {
   // Enforce permanent architectural storage sieve on write queries
   const sieveCheck = enforceSieveSqlParams(query, params);
@@ -503,6 +504,32 @@ export async function executeYugabyteSql<T = any>(
   if (connectionString) {
     if (isNode) {
       if (signal?.aborted) throw new Error(QUERY_ABORTED);
+      const customTimeout = options?.queryTimeoutMs ? Math.min(45_000, Math.max(1000, Math.floor(options.queryTimeoutMs))) : null;
+      if (customTimeout) {
+        const client = new Client({
+          connectionString,
+          connectionTimeoutMillis: 5000,
+          query_timeout: customTimeout,
+        });
+        attachClientErrorHandler(client);
+        const onAbort = () => {
+          if (!destroyClientStream(client)) void client.end().catch(() => {});
+        };
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          await client.connect();
+          if (signal?.aborted) throw new Error(QUERY_ABORTED);
+          const res = await client.query(query, params);
+          return {
+            rows: res.rows || [],
+            rowCount: res.rowCount ?? (res.rows ? res.rows.length : 0),
+          };
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+          await client.end().catch(() => {});
+        }
+      }
       const pool = getSharedPool(connectionString);
       const client = await raceWithAbort(pool.connect(), signal, (late) => late.release());
       // The signal may fire while the pool is handing us a connection. Release

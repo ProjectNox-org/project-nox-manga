@@ -8,8 +8,29 @@ import { loadSupportedSources } from '$lib/server/importer-supported-sources';
 // works.search_text, which holds the accent-free title and the aliases, with its trigram index) or by a pasted link
 // matched against the Importer's mappings. Nothing is created here.
 const WORK_FIELDS = `w.id, w.title, w.slug, w.cover_id,
+  w.aliases, left(coalesce(w.synopsis, ''), 220) AS synopsis, w.kind, w.status, w.release_year, w.age_rating,
   (SELECT count(*)::int FROM public.chapters c WHERE c.work_id = w.id AND c.published_at IS NOT NULL) AS chapters,
+  (SELECT count(*)::int FROM public.importer_lite_tasks t
+   WHERE t.work_id = w.id AND t.state IN ('READY', 'RUNNING', 'RETRY_WAIT') AND NOT t.monitoring
+     AND NOT (t.payload ? 'metadataEnrichmentVersion') AND coalesce(t.reason, '') <> 'PAUSED_FOR_V7_CODE_AUDIT') AS pending_tasks,
+  EXISTS (SELECT 1 FROM public.importer_lite_tasks t WHERE t.work_id = w.id) AS tracked,
   (SELECT coalesce(json_agg(DISTINCT m.source), '[]') FROM public.importer_work_mappings m WHERE m.work_id = w.id) AS sources,
+  (SELECT coalesce(json_agg(sl ORDER BY sl.name), '[]') FROM (
+     SELECT DISTINCT ON (m.source)
+            m.source AS id, coalesce(s.name, m.source) AS name,
+            CASE WHEN s.base_url ~ '^https://[^\\s"<>]+$' THEN s.base_url END AS base_url,
+            m.source_work_id, m.source_slug,
+            CASE
+              WHEN split_part(m.source_work_id, '|', 1) ~ '^https://[^\\s"<>]+$' THEN split_part(m.source_work_id, '|', 1)
+              WHEN s.base_url ~ '^https://[^\\s"<>]+$' AND coalesce(nullif(m.source_slug, ''), nullif(split_part(m.source_work_id, '|', 1), '')) IS NOT NULL
+                THEN regexp_replace(s.base_url, '/+$', '') || '/obra/' || coalesce(nullif(m.source_slug, ''), split_part(m.source_work_id, '|', 1))
+              WHEN s.base_url ~ '^https://[^\\s"<>]+$' THEN s.base_url
+            END AS url
+     FROM public.importer_work_mappings m
+     LEFT JOIN public.importer_sources s ON s.id = m.source
+     WHERE m.work_id = w.id
+     ORDER BY m.source, m.updated_at DESC
+  ) sl) AS source_links,
   EXISTS (SELECT 1 FROM public.importer_staff_requests r WHERE r.work_id = w.id AND r.status IN ('QUEUED', 'IMPORTING', 'RETRYING')) AS prioritized`;
 
 const toCandidate = (w: any, extra: Record<string, unknown> = {}) => ({
@@ -17,8 +38,17 @@ const toCandidate = (w: any, extra: Record<string, unknown> = {}) => ({
   title: w.title,
   slug: w.slug,
   coverId: w.cover_id,
+  aliases: Array.isArray(w.aliases) ? w.aliases.slice(0, 4) : [],
+  synopsis: w.synopsis || '',
+  kind: w.kind || null,
+  status: w.status || null,
+  releaseYear: w.release_year || null,
+  ageRating: Number(w.age_rating ?? 0),
   chapters: Number(w.chapters || 0),
+  pendingTasks: Number(w.pending_tasks || 0),
+  tracked: w.tracked ?? true,
   sources: w.sources || [],
+  sourceLinks: w.source_links || [],
   prioritized: Boolean(w.prioritized),
   ...extra,
 });
@@ -51,14 +81,17 @@ async function byLink(q: string, ownHost: string, env: any) {
   if (!src?.enabled) {
     return { isUrl: true, candidates: [], error: `A fonte ${src?.name || link.provider} está desativada no Importer; links dela não podem ser priorizados. Busque a obra pelo título ou use o link de outra fonte.` };
   }
-  // first path segment (from the end) that a mapping knows; a chapter link resolves through its work part
+  // first path segment (from the end) that a mapping knows; supports composite "id|slug" and full-URL source_work_id
+  const matchTokens = [...new Set([...link.segments, link.cleanUrl, link.cleanUrl.replace(/\/+$/, '')])];
   const { rows } = await executeYugabyteSql(
     `SELECT DISTINCT ON (w.id) ${WORK_FIELDS}, m.source_work_id, array_position($2::text[], s.seg) AS rank
      FROM unnest($2::text[]) AS s(seg)
-     JOIN public.importer_work_mappings m ON m.source = $1 AND (m.source_slug = s.seg OR m.source_work_id = s.seg)
+     JOIN public.importer_work_mappings m
+       ON m.source = $1
+      AND (m.source_slug = s.seg OR m.source_work_id = s.seg OR split_part(m.source_work_id, '|', 1) = s.seg)
      JOIN public.works w ON w.id = m.work_id
      ORDER BY w.id, rank`,
-    [link.provider, link.segments],
+    [link.provider, matchTokens],
     env
   );
   if (!rows.length) {

@@ -68,7 +68,7 @@ describe('importer priority search (B-010)', () => {
       .mockResolvedValueOnce({ rows: [{ id: 'w1', title: 'Obra', slug: 'obra', cover_id: null, chapters: 3, sources: ['mangaflix'], prioritized: false, source_work_id: 'solo-leveling', rank: 1 }] });
     const ok = await (await call('https://www.mangaflix.net/obra/solo-leveling')).json();
     expect(ok).toMatchObject({ isUrl: true, candidates: [{ workId: 'w1', matchedBy: 'mangaflix · id solo-leveling' }] });
-    expect(executeYugabyteSql.mock.calls[1][1]).toEqual(['mangaflix', ['solo-leveling', 'obra']]);
+    expect(executeYugabyteSql.mock.calls[1][1]).toEqual(['mangaflix', ['solo-leveling', 'obra', 'https://www.mangaflix.net/obra/solo-leveling']]);
 
     executeYugabyteSql.mockReset();
     executeYugabyteSql.mockResolvedValueOnce({ rows: [{ id: 'mangaflix', name: 'MangaFlix', base_url: 'https://mangaflix.net', enabled: true, status: 'ACTIVE' }] });

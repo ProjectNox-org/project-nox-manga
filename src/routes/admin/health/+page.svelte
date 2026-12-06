@@ -113,8 +113,12 @@
               <AlertOctagon size={15} /> 🔴 SAÚDE GERAL: {data.overall.statusLabel}
             {/if}
           </span>
-          <span class="trend-chip">24h: {data.overall.trend24h}</span>
-          <span class="trend-chip">7d: {data.overall.trend7d}</span>
+          {#if data.overall.trend24h && data.overall.trend24h !== 'Sem histórico'}
+            <span class="trend-chip">24h: {data.overall.trend24h}</span>
+          {/if}
+          {#if data.overall.trend7d && data.overall.trend7d !== 'Sem histórico'}
+            <span class="trend-chip">7d: {data.overall.trend7d}</span>
+          {/if}
           <span class="timestamp-label" class:stale={dataAgeMs > STALE_AFTER_MS}>
             Atualizado: {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')}{dataAgeMs > STALE_AFTER_MS ? ` — desatualizado há ${Math.round(dataAgeMs / 60_000)} min` : ''}
           </span>
@@ -183,9 +187,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.database.summary}</p>
+      {#if data.components.database.trend24h && data.components.database.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.database.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('database')}>
         <span>{openCards['database'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['database']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -215,9 +221,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.web.summary}</p>
+      {#if data.components.web.trend24h && data.components.web.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.web.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('web')}>
         <span>{openCards['web'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['web']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -247,9 +255,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.mobile.summary}</p>
+      {#if data.components.mobile.trend24h && data.components.mobile.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.mobile.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('mobile')}>
         <span>{openCards['mobile'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['mobile']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -279,9 +289,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.importer.summary}</p>
+      {#if data.components.importer.trend24h && data.components.importer.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.importer.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('importer')}>
         <span>{openCards['importer'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['importer']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -311,9 +323,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.storage.summary}</p>
+      {#if data.components.storage.trend24h && data.components.storage.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.storage.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('storage')}>
         <span>{openCards['storage'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['storage']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -343,9 +357,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.sources.summary}</p>
+      {#if data.components.sources.trend24h && data.components.sources.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.sources.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('sources')}>
         <span>{openCards['sources'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['sources']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -375,9 +391,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.auth.summary}</p>
+      {#if data.components.auth.trend24h && data.components.auth.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.auth.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('auth')}>
         <span>{openCards['auth'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['auth']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -407,9 +425,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.reader.summary}</p>
+      {#if data.components.reader.trend24h && data.components.reader.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.reader.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('reader')}>
         <span>{openCards['reader'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['reader']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -439,9 +459,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.postgrest.summary}</p>
+      {#if data.components.postgrest.trend24h && data.components.postgrest.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.postgrest.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('postgrest')}>
         <span>{openCards['postgrest'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['postgrest']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -471,9 +493,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.emails.summary}</p>
+      {#if data.components.emails.trend24h && data.components.emails.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.emails.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('emails')}>
         <span>{openCards['emails'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['emails']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -503,9 +527,11 @@
         </span>
       </div>
       <p class="human-summary">{data.components.readiness.summary}</p>
+      {#if data.components.readiness.trend24h && data.components.readiness.trend24h !== 'Sem histórico'}
       <div class="trend-row">
         <span class="trend-text">Últimas 24h: {data.components.readiness.trend24h}</span>
       </div>
+      {/if}
       <button class="btn-details-toggle" onclick={() => toggleCard('readiness')}>
         <span>{openCards['readiness'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
         {#if openCards['readiness']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
@@ -522,8 +548,45 @@
         </div>
       {/if}
     </div>
+
+    <!-- 12. Publicação & Backlog -->
+    {#if data.components.publication}
+    <div class="metric-card">
+      <div class="card-header">
+        <div class="icon-bubble"><Layers size={18} /></div>
+        <h3>{data.components.publication.title}</h3>
+      </div>
+      <div class="human-headline">
+        <span class="human-badge {getStatusClass(data.components.publication.status)}">
+          {getStatusIcon(data.components.publication.status)} {data.components.publication.statusLabel}
+        </span>
+      </div>
+      <p class="human-summary">{data.components.publication.summary}</p>
+      {#if data.components.publication.trend24h && data.components.publication.trend24h !== 'Sem histórico'}
+      <div class="trend-row">
+        <span class="trend-text">Últimas 24h: {data.components.publication.trend24h}</span>
+      </div>
+      {/if}
+      <button class="btn-details-toggle" onclick={() => toggleCard('publication')}>
+        <span>{openCards['publication'] ? 'Ocultar detalhes' : 'Ver detalhes'}</span>
+        {#if openCards['publication']}<ChevronUp size={15} />{:else}<ChevronDown size={15} />{/if}
+      </button>
+      {#if openCards['publication']}
+        <div class="card-details">
+          <p class="derivation-hint"><Info size={13} class="inline-icon" /> {data.components.publication.derivation}</p>
+          {#each Object.entries(data.components.publication.details) as [k, v] (k)}
+            <div class="detail-row">
+              <span>{k}</span>
+              <strong>{v}</strong>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+    {/if}
   </div>
 
+  {#if data.slowQueries?.length > 0}
   <!-- Technical Telemetry Section: Top Slow Queries -->
   <section class="health-section">
     <div class="section-title-row">
@@ -548,16 +611,14 @@
               <td class="text-right font-mono">{q.mean_ms} ms</td>
               <td class="text-right font-mono">{q.max_ms} ms</td>
             </tr>
-          {:else}
-            <tr>
-              <td colspan="4" class="text-center empty-cell">Nenhuma query lenta registrada.</td>
-            </tr>
           {/each}
         </tbody>
       </table>
     </div>
   </section>
+  {/if}
 
+  {#if data.incidents?.length > 0}
   <!-- Incident History Section -->
   <section class="health-section">
     <div class="section-title-row">
@@ -579,6 +640,7 @@
       {/each}
     </div>
   </section>
+  {/if}
 </div>
 
 <style>

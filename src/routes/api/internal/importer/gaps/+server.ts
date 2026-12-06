@@ -2,7 +2,14 @@ import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
-import { GAPS_RECOVERED_SQL, GAPS_SUMMARY_SQL, GAPS_WORK_SQL } from '$lib/server/importer-gaps-sql';
+import {
+  GAPS_RECOVERED_SQL,
+  GAPS_SUMMARY_META_SQL,
+  GAPS_SUMMARY_REFRESH_SQL,
+  GAPS_SUMMARY_SQL,
+  GAPS_SUMMARY_TABLE_SQL,
+  GAPS_WORK_SQL,
+} from '$lib/server/importer-gaps-sql';
 import { filterGapWorks, GAP_FILTERS, imageHeadKind, type GapFilter } from '$lib/importer-gaps';
 
 const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
@@ -13,6 +20,10 @@ const PAGE = 25;
 // shortcut: 120 pages per call keeps /media's Telegram subrequests under the Worker per-invocation limit; the client
 // asks for the next batch (`proximo`) until done.
 const IMAGE_BATCH = 120;
+const STALE_AFTER_MS = 6 * 60_000;
+const REFRESH_COOLDOWN_MS = 30_000;
+let lastRefreshAttemptAt = 0;
+let backgroundRefresh: Promise<void> | null = null;
 
 // B-098: open every page of the work's published chapters the way the reader does (/media/{id}, same session) and
 // report the ones that do not answer with image bytes
@@ -49,13 +60,60 @@ async function checkImages(fetch: typeof globalThis.fetch, workId: string, from:
   return { total: rows.length, desde: from, verificadas: batch.length, proximo: done < rows.length ? done : null, quebradas };
 }
 
-// shortcut: one full scan of chapters, pages and the 1.5 M source rows (~4.6 s on prod, 2026-12-04, under the 8 s query
-// timeout), shared by every viewer for 5 min; move to an Importer-written summary table if it nears 8 s.
+function triggerBackgroundRefresh(env: any) {
+  if (backgroundRefresh || Date.now() - lastRefreshAttemptAt < REFRESH_COOLDOWN_MS) return;
+  lastRefreshAttemptAt = Date.now();
+  backgroundRefresh = (async () => {
+    try {
+      await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
+      store.delete('gaps');
+    } catch (err: any) {
+      console.warn('[IMPORTER_GAPS_BG_REFRESH_FAIL]', err?.message || err);
+    } finally {
+      backgroundRefresh = null;
+    }
+  })();
+}
+
+// Reads persistent importer_gaps_summary (<30ms) with stale-while-revalidate >6min, falling back to GAPS_SUMMARY_SQL
+// only when the persistent cache table does not exist.
 async function summary(env: any, fresh: boolean) {
-  if (fresh) store.delete('gaps');
-  return withSingleFlightCache(store, flights, 'gaps', 5 * 60_000, async () => {
-    const { rows } = await executeYugabyteSql(GAPS_SUMMARY_SQL, [null], env);
-    return { computedAt: new Date().toISOString(), works: rows };
+  if (fresh) {
+    if (Date.now() - lastRefreshAttemptAt >= REFRESH_COOLDOWN_MS) {
+      lastRefreshAttemptAt = Date.now();
+      try {
+        await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
+      } catch (err: any) {
+        if (!/does not exist|42P01/i.test(String(err?.message || ''))) throw err;
+      }
+    }
+    store.delete('gaps');
+  }
+  return withSingleFlightCache(store, flights, 'gaps', 60_000, async () => {
+    try {
+      const [{ rows: metaRows }, { rows }] = await Promise.all([
+        executeYugabyteSql(GAPS_SUMMARY_META_SQL, [], env),
+        executeYugabyteSql(GAPS_SUMMARY_TABLE_SQL, [], env),
+      ]);
+      const meta = metaRows[0];
+      if (!meta && rows.length === 0) {
+        lastRefreshAttemptAt = Date.now();
+        const refreshed = await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
+        const { rows: populated } = await executeYugabyteSql(GAPS_SUMMARY_TABLE_SQL, [], env);
+        return { computedAt: refreshed.rows[0]?.computed_at || new Date().toISOString(), works: populated };
+      }
+      const computedAt = meta?.computed_at ? new Date(meta.computed_at).toISOString() : new Date().toISOString();
+      if (Date.now() - Date.parse(computedAt) > STALE_AFTER_MS) {
+        triggerBackgroundRefresh(env);
+      }
+      return { computedAt, works: rows };
+    } catch (err: any) {
+      if (/does not exist|42P01/i.test(String(err?.message || ''))) {
+        const { rows } = await executeYugabyteSql(GAPS_SUMMARY_SQL, [null], env, undefined, { queryTimeoutMs: 40_000 });
+        return { computedAt: new Date().toISOString(), works: rows };
+      }
+      throw err;
+    }
   });
 }
 
