@@ -13,7 +13,7 @@ describe('admin panel polish regressions', () => {
   it('keeps every Scan card action in an adaptive grid instead of clipping a single row', () => {
     expect(scansPage).toContain('grid-template-columns: repeat(2, minmax(0, 1fr))');
     expect(scansPage).toContain('flex: 1 1 100%');
-    expect(scansPage).toContain('<span>Editar</span>');
+    expect(scansPage).toContain('<span>Configurar</span>');
     expect(scansPage).toContain('<span>Excluir</span>');
   });
 
