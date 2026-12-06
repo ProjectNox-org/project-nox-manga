@@ -5,7 +5,7 @@ import path from 'node:path';
 import { editor } from '$lib/server/db';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
 import { planStagedZipArchive } from '$lib/server/manual-upload-archive';
-import type { StagedChapterPlanFile } from '$lib/server/manual-upload-worker';
+import { cleanupJobStagingDir, type StagedChapterPlanFile } from '$lib/server/manual-upload-worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,19 +16,21 @@ export const POST = async ({ params, locals, platform }: any) => {
 
   const jobRes = await executeYugabyteSql<{
     id: string;
+    created_by: string;
     work_id: string;
     status: string;
     conflict_mode: 'skip' | 'replace' | 'select';
     staging_path: string | null;
     source_filename: string | null;
   }>(
-    `SELECT id, work_id, status, conflict_mode, staging_path, source_filename
+    `SELECT id, created_by, work_id, status, conflict_mode, staging_path, source_filename
      FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
     [jobId],
     platform?.env
   );
   const job = jobRes.rows?.[0];
   if (!job || !job.staging_path) error(404, 'Lote não encontrado.');
+  if (job.created_by !== locals.user?.id) error(403, 'Apenas o autor deste lote pode analisá-lo.');
   if (!['UPLOADING', 'PLANNING', 'AWAITING_CONFIRM'].includes(job.status)) {
     error(409, 'Este lote já foi iniciado ou encerrado.');
   }
@@ -174,6 +176,7 @@ export const POST = async ({ params, locals, platform }: any) => {
       [jobId, msg.slice(0, 300)],
       platform?.env
     ).catch(() => {});
+    await cleanupJobStagingDir(job.staging_path);
     error(400, msg);
   }
 };

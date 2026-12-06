@@ -1,25 +1,12 @@
 
 import { buildWorkSearchCondition } from './search-helper.js';
+import { papel, temAcessoScan, usuario } from './scan-auth.js';
 
 export default async function scan2Routes(app, pool) {
-  async function usuario(req) {
-    const tok = req.cookies?.['nox-auth-token'];
-    if (!tok) return null;
-    const { rows } = await pool.query(
-      `SELECT u.id, u.email FROM public.api_session s JOIN auth.users u ON u.id = s.user_id
-        WHERE s.token = $1 AND s.expires_at > now() LIMIT 1`, [tok]);
-    return rows[0] || null;
-  }
-  async function papel(uid) {
-    if (!uid) return null;
-    const { rows } = await pool.query(
-      `SELECT role FROM public.access_roles WHERE user_id = $1 AND COALESCE(suspended,false) = false LIMIT 1`, [uid]);
-    return rows[0]?.role || null;
-  }
-  const GESTAO = ['ADMIN', 'STAFF_SITE', 'EDITOR', 'GERENTE'];
+  const GESTAO = ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'];
 
   app.get('/api/scan/works/search', async (req, reply) => {
-    const u = await usuario(req);
+    const u = await usuario(req, pool);
     if (!u) return reply.code(401).send({ erro: 'sem_sessao' });
     const q = String(req.query.q || '').trim();
     if (q.length < 2) return reply.code(400).send({ erro: 'busca_curta' });
@@ -31,9 +18,9 @@ export default async function scan2Routes(app, pool) {
   });
 
   app.post('/api/scan/cadastrar', async (req, reply) => {
-    const u = await usuario(req);
+    const u = await usuario(req, pool);
     if (!u) return reply.code(401).send({ erro: 'sem_sessao' });
-    const p = await papel(u.id);
+    const p = await papel(pool, u.id);
     if (!GESTAO.includes(p)) return reply.code(403).send({ erro: 'sem_permissao' });
     const nome = String(req.body?.name || '').trim();
     if (nome.length < 3) return reply.code(400).send({ erro: 'nome_invalido' });
@@ -48,8 +35,11 @@ export default async function scan2Routes(app, pool) {
   });
 
   app.get('/api/scan/module', async (req, reply) => {
+    const u = await usuario(req, pool);
+    if (!u) return reply.code(401).send({ erro: 'sem_sessao' });
     const sid = String(req.query.scan_id || '');
     if (!/^[0-9a-f-]{36}$/i.test(sid)) return reply.code(400).send({ erro: 'scan_invalido' });
+    if (!(await temAcessoScan(pool, u.id, sid))) return reply.code(403).send({ erro: 'sem_permissao' });
     const etapa = req.query.stage ? String(req.query.stage) : null;
     const { rows } = await pool.query(
       `SELECT c.id, c.chapter_number, c.chapter_label, c.status, c.current_stage_slug, c.priority,
@@ -61,13 +51,14 @@ export default async function scan2Routes(app, pool) {
   });
 
   app.post('/api/scan/pipeline/seen', async (req, reply) => {
-    const u = await usuario(req);
+    const u = await usuario(req, pool);
     if (!u) return reply.code(401).send({ erro: 'sem_sessao' });
     const sid = String(req.body?.scan_id || '');
     const cap = String(req.body?.production_chapter_id || '');
     const etapa = String(req.body?.stage_slug || '');
     if (!/^[0-9a-f-]{36}$/i.test(sid) || !/^[0-9a-f-]{36}$/i.test(cap) || !etapa)
       return reply.code(400).send({ erro: 'dados_invalidos' });
+    if (!(await temAcessoScan(pool, u.id, sid))) return reply.code(403).send({ erro: 'sem_permissao' });
     const { rows } = await pool.query(
       `INSERT INTO public.scan_pipeline_stage_seen
          (id, user_id, scan_id, production_chapter_id, chapter_stage_id, stage_slug, availability_version, seen_at)
@@ -78,10 +69,11 @@ export default async function scan2Routes(app, pool) {
   });
 
   app.get('/api/scan/attachments', async (req, reply) => {
-    const u = await usuario(req);
+    const u = await usuario(req, pool);
     if (!u) return reply.code(401).send({ erro: 'sem_sessao' });
     const sid = String(req.query.scan_id || '');
     if (!/^[0-9a-f-]{36}$/i.test(sid)) return reply.code(400).send({ erro: 'scan_invalido' });
+    if (!(await temAcessoScan(pool, u.id, sid))) return reply.code(403).send({ erro: 'sem_permissao' });
     const { rows } = await pool.query(
       `SELECT id, context_type, context_id, original_filename, mime_type, size, storage_provider, created_at
          FROM public.scan_attachments WHERE scan_id = $1 ORDER BY created_at DESC LIMIT 100`, [sid]);

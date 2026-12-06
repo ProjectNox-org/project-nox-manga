@@ -43,15 +43,36 @@ async function usuario(req, pool) {
   return rows[0] || null;
 }
 
+const STAFF_UPLOAD_ROLES = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE', 'EDITOR']);
+
+function scrubToken(s) {
+  return String(s || '').replace(/bot\d{6,12}:[A-Za-z0-9_-]+/g, 'bot[REDACTED]');
+}
+
+async function enviandoComPapel(pool, uid) {
+  if (!uid) return 'USER';
+  const { rows } = await pool.query(
+    `SELECT role, suspended FROM public.access_roles WHERE user_id = $1 LIMIT 1`,
+    [uid]
+  );
+  if (!rows[0] || rows[0].suspended) return 'USER';
+  return String(rows[0].role || 'USER').toUpperCase();
+}
+
 async function enviarTelegram(token, chatId, buf, mime, nome) {
   const fd = new FormData();
   fd.append('chat_id', String(chatId));
   fd.append('document', new Blob([buf], { type: mime }), nome);
-  const r = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
-    method: 'POST', body: fd, signal: AbortSignal.timeout(60000)
-  });
+  let r;
+  try {
+    r = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
+      method: 'POST', body: fd, signal: AbortSignal.timeout(60000)
+    });
+  } catch {
+    throw new Error('telegram_transport');
+  }
   const j = await r.json().catch(() => ({ ok: false }));
-  if (!j.ok) throw new Error('telegram: ' + (j.description || 'falha'));
+  if (!j.ok) throw new Error('telegram: ' + scrubToken(j.description || 'falha'));
   return j.result;
 }
 
@@ -76,6 +97,10 @@ export default async function uploadRoutes(app, pool) {
   async function guardar(req, reply, finalidade) {
     const u = await usuario(req, pool);
     if (!u) return reply.code(401).send({ ok: false, error: 'sem_sessao' });
+    if (finalidade === 'editorial') {
+      const role = await enviandoComPapel(pool, u.id);
+      if (!STAFF_UPLOAD_ROLES.has(role)) return reply.code(403).send({ ok: false, error: 'sem_permissao' });
+    }
     let buf = req.body, mime = String(req.headers['content-type'] || '').split(';')[0].trim();
     if (Buffer.isBuffer(buf) && buf.length > 12 && buf[0] === 0x7b) {
       try { const j = JSON.parse(buf.toString()); if (j.base64) { buf = Buffer.from(j.base64, 'base64'); mime = j.mime || mime; } } catch (e) {}
@@ -110,8 +135,8 @@ export default async function uploadRoutes(app, pool) {
     } catch (e) {
       await pool.query('select public.record_shard_upload_result($1,$2,$3,$4,$5,$6)',
         [shard.id, false, Date.now() - t0, buf.length, 502, null]);
-      req.log.error({ err: String(e.message), shard: shard.bot_reference }, 'upload telegram falhou');
-      return reply.code(502).send({ ok: false, error: 'telegram_falhou', detalhe: String(e.message).slice(0, 120) });
+      req.log.error({ err: scrubToken(e?.message), shard: shard.bot_reference }, 'upload telegram falhou');
+      return reply.code(502).send({ ok: false, error: 'telegram_falhou' });
     }
     const fileId = enviado.document.file_id;
     const msgId = enviado.message_id;

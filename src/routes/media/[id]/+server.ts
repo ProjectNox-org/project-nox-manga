@@ -118,9 +118,11 @@ function buildCandidateBotRefs(primaryBotRef: string, storedBotRef?: string | nu
   }
   const candidates = [
     normalizedPrimary,
+    normalizedPrimary === 'MANGA_STORAGE_01' ? 'MANGA_STORAGE_01_LEGACY' : null,
     storedBotRef ? normalizeBotReference(storedBotRef) : null,
     deducedBotRef ? normalizeBotReference(deducedBotRef) : null,
     'MANGA_STORAGE_01',
+    'MANGA_STORAGE_01_LEGACY',
     'MANGA_STORAGE_2',
     'OVERFLOW_STORAGE'
   ].filter((ref): ref is string => Boolean(ref) && ref !== 'PRODUCTION_STORAGE');
@@ -698,7 +700,11 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
       }
 
       try {
-        downloaded = await downloadTelegramMedia(client, media.provider_key);
+        const resBody = await downloadTelegramMedia(client, media.provider_key);
+        if (!resBody) {
+          throw new Error('empty_media_stream');
+        }
+        downloaded = resBody;
         resolvedBotRef = candidateRef;
         break;
       } catch (err) {
@@ -731,7 +737,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
 
     body = downloaded;
     downloadBotRef = resolvedBotRef;
-    if (resolvedBotRef !== botRef && resolvedBotRef !== 'PRODUCTION_STORAGE') {
+    if (resolvedBotRef !== botRef && resolvedBotRef !== 'PRODUCTION_STORAGE' && resolvedBotRef !== 'MANGA_STORAGE_01_LEGACY') {
       // Self-heal DB mapping asynchronously/safely within request lifecycle
       try {
         await executeYugabyteSql(

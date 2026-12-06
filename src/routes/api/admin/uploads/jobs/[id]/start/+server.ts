@@ -21,11 +21,12 @@ export const POST = async ({ params, request, locals, platform }: any) => {
 
   const result = await withYugabyteTransaction(platform?.env, async (client) => {
     const jobRes = await client.query(
-      `SELECT id, status FROM public.manual_upload_jobs WHERE id = $1::uuid FOR UPDATE`,
+      `SELECT id, created_by, status FROM public.manual_upload_jobs WHERE id = $1::uuid FOR UPDATE`,
       [jobId]
     );
     const job = jobRes.rows?.[0];
     if (!job) error(404, 'Lote não encontrado.');
+    if (job.created_by !== locals.user?.id) error(403, 'Apenas o autor deste lote pode iniciá-lo.');
     if (job.status !== 'AWAITING_CONFIRM') {
       error(409, 'Este lote não está aguardando início.');
     }

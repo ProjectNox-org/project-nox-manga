@@ -10,7 +10,13 @@ export const GET = async ({ params, locals, platform }: any) => {
   if (!UUID_RE.test(id)) error(400, 'jobId inválido.');
 
   const jobRes = await executeYugabyteSql(
-    `SELECT * FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
+    `SELECT id, work_id, created_by, mode, conflict_mode, status,
+            source_filename, source_size_bytes, uploaded_bytes,
+            total_chapters, processed_chapters, published_chapters, replaced_chapters,
+            skipped_chapters, failed_chapters, total_pages, processed_pages,
+            converted_webp_pages, original_bytes, final_bytes, error_message,
+            started_at, finished_at, created_at, updated_at
+     FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
     [id],
     platform?.env
   );

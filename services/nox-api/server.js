@@ -37,11 +37,22 @@ async function userFromRequest(req) {
   return rows[0] || null;
 }
 
-app.get('/health', async () => {
-  const { rows } = await pool.query('select now() as now, (select count(*) from auth.users) as users');
-  return { ok: true, db: rows[0].now, users: Number(rows[0].users) };
+app.get('/health', async (_req, reply) => {
+  try {
+    await pool.query('select 1');
+    return { ok: true };
+  } catch {
+    return reply.code(503).send({ ok: false });
+  }
 });
-app.get('/api/health', async () => { try { const r = await pool.query('select count(*)::int as users from auth.users'); return { ok: true, users: r.rows[0].users }; } catch (e) { return { ok: false, erro: e.message }; } });
+app.get('/api/health', async (_req, reply) => {
+  try {
+    await pool.query('select 1');
+    return { ok: true };
+  } catch {
+    return reply.code(503).send({ ok: false });
+  }
+});
 
 
 // cadastro: senha bcrypt via pgcrypto, conta nasce não confirmada

@@ -21,6 +21,34 @@ export const MAX_MANUAL_PAGE_BYTES = 19_000_000;
 export const MAX_MANUAL_TOTAL_UNCOMPRESSED = 4 * 1024 * 1024 * 1024; // 4 GB
 export const MAX_MANUAL_NESTED_ZIP_BYTES = 300 * 1024 * 1024; // 300 MB per nested chapter zip
 export const MAX_COMPRESSION_RATIO = 120;
+const MAX_ZIP_CENTRAL_ENTRIES = 100_000;
+
+interface ZipBudget {
+  used: number;
+  max: number;
+}
+
+function chargeZipBudget(budget: ZipBudget | undefined, addedBytes: number, contextName: string): void {
+  if (!budget) return;
+  if (!Number.isFinite(addedBytes) || addedBytes < 0 || budget.used + addedBytes > budget.max) {
+    throw new Error(`Conteúdo descompactado excede o limite de segurança de 4 GB (${contextName}).`);
+  }
+  budget.used += addedBytes;
+}
+
+function assertActualDecompressedBounds(
+  actualBytes: number,
+  compSize: number,
+  maxBytes: number,
+  entryName: string
+): void {
+  if (!Number.isFinite(actualBytes) || actualBytes < 0 || actualBytes > maxBytes) {
+    throw new Error(`Entrada descompactada excede o limite permitido (${entryName}).`);
+  }
+  if (compSize > 0 && actualBytes / compSize > MAX_COMPRESSION_RATIO && actualBytes > 5 * 1024 * 1024) {
+    throw new Error(`Taxa de compressão suspeita em ${entryName}.`);
+  }
+}
 
 export interface CentralZipEntry {
   name: string;
@@ -93,19 +121,24 @@ function parseCentralDirectoryFromBuffer(buf: Uint8Array, totalSize: number): Ce
       throw new Error('Cabeçalho ZIP64 inválido.');
     }
     const loc = Number(view.getBigUint64(eocd - 12, true));
-    if (loc + 56 > buf.byteLength || view.getUint32(loc, true) !== 0x06064b50) {
+    if (!Number.isSafeInteger(loc) || loc < 0 || loc + 56 > buf.byteLength || view.getUint32(loc, true) !== 0x06064b50) {
       throw new Error('Registro ZIP64 inválido.');
     }
     count = Number(view.getBigUint64(loc + 32, true));
     cdSize = Number(view.getBigUint64(loc + 40, true));
     cdOffset = Number(view.getBigUint64(loc + 48, true));
   }
-  if (cdOffset + cdSize > buf.byteLength) throw new Error('Diretório central do ZIP truncado.');
+  if (!Number.isSafeInteger(cdOffset) || !Number.isSafeInteger(cdSize) || cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > buf.byteLength) {
+    throw new Error('Diretório central do ZIP truncado.');
+  }
 
   return decodeCentralEntries(buf.subarray(cdOffset, cdOffset + cdSize), count);
 }
 
 function decodeCentralEntries(cdBuf: Uint8Array, count: number): CentralZipEntry[] {
+  if (!Number.isSafeInteger(count) || count < 0 || count > MAX_ZIP_CENTRAL_ENTRIES) {
+    throw new Error('Número excessivo ou inválido de entradas no diretório central do ZIP.');
+  }
   const cd = new DataView(cdBuf.buffer, cdBuf.byteOffset, cdBuf.byteLength);
   const entries: CentralZipEntry[] = [];
   const utf8 = new TextDecoder('utf-8');
@@ -154,8 +187,9 @@ export async function readZipDirectoryFromHandle(handle: fsp.FileHandle, fileSiz
   if (fileSize < 22) throw new Error('Arquivo ZIP/CBZ vazio ou corrompido.');
   const tailLen = Math.min(65_557, fileSize);
   const tailOffset = fileSize - tailLen;
-  const tailBuf = Buffer.allocUnsafe(tailLen);
-  await handle.read(tailBuf, 0, tailLen, tailOffset);
+  const tailBuf = Buffer.alloc(tailLen);
+  const tailRead = await handle.read(tailBuf, 0, tailLen, tailOffset);
+  if (tailRead.bytesRead !== tailLen) throw new Error('Leitura incompleta do cabeçalho do ZIP.');
   const tailView = new DataView(tailBuf.buffer, tailBuf.byteOffset, tailBuf.byteLength);
 
   let eocd = -1;
@@ -175,20 +209,32 @@ export async function readZipDirectoryFromHandle(handle: fsp.FileHandle, fileSiz
       throw new Error('Cabeçalho ZIP64 inválido.');
     }
     const z64Offset = Number(tailView.getBigUint64(eocd - 12, true));
-    const zBuf = Buffer.allocUnsafe(56);
-    await handle.read(zBuf, 0, 56, z64Offset);
+    if (!Number.isSafeInteger(z64Offset) || z64Offset < 0 || z64Offset + 56 > fileSize) {
+      throw new Error('Registro ZIP64 fora dos limites do arquivo.');
+    }
+    const zBuf = Buffer.alloc(56);
+    const zRead = await handle.read(zBuf, 0, 56, z64Offset);
+    if (zRead.bytesRead !== 56) throw new Error('Leitura incompleta do registro ZIP64.');
     const zView = new DataView(zBuf.buffer, zBuf.byteOffset, zBuf.byteLength);
     if (zView.getUint32(0, true) !== 0x06064b50) throw new Error('Registro ZIP64 inválido.');
     count = Number(zView.getBigUint64(32, true));
     cdSize = Number(zView.getBigUint64(40, true));
     cdOffset = Number(zView.getBigUint64(48, true));
   }
-  if (cdOffset + cdSize > fileSize || cdSize > 64 * 1024 * 1024) {
+  if (
+    !Number.isSafeInteger(cdOffset) ||
+    !Number.isSafeInteger(cdSize) ||
+    cdOffset < 0 ||
+    cdSize < 0 ||
+    cdOffset + cdSize > fileSize ||
+    cdSize > 64 * 1024 * 1024
+  ) {
     throw new Error('Diretório central do ZIP inválido ou acima do limite permitido.');
   }
 
-  const cdBuf = Buffer.allocUnsafe(cdSize);
-  await handle.read(cdBuf, 0, cdSize, cdOffset);
+  const cdBuf = Buffer.alloc(cdSize);
+  const cdRead = await handle.read(cdBuf, 0, cdSize, cdOffset);
+  if (cdRead.bytesRead !== cdSize) throw new Error('Leitura incompleta do diretório central do ZIP.');
   return decodeCentralEntries(cdBuf, count);
 }
 
@@ -196,23 +242,28 @@ async function extractEntryBytesFromHandle(
   handle: fsp.FileHandle,
   fileSize: number,
   entry: CentralZipEntry,
-  maxBytes: number
+  maxBytes: number,
+  budget?: ZipBudget
 ): Promise<Uint8Array> {
   if (entry.flags & 1) throw new Error(`Arquivo protegido por senha não é suportado: ${entry.name}`);
   if (entry.size > maxBytes) throw new Error(`Entrada excede o limite permitido (${entry.name}).`);
-  if (entry.compSize > 0 && entry.size / entry.compSize > MAX_COMPRESSION_RATIO && entry.size > 5 * 1024 * 1024) {
-    throw new Error(`Taxa de compressão suspeita em ${entry.name}.`);
+  if (!Number.isSafeInteger(entry.compSize) || entry.compSize < 0 || entry.compSize > maxBytes) {
+    throw new Error(`Tamanho compactado excede o limite permitido (${entry.name}).`);
+  }
+  if (!Number.isSafeInteger(entry.offset) || entry.offset < 0 || entry.offset + 30 > fileSize) {
+    throw new Error(`Deslocamento local inválido no ZIP (${entry.name}).`);
   }
 
-  const localBuf = Buffer.allocUnsafe(30);
-  await handle.read(localBuf, 0, 30, entry.offset);
+  const localBuf = Buffer.alloc(30);
+  const localRead = await handle.read(localBuf, 0, 30, entry.offset);
+  if (localRead.bytesRead !== 30) throw new Error(`Leitura incompleta do cabeçalho local (${entry.name}).`);
   const localView = new DataView(localBuf.buffer, localBuf.byteOffset, localBuf.byteLength);
   if (localView.getUint32(0, true) !== 0x04034b50) throw new Error(`Cabeçalho local corrompido: ${entry.name}`);
 
   const start = entry.offset + 30 + localView.getUint16(26, true) + localView.getUint16(28, true);
   if (start + entry.compSize > fileSize) throw new Error(`Entrada truncada no ZIP: ${entry.name}`);
 
-  const compBuf = Buffer.allocUnsafe(entry.compSize);
+  const compBuf = Buffer.alloc(entry.compSize);
   let totalRead = 0;
   while (totalRead < entry.compSize) {
     const { bytesRead } = await handle.read(compBuf, totalRead, entry.compSize - totalRead, start + totalRead);
@@ -220,30 +271,49 @@ async function extractEntryBytesFromHandle(
     totalRead += bytesRead;
   }
 
+  let out: Uint8Array;
   if (entry.method === 0) {
-    return new Uint8Array(compBuf.buffer, compBuf.byteOffset, compBuf.byteLength);
-  }
-  if (entry.method !== 8) {
+    out = new Uint8Array(compBuf.buffer, compBuf.byteOffset, compBuf.byteLength);
+  } else if (entry.method === 8) {
+    out = new Uint8Array(await inflateRaw(compBuf, { maxOutputLength: maxBytes }));
+  } else {
     throw new Error(`Método de compressão não suportado (${entry.method}) em ${entry.name}.`);
   }
 
-  const out = new Uint8Array(await inflateRaw(compBuf, { maxOutputLength: maxBytes }));
+  assertActualDecompressedBounds(out.byteLength, entry.compSize, maxBytes, entry.name);
+  chargeZipBudget(budget, out.byteLength, entry.name);
   return out;
 }
 
-function extractEntryBytesFromMemory(zipBuf: Uint8Array, entry: CentralZipEntry, maxBytes: number): Promise<Uint8Array> {
+async function extractEntryBytesFromMemory(
+  zipBuf: Uint8Array,
+  entry: CentralZipEntry,
+  maxBytes: number,
+  budget?: ZipBudget
+): Promise<Uint8Array> {
   if (entry.flags & 1) throw new Error(`Arquivo protegido por senha não é suportado: ${entry.name}`);
   if (entry.size > maxBytes) throw new Error(`Entrada excede o limite permitido (${entry.name}).`);
+  if (!Number.isSafeInteger(entry.compSize) || entry.compSize < 0 || entry.compSize > maxBytes) {
+    throw new Error(`Tamanho compactado excede o limite permitido no ZIP interno (${entry.name}).`);
+  }
   const view = new DataView(zipBuf.buffer, zipBuf.byteOffset, zipBuf.byteLength);
-  if (entry.offset + 30 > zipBuf.byteLength || view.getUint32(entry.offset, true) !== 0x04034b50) {
+  if (entry.offset < 0 || entry.offset + 30 > zipBuf.byteLength || view.getUint32(entry.offset, true) !== 0x04034b50) {
     throw new Error(`ZIP interno corrompido: ${entry.name}`);
   }
   const start = entry.offset + 30 + view.getUint16(entry.offset + 26, true) + view.getUint16(entry.offset + 28, true);
   if (start + entry.compSize > zipBuf.byteLength) throw new Error(`Entrada truncada no ZIP interno: ${entry.name}`);
   const slice = zipBuf.subarray(start, start + entry.compSize);
-  if (entry.method === 0) return Promise.resolve(slice);
-  if (entry.method !== 8) throw new Error(`Método de compressão inválido no ZIP interno (${entry.method}).`);
-  return inflateRaw(slice, { maxOutputLength: maxBytes }).then((b) => new Uint8Array(b));
+  let out: Uint8Array;
+  if (entry.method === 0) {
+    out = slice;
+  } else if (entry.method === 8) {
+    out = new Uint8Array(await inflateRaw(slice, { maxOutputLength: maxBytes }));
+  } else {
+    throw new Error(`Método de compressão inválido no ZIP interno (${entry.method}).`);
+  }
+  assertActualDecompressedBounds(out.byteLength, entry.compSize, maxBytes, entry.name);
+  chargeZipBudget(budget, out.byteLength, entry.name);
+  return out;
 }
 
 export interface StagedArchiveChapterLoader {
@@ -254,17 +324,18 @@ export interface StagedArchiveChapterLoader {
 export async function openStagedZipLoader(filePath: string): Promise<StagedArchiveChapterLoader> {
   const stat = await fsp.stat(filePath);
   const handle = await fsp.open(filePath, 'r');
+  const budget: ZipBudget = { used: 0, max: MAX_MANUAL_TOTAL_UNCOMPRESSED };
 
   return {
     async loadChapterPages(outerEntry: CentralZipEntry, pages: StagedPageRef[]) {
       if (pages.length === 0) return [];
       const first = pages[0];
       if (first.archiveKind === 'nested_entry') {
-        const nestedZipBytes = await extractEntryBytesFromHandle(handle, stat.size, outerEntry, MAX_MANUAL_NESTED_ZIP_BYTES);
+        const nestedZipBytes = await extractEntryBytesFromHandle(handle, stat.size, outerEntry, MAX_MANUAL_NESTED_ZIP_BYTES, budget);
         const results: Array<{ name: string; bytes: Uint8Array }> = [];
         for (const p of pages) {
           if (!p.nestedEntry) continue;
-          const bytes = await extractEntryBytesFromMemory(nestedZipBytes, p.nestedEntry, MAX_MANUAL_PAGE_BYTES);
+          const bytes = await extractEntryBytesFromMemory(nestedZipBytes, p.nestedEntry, MAX_MANUAL_PAGE_BYTES, budget);
           results.push({ name: p.name, bytes });
         }
         return results;
@@ -272,7 +343,7 @@ export async function openStagedZipLoader(filePath: string): Promise<StagedArchi
 
       const results: Array<{ name: string; bytes: Uint8Array }> = [];
       for (const p of pages) {
-        const bytes = await extractEntryBytesFromHandle(handle, stat.size, p.outerEntry, MAX_MANUAL_PAGE_BYTES);
+        const bytes = await extractEntryBytesFromHandle(handle, stat.size, p.outerEntry, MAX_MANUAL_PAGE_BYTES, budget);
         results.push({ name: p.name, bytes });
       }
       return results;
@@ -348,10 +419,16 @@ export async function planStagedZipArchive(
     }> = [];
 
     // 1. Handle nested ZIP/CBZ entries (up to depth 2)
+    const planBudget: ZipBudget = { used: totalUncompressed, max: MAX_MANUAL_TOTAL_UNCOMPRESSED };
+    let runningPageCount = outerImageEntries.length;
+    if (runningPageCount > MAX_MANUAL_ZIP_PAGES) {
+      throw new Error(`Limite de ${MAX_MANUAL_ZIP_PAGES} páginas por lote excedido.`);
+    }
+
     for (const item of nestedArchiveEntries) {
       const baseName = split(item.path).pop() || item.path;
       const folderName = baseName.replace(ARCHIVE_EXT_RE, '').trim();
-      const nestedBytes = await extractEntryBytesFromHandle(handle, stat.size, item.entry, MAX_MANUAL_NESTED_ZIP_BYTES);
+      const nestedBytes = await extractEntryBytesFromHandle(handle, stat.size, item.entry, MAX_MANUAL_NESTED_ZIP_BYTES, planBudget);
       const innerEntries = parseCentralDirectoryFromBuffer(nestedBytes, nestedBytes.byteLength);
       const innerPages: Array<{ relPath: string; page: StagedPageRef }> = [];
 
@@ -364,8 +441,13 @@ export async function planStagedZipArchive(
           throw new Error(`ZIP interno "${baseName}" contém outro ZIP aninhado (máximo permitido: 2 níveis).`);
         }
         if (!IMAGE_EXT_RE.test(inner.name)) continue;
-        if (inner.size > MAX_MANUAL_PAGE_BYTES) {
+        if (inner.size > MAX_MANUAL_PAGE_BYTES || inner.compSize > MAX_MANUAL_PAGE_BYTES) {
           throw new Error(`Imagem em "${baseName}" excede 19 MB: ${inner.name}`);
+        }
+        chargeZipBudget(planBudget, inner.size, `${baseName}/${inner.name}`);
+        runningPageCount++;
+        if (runningPageCount > MAX_MANUAL_ZIP_PAGES) {
+          throw new Error(`Limite de ${MAX_MANUAL_ZIP_PAGES} páginas por lote excedido.`);
         }
         innerPages.push({
           relPath: inner.name,

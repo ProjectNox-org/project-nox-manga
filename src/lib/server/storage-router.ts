@@ -174,6 +174,9 @@ export function deduceMangaShardFromFileId(fileId: string) {
 }
 
 function getEnvToken(rawUpper: string): string | undefined {
+  if (rawUpper === 'MANGA_STORAGE_01_LEGACY') {
+    return (env as any).TELEGRAM_BOT_MANGA_STORAGE_01_LEGACY || (env as any).MANGA_STORAGE_01_LEGACY;
+  }
   const norm = normalizeBotReference(rawUpper);
   if (norm === 'MANGA_STORAGE_2') {
     const t = (env as any).TELEGRAM_BOT_MANGA_STORAGE_2 || (env as any).TELEGRAM_BOT_MANGA_02;
@@ -278,7 +281,20 @@ export function resolveBotClient(botRef: string, targetChannel?: string) {
  * Resolves download client with strict Bot Affinity.
  */
 export function resolveBotDownloadClient(botRef: string) {
-  const norm = normalizeBotReference(botRef);
+  const isLegacyOne = String(botRef || '').trim().toUpperCase() === 'MANGA_STORAGE_01_LEGACY';
+  const norm = isLegacyOne ? 'MANGA_STORAGE_01_LEGACY' : normalizeBotReference(botRef);
+
+  if (norm === 'MANGA_STORAGE_01_LEGACY') {
+    const legacyToken = getEnvToken('MANGA_STORAGE_01_LEGACY');
+    if (!legacyToken) {
+      throw new Error('Credenciais de leitura Telegram não encontradas para [MANGA_STORAGE_01_LEGACY].');
+    }
+    const client = telegramStorage(legacyToken, '', storageTransport());
+    return {
+      ...client,
+      botRef: 'MANGA_STORAGE_01_LEGACY'
+    };
+  }
 
   if (norm === 'PRODUCTION_STORAGE') {
     const token = getEnvToken(norm);
