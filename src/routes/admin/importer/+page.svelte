@@ -626,6 +626,7 @@
   </header>
 
   <!-- Horizontal Subtabs Navigation (Task-ordered, shallow state) -->
+  <div class="importer-tabs-wrap">
   <ScrollableTabsRow activeKey={currentTab} variant="pills" class="importer-tabs-scroll">
   <nav class="importer-tabs-nav" aria-label="Abas do Importer" role="tablist">
     <button type="button" role="tab" aria-selected={currentTab === 'resumo'} data-importer-tab="resumo" class="importer-tab-link" class:active={currentTab === 'resumo'} onclick={() => selectTab('resumo')}>
@@ -679,6 +680,7 @@
     </button>
   </nav>
   </ScrollableTabsRow>
+  </div>
 
   <!-- Notification Banner -->
   {#if form?.error}
@@ -2430,10 +2432,16 @@
 
   @media (max-width: 640px) {
     /* One swipeable row inside ScrollableTabsRow with arrow chevrons and scroll-snap */
-    :global(.importer-tabs-scroll) {
+    .importer-tabs-wrap {
       margin-bottom: 16px;
       padding-bottom: 10px;
       border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    :global(.importer-tabs-scroll) {
+      margin: 0;
+      padding: 0;
+      border-bottom: none;
     }
 
     .importer-tabs-nav {

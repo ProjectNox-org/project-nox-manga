@@ -591,6 +591,21 @@
     align-items: flex-start;
   }
 
+  @media (max-width: 640px) {
+    .setting-input-row {
+      flex-direction: column;
+      align-items: stretch;
+    }
+
+    .setting-input-row .control {
+      width: 100%;
+    }
+
+    .setting-input-row .save-btn {
+      align-self: flex-start;
+    }
+  }
+
   .setting-error {
     font-size: 12px;
     color: #f87171;
