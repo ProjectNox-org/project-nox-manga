@@ -77,7 +77,9 @@ async function isAuthorizedForMedia(
   if (isAdultRestricted) {
     const ageCookie = cookies.get('nox-age-status');
     const sessionAgeStatus = verifiedSession?.profile?.age_status;
-    if (isStaff || isOwner || ageCookie === 'ADULT' || sessionAgeStatus === 'ADULT') {
+    // Verified profile age wins over the client cookie, as in resolveServerAgeStatus (B-063).
+    const effectiveAge = sessionAgeStatus === 'ADULT' || sessionAgeStatus === 'MINOR' ? sessionAgeStatus : ageCookie;
+    if (isStaff || isOwner || effectiveAge === 'ADULT') {
       isAdultAllowed = true;
     }
   }
