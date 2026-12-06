@@ -6,7 +6,7 @@ import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { ensureJobStagingDir, ensureManualUploadWorkerBooted } from '$lib/server/manual-upload-worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024;
+const DEFAULT_CHUNK_SIZE = 16 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024; // 1 GB
 
 const JOB_PUBLIC_COLUMNS = `j.id, j.work_id, j.created_by, j.mode, j.conflict_mode, j.status,

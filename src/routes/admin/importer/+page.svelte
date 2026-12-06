@@ -1159,11 +1159,11 @@
 
       <div class="kpi-card card-unresolved">
         <div class="kpi-top">
-          <span class="kpi-label">Gaps Irresolvíveis</span>
+          <span class="kpi-label">Aguardando Reavaliação</span>
           <AlertOctagon size={18} class="text-purple" />
         </div>
         <div class="kpi-value text-purple">{data.healthMetrics?.totalUnresolvedGaps || 0}</div>
-        <div class="kpi-sub">Nenhum provedor possui esses capítulos</div>
+        <div class="kpi-sub">Buscando rota alternativa automática</div>
       </div>
     </div>
 
@@ -1225,7 +1225,7 @@
             class:active={healthFilter === 'UNRESOLVED'}
             onclick={() => (healthFilter = 'UNRESOLVED')}
           >
-            Gaps Irresolvíveis ({data.healthMetrics?.totalUnresolvedGaps || 0})
+            Em Reavaliação ({data.healthMetrics?.totalUnresolvedGaps || 0})
           </button>
         {/if}
       </div>
@@ -1363,8 +1363,8 @@
                       {/if}
                     {/if}
                     {#if Array.isArray(item.unresolved_gaps) && item.unresolved_gaps.length > 0}
-                      <span class="gap-pill gap-unresolved" title="Nenhum provedor disponível possui estes capítulos">
-                        Irresolvível: {item.unresolved_gaps.slice(0, 3).join(', ')}{item.unresolvedGapCount > 3 ? ` (+${item.unresolvedGapCount - 3})` : ''}
+                      <span class="gap-pill gap-unresolved" title="Em busca automática de rota alternativa entre fontes">
+                        Reavaliando: {item.unresolved_gaps.slice(0, 3).join(', ')}{item.unresolvedGapCount > 3 ? ` (+${item.unresolvedGapCount - 3})` : ''}
                       </span>
                     {/if}
                     {#if (!item.gaps || item.gaps.length === 0) && (!item.unresolved_gaps || item.unresolved_gaps.length === 0) && !item.missing_start}

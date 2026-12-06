@@ -1,11 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { withSingleFlightCache } from '$lib/server/admin-cache';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 
 const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
-const store = new Map();
-const flights = new Map();
 let lastForcedAt = 0;
 
 const RESOLVED_EXISTS_SQL = `(
@@ -23,17 +21,22 @@ const RESOLVED_EXISTS_SQL = `(
 
 const TASK_SRC_SQL = `coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource')`;
 
-// Fontes tab (M12): operational + paused sources only (permanently retired DISABLED sources removed).
+// Fontes tab (M12): operational + paused sources only; active error counts hit importer_lite_tasks_error_active_idx.
 const SQL = `
-WITH t AS (
+WITH t_running AS (
   SELECT ${TASK_SRC_SQL} AS src,
-         count(*) FILTER (WHERE t.state = 'RUNNING')::int AS running,
-         count(DISTINCT t.lease_owner) FILTER (WHERE t.state = 'RUNNING')::int AS workers,
+         count(*)::int AS running,
+         count(DISTINCT t.lease_owner)::int AS workers
+  FROM public.importer_lite_tasks t
+  WHERE t.state = 'RUNNING'
+  GROUP BY 1
+), t_err AS (
+  SELECT ${TASK_SRC_SQL} AS src,
          count(*) FILTER (WHERE t.state = 'BLOCKED' AND NOT ${RESOLVED_EXISTS_SQL})::int AS blocked,
-         -- B-093: failed retries only; monitoring CATALOG tasks wait in RETRY_WAIT with no reason as their schedule
          count(*) FILTER (WHERE t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0) AND NOT ${RESOLVED_EXISTS_SQL})::int AS retry
   FROM public.importer_lite_tasks t
-  WHERE t.state IN ('RUNNING', 'BLOCKED', 'RETRY_WAIT')
+  WHERE t.state = 'BLOCKED'
+     OR (t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0))
   GROUP BY 1
 ), d AS (
   SELECT checkpoint->>'selectedSource' AS src, count(*)::int AS chapters_7d, max(updated_at) AS last_chapter_at
@@ -63,12 +66,13 @@ SELECT s.id, s.name, s.base_url, s.enabled, s.status, s.rate_limit_per_second::f
        coalesce(h.failure_count_window, 0) AS failure_count_window,
        h.ewma_latency_ms,
        h.next_probe_at,
-       coalesce(t.running, 0) AS running, coalesce(t.workers, 0) AS workers,
-       coalesce(t.blocked, 0) AS blocked, coalesce(t.retry, 0) AS retry,
+       coalesce(tr.running, 0) AS running, coalesce(tr.workers, 0) AS workers,
+       coalesce(te.blocked, 0) AS blocked, coalesce(te.retry, 0) AS retry,
        coalesce(d.chapters_7d, 0) AS chapters_7d, d.last_chapter_at
 FROM public.importer_sources s
 LEFT JOIN public.importer_lite_source_health h ON h.source = s.id
-LEFT JOIN t ON t.src = s.id
+LEFT JOIN t_running tr ON tr.src = s.id
+LEFT JOIN t_err te ON te.src = s.id
 LEFT JOIN d ON d.src = s.id
 WHERE s.enabled = true OR coalesce(s.status, 'ACTIVE') <> 'DISABLED'
 ORDER BY s.name ASC`;
@@ -77,7 +81,7 @@ const UNASSIGNED_SQL = `
 SELECT count(*) FILTER (WHERE t.state = 'BLOCKED' AND NOT ${RESOLVED_EXISTS_SQL})::int AS blocked,
        count(*) FILTER (WHERE t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0) AND NOT ${RESOLVED_EXISTS_SQL})::int AS retry
 FROM public.importer_lite_tasks t
-WHERE t.state IN ('BLOCKED', 'RETRY_WAIT')
+WHERE (t.state = 'BLOCKED' OR (t.state = 'RETRY_WAIT' AND (t.reason IS NOT NULL OR t.attempts > 0)))
   AND ${TASK_SRC_SQL} IS NULL`;
 
 export const GET = async ({ locals, platform, url }: any) => {
@@ -87,10 +91,10 @@ export const GET = async ({ locals, platform, url }: any) => {
   // forced refresh at most every 15 s, so a held-down button cannot turn into a query storm
   if (url.searchParams.has('atualizar') && Date.now() - lastForcedAt > 15_000) {
     lastForcedAt = Date.now();
-    store.delete('fontes');
+    adminAuxPanelCache.delete('fontes');
   }
   try {
-    const payload = await withSingleFlightCache(store, flights, 'fontes', 120_000, async () => {
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, 'fontes', 60_000, async () => {
       const [list, unassigned] = await Promise.all([
         executeYugabyteSql(SQL, [], platform?.env),
         executeYugabyteSql(UNASSIGNED_SQL, [], platform?.env),

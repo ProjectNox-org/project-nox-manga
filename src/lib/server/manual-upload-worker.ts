@@ -3,7 +3,14 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
-import { uploadToStorageSupremo } from '$lib/server/storage-router';
+import {
+  commitBatchChapterMedia,
+  deleteTelegramObject,
+  flushPendingShardStats,
+  uploadBatchPageToTelegram,
+  type StagedUploadedMediaItem
+} from '$lib/server/storage-router';
+import { RateLimitError } from '$lib/server/media';
 import { ensureChapterPageWebp } from '$lib/server/manual-upload-webp';
 import { openStagedZipLoader, type CentralZipEntry, type StagedPageRef } from '$lib/server/manual-upload-archive';
 import { invalidateHomePublicCache } from '$lib/server/home-cache';
@@ -12,9 +19,11 @@ import { invalidateObraAuxCache } from '$lib/server/obra-cache';
 
 const DEFAULT_STAGING_ROOT = '/srv/project-nox/private-storage/manual-uploads';
 const MAX_CONCURRENT_JOBS = 2;
-const CHAPTER_CONCURRENCY = 3;
-const PAGE_CONCURRENCY = 4;
+const CHAPTER_CONCURRENCY = 2;
+const PAGE_CONCURRENCY = 6;
 const STALE_STAGING_MS = 6 * 60 * 60 * 1000;
+const CANCEL_CHECK_CACHE_MS = 2_500;
+const MAX_RATE_LIMIT_RETRIES = 5;
 
 export interface ManualJobRow {
   id: string;
@@ -192,12 +201,58 @@ async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promis
   await Promise.all(runners);
 }
 
+const cancelCheckCache = new Map<string, { at: number; canceled: boolean }>();
+
 async function isJobCanceled(jobId: string): Promise<boolean> {
+  const now = Date.now();
+  const cached = cancelCheckCache.get(jobId);
+  if (cached && now - cached.at < CANCEL_CHECK_CACHE_MS) {
+    return cached.canceled;
+  }
   const res = await executeYugabyteSql<{ status: string }>(
     `SELECT status FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
     [jobId]
   ).catch(() => null);
-  return res?.rows?.[0]?.status === 'CANCELED';
+  const canceled = res?.rows?.[0]?.status === 'CANCELED';
+  cancelCheckCache.set(jobId, { at: Date.now(), canceled });
+  return canceled;
+}
+
+async function uploadSliceWithRetry(options: {
+  bytes: Uint8Array;
+  mime: string;
+  width: number;
+  height: number;
+  userId: string;
+  workId: string;
+}): Promise<StagedUploadedMediaItem> {
+  for (let attempt = 1; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+    try {
+      return await uploadBatchPageToTelegram({
+        bytes: options.bytes,
+        mime: options.mime,
+        width: options.width,
+        height: options.height,
+        purpose: 'staff_manual',
+        userId: options.userId,
+        workId: options.workId,
+      });
+    } catch (err) {
+      const retryAfterSec =
+        err instanceof RateLimitError
+          ? Number((err as any).retryAfter || 10)
+          : /429|RateLimit/i.test((err as Error)?.message || '')
+            ? 10
+            : 0;
+      if (retryAfterSec > 0 && attempt < MAX_RATE_LIMIT_RETRIES) {
+        const waitMs = Math.min(35_000, Math.max(2_000, retryAfterSec * 1000)) + Math.floor(Math.random() * 600);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('Falha ao enviar página após múltiplas tentativas.');
 }
 
 async function cleanupOrphanMediaIds(mediaIds: string[]): Promise<void> {
@@ -302,49 +357,59 @@ async function runJob(job: ManualJobRow): Promise<void> {
         return;
       }
 
-      const uploadedMediaIds: string[] = [];
+      const uploadedItems: StagedUploadedMediaItem[] = [];
+      let stream: Awaited<ReturnType<NonNullable<typeof loader>['openChapterStream']>> | null = null;
       try {
-        const rawPages = await loader!.loadChapterPages(staged.outerEntry, staged.pages);
-        const perPageSlices: string[][] = Array.from({ length: rawPages.length }, () => []);
+        stream = await loader!.openChapterStream(staged.outerEntry, staged.pages);
+        const perPageSlices: StagedUploadedMediaItem[][] = Array.from({ length: stream.length }, () => []);
 
         let chConvertedWebp = 0;
         let chOriginalBytes = 0;
         let chFinalBytes = 0;
+        let completedPages = 0;
+        let lastReportedPages = 0;
 
         await runPool(
-          rawPages.map((raw, idx) => ({ raw, idx })),
+          Array.from({ length: stream.length }, (_, idx) => idx),
           PAGE_CONCURRENCY,
-          async ({ raw, idx }) => {
+          async (idx) => {
             if (await isJobCanceled(job.id)) {
               throw new Error('JOB_CANCELED');
             }
+            const raw = await stream!.readPage(idx);
             const webpResult = await ensureChapterPageWebp(raw.bytes);
             chOriginalBytes += webpResult.originalBytes;
             chFinalBytes += webpResult.finalBytes;
             if (webpResult.converted) chConvertedWebp += webpResult.pages.length;
 
-            const sliceMediaIds: string[] = [];
+            const sliceItems: StagedUploadedMediaItem[] = [];
             for (const slice of webpResult.pages) {
-              const stored = await uploadToStorageSupremo({
+              const stored = await uploadSliceWithRetry({
                 bytes: slice.bytes,
                 mime: slice.mime,
-                purpose: 'staff_manual',
+                width: slice.width,
+                height: slice.height,
                 userId: job.created_by,
                 workId: job.work_id
               });
-              sliceMediaIds.push(stored.id);
-              uploadedMediaIds.push(stored.id);
+              sliceItems.push(stored);
+              uploadedItems.push(stored);
             }
-            perPageSlices[idx] = sliceMediaIds;
+            perPageSlices[idx] = sliceItems;
 
-            await executeYugabyteSql(
-              `UPDATE public.manual_upload_job_chapters SET processed_pages = processed_pages + 1, updated_at = now() WHERE id = $1`,
-              [ch.id]
-            );
+            completedPages += 1;
+            if (completedPages - lastReportedPages >= 4 || completedPages === stream!.length) {
+              lastReportedPages = completedPages;
+              await executeYugabyteSql(
+                `UPDATE public.manual_upload_job_chapters SET processed_pages = GREATEST(processed_pages, $2), updated_at = now() WHERE id = $1`,
+                [ch.id, completedPages]
+              ).catch(() => {});
+            }
           }
         );
 
-        const orderedMediaIds = perPageSlices.flat();
+        const orderedItems = perPageSlices.flat();
+        const orderedMediaIds = orderedItems.map((i) => i.id);
         if (!orderedMediaIds.length) {
           throw new Error('Nenhuma página convertida para o capítulo.');
         }
@@ -368,19 +433,26 @@ async function runJob(job: ManualJobRow): Promise<void> {
               `SELECT ARRAY(SELECT media_id::text FROM public.pages WHERE chapter_id = $1 ORDER BY position) AS pages`,
               [cur.id]
             );
+            await commitBatchChapterMedia(
+              client,
+              orderedItems.map((it) => ({ ...it, chapterId: cur.id }))
+            );
             await client.query(`DELETE FROM public.pages WHERE chapter_id = $1`, [cur.id]);
             await client.query(
               `INSERT INTO public.pages (chapter_id, position, media_id, width, height)
-               SELECT $1, p.ord::integer, m.id, m.width, m.height
-               FROM unnest($2::uuid[]) WITH ORDINALITY p(media_id, ord)
-               JOIN public.media m ON m.id = p.media_id`,
-              [cur.id, orderedMediaIds]
+               SELECT $1, p.ord::integer, p.media_id, p.width, p.height
+               FROM unnest($2::uuid[], $3::int[], $4::int[]) WITH ORDINALITY p(media_id, width, height, ord)`,
+              [
+                cur.id,
+                orderedItems.map((i) => i.id),
+                orderedItems.map((i) => i.width),
+                orderedItems.map((i) => i.height)
+              ]
             );
             await client.query(
               `UPDATE public.chapters SET published_at = COALESCE(published_at, now()) WHERE id = $1`,
               [cur.id]
             );
-            await client.query(`UPDATE public.works SET published = true, updated_at = now() WHERE id = $1`, [job.work_id]);
             await client.query(
               `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'replace_pages', $2, $3::jsonb)`,
               [
@@ -426,26 +498,25 @@ async function runJob(job: ManualJobRow): Promise<void> {
             ]
           );
 
+          await commitBatchChapterMedia(
+            client,
+            orderedItems.map((it) => ({ ...it, chapterId: targetChapterId }))
+          );
           await client.query(`DELETE FROM public.pages WHERE chapter_id = $1`, [targetChapterId]);
           await client.query(
             `INSERT INTO public.pages (chapter_id, position, media_id, width, height)
-             SELECT $1, p.ord::integer, m.id, m.width, m.height
-             FROM unnest($2::uuid[]) WITH ORDINALITY p(media_id, ord)
-             JOIN public.media m ON m.id = p.media_id`,
-            [targetChapterId, orderedMediaIds]
+             SELECT $1, p.ord::integer, p.media_id, p.width, p.height
+             FROM unnest($2::uuid[], $3::int[], $4::int[]) WITH ORDINALITY p(media_id, width, height, ord)`,
+            [
+              targetChapterId,
+              orderedItems.map((i) => i.id),
+              orderedItems.map((i) => i.width),
+              orderedItems.map((i) => i.height)
+            ]
           );
           await client.query(
             `INSERT INTO public.chapter_scans (chapter_id, scan_id)
              SELECT $1, scan_id FROM public.work_scans WHERE work_id = $2 ON CONFLICT DO NOTHING`,
-            [targetChapterId, job.work_id]
-          );
-          await client.query(`UPDATE public.works SET published = true, updated_at = now() WHERE id = $1`, [job.work_id]);
-          await client.query(
-            `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key)
-             SELECT l.user_id, 'chapter', w.title || ': novo capítulo disponível.', '/ler/' || $1, 'chapter:' || $1
-             FROM public.library l JOIN public.works w ON w.id = l.work_id
-             WHERE l.work_id = $2 AND l.following
-             ON CONFLICT DO NOTHING`,
             [targetChapterId, job.work_id]
           );
           await client.query(
@@ -460,7 +531,9 @@ async function runJob(job: ManualJobRow): Promise<void> {
         });
 
         if (outcome.status === 'skipped') {
-          await cleanupOrphanMediaIds(uploadedMediaIds);
+          await Promise.allSettled(
+            uploadedItems.map((it) => deleteTelegramObject(it.botReference, it.chatId, it.messageId))
+          );
           await executeYugabyteSql(
             `UPDATE public.manual_upload_job_chapters
              SET status = 'SKIPPED', result_chapter_id = $2, finished_at = now(), updated_at = now()
@@ -476,9 +549,9 @@ async function runJob(job: ManualJobRow): Promise<void> {
         } else {
           await executeYugabyteSql(
             `UPDATE public.manual_upload_job_chapters
-             SET status = 'DONE', result_chapter_id = $2, finished_at = now(), updated_at = now()
+             SET status = 'DONE', processed_pages = $3, result_chapter_id = $2, finished_at = now(), updated_at = now()
              WHERE id = $1`,
-            [ch.id, outcome.chapterId]
+            [ch.id, outcome.chapterId, orderedItems.length]
           );
           await executeYugabyteSql(
             `UPDATE public.manual_upload_jobs
@@ -503,7 +576,10 @@ async function runJob(job: ManualJobRow): Promise<void> {
           );
         }
       } catch (err) {
-        await cleanupOrphanMediaIds(uploadedMediaIds);
+        await Promise.allSettled(
+          uploadedItems.map((it) => deleteTelegramObject(it.botReference, it.chatId, it.messageId))
+        );
+        await cleanupOrphanMediaIds(uploadedItems.map((i) => i.id));
         const rawMsg = (err as Error)?.message || '';
         if (rawMsg === 'JOB_CANCELED') {
           await executeYugabyteSql(
@@ -525,6 +601,8 @@ async function runJob(job: ManualJobRow): Promise<void> {
            WHERE id = $1`,
           [job.id]
         );
+      } finally {
+        if (stream) await stream.close().catch(() => {});
       }
     });
 
@@ -549,12 +627,35 @@ async function runJob(job: ManualJobRow): Promise<void> {
             ? 'COMPLETED_WITH_ERRORS'
             : 'COMPLETED';
 
+    if (Number(summary?.published_chapters || 0) + Number(summary?.replaced_chapters || 0) > 0) {
+      await executeYugabyteSql(
+        `UPDATE public.works SET published = true, updated_at = now() WHERE id = $1::uuid`,
+        [job.work_id]
+      ).catch(() => {});
+      if (Number(summary?.published_chapters || 0) > 0) {
+        const pubCnt = Number(summary?.published_chapters || 0);
+        await executeYugabyteSql(
+          `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key)
+           SELECT l.user_id, 'chapter',
+                  w.title || ': ' || $2::int || CASE WHEN $2::int = 1 THEN ' novo capítulo disponível.' ELSE ' novos capítulos disponíveis.' END,
+                  '/obra/' || w.slug,
+                  'batch:' || $3::text
+           FROM public.library l JOIN public.works w ON w.id = l.work_id
+           WHERE l.work_id = $1::uuid AND l.following
+           ON CONFLICT DO NOTHING`,
+          [job.work_id, pubCnt, job.id]
+        ).catch(() => {});
+      }
+    }
+
+    await flushPendingShardStats().catch(() => {});
     await executeYugabyteSql(
       `UPDATE public.manual_upload_jobs
        SET status = $2, finished_at = now(), updated_at = now()
        WHERE id = $1 AND status <> 'CANCELED'`,
       [job.id, finalStatus]
     );
+    cancelCheckCache.delete(job.id);
     invalidateHomePublicCache();
     invalidateLancamentosCache();
     invalidateObraAuxCache(job.work_id);

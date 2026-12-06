@@ -40,6 +40,8 @@ export const POST = async ({ params, request, locals, platform }: any) => {
 
     let actionableCount = 0;
     let replaceCount = 0;
+    const actionIds: string[] = [];
+    const actions: string[] = [];
 
     for (const ch of chapters) {
       let nextAction: 'publish' | 'replace' | 'skip' | 'conflict';
@@ -56,10 +58,17 @@ export const POST = async ({ params, request, locals, platform }: any) => {
 
       if (nextAction === 'publish' || nextAction === 'replace') actionableCount++;
       if (nextAction === 'replace') replaceCount++;
+      actionIds.push(ch.id);
+      actions.push(nextAction);
+    }
 
+    if (actionIds.length > 0) {
       await client.query(
-        `UPDATE public.manual_upload_job_chapters SET action = $2, updated_at = now() WHERE id = $1::uuid`,
-        [ch.id, nextAction]
+        `UPDATE public.manual_upload_job_chapters c
+         SET action = u.action, updated_at = now()
+         FROM unnest($1::uuid[], $2::text[]) AS u(id, action)
+         WHERE c.id = u.id`,
+        [actionIds, actions]
       );
     }
 

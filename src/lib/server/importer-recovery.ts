@@ -15,6 +15,14 @@ export interface RecoveryRunRecord {
   scope: RecoveryRunScope;
   requested_by: string | null;
   status: 'PENDING' | 'RUNNING' | 'DISPATCHED' | 'COMPLETED' | 'FAILED';
+  continuous: boolean;
+  batches_dispatched: number;
+  executed_count: number;
+  rescheduled_count: number;
+  new_routes_discovered: number;
+  temporary_external_count: number;
+  next_evaluation_at: string | null;
+  last_batch_at: string | null;
   analyzed_count: number;
   eligible_count: number;
   dispatched_count: number;
@@ -25,6 +33,7 @@ export interface RecoveryRunRecord {
   external_blocked_count: number;
   completed_recovered_count: number;
   in_processing_count: number;
+  remaining_eligible_count?: number;
   tracked_task_ids: string[];
   summary: Record<string, unknown>;
   error: string | null;
@@ -35,26 +44,40 @@ export interface RecoveryRunRecord {
   updated_at: string;
 }
 
-const DISPATCH_BATCH_LIMIT = 200;
-const CROSS_SOURCE_LIMIT = 20;
-const ORPHAN_LIMIT = 150;
+const DISPATCH_BATCH_LIMIT = 300;
+const CROSS_SOURCE_LIMIT = 40;
+const ORPHAN_LIMIT = 200;
 
 const RECOVERABLE_PATTERNS = [
   'UPLOAD_OUTCOME_UNKNOWN%',
   'LEASE_EXPIRED%',
   'ALL_ROUTES_UNHEALTHY%',
   'SOURCE_NOT_READY%',
+  'SOURCE_MAINTENANCE_BLOCKED%',
   'MAX_ATTEMPTS_EXHAUSTED%',
   'CHAPTER_MANIFEST_TIMEOUT%',
   'CATALOG_SOURCE_TIMEOUT%',
+  'CROSS_SOURCE%',
+  'METADATA_SOURCE_UNAVAILABLE_AFTER_RECHECK%',
+  'METADATA_SOURCE_PARSER_ERROR%',
+  'CLIENT_SIDE_ANTI_SCRAPE_BLOCKED%',
+  'NO_CONFIRMED_ROUTE%',
   'fetch failed%',
   'The operation was aborted due to timeout%',
   'MANHASTRO_INVALID_CHAPTER_RESPONSE%',
   'Imagens animadas%',
+  'Cada página deve ter%',
+  'Dimensões inválidas%',
+  'Formato não permitido%',
   'UNSUPPORTED_ANIMATED_MEDIA%',
+  'PAGE_NON_IMAGE_RESPONSE%',
   'PAGE_HTTP_403%',
-  'INVALID_PAGE_MANIFEST%',
   'PAGE_HTTP_404%',
+  'PAGE_HTTP_429%',
+  'PAGE_HTTP_5%',
+  'INVALID_PAGE_MANIFEST%',
+  'CATALOG_METADATA_PARSER_ERROR%',
+  'WORK_PRESENTATION_INCOMPLETE%',
 ];
 
 const RESOLVED_CHAPTER_EXISTS_SQL = `(
@@ -80,6 +103,17 @@ export async function getLatestRecoveryRun(env: any): Promise<RecoveryRunRecord 
               JOIN public.importer_lite_tasks t ON t.id = tid
               WHERE t.state IN ('READY', 'RUNNING', 'RETRY_WAIT')
             ), 0) AS in_processing_count,
+            COALESCE((
+              SELECT count(*)::int
+              FROM public.importer_lite_tasks rem
+              WHERE rem.state = 'BLOCKED'
+                AND rem.monitoring = false
+                AND COALESCE(rem.reason, '') NOT LIKE 'WORK_PROSE_NOVEL%'
+                AND COALESCE(rem.reason, '') NOT LIKE 'CHAPTER_CONTENT_INVALID_PLACEHOLDER%'
+                AND COALESCE(rem.reason, '') NOT LIKE '%LICENSED%'
+                AND COALESCE(rem.reason, '') NOT LIKE 'Conflict or low confidence%'
+                AND COALESCE(rem.reason, '') NOT LIKE 'AMBIGUOUS_CATALOG_MATCH%'
+            ), 0) AS remaining_eligible_count,
             COALESCE((
               SELECT count(*)::int
               FROM unnest(r.tracked_task_ids) AS tid
@@ -175,12 +209,13 @@ export async function triggerRecoveryRun(
 
   const touchedWorkKeys = new Set<string>();
   let runId = '';
+  const isContinuous = triggerType === 'MANUAL_GLOBAL';
   try {
     const created = await executeYugabyteSql<{ id: string }>(
-      `INSERT INTO public.importer_recovery_runs (trigger_type, scope, requested_by, status, started_at)
-       VALUES ($1, $2::jsonb, $3::uuid, 'RUNNING', now())
+      `INSERT INTO public.importer_recovery_runs (trigger_type, scope, requested_by, status, continuous, started_at)
+       VALUES ($1, $2::jsonb, $3::uuid, 'RUNNING', $4::boolean, now())
        RETURNING id::text AS id;`,
-      [triggerType, JSON.stringify(scope), input.actorId],
+      [triggerType, JSON.stringify(scope), input.actorId, isContinuous],
       env,
     );
     runId = created.rows[0]?.id || '';
@@ -312,7 +347,14 @@ export async function triggerRecoveryRun(
                   reason = NULL,
                   lease_owner = NULL,
                   lease_until = NULL,
-                  priority = LEAST(t.priority, 2),
+                  priority = CASE
+                    WHEN t.work_id IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM public.importer_staff_requests sr
+                      WHERE sr.work_id = t.work_id
+                        AND sr.status IN ('QUEUED', 'IMPORTING', 'RETRYING', 'ACTIVE', 'BLOCKED')
+                    ) THEN 1
+                    ELSE 2
+                  END,
                   next_run_at = now() + (n.rn * interval '1 second'),
                   checkpoint = (t.checkpoint - 'selectedSource' - 'sourceChapterId') || jsonb_build_object(
                     'manualRecoveryRunId', $7::text,
@@ -328,29 +370,44 @@ export async function triggerRecoveryRun(
       );
       for (const r of eligible.rows) touchedWorkKeys.add(r.work_key);
 
-      // 4) Re-queue empty IMPORTER orphan drafts (only origin='IMPORTER', never MANUAL/SCAN)
+      // 4) Re-queue empty IMPORTER orphan drafts (strictly origin='IMPORTER', never MANUAL/SCAN)
+      // Includes NO_TASK drafts whose works only have mappings (schedules CATALOG route sync).
       const orphans = await client.query<{ id: string; work_key: string }>(
         `WITH orphan_drafts AS (
            SELECT c.work_id, c.canonical_chapter_key,
                   min(c.display_number) AS display_number, min(c.chapter_order_key) AS order_key,
                   min(c.chapter_kind) AS chapter_kind, min(c.edition) AS edition,
-                  min(c.language) AS language, min(c.title) AS title
+                  min(c.language) AS language, min(c.title) AS title,
+                  bool_or(EXISTS (
+                    SELECT 1 FROM public.importer_lite_chapter_sources cs
+                    JOIN public.importer_sources src ON src.id = cs.source
+                    LEFT JOIN public.importer_lite_source_health h ON h.source = cs.source
+                    WHERE cs.work_id = c.work_id AND cs.canonical_chapter_key = c.canonical_chapter_key
+                      AND cs.confirmed = true AND coalesce(cs.has_chapter, true) = true
+                      AND src.enabled = true AND coalesce(src.status, 'ACTIVE') <> 'DISABLED'
+                      AND coalesce(src.chapter_ingestion_enabled, true) = true
+                      AND coalesce(h.health, 'HEALTHY') NOT IN ('BROKEN', 'DISABLED')
+                      AND (h.cooldown_until IS NULL OR h.cooldown_until <= now())
+                  )) AS has_active_chapter_route
            FROM public.chapters c
            WHERE c.origin = 'IMPORTER'
              AND c.published_at IS NULL
              AND c.canonical_chapter_key IS NOT NULL
              AND ($1::uuid IS NULL OR c.work_id = $1::uuid)
              AND NOT EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id)
-             AND EXISTS (
-               SELECT 1 FROM public.importer_lite_chapter_sources cs
-               JOIN public.importer_sources src ON src.id = cs.source
-               LEFT JOIN public.importer_lite_source_health h ON h.source = cs.source
-               WHERE cs.work_id = c.work_id AND cs.canonical_chapter_key = c.canonical_chapter_key
-                 AND cs.confirmed = true AND coalesce(cs.has_chapter, true) = true
-                 AND src.enabled = true AND coalesce(src.status, 'ACTIVE') <> 'DISABLED'
-                 AND coalesce(src.chapter_ingestion_enabled, true) = true
-                 AND coalesce(h.health, 'HEALTHY') NOT IN ('BROKEN', 'DISABLED')
-                 AND (h.cooldown_until IS NULL OR h.cooldown_until <= now())
+             AND (
+               EXISTS (
+                 SELECT 1 FROM public.importer_lite_chapter_sources cs
+                 JOIN public.importer_sources src ON src.id = cs.source
+                 WHERE cs.work_id = c.work_id AND cs.canonical_chapter_key = c.canonical_chapter_key
+                   AND src.enabled = true AND coalesce(src.status, 'ACTIVE') <> 'DISABLED'
+               )
+               OR EXISTS (
+                 SELECT 1 FROM public.importer_work_mappings m
+                 JOIN public.importer_sources src ON src.id = m.source
+                 WHERE m.work_id = c.work_id AND m.work_id IS NOT NULL
+                   AND src.enabled = true AND coalesce(src.status, 'ACTIVE') <> 'DISABLED'
+               )
              )
              AND NOT EXISTS (
                SELECT 1 FROM public.importer_lite_tasks ot
@@ -358,6 +415,10 @@ export async function triggerRecoveryRun(
                  AND ot.task_type = 'IMPORT_CHAPTER' AND ot.state IN ('READY', 'RUNNING', 'RETRY_WAIT')
              )
            GROUP BY c.work_id, c.canonical_chapter_key
+           ORDER BY bool_or(EXISTS (
+             SELECT 1 FROM public.importer_lite_chapter_sources cs
+             WHERE cs.work_id = c.work_id AND cs.canonical_chapter_key = c.canonical_chapter_key
+           )) DESC
            LIMIT $2
          ),
          inserted AS (
@@ -378,10 +439,35 @@ export async function triggerRecoveryRun(
                   ),
                   jsonb_build_object('manualRecoveryRunId', $3::text, 'orphanRequeued', true)
            FROM orphan_drafts od
+           WHERE od.has_active_chapter_route = true
            ON CONFLICT (idempotency_key) DO NOTHING
            RETURNING id::text AS id, work_key
+         ),
+         catalog_resyncs AS (
+           INSERT INTO public.importer_lite_tasks (
+             task_type, work_id, work_key, priority, base_priority, idempotency_key, max_attempts, payload, checkpoint
+           )
+           SELECT DISTINCT ON (m.work_id, m.source)
+                  'CATALOG', m.work_id, 'work:' || m.work_id::text, 2, 2,
+                  'lite:catalog:' || m.source || ':' || m.source_work_id, 8,
+                  jsonb_build_object('workId', m.work_id::text, 'source', m.source, 'sourceWorkId', m.source_work_id, 'orphanRouteSync', true),
+                  jsonb_build_object('manualRecoveryRunId', $3::text, 'orphanRouteSync', true)
+           FROM orphan_drafts od
+           JOIN public.importer_work_mappings m ON m.work_id = od.work_id
+           JOIN public.importer_sources src ON src.id = m.source
+           LEFT JOIN public.importer_lite_source_health h ON h.source = m.source
+           WHERE od.has_active_chapter_route = false
+             AND src.enabled = true AND coalesce(src.status, 'ACTIVE') <> 'DISABLED'
+             AND coalesce(h.health, 'HEALTHY') NOT IN ('BROKEN', 'DISABLED')
+           ON CONFLICT (idempotency_key) DO UPDATE
+             SET state = 'READY', priority = LEAST(importer_lite_tasks.priority, 2), reason = NULL, next_run_at = now(), updated_at = now()
+           WHERE importer_lite_tasks.state IN ('DONE', 'BLOCKED')
+             AND importer_lite_tasks.updated_at < now() - interval '30 minutes'
+           RETURNING id::text AS id, work_key
          )
-         SELECT id, work_key FROM inserted;`,
+         SELECT id, work_key FROM inserted
+         UNION ALL
+         SELECT id, work_key FROM catalog_resyncs;`,
         [scopeWorkId, ORPHAN_LIMIT, runId],
       );
       for (const r of orphans.rows) touchedWorkKeys.add(r.work_key);
@@ -430,12 +516,21 @@ export async function triggerRecoveryRun(
       const dispatchedCount = eligible.rows.length + orphans.rows.length;
       const d = diag.rows[0] || { analyzed: 0, human_review: 0, external_blocked: 0 };
 
+      const remainingEligible = Math.max(0, Number(d.analyzed || 0) - Number(d.human_review || 0) - Number(d.external_blocked || 0) - closed.rows.length);
+
       await client.query(
         `UPDATE public.importer_recovery_runs
-            SET status = CASE WHEN $2::int > 0 THEN 'DISPATCHED' ELSE 'COMPLETED' END,
+            SET status = CASE
+                  WHEN ($10::boolean AND $11::int > 0) THEN 'RUNNING'
+                  WHEN $2::int > 0 THEN 'DISPATCHED'
+                  ELSE 'COMPLETED'
+                END,
                 analyzed_count = $3,
-                eligible_count = $2,
+                eligible_count = GREATEST($2, $11),
                 dispatched_count = $2,
+                batches_dispatched = CASE WHEN $2::int > 0 THEN 1 ELSE 0 END,
+                new_routes_discovered = $6,
+                temporary_external_count = $8,
                 closed_resolved_count = $4,
                 orphans_requeued_count = $5,
                 cross_source_queued_count = $6,
@@ -443,7 +538,8 @@ export async function triggerRecoveryRun(
                 external_blocked_count = $8,
                 tracked_task_ids = $9::uuid[],
                 dispatched_at = now(),
-                finished_at = CASE WHEN $2::int = 0 THEN now() ELSE NULL END,
+                last_batch_at = CASE WHEN $2::int > 0 THEN now() ELSE NULL END,
+                finished_at = CASE WHEN ($2::int = 0 AND NOT ($10::boolean AND $11::int > 0)) THEN now() ELSE NULL END,
                 updated_at = now()
           WHERE id = $1::uuid;`,
         [
@@ -456,6 +552,8 @@ export async function triggerRecoveryRun(
           Number(d.human_review || 0),
           Number(d.external_blocked || 0),
           trackedIds,
+          isContinuous,
+          remainingEligible,
         ],
       );
 

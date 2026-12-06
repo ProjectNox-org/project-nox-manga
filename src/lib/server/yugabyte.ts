@@ -449,11 +449,10 @@ function getSharedPool(connStr: string): Pool {
     }
     sharedPool = new Pool({
       connectionString: connStr,
-      max: 3,
+      max: 8,
       connectionTimeoutMillis: 5000,
-      idleTimeoutMillis: 10000,
-      // Without a query timeout a hung statement holds one of the three pool
-      // slots forever. Bound it like every other Yugabyte client here.
+      idleTimeoutMillis: 15000,
+      // Without a query timeout a hung statement holds a pool slot forever.
       query_timeout: 8000
     });
     sharedPool.on('error', (err: any) => {
@@ -665,18 +664,35 @@ export async function withYugabyteTransaction<T>(
     (isNode ? process.env?.DATABASE_URL : undefined);
   if (!connectionString) throw new Error('YUGABYTE_TRANSACTION_UNAVAILABLE');
 
-  const client = new Client({ connectionString, connectionTimeoutMillis: 1_500 });
-  await client.connect();
+  const isTestEnv = typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
+  if (isTestEnv) {
+    const client = new Client({ connectionString, connectionTimeoutMillis: 1_500 });
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await operation(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally {
+      await client.end().catch(() => {});
+    }
+  }
+
+  const pool = getSharedPool(connectionString);
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const result = await operation(client);
+    const result = await operation(client as unknown as Client);
     await client.query('COMMIT');
     return result;
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
   } finally {
-    await client.end().catch(() => {});
+    client.release();
   }
 }
 

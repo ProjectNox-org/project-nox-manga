@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { activityParams, toCsv, ACTIVITY_PAGE, ACTIVITY_EXPORT_MAX } from '$lib/importer-activity';
 
@@ -83,19 +84,23 @@ export const GET = async ({ locals, platform, url }: any) => {
         },
       });
     }
-    const { rows } = await executeYugabyteSql(pageSql(p.asc), [...filters, p.cursorAt, p.cursorId, ACTIVITY_PAGE + 1], env);
-    const row = rows[0] || {};
-    const items = (row.items || []) as any[];
-    const more = items.length > ACTIVITY_PAGE;
-    const page = more ? items.slice(0, ACTIVITY_PAGE) : items;
-    const last = page[page.length - 1];
-    return json({
-      janela: p.janela,
-      computedAt: row.computed_at,
-      totals: row.totals || {},
-      items: page,
-      next: more && last ? `${last.updated_at}|${last.id}` : null,
+    const cacheKey = `atividade:${filters.map((v) => v ?? '').join('|')}:${p.asc}:${p.cursorAt ?? ''}:${p.cursorId ?? ''}`;
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, cacheKey, 10_000, async () => {
+      const { rows } = await executeYugabyteSql(pageSql(p.asc), [...filters, p.cursorAt, p.cursorId, ACTIVITY_PAGE + 1], env);
+      const row = rows[0] || {};
+      const items = (row.items || []) as any[];
+      const more = items.length > ACTIVITY_PAGE;
+      const page = more ? items.slice(0, ACTIVITY_PAGE) : items;
+      const last = page[page.length - 1];
+      return {
+        janela: p.janela,
+        computedAt: row.computed_at,
+        totals: row.totals || {},
+        items: page,
+        next: more && last ? `${last.updated_at}|${last.id}` : null,
+      };
     });
+    return json(payload);
   } catch (e: any) {
     console.error('[IMPORTER_ACTIVITY_FAIL]', e?.message || e);
     return json({ error: 'Falha ao consultar a atividade do Importer.' }, { status: 500 });

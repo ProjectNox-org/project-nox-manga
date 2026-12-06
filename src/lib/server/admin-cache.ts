@@ -95,6 +95,10 @@ export function invalidateAdminStaffCache(): void {
   adminAuxPanelCache.clear();
 }
 
+export function invalidateAdminAuxPanelCache(): void {
+  adminAuxPanelCache.clear();
+}
+
 // Public /loja catalog (5 min); cleared with the admin caches so an archived or repriced item leaves the store at once.
 export const publicShopCache: { entry: { timestamp: number; data: any[] } | null } = { entry: null };
 

@@ -111,7 +111,7 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
         recentWorks: recentWorksRows ?? [],
       };
     },
-    1,
+    3,
   );
 };
 

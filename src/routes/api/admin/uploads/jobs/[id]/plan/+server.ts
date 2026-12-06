@@ -60,7 +60,11 @@ export const POST = async ({ params, locals, platform }: any) => {
               COALESCE(p.cnt, 0)::int AS page_count
        FROM public.chapters c
        LEFT JOIN (
-         SELECT chapter_id, COUNT(*) AS cnt FROM public.pages GROUP BY chapter_id
+         SELECT p2.chapter_id, COUNT(*) AS cnt
+         FROM public.pages p2
+         JOIN public.chapters c2 ON c2.id = p2.chapter_id
+         WHERE c2.work_id = $1::uuid
+         GROUP BY p2.chapter_id
        ) p ON p.chapter_id = c.id
        WHERE c.work_id = $1::uuid`,
       [job.work_id],
@@ -116,28 +120,45 @@ export const POST = async ({ params, locals, platform }: any) => {
     await withYugabyteTransaction(platform?.env, async (client) => {
       await client.query(`DELETE FROM public.manual_upload_job_chapters WHERE job_id = $1::uuid`, [jobId]);
 
-      for (const item of rowsToInsert) {
+      if (rowsToInsert.length > 0) {
         await client.query(
           `INSERT INTO public.manual_upload_job_chapters
              (id, job_id, sort_index, source_label, source_kind, display_number, canonical_chapter_key,
               chapter_order_key, chapter_kind, title, page_count, plan_status, action, existing_chapter_id, error_message)
-           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::uuid, $15)`,
+           SELECT u.id, $1::uuid, u.sort_index, u.source_label, u.source_kind, u.display_number, u.canonical_chapter_key,
+                  u.chapter_order_key, u.chapter_kind, u.title, u.page_count, u.plan_status, u.action, u.existing_chapter_id, u.error_message
+           FROM unnest(
+             $2::uuid[],
+             $3::int[],
+             $4::text[],
+             $5::text[],
+             $6::text[],
+             $7::text[],
+             $8::text[],
+             $9::text[],
+             $10::text[],
+             $11::int[],
+             $12::text[],
+             $13::text[],
+             $14::uuid[],
+             $15::text[]
+           ) AS u(id, sort_index, source_label, source_kind, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, title, page_count, plan_status, action, existing_chapter_id, error_message)`,
           [
-            item.rowId,
             jobId,
-            item.sortIndex,
-            item.sourceLabel,
-            item.sourceKind,
-            item.displayNumber,
-            item.canonicalChapterKey,
-            item.chapterOrderKey,
-            item.chapterKind,
-            item.title,
-            item.pageCount,
-            item.planStatus,
-            item.action,
-            item.existingChapterId,
-            item.errorMessage
+            rowsToInsert.map((i) => i.rowId),
+            rowsToInsert.map((i) => i.sortIndex),
+            rowsToInsert.map((i) => i.sourceLabel),
+            rowsToInsert.map((i) => i.sourceKind),
+            rowsToInsert.map((i) => i.displayNumber),
+            rowsToInsert.map((i) => i.canonicalChapterKey),
+            rowsToInsert.map((i) => i.chapterOrderKey),
+            rowsToInsert.map((i) => i.chapterKind),
+            rowsToInsert.map((i) => i.title),
+            rowsToInsert.map((i) => i.pageCount),
+            rowsToInsert.map((i) => i.planStatus),
+            rowsToInsert.map((i) => i.action),
+            rowsToInsert.map((i) => i.existingChapterId),
+            rowsToInsert.map((i) => i.errorMessage)
           ]
         );
       }

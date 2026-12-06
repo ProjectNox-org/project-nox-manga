@@ -72,20 +72,22 @@ export const load = async ({ url, platform }: any) => {
       const runList = async (match: string | null, extra: any[], orderSql: string, orderParams: any[] = []) => {
         const params = [...baseParams, ...extra];
         const whereSql = [...baseClauses, ...(match ? [match] : [])].join(' AND ');
-        const countRes = await executeYugabyteSql<{ cnt: number }>(
-          `SELECT COUNT(*)::int AS cnt FROM public.works w WHERE ${whereSql};`,
-          params,
-          platform?.env
-        );
-        const dataRes = await executeYugabyteSql(
-          `SELECT w.id, w.slug, w.title, w.aliases, w.synopsis, w.description, w.author, w.artist, w.kind, w.status, w.year, w.age_rating, w.published, w.featured, w.cover_id, w.updated_at, w.created_at, w.content_rating, w.views_total
-           FROM public.works w
-           WHERE ${whereSql}
-           ORDER BY ${orderSql}
-           LIMIT $${params.length + orderParams.length + 1} OFFSET $${params.length + orderParams.length + 2};`,
-          [...params, ...orderParams, perPage, (page - 1) * perPage],
-          platform?.env
-        );
+        const [countRes, dataRes] = await Promise.all([
+          executeYugabyteSql<{ cnt: number }>(
+            `SELECT COUNT(*)::int AS cnt FROM public.works w WHERE ${whereSql};`,
+            params,
+            platform?.env
+          ),
+          executeYugabyteSql(
+            `SELECT w.id, w.slug, w.title, w.aliases, w.synopsis, w.description, w.author, w.artist, w.kind, w.status, w.year, w.age_rating, w.published, w.featured, w.cover_id, w.updated_at, w.created_at, w.content_rating, w.views_total
+             FROM public.works w
+             WHERE ${whereSql}
+             ORDER BY ${orderSql}
+             LIMIT $${params.length + orderParams.length + 1} OFFSET $${params.length + orderParams.length + 2};`,
+            [...params, ...orderParams, perPage, (page - 1) * perPage],
+            platform?.env
+          ),
+        ]);
         return { total: countRes.rows[0]?.cnt || 0, works: dataRes.rows || [] };
       };
 

@@ -28,13 +28,11 @@ async function readBoundedChunk(request: Request, maxBytes: number): Promise<Buf
     }
     parts.push(value);
   }
-  const out = Buffer.alloc(total);
-  let cursor = 0;
-  for (const part of parts) {
-    out.set(part, cursor);
-    cursor += part.byteLength;
+  if (parts.length === 1) {
+    const single = parts[0];
+    return Buffer.from(single.buffer, single.byteOffset, single.byteLength);
   }
-  return out;
+  return Buffer.concat(parts, total);
 }
 
 export const PUT = async ({ params, request, url, locals, platform }: any) => {
@@ -64,9 +62,8 @@ export const PUT = async ({ params, request, url, locals, platform }: any) => {
   if (job.status !== 'UPLOADING') error(409, 'Este lote não aceita novos pedaços de envio.');
 
   const maxAllowedSize = Math.min(Number(job.source_size_bytes), MAX_UPLOAD_BYTES);
-  const currentUploaded = Number(job.uploaded_bytes || 0);
-  if (offset > currentUploaded) {
-    error(400, 'Offset fora de ordem para envio sequencial.');
+  if (offset > maxAllowedSize) {
+    error(400, 'Offset excede o tamanho declarado do arquivo.');
   }
 
   const buf = await readBoundedChunk(request, MAX_CHUNK_BYTES);
@@ -79,7 +76,7 @@ export const PUT = async ({ params, request, url, locals, platform }: any) => {
 
   const destPath = path.join(job.staging_path, 'source.zip');
   await fsp.mkdir(job.staging_path, { recursive: true, mode: 0o700 });
-  const handle = await fsp.open(destPath, offset === 0 ? 'w+' : 'r+').catch(() => fsp.open(destPath, 'w+'));
+  const handle = await fsp.open(destPath, 'r+').catch(() => fsp.open(destPath, 'w+'));
   try {
     await handle.write(buf, 0, buf.byteLength, offset);
   } finally {

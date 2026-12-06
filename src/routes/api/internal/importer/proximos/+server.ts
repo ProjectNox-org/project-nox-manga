@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { upcomingParams, encodeCursor, priorityName, UPCOMING_PAGE } from '$lib/importer-upcoming';
 
@@ -118,76 +119,80 @@ export const GET = async ({ locals, platform, url }: any) => {
   const env = platform?.env;
   const c = p.cursor;
   try {
-    if (p.vista === 'obras') {
-      const filters = [p.prioridade, p.obra, p.obraLike];
+    const cacheKey = `proximos:${url.searchParams.toString()}`;
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, cacheKey, 10_000, async () => {
+      if (p.vista === 'obras') {
+        const filters = [p.prioridade, p.obra, p.obraLike];
+        const [{ rows }, { rows: totalRows }] = await Promise.all([
+          executeYugabyteSql(WORKS_SQL, [...filters, ...(c ?? [null, null, null, null, null]), UPCOMING_PAGE + 1], env),
+          executeYugabyteSql(WORKS_TOTAL_SQL, filters, env),
+        ]);
+        const more = rows.length > UPCOMING_PAGE;
+        const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;
+        const workIds = [...new Set(page.map((r: any) => r.work_id).filter(Boolean))];
+        const [statesRes, sourcesRes] = page.length
+          ? await Promise.all([
+              executeYugabyteSql(WORK_STATES_SQL, [page.map((r: any) => r.work_key)], env),
+              workIds.length ? executeYugabyteSql(WORK_SOURCES_SQL, [workIds], env) : Promise.resolve({ rows: [] }),
+            ])
+          : [{ rows: [] }, { rows: [] }];
+        const byKey = new Map(statesRes.rows.map((s: any) => [s.work_key, s]));
+        const sourcesByWork = new Map<string, any[]>();
+        for (const s of sourcesRes.rows as any[]) {
+          const list = sourcesByWork.get(s.work_id) || [];
+          list.push({ id: s.id, name: s.name, home: s.home || null });
+          sourcesByWork.set(s.work_id, list);
+        }
+        const last: any = page[page.length - 1];
+        return {
+          vista: 'obras',
+          computedAt: new Date().toISOString(),
+          total: totalRows[0]?.total ?? 0,
+          items: page.map((r: any) => ({
+            work_key: r.work_key,
+            work_id: r.work_id,
+            title: r.title,
+            slug: r.slug,
+            priority: priorityName(r.priority),
+            stage: r.operation_rank === 0 ? 'publicar' : 'importar',
+            next_run_at: r.next_run_at,
+            last_claimed_at: r.last_claimed_at,
+            states: (byKey.get(r.work_key) as any)?.states || {},
+            last_error: (byKey.get(r.work_key) as any)?.last_reason || null,
+            sources: r.work_id ? (sourcesByWork.get(r.work_id) || []) : [],
+          })),
+          next: more && last
+            ? encodeCursor([last.priority, last.operation_rank, last.k_claimed, last.k_next, last.work_key])
+            : null,
+        };
+      }
+
+      const ordem = p.ordem as keyof typeof CHAPTER_ORDER;
+      const filters = [p.prioridade, p.obra, p.obraLike, p.capNum, p.capText];
+      const sql = chaptersSql(ordem, Boolean(c));
       const [{ rows }, { rows: totalRows }] = await Promise.all([
-        executeYugabyteSql(WORKS_SQL, [...filters, ...(c ?? [null, null, null, null, null]), UPCOMING_PAGE + 1], env),
-        executeYugabyteSql(WORKS_TOTAL_SQL, filters, env),
+        executeYugabyteSql(sql, [...filters, ...(c ?? []), UPCOMING_PAGE + 1], env),
+        // Capped count: an exact count of 600k rows on every page turn would cost more than the page itself.
+        executeYugabyteSql(`SELECT count(*)::int AS total FROM (SELECT 1 ${CHAPTER_FILTER} LIMIT 100001) x`, filters, env),
       ]);
       const more = rows.length > UPCOMING_PAGE;
       const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;
-      const workIds = [...new Set(page.map((r: any) => r.work_id).filter(Boolean))];
-      const [statesRes, sourcesRes] = page.length
-        ? await Promise.all([
-            executeYugabyteSql(WORK_STATES_SQL, [page.map((r: any) => r.work_key)], env),
-            workIds.length ? executeYugabyteSql(WORK_SOURCES_SQL, [workIds], env) : Promise.resolve({ rows: [] }),
-          ])
-        : [{ rows: [] }, { rows: [] }];
-      const byKey = new Map(statesRes.rows.map((s: any) => [s.work_key, s]));
-      const sourcesByWork = new Map<string, any[]>();
-      for (const s of sourcesRes.rows as any[]) {
-        const list = sourcesByWork.get(s.work_id) || [];
-        list.push({ id: s.id, name: s.name, home: s.home || null });
-        sourcesByWork.set(s.work_id, list);
-      }
       const last: any = page[page.length - 1];
-      return json({
-        vista: 'obras',
+      const total = totalRows[0]?.total ?? 0;
+      return {
+        vista: 'capitulos',
+        ordem,
         computedAt: new Date().toISOString(),
-        total: totalRows[0]?.total ?? 0,
-        items: page.map((r: any) => ({
-          work_key: r.work_key,
-          work_id: r.work_id,
-          title: r.title,
-          slug: r.slug,
-          priority: priorityName(r.priority),
-          stage: r.operation_rank === 0 ? 'publicar' : 'importar',
-          next_run_at: r.next_run_at,
-          last_claimed_at: r.last_claimed_at,
-          states: (byKey.get(r.work_key) as any)?.states || {},
-          last_error: (byKey.get(r.work_key) as any)?.last_reason || null,
-          sources: r.work_id ? (sourcesByWork.get(r.work_id) || []) : [],
-        })),
+        total: Math.min(total, 100000),
+        totalCapped: total > 100000,
+        items: page.map((r: any) => ({ ...r, priority: priorityName(r.priority) })),
         next: more && last
-          ? encodeCursor([last.priority, last.operation_rank, last.k_claimed, last.k_next, last.work_key])
+          ? encodeCursor(ordem === 'prioridade' ? [last.priority, last.k_next, last.id]
+              : ordem === 'criado' ? [last.k_created, last.id] : [last.k_next, last.id])
           : null,
-      });
-    }
-
-    const ordem = p.ordem as keyof typeof CHAPTER_ORDER;
-    const filters = [p.prioridade, p.obra, p.obraLike, p.capNum, p.capText];
-    const sql = chaptersSql(ordem, Boolean(c));
-    const [{ rows }, { rows: totalRows }] = await Promise.all([
-      executeYugabyteSql(sql, [...filters, ...(c ?? []), UPCOMING_PAGE + 1], env),
-      // Capped count: an exact count of 600k rows on every page turn would cost more than the page itself.
-      executeYugabyteSql(`SELECT count(*)::int AS total FROM (SELECT 1 ${CHAPTER_FILTER} LIMIT 100001) x`, filters, env),
-    ]);
-    const more = rows.length > UPCOMING_PAGE;
-    const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;
-    const last: any = page[page.length - 1];
-    const total = totalRows[0]?.total ?? 0;
-    return json({
-      vista: 'capitulos',
-      ordem,
-      computedAt: new Date().toISOString(),
-      total: Math.min(total, 100000),
-      totalCapped: total > 100000,
-      items: page.map((r: any) => ({ ...r, priority: priorityName(r.priority) })),
-      next: more && last
-        ? encodeCursor(ordem === 'prioridade' ? [last.priority, last.k_next, last.id]
-            : ordem === 'criado' ? [last.k_created, last.id] : [last.k_next, last.id])
-        : null,
+      };
     });
+    return json(payload);
   } catch (e: any) {
     console.error('[IMPORTER_UPCOMING_FAIL]', e?.message || e);
     return json({ error: 'Falha ao consultar a fila do Importer.' }, { status: 500 });

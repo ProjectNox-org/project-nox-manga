@@ -1,19 +1,14 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { withSingleFlightCache } from '$lib/server/admin-cache';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { THROUGHPUT_WINDOWS, summarizeThroughput } from '$lib/importer-throughput';
 
 const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const store = new Map();
-const flights = new Map();
 
-// M15 Cap/min: canonical publications (chapters, origin importer) per bucket, each chapter counted once (chapters is
-// unique on work + canonical key; several DONE tasks for one chapter pick the latest). Source and priority come from
-// that task, so their totals add up to the global count, with "(sem tarefa registrada)" for the rest. Durations: first
-// page upload to task completion, over the 5,000 most recent published chapters of the window.
-// Production read-only, 2026-12-04: 1.2 s for 7 days (124,756 chapters).
+// M15 Cap/min: canonical publications (chapters, origin importer) per bucket using a bounded hash join over
+// recently completed chapter tasks instead of 125k correlated LATERAL lookups.
 const SQL = `WITH bounds AS (SELECT date_bin($2::interval, now(), 'epoch'::timestamptz) + $2::interval AS stop, now() - $1::interval AS start),
 buckets AS (SELECT b FROM bounds, generate_series(date_bin($2::interval, bounds.start, 'epoch'::timestamptz), bounds.stop - $2::interval, $2::interval) b),
 pub AS (
@@ -21,14 +16,23 @@ pub AS (
   FROM public.chapters c, bounds
   WHERE c.published_at >= bounds.start AND c.published_at <= now() AND lower(c.origin) = 'importer' AND ($3::uuid IS NULL OR c.work_id = $3)
 ),
+done_tasks AS (
+  SELECT DISTINCT ON (t.work_id, t.chapter_key)
+         t.id, t.work_id, t.chapter_key, t.priority, t.checkpoint->>'selectedSource' AS source, t.updated_at AS done_at
+  FROM public.importer_lite_tasks t, bounds
+  WHERE t.state = 'DONE'
+    AND t.task_type = 'IMPORT_CHAPTER'
+    AND t.work_id IS NOT NULL
+    AND t.chapter_key IS NOT NULL
+    AND t.updated_at >= bounds.start - interval '24 hours'
+    AND t.updated_at <= now()
+    AND ($3::uuid IS NULL OR t.work_id = $3)
+  ORDER BY t.work_id, t.chapter_key, t.updated_at DESC
+),
 m AS (
-  SELECT p.*, t.id AS task_id, t.priority, t.checkpoint->>'selectedSource' AS source, t.updated_at AS done_at
+  SELECT p.*, dt.id AS task_id, dt.priority, dt.source, dt.done_at
   FROM pub p
-  LEFT JOIN LATERAL (
-    SELECT t.id, t.priority, t.checkpoint, t.updated_at FROM public.importer_lite_tasks t
-    WHERE t.task_type = 'IMPORT_CHAPTER' AND t.state = 'DONE' AND t.work_id = p.work_id AND t.chapter_key = p.canonical_chapter_key
-    ORDER BY t.updated_at DESC LIMIT 1
-  ) t ON true
+  LEFT JOIN done_tasks dt ON dt.work_id = p.work_id AND dt.chapter_key = p.canonical_chapter_key
 ),
 dur AS (
   SELECT extract(epoch FROM s.done_at - (SELECT min(u.created_at) FROM public.importer_lite_uploads u WHERE u.task_id = s.task_id)) AS sec
@@ -62,7 +66,7 @@ export const GET = async ({ locals, platform, url }: any) => {
   if (obra && !UUID.test(obra)) return json({ error: 'Obra inválida.' }, { status: 400 });
   try {
     // 15 s: a fresh tick on each auto refresh (30 s) without re-running the 7-day query for every open tab
-    const payload = await withSingleFlightCache(store, flights, `${key}|${obra}`, 15_000, async () => {
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, `vazao:${key}|${obra}`, 15_000, async () => {
       const { rows } = await executeYugabyteSql(SQL, [win.interval, win.step, obra], platform?.env);
       return summarizeThroughput(key as keyof typeof THROUGHPUT_WINDOWS, rows[0] || {});
     });
