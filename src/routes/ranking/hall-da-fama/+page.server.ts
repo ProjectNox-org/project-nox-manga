@@ -58,8 +58,8 @@ export const load = async ({ platform, setHeaders }: any) => {
           id: 'season_1',
           name: 'Temporada 1 — Despertar Cósmico',
           number: 1,
-          starts_at: '2026-10-01T00:00:00.000Z',
-          ends_at: '2026-12-31T23:59:59.000Z',
+          starts_at: '2026-12-06T00:11:59.453Z',
+          ends_at: '2027-06-06T00:11:59.453Z',
           is_active: true
         },
         concludedSeasons,

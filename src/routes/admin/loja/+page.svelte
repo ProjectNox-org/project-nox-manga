@@ -2,6 +2,7 @@
   /* eslint-disable */
   import { invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
+  import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
   import {
     ShoppingBag,
     Plus,
@@ -870,6 +871,7 @@
   </header>
 
   <!-- Category Navigation Tabs -->
+  <ScrollableTabsRow activeKey={currentTab || 'resumo'} variant="pills" class="loja-tabs-scroll">
   <nav class="loja-tabs-nav" aria-label="Abas da Loja">
     <a href="/admin/loja" class="loja-tab-link" class:active={!currentTab || currentTab === 'resumo'}>
       <ShoppingBag size={15} />
@@ -892,6 +894,7 @@
       <span>Banners</span>
     </a>
   </nav>
+  </ScrollableTabsRow>
 
   {#if notice}
     <div class="notice-banner" class:success={noticeType === 'success'} class:error={noticeType === 'error'}>
@@ -1900,8 +1903,9 @@
     gap: 8px;
     padding-bottom: 14px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    overflow-x: auto;
-    scrollbar-width: thin;
+    width: max-content;
+    min-width: 100%;
+    overflow: visible;
   }
 
   .loja-tab-link {

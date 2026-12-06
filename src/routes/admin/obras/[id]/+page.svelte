@@ -416,6 +416,41 @@
     {/if}
   </header>
 
+  {#if data.work && manualJobs.length > 0}
+    {@const visibleJobs = manualJobs.filter((j) => ['UPLOADING', 'PLANNING', 'AWAITING_CONFIRM', 'QUEUED', 'PROCESSING'].includes(j.status) || Date.now() - new Date(j.finished_at || j.updated_at).getTime() < 300_000)}
+    {#each visibleJobs.slice(0, 2) as job (job.id)}
+      {@const isActive = ['UPLOADING', 'PLANNING', 'QUEUED', 'PROCESSING'].includes(job.status)}
+      {@const pct = job.total_chapters > 0 ? Math.min(100, Math.round((Number(job.processed_chapters || 0) / Number(job.total_chapters)) * 100)) : 0}
+      <div class="bg-job-banner" class:is-active={isActive} data-testid="manual-upload-job-banner">
+        <div class="bg-job-head">
+          <div>
+            <strong>
+              {#if isActive}
+                Envio em segundo plano ({job.source_filename || 'lote.zip'}) — {job.processed_chapters}/{job.total_chapters} cap(s) ({pct}%)
+              {:else if job.status === 'COMPLETED'}
+                Lote concluído ({job.source_filename || 'lote.zip'}): {job.published_chapters} publicado(s), {job.replaced_chapters} substituído(s), {job.skipped_chapters} ignorado(s)
+              {:else if job.status === 'CANCELED'}
+                Lote cancelado ({job.source_filename || 'lote.zip'})
+              {:else}
+                Lote finalizado com observações ({job.source_filename || 'lote.zip'}): {job.failed_chapters} falha(s)
+              {/if}
+            </strong>
+            <span class="bg-job-sub">
+              {job.processed_pages}/{job.total_pages} páginas · {job.converted_webp_pages} em WebP
+              {#if isActive} · Pode sair desta página que o servidor continua automaticamente{/if}
+            </span>
+          </div>
+          {#if isActive}
+            <button type="button" class="btn-cancel-bg-job" onclick={() => cancelManualJob(job.id)}>Cancelar</button>
+          {/if}
+        </div>
+        {#if isActive}
+          <div class="bg-job-bar"><div class="bg-job-bar-fill" style="width: {pct}%"></div></div>
+        {/if}
+      </div>
+    {/each}
+  {/if}
+
   <!-- Feedback Notice Banner -->
   {#if notice}
     <div
@@ -925,41 +960,6 @@
         </div>
       </div>
 
-      {#if manualJobs.length > 0}
-        {@const visibleJobs = manualJobs.filter((j) => ['UPLOADING', 'PLANNING', 'AWAITING_CONFIRM', 'QUEUED', 'PROCESSING'].includes(j.status) || Date.now() - new Date(j.finished_at || j.updated_at).getTime() < 300_000)}
-        {#each visibleJobs.slice(0, 2) as job (job.id)}
-          {@const isActive = ['UPLOADING', 'PLANNING', 'QUEUED', 'PROCESSING'].includes(job.status)}
-          {@const pct = job.total_chapters > 0 ? Math.min(100, Math.round((Number(job.processed_chapters || 0) / Number(job.total_chapters)) * 100)) : 0}
-          <div class="bg-job-banner" class:is-active={isActive} data-testid="manual-upload-job-banner">
-            <div class="bg-job-head">
-              <div>
-                <strong>
-                  {#if isActive}
-                    Envio em segundo plano ({job.source_filename || 'lote.zip'}) — {job.processed_chapters}/{job.total_chapters} cap(s) ({pct}%)
-                  {:else if job.status === 'COMPLETED'}
-                    Lote concluído ({job.source_filename || 'lote.zip'}): {job.published_chapters} publicado(s), {job.replaced_chapters} substituído(s), {job.skipped_chapters} ignorado(s)
-                  {:else if job.status === 'CANCELED'}
-                    Lote cancelado ({job.source_filename || 'lote.zip'})
-                  {:else}
-                    Lote finalizado com observações ({job.source_filename || 'lote.zip'}): {job.failed_chapters} falha(s)
-                  {/if}
-                </strong>
-                <span class="bg-job-sub">
-                  {job.processed_pages}/{job.total_pages} páginas · {job.converted_webp_pages} em WebP
-                  {#if isActive} · Pode sair desta página que o servidor continua automaticamente{/if}
-                </span>
-              </div>
-              {#if isActive}
-                <button type="button" class="btn-cancel-bg-job" onclick={() => cancelManualJob(job.id)}>Cancelar</button>
-              {/if}
-            </div>
-            {#if isActive}
-              <div class="bg-job-bar"><div class="bg-job-bar-fill" style="width: {pct}%"></div></div>
-            {/if}
-          </div>
-        {/each}
-      {/if}
-
       {#if data.chapters.length > 0}
         <div class="chapter-search-row">
           <input
@@ -1074,6 +1074,81 @@
               {/each}
             </tbody>
           </table>
+          {#if !filteredChapters.length}
+            <p class="field-hint">Nenhum capítulo encontrado para “{chapterQuery}”.</p>
+          {/if}
+        </div>
+        <div class="chapters-mobile-list" data-testid="chapters-mobile-cards">
+          {#each shownChapters as ch (ch.id)}
+            <article class="chapter-mobile-card">
+              <div class="chapter-mobile-top">
+                <div class="chapter-mobile-heading">
+                  <strong class="ch-num">Capítulo {chapterIdentityLabel(ch)}</strong>
+                  {#if ch.title}
+                    <span class="chapter-mobile-title">{ch.title}</span>
+                  {/if}
+                </div>
+                {#if ch.published_at}
+                  <span class="status-badge status-live">
+                    <CheckCircle2 size={11} />
+                    <span>Publicado</span>
+                  </span>
+                {:else}
+                  <span class="status-badge status-draft">
+                    <Clock size={11} />
+                    <span>Rascunho</span>
+                  </span>
+                {/if}
+              </div>
+
+              <div class="chapter-mobile-meta">
+                <span>Data: <strong>{ch.published_at ? new Date(ch.published_at).toLocaleDateString('pt-BR') : '—'}</strong></span>
+                {#if data.chapterProvenance[ch.id]}
+                  {@const provenance = data.chapterProvenance[ch.id]}
+                  <details class="chapter-provenance-details chapter-mobile-provenance">
+                    <summary>
+                      <span class="source-badge">{provenance.name}</span>
+                    </summary>
+                    <div class="chapter-provenance-card">
+                      <dl>
+                        <div>
+                          <dt>Fonte</dt>
+                          <dd>{provenance.name} <code>{provenance.id}</code></dd>
+                        </div>
+                        <div>
+                          <dt>Source Chapter ID</dt>
+                          <dd><code>{provenance.sourceChapterId}</code></dd>
+                        </div>
+                        <div>
+                          <dt>Capítulo canônico</dt>
+                          <dd><code>{provenance.canonicalChapterId}</code></dd>
+                        </div>
+                        <div>
+                          <dt>Importado em</dt>
+                          <dd>{formatAuditDate(provenance.importedAt)}</dd>
+                        </div>
+                      </dl>
+                      {#if provenance.sourceUrl}
+                        <a class="source-detail-link" href={provenance.sourceUrl} target="_blank" rel="noopener noreferrer">
+                          Abrir capítulo na fonte <ExternalLink size={12} />
+                        </a>
+                      {/if}
+                    </div>
+                  </details>
+                {:else}
+                  <span class="source-unavailable">Fonte: Não registrado</span>
+                {/if}
+              </div>
+
+              <a
+                href="/admin/obras/{data.work.id}/capitulos/{ch.id}"
+                class="btn-open-editor chapter-mobile-action"
+              >
+                <span>Abrir Editor</span>
+                <ArrowRight size={14} />
+              </a>
+            </article>
+          {/each}
           {#if !filteredChapters.length}
             <p class="field-hint">Nenhum capítulo encontrado para “{chapterQuery}”.</p>
           {/if}
@@ -2267,12 +2342,72 @@
     }
 
     .chapters-table-card {
-      overflow-x: auto;
-      padding-bottom: 2px;
+      display: none;
     }
 
-    .chapters-table {
-      min-width: 690px;
+    .chapters-mobile-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .chapter-mobile-card {
+      background: rgba(15, 20, 34, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .chapter-mobile-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .chapter-mobile-heading {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .chapter-mobile-title {
+      font-size: 0.82rem;
+      color: #98a2b8;
+      overflow-wrap: anywhere;
+    }
+
+    .chapter-mobile-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8rem;
+      color: #98a2b8;
+    }
+
+    .chapter-mobile-provenance {
+      width: 100%;
+    }
+
+    .chapter-mobile-provenance .chapter-provenance-card {
+      position: static;
+      width: 100%;
+      min-width: 0;
+      margin-top: 8px;
+      box-sizing: border-box;
+    }
+
+    .chapter-mobile-action {
+      width: 100%;
+      min-height: 40px;
+      justify-content: center;
+      box-sizing: border-box;
     }
 
     .page-header {
@@ -2425,6 +2560,10 @@
     font-weight: 400;
     color: #98a2b8;
   }
+  .chapters-mobile-list {
+    display: none;
+  }
+
   .bg-job-banner {
     margin-bottom: 14px;
     padding: 12px 14px;

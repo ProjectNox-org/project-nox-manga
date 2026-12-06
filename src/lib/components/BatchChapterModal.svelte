@@ -1116,6 +1116,110 @@
     .conflict-mode-grid {
       grid-template-columns: 1fr;
     }
+
+    .modal-backdrop {
+      padding: 10px;
+    }
+
+    .modal-body {
+      padding: 14px;
+    }
+
+    .modal-footer {
+      padding: 12px 14px;
+      flex-wrap: wrap;
+    }
+
+    .modal-footer button {
+      min-height: 40px;
+      flex: 1 1 auto;
+      justify-content: center;
+    }
+
+    .chapters-preview-table-wrap {
+      border: none;
+      border-radius: 0;
+      max-height: 52vh;
+    }
+
+    .preview-table,
+    .preview-table tbody {
+      display: block;
+      width: 100%;
+    }
+
+    .preview-table thead {
+      display: none;
+    }
+
+    .preview-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 6px 10px;
+      align-items: start;
+      padding: 12px;
+      margin-bottom: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .preview-row td {
+      padding: 0;
+      border-top: none;
+    }
+
+    .preview-row td:nth-child(1) {
+      grid-row: 1;
+      grid-column: 1;
+      padding-top: 2px;
+    }
+
+    .preview-row td.folder-cell {
+      grid-row: 1;
+      grid-column: 2;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .preview-row td.folder-cell code {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      font-size: 12.5px;
+    }
+
+    .preview-row td.folder-cell .kind-badge {
+      margin-left: 0;
+    }
+
+    .preview-row td:nth-child(3),
+    .preview-row td.pages-cell,
+    .preview-row td:nth-child(5) {
+      grid-column: 1 / -1;
+    }
+
+    .preview-row td:nth-child(3) {
+      font-weight: 700;
+      color: #f8fafc;
+      font-size: 13px;
+    }
+
+    .preview-row td.pages-cell {
+      font-size: 12px;
+      color: #9e9bb0;
+    }
+
+    .preview-row td:nth-child(5) .tag-new,
+    .preview-row td:nth-child(5) .tag-warn,
+    .preview-row td:nth-child(5) .tag-err {
+      width: 100%;
+      box-sizing: border-box;
+      white-space: normal;
+      line-height: 1.35;
+    }
   }
 
   .conflict-choice {
@@ -1151,6 +1255,7 @@
     font-size: 10.5px;
     background: rgba(181, 154, 245, 0.18);
     color: #d6c5ff;
+    white-space: nowrap;
   }
 
   .server-bg-note {
