@@ -43,10 +43,20 @@ describe('admin panel polish regressions', () => {
     expect(scansPage).toContain('delete-impact-list');
   });
 
-  it('switches importer tabs through shallow history rather than route navigation', () => {
+  it('switches importer tabs through shallow history without page.url reverting currentTab', () => {
     expect(importerPage).toContain("import { pushState } from '$app/navigation'");
     expect(importerPage).toContain('pushState(`${url.pathname}${url.search}`, page.state)');
-    expect(importerPage).toContain("<button type=\"button\" class=\"importer-tab-link\"");
+    expect(importerPage).toContain('lastRouteHref');
+    expect(importerPage).toContain('untrack(');
+    expect(importerPage).toContain("<button type=\"button\" role=\"tab\"");
     expect(importerPage).not.toContain('href="/admin/importer?tab=fontes" class="importer-tab-link"');
+  });
+
+  it('keeps the admin sidebar simplified without duplicating Importer or Loja sub-tabs', () => {
+    expect(adminLayout).toContain('<span>Chamados e Moderação</span>');
+    expect(adminLayout).toContain('<span>Importer</span>');
+    expect(adminLayout).toContain('<span>Loja de Cosméticos</span>');
+    expect(adminLayout).not.toContain('href="/admin/importer?tab=fontes"');
+    expect(adminLayout).not.toContain('href="/admin/loja?tab=cores"');
   });
 });

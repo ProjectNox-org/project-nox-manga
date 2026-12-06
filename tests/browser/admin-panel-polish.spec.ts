@@ -71,7 +71,8 @@ test('Importer tabs are shallow and the mobile drawer exposes every destination'
   await page.getByRole('button', { name: /Menu do painel/i }).click();
   await expect(page.locator('.admin-sidebar.open')).toBeVisible();
   await expect.poll(async () => page.locator('.admin-sidebar').evaluate((element) => Math.round(element.getBoundingClientRect().left))).toBe(0);
-  await expect(page.locator('.admin-sidebar').getByText('Capítulos Faltando')).toBeVisible();
+  await expect(page.locator('.admin-sidebar').getByText('Importer')).toBeVisible();
+  await expect(page.locator('.admin-sidebar').getByText('Loja de Cosméticos')).toBeVisible();
   await expect(page.locator('.admin-sidebar').getByText('Configurações')).toBeVisible();
   await page.screenshot({ path: 'test-results/admin-panel-polish/importer-mobile-drawer.png', fullPage: false });
 
