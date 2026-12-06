@@ -8,21 +8,8 @@
     BookOpen,
     Tags,
     ShoppingBag,
-    Palette,
-    Tag,
-    Crown,
-    ImageIcon,
     Activity,
-    Radio,
-    Compass,
-    Flame,
-    Layers,
-    ListOrdered,
-    AlertOctagon,
-    AlertTriangle,
-    Gauge,
     Users,
-    ShieldAlert,
     UserCheck,
     Settings,
     Server,
@@ -37,10 +24,8 @@
     Code,
     Headphones,
     Scan,
-    Flag,
     Trophy,
-    Ticket,
-    FileCheck
+    Ticket
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
 
@@ -49,24 +34,25 @@
   let mobileDrawerOpen = $state(false);
   let currentPath = $derived(page.url.pathname);
   let currentTab = $derived(page.url.searchParams.get('tab') || '');
-  let activeImporterTab = $state(page.url.searchParams.get('tab') || 'resumo');
 
   const sectionLabel = $derived.by(() => {
     if (currentPath === '/admin') return 'Início';
-    if (currentPath.startsWith('/admin/tickets')) {
-      if (currentTab === 'scans') return 'Inscrições';
+    if (currentPath.startsWith('/admin/tickets') || currentPath.startsWith('/admin/reports') || currentPath.startsWith('/admin/relatorios')) {
+      if (currentTab === 'scans') return 'Inscrições de Scans';
       if (currentTab === 'moderacao') return 'Moderação';
-      return 'Relatórios';
+      if (currentTab === 'obras') return 'Adesão de Obras';
+      return 'Chamados e Moderação';
     }
-    if (currentPath.startsWith('/admin/obras')) return 'Obras';
-    if (currentPath.startsWith('/admin/tags')) return 'Tags';
-    if (currentPath.startsWith('/admin/loja')) return 'Loja';
+    if (currentPath.startsWith('/admin/obras')) return 'Obras e Capítulos';
+    if (currentPath.startsWith('/admin/tags')) return 'Gêneros e Tags';
+    if (currentPath.startsWith('/admin/loja')) return 'Loja de Cosméticos';
     if (currentPath.startsWith('/admin/importer')) return 'Importer';
-    if (currentPath.startsWith('/admin/rankings')) return 'Rankings';
-    if (currentPath.startsWith('/admin/scans')) return 'Scans';
-    if (currentPath.startsWith('/admin/staff')) return 'Staff';
-    if (currentPath.startsWith('/admin/health') || currentPath.startsWith('/admin/sistema')) return 'Sistema';
-    if (currentPath.startsWith('/admin/gestao')) return 'Gestão';
+    if (currentPath.startsWith('/admin/rankings')) return 'Temporadas e Ranking';
+    if (currentPath.startsWith('/admin/scans')) return 'Scans Parceiras';
+    if (currentPath.startsWith('/admin/staff')) return 'Equipe do Site';
+    if (currentPath.startsWith('/admin/health') || currentPath.startsWith('/admin/sistema')) return 'Saúde do Sistema';
+    if (currentPath.startsWith('/admin/gestao/configuracoes') || currentPath.startsWith('/admin/configuracoes')) return 'Configurações';
+    if (currentPath.startsWith('/admin/gestao')) return 'Membros';
     return currentPath.replace(/^\/admin\/?/, '').replace(/\//g, ' / ') || 'Painel';
   });
 
@@ -76,7 +62,6 @@
   let isModerator = $derived(role === 'MODERATOR');
   // Líder or Moderador: global administration (OBS-007). GERENTE is a legacy id kept as it was.
   let isSiteAdmin = $derived(isSiteAdminRole(role));
-  let isSiteManager = $derived(isSiteAdmin || role === 'GERENTE');
   let isOwnerOrAdmin = $derived(isSiteAdmin || role === 'GERENTE');
   let canViewOverview = $derived(true);
   let canViewTickets = $derived(true);
@@ -124,10 +109,6 @@
     } catch {
       /* ignore */
     }
-    const syncImporterTab = (event: Event) => {
-      activeImporterTab = (event as CustomEvent<string>).detail || 'resumo';
-    };
-    window.addEventListener('nox:importer-tab', syncImporterTab);
 
     // --- GESTURE NAVIGATION FOR MOBILE SIDEBAR (Point 12) ---
     let startX = 0;
@@ -234,7 +215,6 @@
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      window.removeEventListener('nox:importer-tab', syncImporterTab);
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchcancel', onTouchCancel);
@@ -266,8 +246,13 @@
 
   function isActive(path: string, exact = false, tabParam?: string) {
     if (path === '/admin/tickets') {
-      const isTicketsRoute = currentPath === '/admin/tickets' || currentPath === '/admin/reports' || currentPath === '/admin/relatorios';
+      const isTicketsRoute =
+        currentPath === '/admin/tickets' ||
+        currentPath.startsWith('/admin/tickets/') ||
+        currentPath === '/admin/reports' ||
+        currentPath === '/admin/relatorios';
       if (!isTicketsRoute) return false;
+      if (tabParam === undefined) return true;
       if (tabParam === 'relatorios') {
         return currentTab === 'relatorios' || !currentTab;
       }
@@ -279,9 +264,10 @@
     }
     if (exact) {
       if (path === '/admin') return currentPath === '/admin';
-      if (path === '/admin/importer') return currentPath === '/admin/importer' && !currentTab;
-      if (path === '/admin/loja') return currentPath === '/admin/loja' && !currentTab;
       return currentPath === path;
+    }
+    if (path === '/admin/gestao') {
+      return currentPath === '/admin/gestao' || (currentPath.startsWith('/admin/gestao/') && !currentPath.startsWith('/admin/gestao/configuracoes'));
     }
     if (path === '/scan') return currentPath.startsWith('/scan');
     return currentPath === path || currentPath.startsWith(path + '/');
@@ -289,14 +275,6 @@
 
   function closeMobile() {
     mobileDrawerOpen = false;
-  }
-
-  function selectImporterTab(event: MouseEvent, tab: string) {
-    closeMobile();
-    if (currentPath !== '/admin/importer') return;
-    event.preventDefault();
-    activeImporterTab = tab;
-    window.dispatchEvent(new CustomEvent('nox:importer-tab', { detail: tab }));
   }
 </script>
 
@@ -373,26 +351,31 @@
       </div>
     </div>
 
-    <!-- Grouped Admin Navigation -->
+    <!-- Simplified Grouped Admin Navigation (no duplicated sub-tabs) -->
     <nav class="sidebar-nav" aria-label="Navegação administrativa">
-      <!-- 1. GERAL -->
-      {#if canViewOverview}
+      <!-- 1. OPERAÇÃO -->
+      {#if canViewOverview || canViewTickets || canManageWorks || canManageTags}
         <div class="nav-category">
           <button
             type="button"
             class="category-toggle"
-            onclick={() => toggleCategory('geral')}
-            aria-expanded={isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
+            onclick={() => toggleCategory('operacao')}
+            aria-expanded={isCategoryOpen('operacao', ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'])}
           >
-            <span class="category-label">GERAL</span>
-            {#if isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
+            <div class="category-title-group">
+              <span class="category-label">OPERAÇÃO</span>
+              {#if canViewTickets && (data.totalTicketsCount ?? 0) > 0}
+                <span class="category-badge alert">{(data.totalTicketsCount ?? 0)}</span>
+              {/if}
+            </div>
+            {#if isCategoryOpen('operacao', ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'])}
               <ChevronDown size={14} />
             {:else}
               <ChevronRight size={14} />
             {/if}
           </button>
 
-          {#if isCategoryOpen('geral', ['/admin', '/scan', '/admin/scans'])}
+          {#if isCategoryOpen('operacao', ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'])}
             <div class="category-links">
               <a
                 href="/admin"
@@ -404,6 +387,49 @@
                 <LayoutDashboard size={16} class="nav-icon" />
                 <span>Início</span>
               </a>
+
+              {#if canViewTickets}
+                <a
+                  href="/admin/tickets"
+                  class="nav-link"
+                  class:active={isActive('/admin/tickets')}
+                  aria-current={isActive('/admin/tickets') ? 'page' : undefined}
+                  onclick={closeMobile}
+                >
+                  <Ticket size={16} class="nav-icon" />
+                  <span>Chamados e Moderação</span>
+                  {#if (data.totalTicketsCount ?? 0) > 0}
+                    <span class="nav-badge alert">{(data.totalTicketsCount ?? 0)}</span>
+                  {/if}
+                </a>
+              {/if}
+
+              {#if canManageWorks}
+                <a
+                  href="/admin/obras"
+                  class="nav-link"
+                  class:active={isActive('/admin/obras')}
+                  aria-current={isActive('/admin/obras') ? 'page' : undefined}
+                  onclick={closeMobile}
+                >
+                  <BookOpen size={16} class="nav-icon" />
+                  <span>Obras e Capítulos</span>
+                </a>
+              {/if}
+
+              {#if canManageTags}
+                <a
+                  href="/admin/tags"
+                  class="nav-link"
+                  class:active={isActive('/admin/tags')}
+                  aria-current={isActive('/admin/tags') ? 'page' : undefined}
+                  onclick={closeMobile}
+                >
+                  <Tags size={16} class="nav-icon" />
+                  <span>Gêneros e Tags</span>
+                </a>
+              {/if}
+
               {#if data.userScans && data.userScans.length > 0}
                 <a
                   href={data.userScans[0].slug ? `/scan/${encodeURIComponent(data.userScans[0].slug)}` : `/scan?id=${data.userScans[0].id}`}
@@ -415,107 +441,54 @@
                   <Scan size={16} class="nav-icon" />
                   <span>Minha Scan</span>
                 </a>
-              {:else if isAdmin || role === 'GERENTE'}
-                <!-- /admin/scans stays Líder-only (Scans area), so the Moderador does not get this fallback link. -->
-                <a
-                  href="/admin/scans"
-                  class="nav-link"
-                  class:active={isActive('/admin/scans')}
-                  aria-current={isActive('/admin/scans') ? 'page' : undefined}
-                  onclick={closeMobile}
-                >
-                  <Scan size={16} class="nav-icon" />
-                  <span>Minha Scan</span>
-                </a>
               {/if}
             </div>
           {/if}
         </div>
       {/if}
 
-      <!-- 2. TICKETS -->
-      {#if canViewTickets}
+      <!-- 2. AUTOMAÇÃO & LOJA -->
+      {#if canViewImporter || canManageShop}
         <div class="nav-category">
           <button
             type="button"
             class="category-toggle"
-            onclick={() => toggleCategory('tickets')}
-            aria-expanded={isCategoryOpen('tickets', ['/admin/tickets', '/admin/reports', '/admin/relatorios'])}
+            onclick={() => toggleCategory('ferramentas')}
+            aria-expanded={isCategoryOpen('ferramentas', ['/admin/importer', '/admin/loja'])}
           >
-            <div class="category-title-group">
-              <span class="category-label">TICKETS</span>
-              {#if (data.totalTicketsCount ?? 0) > 0}
-                <span class="category-badge alert">{(data.totalTicketsCount ?? 0)}</span>
-              {/if}
-            </div>
-            {#if isCategoryOpen('tickets', ['/admin/tickets', '/admin/reports', '/admin/relatorios'])}
+            <span class="category-label">AUTOMAÇÃO & LOJA</span>
+            {#if isCategoryOpen('ferramentas', ['/admin/importer', '/admin/loja'])}
               <ChevronDown size={14} />
             {:else}
               <ChevronRight size={14} />
             {/if}
           </button>
 
-          {#if isCategoryOpen('tickets', ['/admin/tickets', '/admin/reports', '/admin/relatorios'])}
+          {#if isCategoryOpen('ferramentas', ['/admin/importer', '/admin/loja'])}
             <div class="category-links">
-              <a
-                href="/admin/tickets?tab=relatorios"
-                class="nav-link"
-                class:active={isActive('/admin/tickets', false, 'relatorios')}
-                aria-current={isActive('/admin/tickets', false, 'relatorios') ? 'page' : undefined}
-                onclick={closeMobile}
-              >
-                <Flag size={16} class="nav-icon" />
-                <span>Relatórios</span>
-                {#if (data.pendingReportsCount ?? 0) > 0}
-                  <span class="nav-badge alert">{(data.pendingReportsCount ?? 0)}</span>
-                {/if}
-              </a>
-
-              {#if isSiteAdmin}
+              {#if canViewImporter}
                 <a
-                  href="/admin/tickets?tab=scans"
+                  href="/admin/importer"
                   class="nav-link"
-                  class:active={isActive('/admin/tickets', false, 'scans')}
-                  aria-current={isActive('/admin/tickets', false, 'scans') ? 'page' : undefined}
+                  class:active={isActive('/admin/importer')}
+                  aria-current={isActive('/admin/importer') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
-                  <FileCheck size={16} class="nav-icon" />
-                  <span>Inscrições de Scans</span>
-                  {#if (data.pendingScansCount ?? 0) > 0}
-                    <span class="nav-badge alert">{(data.pendingScansCount ?? 0)}</span>
-                  {/if}
+                  <Activity size={16} class="nav-icon" />
+                  <span>Importer</span>
                 </a>
               {/if}
 
-              {#if isAdmin || isModerator}
+              {#if canManageShop}
                 <a
-                  href="/admin/tickets?tab=moderacao"
+                  href="/admin/loja"
                   class="nav-link"
-                  class:active={isActive('/admin/tickets', false, 'moderacao')}
-                  aria-current={isActive('/admin/tickets', false, 'moderacao') ? 'page' : undefined}
+                  class:active={isActive('/admin/loja')}
+                  aria-current={isActive('/admin/loja') ? 'page' : undefined}
                   onclick={closeMobile}
                 >
-                  <ShieldAlert size={16} class="nav-icon" />
-                  <span>Moderação</span>
-                  {#if (data.pendingModerationCount ?? 0) > 0}
-                    <span class="nav-badge alert">{(data.pendingModerationCount ?? 0)}</span>
-                  {/if}
-                </a>
-              {/if}
-
-              {#if isSiteManager}
-                <a
-                  href="/admin/tickets?tab=obras"
-                  class="nav-link"
-                  class:active={isActive('/admin/tickets', false, 'obras')}
-                  aria-current={isActive('/admin/tickets', false, 'obras') ? 'page' : undefined}
-                  onclick={closeMobile}
-                >
-                  <BookOpen size={16} class="nav-icon" />
-                  <span>Adesão de Obras</span>
-                  {#if (data.pendingWorkRequestsCount ?? 0) > 0}
-                    <span class="nav-badge alert">{(data.pendingWorkRequestsCount ?? 0)}</span>
-                  {/if}
+                  <ShoppingBag size={16} class="nav-icon" />
+                  <span>Loja de Cosméticos</span>
                 </a>
               {/if}
             </div>
@@ -523,234 +496,7 @@
         </div>
       {/if}
 
-      <!-- 3. CONTEÚDO -->
-      {#if canManageWorks || canManageTags}
-        <div class="nav-category">
-          <button
-            type="button"
-            class="category-toggle"
-            onclick={() => toggleCategory('conteudo')}
-            aria-expanded={isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
-          >
-            <span class="category-label">CONTEÚDO</span>
-            {#if isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
-              <ChevronDown size={14} />
-            {:else}
-              <ChevronRight size={14} />
-            {/if}
-          </button>
-
-          {#if isCategoryOpen('conteudo', ['/admin/obras', '/admin/tags'])}
-            <div class="category-links">
-              {#if canManageWorks}
-                <a
-                  href="/admin/obras"
-                  class="nav-link"
-                  class:active={isActive('/admin/obras')}
-                  aria-current={isActive('/admin/obras') ? 'page' : undefined}
-                  onclick={closeMobile}
-                >
-                  <BookOpen size={16} class="nav-icon" />
-                  <span>Obras</span>
-                </a>
-              {/if}
-              {#if canManageTags}
-                <a
-                  href="/admin/tags"
-                  class="nav-link"
-                  class:active={isActive('/admin/tags')}
-                  aria-current={isActive('/admin/tags') ? 'page' : undefined}
-                  onclick={closeMobile}
-                >
-                  <Tags size={16} class="nav-icon" />
-                  <span>Gêneros & Tags</span>
-                </a>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- 3. LOJA -->
-      {#if canManageShop}
-        <div class="nav-category">
-          <button
-            type="button"
-            class="category-toggle"
-            onclick={() => toggleCategory('loja')}
-            aria-expanded={isCategoryOpen('loja', ['/admin/loja'])}
-          >
-            <span class="category-label">LOJA</span>
-            {#if isCategoryOpen('loja', ['/admin/loja'])}
-              <ChevronDown size={14} />
-            {:else}
-              <ChevronRight size={14} />
-            {/if}
-          </button>
-
-          {#if isCategoryOpen('loja', ['/admin/loja'])}
-            <div class="category-links">
-              <a
-                href="/admin/loja"
-                class="nav-link"
-                class:active={isActive('/admin/loja', true)}
-                aria-current={isActive('/admin/loja', true) ? 'page' : undefined}
-                onclick={closeMobile}
-              >
-                <ShoppingBag size={16} class="nav-icon" />
-                <span>Resumo</span>
-              </a>
-              <a
-                href="/admin/loja?tab=cores"
-                class="nav-link"
-                class:active={isActive('/admin/loja', false, 'cores')}
-                aria-current={isActive('/admin/loja', false, 'cores') ? 'page' : undefined}
-                onclick={closeMobile}
-              >
-                <Palette size={16} class="nav-icon" />
-                <span>Cores</span>
-              </a>
-              <a
-                href="/admin/loja?tab=titulos"
-                class="nav-link"
-                class:active={isActive('/admin/loja', false, 'titulos')}
-                aria-current={isActive('/admin/loja', false, 'titulos') ? 'page' : undefined}
-                onclick={closeMobile}
-              >
-                <Tag size={16} class="nav-icon" />
-                <span>Títulos</span>
-              </a>
-              <a
-                href="/admin/loja?tab=molduras"
-                class="nav-link"
-                class:active={isActive('/admin/loja', false, 'molduras')}
-                aria-current={isActive('/admin/loja', false, 'molduras') ? 'page' : undefined}
-                onclick={closeMobile}
-              >
-                <Crown size={16} class="nav-icon" />
-                <span>Molduras</span>
-              </a>
-              <a
-                href="/admin/loja?tab=banners"
-                class="nav-link"
-                class:active={isActive('/admin/loja', false, 'banners')}
-                aria-current={isActive('/admin/loja', false, 'banners') ? 'page' : undefined}
-                onclick={closeMobile}
-              >
-                <ImageIcon size={16} class="nav-icon" />
-                <span>Banners</span>
-              </a>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- 4. IMPORTER -->
-      {#if canViewImporter}
-        <div class="nav-category">
-          <button
-            type="button"
-            class="category-toggle"
-            onclick={() => toggleCategory('importer')}
-            aria-expanded={isCategoryOpen('importer', ['/admin/importer'])}
-          >
-            <span class="category-label">IMPORTER</span>
-            {#if isCategoryOpen('importer', ['/admin/importer'])}
-              <ChevronDown size={14} />
-            {:else}
-              <ChevronRight size={14} />
-            {/if}
-          </button>
-
-          {#if isCategoryOpen('importer', ['/admin/importer'])}
-            <div class="category-links">
-              <a
-                href="/admin/importer"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'resumo'}
-                onclick={(event) => selectImporterTab(event, 'resumo')}
-              >
-                <Activity size={16} class="nav-icon" />
-                <span>Resumo</span>
-              </a>
-              <a
-                href="/admin/importer?tab=fontes"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'fontes'}
-                onclick={(event) => selectImporterTab(event, 'fontes')}
-              >
-                <Radio size={16} class="nav-icon" />
-                <span>Fontes</span>
-              </a>
-              <a
-                href="/admin/importer?tab=atividade"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'atividade'}
-                onclick={(event) => selectImporterTab(event, 'atividade')}
-              >
-                <Compass size={16} class="nav-icon" />
-                <span>Atividade</span>
-              </a>
-              <a
-                href="/admin/importer?tab=erros"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'erros'}
-                onclick={(event) => selectImporterTab(event, 'erros')}
-              >
-                <AlertOctagon size={16} class="nav-icon" />
-                <span>Erros</span>
-              </a>
-              <a
-                href="/admin/importer?tab=cap-min"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'cap-min'}
-                onclick={(event) => selectImporterTab(event, 'cap-min')}
-              >
-                <Gauge size={16} class="nav-icon" />
-                <span>Cap/min</span>
-              </a>
-              <a
-                href="/admin/importer?tab=prioridades"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'prioridades'}
-                onclick={(event) => selectImporterTab(event, 'prioridades')}
-              >
-                <Flame size={16} class="nav-icon" />
-                <span>Prioridades</span>
-              </a>
-              <a
-                href="/admin/importer?tab=proximas-obras"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'proximas-obras'}
-                onclick={(event) => selectImporterTab(event, 'proximas-obras')}
-              >
-                <Layers size={16} class="nav-icon" />
-                <span>Próximas Obras</span>
-              </a>
-              <a
-                href="/admin/importer?tab=proximos-capitulos"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'proximos-capitulos'}
-                onclick={(event) => selectImporterTab(event, 'proximos-capitulos')}
-              >
-                <ListOrdered size={16} class="nav-icon" />
-                <span>Próximos Capítulos</span>
-              </a>
-              <a
-                href="/admin/importer?tab=capitulos-faltando"
-                class="nav-link"
-                class:active={currentPath === '/admin/importer' && activeImporterTab === 'capitulos-faltando'}
-                onclick={(event) => selectImporterTab(event, 'capitulos-faltando')}
-              >
-                <AlertTriangle size={16} class="nav-icon" />
-                <span>Capítulos Faltando</span>
-              </a>
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <!-- 6. ADMINISTRAÇÃO 🔒 (Posicionada no final do menu) -->
+      <!-- 3. ADMINISTRAÇÃO -->
       {#if canManageMembers || canManageScans || canViewStaff || canViewSystem || canManageConfig}
         <div class="nav-category">
           <button
@@ -759,7 +505,7 @@
             onclick={() => toggleCategory('administracao')}
             aria-expanded={isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
           >
-            <span class="category-label">ADMINISTRAÇÃO 🔒</span>
+            <span class="category-label">ADMINISTRAÇÃO</span>
             {#if isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
               <ChevronDown size={14} />
             {:else}
@@ -790,7 +536,7 @@
                   onclick={closeMobile}
                 >
                   <Trophy size={16} class="nav-icon" />
-                  <span>Rankings & Temporadas</span>
+                  <span>Temporadas e Ranking</span>
                 </a>
               {/if}
               {#if canManageScans}
@@ -802,7 +548,7 @@
                   onclick={closeMobile}
                 >
                   <Scan size={16} class="nav-icon" />
-                  <span>Diretório de Scans</span>
+                  <span>Scans Parceiras</span>
                 </a>
               {/if}
               {#if canViewStaff}
@@ -814,7 +560,7 @@
                   onclick={closeMobile}
                 >
                   <UserCheck size={16} class="nav-icon" />
-                  <span>Staff Site</span>
+                  <span>Equipe do Site</span>
                 </a>
               {/if}
               {#if canViewSystem}
@@ -826,7 +572,7 @@
                   onclick={closeMobile}
                 >
                   <Server size={16} class="nav-icon" />
-                  <span>Sistema</span>
+                  <span>Saúde do Sistema</span>
                 </a>
               {/if}
               {#if canManageConfig}

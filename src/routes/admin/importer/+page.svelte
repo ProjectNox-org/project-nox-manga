@@ -1,7 +1,7 @@
 <script lang="ts">
   import { coverFallback } from '$lib/cover-fallback';
   /* eslint-disable */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { page } from '$app/state';
   import { pushState } from '$app/navigation';
   import { enhance } from '$app/forms';
@@ -61,11 +61,21 @@
   ]);
   const normalizeTab = (tab: string | null) => importerTabs.has(tab || '') ? tab! : 'resumo';
   let currentTab = $state(normalizeTab(page.url.searchParams.get('tab')));
+  let lastRouteHref = page.url.href;
   $effect(() => {
+    // Only sync from SvelteKit page.url when an actual route navigation changes page.url.href.
+    // Shallow pushState updates window.location without mutating page.url, so tracking currentTab
+    // here used to immediately revert user tab clicks back to 'resumo'.
+    const nextHref = page.url.href;
     const urlTab = normalizeTab(page.url.searchParams.get('tab'));
-    if (urlTab !== currentTab) {
-      currentTab = urlTab;
-      revealActiveTab();
+    if (nextHref !== lastRouteHref) {
+      lastRouteHref = nextHref;
+      untrack(() => {
+        if (urlTab !== currentTab) {
+          currentTab = urlTab;
+          revealActiveTab();
+        }
+      });
     }
   });
   let snapshotRefreshing = $state(false);
@@ -415,6 +425,10 @@
   // One background refresh keeps operational data current without coupling it
   // to a tab change or issuing duplicate full-page invalidations.
   onMount(() => {
+    const initialBrowserTab = normalizeTab(new URL(window.location.href).searchParams.get('tab'));
+    if (initialBrowserTab !== currentTab) {
+      currentTab = initialBrowserTab;
+    }
     revealActiveTab();
     const handleGlobalClick = () => {
       activeMenuJobId = null;
@@ -488,47 +502,22 @@
       Os números dessas áreas podem aparecer zerados ou vazios sem refletir a realidade.
     </p>
   {/if}
-  <!-- Header: Live Worker Status & Action -->
+  <!-- Header: Plain-language Worker Status & Action -->
   <header class="importer-header">
     <div class="header-main-info">
       <div class="header-badge-row">
-        <span class="importer-tag">PROJECT NOX IMPORTER</span>
+        <span class="importer-tag">IMPORTER AUTOMÁTICO</span>
         <span class="header-sep">·</span>
         <div class="worker-status-badge" class:online={isWorkerActive()} class:offline={!isWorkerActive()}>
           <div class="status-dot" class:pulsing={isWorkerActive()}></div>
-          <span>{isWorkerActive() ? 'Worker Online' : 'Worker Offline / Aguardando'}</span>
+          <span>{isWorkerActive() ? 'Funcionando agora' : 'Aguardando conexão'}</span>
         </div>
-        {#if data.telemetry?.worker_id}
-          <span class="worker-id-tag">({data.telemetry.worker_id})</span>
-        {/if}
       </div>
 
-      <h1 class="importer-title">Central de Operações do Importer</h1>
+      <h1 class="importer-title">Importer Automático</h1>
       <p class="importer-subtitle">
-        Monitoramento em tempo real do processamento contínuo 24/7 e gestão de prioridades da Staff.
+        Acompanhe a importação de capítulos e peça prioridade para obras da equipe.
       </p>
-
-      <!-- Telemetry Quick Pills -->
-      {#if data.telemetry}
-        <div class="telemetry-pills-row">
-          <div class="telemetry-pill">
-            <Cpu size={12} />
-            <span>RSS: <strong>{data.telemetry.rss_mb != null ? `${data.telemetry.rss_mb} MB` : 'não reportado'}</strong></span>
-          </div>
-          <div class="telemetry-pill">
-            <Zap size={12} />
-            <span>Lag: <strong>{data.telemetry.event_loop_lag_ms != null ? `${data.telemetry.event_loop_lag_ms} ms` : 'não reportado'}</strong></span>
-          </div>
-          <div class="telemetry-pill">
-            <Activity size={12} />
-            <span>Concorrência: <strong>{data.telemetry.concurrency ?? 'não reportada'}</strong></span>
-          </div>
-          <div class="telemetry-pill">
-            <Clock size={12} />
-            <span>Heartbeat: <strong>{data.telemetry.created_at ? relativeTime(data.telemetry.created_at) : 'sem horário (vida não comprovada)'}</strong></span>
-          </div>
-        </div>
-      {/if}
     </div>
 
     <!-- Header Actions -->
@@ -545,7 +534,7 @@
         <span>{snapshotRefreshing ? 'Atualizando…' : 'Atualizar'}</span>
       </button>
       <span class="snapshot-stamp" class:snapshot-error={!!snapshotError} role="status">
-        {snapshotError || `Dados de ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}`}
+        {snapshotError || `Atualizado às ${new Date(snapshotUpdatedAt).toLocaleTimeString('pt-BR')}`}
       </span>
       <button
         type="button"
@@ -558,56 +547,56 @@
     </div>
   </header>
 
-  <!-- Horizontal Subtabs Navigation -->
-  <nav class="importer-tabs-nav" aria-label="Abas do Importer">
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'resumo'} onclick={() => selectTab('resumo')}>
+  <!-- Horizontal Subtabs Navigation (Task-ordered, shallow state) -->
+  <nav class="importer-tabs-nav" aria-label="Abas do Importer" role="tablist">
+    <button type="button" role="tab" aria-selected={currentTab === 'resumo'} data-importer-tab="resumo" class="importer-tab-link" class:active={currentTab === 'resumo'} onclick={() => selectTab('resumo')}>
       <Activity size={15} />
       <span>Resumo</span>
     </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'fontes'} onclick={() => selectTab('fontes')}>
-      <Radio size={15} />
-      <span>Fontes</span>
-    </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'atividade'} onclick={() => selectTab('atividade')}>
-      <Compass size={15} />
-      <span>Atividade</span>
-    </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'erros'} onclick={() => selectTab('erros')}>
-      <AlertOctagon size={15} />
-      <span>Erros</span>
-      {#if (data.counts?.retry ?? 0) + (data.counts?.failed ?? 0) > 0}
-        <span class="tab-badge warning">{(data.counts?.retry ?? 0) + (data.counts?.failed ?? 0)}</span>
-      {/if}
-    </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'cap-min'} onclick={() => selectTab('cap-min')}>
-      <Gauge size={15} />
-      <span>Cap/min</span>
-      <span class="tab-badge rate">{data.rateTelemetry?.rate1m ?? 0}/m</span>
-    </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'prioridades'} onclick={() => selectTab('prioridades')}>
+    <button type="button" role="tab" aria-selected={currentTab === 'prioridades'} data-importer-tab="prioridades" class="importer-tab-link" class:active={currentTab === 'prioridades'} onclick={() => selectTab('prioridades')}>
       <Flame size={15} />
       <span>Prioridades</span>
       {#if (data.staffRequests || []).length > 0}
         <span class="tab-badge gold">{(data.staffRequests || []).length}</span>
       {/if}
     </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'proximas-obras'} onclick={() => selectTab('proximas-obras')}>
+    <button type="button" role="tab" aria-selected={currentTab === 'capitulos-faltando'} data-importer-tab="capitulos-faltando" class="importer-tab-link" class:active={currentTab === 'capitulos-faltando'} onclick={() => selectTab('capitulos-faltando')}>
+      <AlertTriangle size={15} />
+      <span>Capítulos Faltando</span>
+      {#if (liteGaps?.worksWithGaps ?? 0) > 0}
+        <span class="tab-badge alert">{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</span>
+      {/if}
+    </button>
+    <button type="button" role="tab" aria-selected={currentTab === 'proximas-obras'} data-importer-tab="proximas-obras" class="importer-tab-link" class:active={currentTab === 'proximas-obras'} onclick={() => selectTab('proximas-obras')}>
       <Layers size={15} />
       <span>Próximas Obras</span>
     </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'proximos-capitulos'} onclick={() => selectTab('proximos-capitulos')}>
+    <button type="button" role="tab" aria-selected={currentTab === 'proximos-capitulos'} data-importer-tab="proximos-capitulos" class="importer-tab-link" class:active={currentTab === 'proximos-capitulos'} onclick={() => selectTab('proximos-capitulos')}>
       <ListOrdered size={15} />
       <span>Próximos Capítulos</span>
       {#if (data.counts?.queued ?? 0) > 0}
         <span class="tab-badge neutral">{(data.counts?.queued ?? 0).toLocaleString('pt-BR')}</span>
       {/if}
     </button>
-    <button type="button" class="importer-tab-link" class:active={currentTab === 'capitulos-faltando'} onclick={() => selectTab('capitulos-faltando')}>
-      <AlertTriangle size={15} />
-      <span>Capítulos Faltando</span>
-      {#if (liteGaps?.worksWithGaps ?? 0) > 0}
-        <span class="tab-badge alert">{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</span>
+    <button type="button" role="tab" aria-selected={currentTab === 'erros'} data-importer-tab="erros" class="importer-tab-link" class:active={currentTab === 'erros'} onclick={() => selectTab('erros')}>
+      <AlertOctagon size={15} />
+      <span>Erros</span>
+      {#if (data.counts?.retry ?? 0) + (data.counts?.failed ?? 0) > 0}
+        <span class="tab-badge warning">{(data.counts?.retry ?? 0) + (data.counts?.failed ?? 0)}</span>
       {/if}
+    </button>
+    <button type="button" role="tab" aria-selected={currentTab === 'fontes'} data-importer-tab="fontes" class="importer-tab-link" class:active={currentTab === 'fontes'} onclick={() => selectTab('fontes')}>
+      <Radio size={15} />
+      <span>Fontes</span>
+    </button>
+    <button type="button" role="tab" aria-selected={currentTab === 'atividade'} data-importer-tab="atividade" class="importer-tab-link" class:active={currentTab === 'atividade'} onclick={() => selectTab('atividade')}>
+      <Compass size={15} />
+      <span>Atividade</span>
+    </button>
+    <button type="button" role="tab" aria-selected={currentTab === 'cap-min'} data-importer-tab="cap-min" class="importer-tab-link" class:active={currentTab === 'cap-min'} onclick={() => selectTab('cap-min')}>
+      <Gauge size={15} />
+      <span>Velocidade</span>
+      <span class="tab-badge rate">{data.rateTelemetry?.rate1m ?? 0}/m</span>
     </button>
   </nav>
 
@@ -792,120 +781,7 @@
     </div>
   {/if}
 
-  <!-- Progressive Disclosure: Adaptive Capacity & Rate Telemetry (Collapsed for lay Staff clarity) -->
-  {#if currentTab === 'resumo' || currentTab === ''}
-  <details class="tech-disclosure">
-    <summary class="tech-disclosure-summary">Telemetria Técnica em Tempo Real (Avançado)</summary>
-  <section class="adaptive-capacity-section" aria-label="Capacidade Adaptativa e Vazão">
-    <div class="adaptive-cards-grid">
-      <!-- Card 1: Throughput / Rate Telemetry -->
-      <div class="adaptive-card rate-card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <Activity size={17} class="text-blue" />
-            <span class="card-title">CAPÍTULOS / MIN (VELOCIDADE)</span>
-          </div>
-          <span class="rate-badge">Tempo Real</span>
-        </div>
-        <div class="card-body">
-          <div class="rate-metrics-row">
-            <div class="metric-block">
-              <span class="metric-label">Agora (1 min)</span>
-              <div class="metric-value-row">
-                <span class="metric-value">{data.rateTelemetry?.rate1m ?? 0}</span>
-                <span class="metric-unit">cap/min</span>
-              </div>
-              <span class="metric-sub">5m: {data.rateTelemetry?.rate5m ?? 0}/min</span>
-            </div>
-
-            <div class="metric-block">
-              <span class="metric-label">Tendência canônica</span>
-              <div class="metric-value-row">
-                <span class="metric-value">{data.rateTelemetry?.rate10m ?? 0}</span>
-                <span class="metric-unit">cap/min</span>
-              </div>
-              <span class="metric-sub">30m: {data.rateTelemetry?.rate30m ?? 0}/min</span>
-            </div>
-
-            <div class="metric-block">
-              <span class="metric-label">Processados</span>
-              <div class="metric-value-row">
-                <span class="metric-value">{data.rateTelemetry?.completedRate5m ?? 0}</span>
-                <span class="metric-unit">jobs/min</span>
-              </div>
-              <span class="metric-sub">{data.rateTelemetry?.completed5m ?? 0} jobs em 5m</span>
-            </div>
-          </div>
-          <p class="rate-footnote">
-            <Info size={13} />
-            Throughput é resultado da capacidade disponível; sem metas artificiais (prioridade é site estável).
-          </p>
-        </div>
-      </div>
-
-      <!-- Card 2: Adaptive Capacity Controller -->
-      <div class="adaptive-card capacity-card">
-        <div class="card-header">
-          <div class="card-title-group">
-            <Cpu size={17} class="text-purple" />
-            <span class="card-title">CAPACIDADE ADAPTATIVA</span>
-          </div>
-          <div class="state-badge-wrap">
-            <span class="state-badge state-{(data.adaptiveCapacity?.state || 'unknown').toLowerCase()}">
-              {data.adaptiveCapacity?.state || 'estado não reportado'}
-            </span>
-          </div>
-        </div>
-        <div class="card-body">
-          <div class="capacity-metrics-row">
-            <div class="capacity-block">
-              <span class="metric-label">Concorrência Global</span>
-              <div class="metric-value-row">
-                <span class="metric-value">{data.adaptiveCapacity?.concurrency ?? '—'}</span>
-                <span class="metric-unit">/ {data.adaptiveCapacity?.maxConcurrency ?? data.telemetry?.concurrency ?? '—'} permits</span>
-              </div>
-              <span class="metric-sub">Piso mínimo = 1 (nunca 0 automático)</span>
-            </div>
-
-            <div class="capacity-block">
-              <span class="metric-label">Pressão do Sistema</span>
-              <div class="metric-value-row">
-                <span class="metric-value">{data.adaptiveCapacity?.pressureScore ?? '—'}</span>
-                <span class="metric-unit">/ 100</span>
-              </div>
-              <span class="metric-sub">Saúde: <strong class="health-pill health-{(data.adaptiveCapacity?.siteHealth || 'unknown').toLowerCase()}">{data.adaptiveCapacity?.siteHealth || 'não reportada'}</strong></span>
-            </div>
-          </div>
-
-          <div class="capacity-reason-row">
-            <span class="reason-label">Decisão do Autotuner:</span>
-            <span class="reason-text">{data.adaptiveCapacity?.reason || 'Nenhuma decisão reportada pelo heartbeat.'}</span>
-          </div>
-
-          {#if data.pipelineCapacity}
-            <div class="capacity-reason-row">
-              <span class="reason-label">Pipeline:</span>
-              <span class="reason-text">
-                Slots úteis {data.pipelineCapacity.slots?.productiveSlots ?? 0}/{data.pipelineCapacity.slots?.effectiveSlots ?? data.pipelineCapacity.slots?.configuredSlots ?? 0} efetivos
-                · mídia {data.pipelineCapacity.media?.active ?? 0}/{data.pipelineCapacity.media?.configuredCapacity ?? 0}
-                · download {data.pipelineCapacity.downloads?.active ?? 0}/{data.pipelineCapacity.downloads?.configuredCapacity ?? 0}
-                · backlog elegível {data.eligibleBacklog.toLocaleString('pt-BR')}
-              </span>
-            </div>
-          {/if}
-
-          {#if data.adaptiveCapacity?.noProgressReason}
-            <div class="progress-diagnostic-row">
-              <span class="diag-label">Diagnóstico de Avanço:</span>
-              <span class="diag-text">{data.adaptiveCapacity.noProgressReason}</span>
-            </div>
-          {/if}
-        </div>
-      </div>
-    </div>
-  </section>
-  </details>
-  {/if}
+  <!-- Top adaptive telemetry removed from Resumo top; consolidated in bottom advanced disclosure -->
 
   {#if currentTab === 'prioridades'}
     <!-- M16: search by title/alias/typo or link, confirmation with cover and ID, active request with its queue, history -->
@@ -1104,62 +980,56 @@
   {/if}
 
   {#if currentTab === 'resumo' || currentTab === ''}
-  <!-- Metric Summary Pills -->
-  <section class="counts-pills-bar" aria-label="Métricas da Fila">
-    <div class="count-pill">
-      <div class="dot blue pulse"></div>
-      <span class="label">Importando:</span>
-      <strong class="value">{data.counts.importing}</strong>
-    </div>
-
-    <div class="count-pill">
-      <div class="dot gold"></div>
-      <span class="label">Na Fila:</span>
-      <strong class="value">{data.counts.queued}</strong>
-    </div>
-
-    <div class="count-pill">
-      <div class="dot amber"></div>
-      <span class="label">Aguardando nova tentativa:</span>
-      <strong class="value">{data.counts.retry != null ? Number(data.counts.retry).toLocaleString('pt-BR') : 'indisponível'}</strong>
-    </div>
-
-    {#if data.counts.paused > 0}
-      <div class="count-pill">
-        <div class="dot amber"></div>
-        <span class="label">Pausados (Staff):</span>
-        <strong class="value">{data.counts.paused}</strong>
+  <!-- 4 Clean Plain-Portuguese KPI Summary Cards -->
+  <section class="resumo-kpi-grid" aria-label="Resumo rápido do Importer">
+    <button type="button" class="resumo-kpi-card" onclick={() => selectTab('atividade')}>
+      <div class="resumo-kpi-top">
+        <span class="dot blue pulse"></span>
+        <span class="resumo-kpi-label">Importando agora</span>
       </div>
-    {/if}
+      <strong class="resumo-kpi-val">{data.counts.importing ?? 0}</strong>
+      <span class="resumo-kpi-hint">Ver atividade ao vivo &rarr;</span>
+    </button>
 
-    {#if data.counts.cancelled > 0}
-      <div class="count-pill">
-        <div class="dot gray"></div>
-        <span class="label">Cancelados (Staff):</span>
-        <strong class="value">{data.counts.cancelled}</strong>
+    <button type="button" class="resumo-kpi-card" onclick={() => selectTab('proximos-capitulos')}>
+      <div class="resumo-kpi-top">
+        <span class="dot gold"></span>
+        <span class="resumo-kpi-label">Na fila de espera</span>
       </div>
-    {/if}
+      <strong class="resumo-kpi-val">{Number(data.counts.queued ?? 0).toLocaleString('pt-BR')}</strong>
+      <span class="resumo-kpi-hint">Ver próximos capítulos &rarr;</span>
+    </button>
 
-    <div class="count-pill" class:staged-alert={data.counts.staged > 0}>
-      <div class="dot purple"></div>
-      <span class="label">STAGED (Barreira):</span>
-      <strong class="value">{data.counts.staged}</strong>
-    </div>
+    <button type="button" class="resumo-kpi-card" onclick={() => selectTab('capitulos-faltando')}>
+      <div class="resumo-kpi-top">
+        <span class="dot amber"></span>
+        <span class="resumo-kpi-label">Obras com lacunas</span>
+      </div>
+      <strong class="resumo-kpi-val">
+        {liteGapsLoading ? '…' : liteGaps ? liteGaps.worksWithGaps.toLocaleString('pt-BR') : '—'}
+      </strong>
+      <span class="resumo-kpi-hint">
+        {liteGaps ? `${liteGaps.totalGaps.toLocaleString('pt-BR')} capítulos faltando` : 'Ver capítulos faltando →'}
+      </span>
+    </button>
 
-    <div class="count-pill">
-      <div class="dot green"></div>
-      <span class="label">Concluídos (total histórico{data.counts.completedEstimated ? ', estimativa' : ''}):</span>
-      <strong class="value" title={data.counts.completedEstimated ? 'Estimativa do catálogo do PostgreSQL (pg_class), não contagem exata' : 'Contagem informada pelo heartbeat'}>{data.counts.completedEstimated ? '≈ ' : ''}{Number(data.counts.completed).toLocaleString('pt-BR')}</strong>
-    </div>
-
-    <div class="count-pill" class:has-failures={data.counts.failed1h > 0}>
-      <div class="dot red"></div>
-      <span class="label">Bloqueadas (1h / 24h):</span>
-      <strong class="value">{data.counts.failed1h != null ? `${Number(data.counts.failed1h).toLocaleString('pt-BR')} / ${Number(data.counts.failed24h).toLocaleString('pt-BR')}` : 'indisponível'}</strong>
-      {#if data.counts.failed > 0}
-        <span class="sub-val" title="Tarefas bloqueadas no total (exigem ação)">({Number(data.counts.failed).toLocaleString('pt-BR')} no total)</span>
-      {/if}
-    </div>
+    <button
+      type="button"
+      class="resumo-kpi-card"
+      class:has-alert={((data.counts.retry ?? 0) + (data.counts.failed ?? 0)) > 0}
+      onclick={() => selectTab('erros')}
+    >
+      <div class="resumo-kpi-top">
+        <span class="dot red"></span>
+        <span class="resumo-kpi-label">Problemas ativos</span>
+      </div>
+      <strong class="resumo-kpi-val">
+        {data.counts.retry != null ? ((data.counts.retry ?? 0) + (data.counts.failed ?? 0)).toLocaleString('pt-BR') : '—'}
+      </strong>
+      <span class="resumo-kpi-hint">
+        {data.counts.failed1h != null ? `${Number(data.counts.failed1h).toLocaleString('pt-BR')} bloqueados na última hora` : 'Ver detalhes de erros →'}
+      </span>
+    </button>
   </section>
   {/if}
 
@@ -1168,29 +1038,7 @@
     <ImporterGapsPanel />
   {/if}
 
-  {#if currentTab === 'resumo'}
-  <section class="resumo-gaps" aria-label="Saúde do catálogo">
-    <h3>Saúde do catálogo <small>(mesma fonte da aba Capítulos faltando)</small></h3>
-    {#if liteGapsLoading}
-      <p class="lite-gaps-muted">Calculando lacunas…</p>
-    {:else if liteGapsError}
-      <div class="lite-gaps-muted" role="alert" style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;">
-        <span>{liteGapsError}</span>
-        <button type="button" class="btn-tiny" onclick={loadLiteGaps}>Tentar novamente</button>
-      </div>
-    {:else if liteGaps}
-      <div class="resumo-gaps-row">
-        <span><strong>{liteGaps.worksWithGaps.toLocaleString('pt-BR')}</strong> obras com lacunas</span>
-        <span><strong>{liteGaps.totalGaps.toLocaleString('pt-BR')}</strong> capítulos faltando</span>
-        <span class="is-blocked"><strong>{liteGaps.totalBlocked.toLocaleString('pt-BR')}</strong> bloqueados</span>
-        <a href="?tab=capitulos-faltando">Ver obras</a>
-      </div>
-      <p class="lite-gaps-muted">Calculado em {new Date(liteGaps.computedAt).toLocaleString('pt-BR')}</p>
-    {/if}
-  </section>
-  {/if}
-
-  {#if currentTab === 'resumo'}
+  {#if currentTab === 'resumo' || currentTab === ''}
   <section class="resumo-period" aria-label="Produção por período">
     <div class="period-head">
       <h3>Produção do Importer por período</h3>
@@ -1217,15 +1065,15 @@
             class:zero={b.n === 0} title={`${new Date(b.at).toLocaleString('pt-BR')}: ${b.n}`}></span>
         {/each}
       </div>
-      <p class="lite-gaps-muted">{periodData.label}; tarefas contadas pela última atualização dentro da janela. Calculado em {new Date(periodData.computedAt).toLocaleTimeString('pt-BR')}.</p>
+      <p class="lite-gaps-muted">{periodData.label} · Atualizado às {new Date(periodData.computedAt).toLocaleTimeString('pt-BR')}.</p>
     {:else}
       <p class="lite-gaps-muted">Carregando período…</p>
     {/if}
   </section>
   {/if}
 
-  <!-- Legacy reconciliation audit: its tables are no longer written by Importer V3, so it only renders when it has rows. -->
-  {#if (currentTab === 'resumo' || currentTab === '' || currentTab === 'capitulos-faltando') && (data.workHealth?.length ?? 0) > 0}
+  <!-- Legacy reconciliation audit: kept strictly in capitulos-faltando when rows exist. -->
+  {#if currentTab === 'capitulos-faltando' && (data.workHealth?.length ?? 0) > 0}
   <section class="catalog-health-panel" aria-label="Saúde do Catálogo & Reconciliação Multi-Fonte">
     <div class="health-header">
       <div class="health-title-group">
@@ -1584,12 +1432,12 @@
     <section class="panel-card" style="margin-top: 16px;"><ImporterUpcomingPanel vista="capitulos" /></section>
   {/if}
 
-  {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'fontes' || currentTab === 'atividade' || currentTab === 'erros' || currentTab === 'prioridades' || currentTab === 'proximos-capitulos'}
-  <!-- Main Grid Layout -->
-  <div class="importer-grid" class:single-col={currentTab !== 'resumo' && currentTab !== ''}>
-    <!-- Left Column: Active Jobs, Staff Priorities, STAGED Blockers -->
+  {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'fontes' || currentTab === 'atividade' || currentTab === 'erros'}
+  <!-- Main Grid Layout (Single column across simplified tabs) -->
+  <div class="importer-grid single-col">
+    <!-- Primary Content Column -->
     <div class="grid-primary-col">
-      <!-- 1. Importando Agora (Apenas jobs status === 'IMPORTING') -->
+      <!-- 1. Importando Agora (Shown on Resumo and Atividade) -->
       {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'atividade'}
       <section class="panel-card" id="sec-importing-now">
         <div class="panel-header">
@@ -1637,7 +1485,7 @@
                       <span class="job-chapter-num">Cap. {job.chapter_sort_key}</span>
                     {/if}
                     <span class="job-priority-pill" class:boosted={job.priority >= 100}>
-                      {job.priority >= 1000 ? 'STAFF' : job.priority >= 100 ? 'P0 FRESH' : job.priority >= 90 ? 'P1 GAP' : job.priority >= 70 ? 'P1 BACKFILL' : job.priority >= 40 ? 'P2 NOVA' : job.priority >= 20 ? 'P3 DISCOVERY' : 'P:' + job.priority}
+                      {job.priority >= 1000 ? 'Pedido da Equipe' : job.priority >= 100 ? 'Lançamento' : job.priority >= 90 ? 'Lacuna' : job.priority >= 70 ? 'Completar Obra' : job.priority >= 40 ? 'Manutenção' : job.priority >= 20 ? 'Descoberta' : 'Prioridade ' + job.priority}
                     </span>
                   </div>
 
@@ -1740,17 +1588,19 @@
       </section>
       {/if}
 
-      <!-- 1b. Área Dedicada: Erros & Retries -->
       {#if currentTab === 'atividade'}
         <!-- M13: task history with filters, details, auto refresh and CSV -->
         <section class="panel-card" style="margin-top: 24px;"><ImporterActivityPanel /></section>
       {/if}
       {#if currentTab === 'erros'}
         <!-- M14: every V3 error (filters, patterns, paging) with retries that follow the Importer's own rules -->
-        <section class="panel-card" style="margin-top: 24px;"><ImporterErrorsPanel /></section>
+        <section class="panel-card"><ImporterErrorsPanel /></section>
       {/if}
-      {#if currentTab === 'resumo' || currentTab === ''}
-      <section class="panel-card" style="margin-top: 24px;" id="sec-retries">
+      <!-- Erros & Retries detailed block moved exclusively to Erros tab via collapsed details -->
+      {#if currentTab === 'erros' && (data.retryJobs || []).length > 0}
+      <details class="tech-disclosure" style="margin-top: 16px;">
+        <summary class="tech-disclosure-summary">Fila detalhada aguardando nova tentativa ({(data.retryJobs || []).length})</summary>
+      <section class="panel-card" id="sec-retries">
         <div class="panel-header">
           <div>
             <div class="title-with-badge">
@@ -1919,6 +1769,7 @@
           </div>
         {/if}
       </section>
+      </details>
       {/if}
 
       <!-- Jobs Pausados pela Staff -->
@@ -2002,155 +1853,101 @@
         </section>
       {/if}
 
-      <!-- 2. Prioridades da Staff -->
+      <!-- Progressive Disclosure on Resumo: Server telemetry, capacity & STAGED barrier collapsed cleanly -->
       {#if currentTab === 'resumo' || currentTab === ''}
-      <section class="panel-card" style="margin-top: 24px;">
-        <div class="panel-header">
-          <div>
-            <div class="title-with-badge">
-              <h2 class="panel-title">Prioridades da Staff</h2>
-              <span class="badge-accent">{(data.staffRequests || []).length} registradas</span>
+      <details class="tech-disclosure" style="margin-top: 20px;">
+        <summary class="tech-disclosure-summary">Detalhes técnicos avançados (Servidor, Capacidade e Barreira)</summary>
+        {#if data.telemetry}
+          <div class="telemetry-pills-row" style="margin-bottom: 12px;">
+            {#if data.telemetry.worker_id}
+              <div class="telemetry-pill">
+                <Cpu size={12} />
+                <span>Worker: <strong>{data.telemetry.worker_id}</strong></span>
+              </div>
+            {/if}
+            <div class="telemetry-pill">
+              <Cpu size={12} />
+              <span>RSS: <strong>{data.telemetry.rss_mb != null ? `${data.telemetry.rss_mb} MB` : 'não reportado'}</strong></span>
             </div>
-            <p class="panel-sub">Obras com boost de prioridade manual atribuído por editores e administradores</p>
+            <div class="telemetry-pill">
+              <Zap size={12} />
+              <span>Lag: <strong>{data.telemetry.event_loop_lag_ms != null ? `${data.telemetry.event_loop_lag_ms} ms` : 'não reportado'}</strong></span>
+            </div>
+            <div class="telemetry-pill">
+              <Activity size={12} />
+              <span>Concorrência: <strong>{data.telemetry.concurrency ?? 'não reportada'}</strong></span>
+            </div>
+            <div class="telemetry-pill">
+              <Clock size={12} />
+              <span>Heartbeat: <strong>{data.telemetry.created_at ? relativeTime(data.telemetry.created_at) : 'sem horário'}</strong></span>
+            </div>
+          </div>
+        {/if}
+
+        <div class="counts-pills-bar" style="margin-bottom: 12px;">
+          <div class="count-pill">
+            <div class="dot green"></div>
+            <span class="label">Concluídos (histórico{data.counts.completedEstimated ? ', est.' : ''}):</span>
+            <strong class="value">{data.counts.completedEstimated ? '≈ ' : ''}{Number(data.counts.completed).toLocaleString('pt-BR')}</strong>
+          </div>
+          <div class="count-pill" class:staged-alert={data.counts.staged > 0}>
+            <div class="dot purple"></div>
+            <span class="label">Retidos na Barreira (STAGED):</span>
+            <strong class="value">{data.counts.staged}</strong>
+          </div>
+          <div class="count-pill">
+            <div class="dot amber"></div>
+            <span class="label">Em nova tentativa:</span>
+            <strong class="value">{data.counts.retry != null ? Number(data.counts.retry).toLocaleString('pt-BR') : '—'}</strong>
           </div>
         </div>
 
-        {#if (data.staffRequests || []).length > 0}
-          <div class="staff-requests-list">
-            {#each (data.staffRequests || []) as req (req.id)}
-              <div class="staff-request-row">
-                <div class="req-work-thumb">
-                  {#if req.works?.cover_id}
-                    <img onerror={coverFallback} src="/media/{req.works.cover_id}?size=thumb&v=3" alt="" width="34" height="46" loading="lazy" decoding="async" class="thumb-img" />
-                  {:else}
-                    <div class="thumb-placeholder">NOX</div>
-                  {/if}
-                </div>
-
-                <div class="req-main-meta">
-                  <div class="req-header-line">
-                    <strong class="req-work-title">{req.works?.title || 'Obra'}</strong>
-                    <span class="req-status-pill status-{req.status.toLowerCase()}">{req.status}</span>
-                    {#if req.cancel_reason}
-                      <span class="req-cancel-reason-tag">
-                        {req.cancel_reason === 'STAFF_CANCELLED' ? 'Cancelado pela Staff' : req.cancel_reason === 'REPLACED_BY_STAFF' ? 'Substituído pela Staff' : req.cancel_reason}
-                      </span>
-                    {/if}
-                    {#if req.status === 'RETRYING' && req.last_error}
-                      <span class="req-error-tag" title={req.last_error}>Retry: {req.last_error}</span>
-                    {/if}
-                  </div>
-                  <div class="req-details-line">
-                    <span class="req-operator">Solicitado por: <strong>{req.requester?.display_name || req.requester?.username || 'Staff'}</strong></span>
-                    <span class="req-date">· {relativeTime(req.created_at)}</span>
-                    <span class="req-boost-tag">Boost +{req.priority_boost}</span>
-                  </div>
-                  {#if req.reason}
-                    <p class="req-reason">"{req.reason}"</p>
-                  {/if}
-                </div>
-
-                {#if req.status === 'QUEUED'}
-                  <form method="POST" action="?/cancel" use:enhance>
-                    <input type="hidden" name="request_id" value={req.id} />
-                    <button type="submit" class="btn-cancel-req" title="Cancelar priorização">
-                      Cancelar
-                    </button>
-                  </form>
+        <section class="panel-card" style="margin-top: 12px;">
+          <div class="panel-header">
+            <div>
+              <div class="title-with-badge">
+                <h2 class="panel-title">STAGED · Barreira Canônica</h2>
+                {#if data.counts.staged > 0}
+                  <span class="badge-purple">{data.counts.staged} capítulos retidos</span>
                 {/if}
               </div>
-            {/each}
-          </div>
-        {:else}
-          <div class="empty-panel-notice">
-            <p>Nenhuma priorização manual ativa no momento. Use o botão <strong>Priorizar Obra</strong> para acelerar uma série.</p>
-          </div>
-        {/if}
-      </section>
-      {/if}
-
-      <!-- 3. STAGED / Barreira Canônica -->
-      {#if currentTab === 'resumo' || currentTab === ''}
-      <section class="panel-card" style="margin-top: 24px;">
-        <div class="panel-header">
-          <div>
-            <div class="title-with-badge">
-              <h2 class="panel-title">STAGED · Barreira Canônica</h2>
-              {#if data.counts.staged > 0}
-                <span class="badge-purple">{data.counts.staged} capítulos retidos</span>
-              {/if}
+              <p class="panel-sub">
+                Capítulos baixados aguardando publicação sequencial dos antecessores
+              </p>
             </div>
-            <p class="panel-sub">
-              Capítulos baixados e verificados aguardando publicação sequencial de seus predecessores
-            </p>
           </div>
-        </div>
 
-        {#if (data.stagedChapters || []).length > 0}
-          <div class="staged-chapters-list">
-            {#each (data.stagedChapters || []) as staged (staged.id)}
-              <div class="staged-row">
-                <div class="staged-info">
-                  <strong class="staged-work">{staged.works?.title || 'Obra'}</strong>
-                  <span class="staged-ch">Capítulo {staged.chapter_sort_key}</span>
-                  <span class="staged-source-chip">{staged.source}</span>
+          {#if (data.stagedChapters || []).length > 0}
+            <div class="staged-chapters-list">
+              {#each (data.stagedChapters || []) as staged (staged.id)}
+                <div class="staged-row">
+                  <div class="staged-info">
+                    <strong class="staged-work">{staged.works?.title || 'Obra'}</strong>
+                    <span class="staged-ch">Capítulo {staged.chapter_sort_key}</span>
+                    <span class="staged-source-chip">{staged.source}</span>
+                  </div>
+                  <div class="staged-barrier-tag">
+                    <Shield size={12} />
+                    <span>Aguardando antecessor</span>
+                  </div>
                 </div>
-                <div class="staged-barrier-tag">
-                  <Shield size={12} />
-                  <span>Aguardando antecessor</span>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <div class="empty-panel-notice">
-            <p>Nenhum capítulo retido na Barreira Canônica. Todas as publicações estão em ordem contínua.</p>
-          </div>
-        {/if}
-      </section>
+              {/each}
+            </div>
+          {:else}
+            <div class="empty-panel-notice">
+              <p>Nenhum capítulo retido na Barreira Canônica.</p>
+            </div>
+          {/if}
+        </section>
+      </details>
       {/if}
     </div>
 
-    <!-- Right Column: Próximos na Fila & Saúde das Fontes -->
+    <!-- Right Column: Fontes (only on Fontes tab) & Diagnóstico Avançado (Erros / Atividade tabs) -->
+    {#if currentTab === 'fontes' || currentTab === 'erros' || currentTab === 'atividade'}
     <div class="grid-secondary-col">
-      <!-- 1. Próximos da Fila -->
-      {#if currentTab === 'resumo' || currentTab === ''}
-      <section class="panel-card">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">Próximos da Fila</h2>
-            <p class="panel-sub">Na ordem em que o Importer escolhe: prioridade (P0, Staff, P1, P2) e horário previsto</p>
-          </div>
-        </div>
-
-        {#if (data.queuedJobs || []).length > 0}
-          <div class="queued-jobs-list">
-            {#each (data.queuedJobs || []) as q (q.id)}
-              <div class="queued-row">
-                <div class="queued-meta">
-                  <strong class="queued-title">{q.work?.title || (q.payload as any)?.workTitle || q.task_type}</strong>
-                  <div class="queued-sub">
-                    <span class="source-tag">{q.source}</span>
-                    {#if q.chapter_sort_key}
-                      <span class="ch-tag">Cap. {q.chapter_sort_key}</span>
-                    {/if}
-                    <span class="prio-tag" class:high={q.priority >= 500}>
-                      {q.priority >= 1000 ? 'P0 · Lançamento' : q.priority >= 500 ? 'STAFF · Pedido da Equipe' : q.priority >= 90 ? 'P1 · Lacuna' : q.priority >= 70 ? 'P1 · Completar' : q.priority >= 40 ? 'P2 · Manutenção' : q.priority >= 20 ? 'P3 · Descoberta' : 'P:' + q.priority}
-                    </span>
-                  </div>
-                </div>
-                <span class="queued-badge">Aguardando</span>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <p class="empty-simple-text">Fila de jobs vazia no momento.</p>
-        {/if}
-      </section>
-      {/if}
-
-      <!-- 2. Saúde das Fontes -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'fontes'}
+      <!-- Saúde das Fontes (exclusiva da aba Fontes) -->
+      {#if currentTab === 'fontes'}
       <section class="panel-card" style="margin-top: 24px;">
         <div class="panel-header">
           <div>
@@ -2314,7 +2111,7 @@
       {/if}
 
       <!-- 3. Diagnóstico Avançado & Falhas Recentes -->
-      {#if currentTab === 'resumo' || currentTab === '' || currentTab === 'atividade' || currentTab === 'erros'}
+      {#if currentTab === 'atividade' || currentTab === 'erros'}
       <section class="panel-card" style="margin-top: 24px;">
         <details class="diagnosis-accordion">
           <summary class="diagnosis-summary">
@@ -2402,6 +2199,7 @@
       </section>
       {/if}
     </div>
+    {/if}
   </div>
   {/if}
 </div>
@@ -7280,5 +7078,51 @@
     padding: 2px 8px;
     border-radius: 999px;
     background: rgba(148, 163, 184, 0.12);
+  }
+  .resumo-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+    margin: 12px 0 16px;
+  }
+  .resumo-kpi-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.025);
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .resumo-kpi-card:hover {
+    border-color: rgba(212, 175, 55, 0.35);
+    background: rgba(255, 255, 255, 0.045);
+  }
+  .resumo-kpi-card.has-alert {
+    border-color: rgba(248, 113, 113, 0.28);
+  }
+  .resumo-kpi-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.82rem;
+    color: #cbd5e1;
+    font-weight: 600;
+  }
+  .resumo-kpi-val {
+    font-size: 1.55rem;
+    font-weight: 750;
+    line-height: 1.1;
+    color: #f8fafc;
+  }
+  .resumo-kpi-hint {
+    font-size: 0.78rem;
+    color: #94a3b8;
   }
 </style>

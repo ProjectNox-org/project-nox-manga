@@ -8,14 +8,12 @@
     FileEdit,
     Tags,
     ArrowRight,
-    ArrowUpRight,
     Plus,
     Clock,
     CheckCircle2,
-    Users,
-    Layers,
     Activity,
-    HeartPulse
+    Ticket,
+    ShoppingBag
   } from '@lucide/svelte';
   import { relativeTime, kindLabels } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
@@ -127,15 +125,15 @@
       <div class="stat-meta">
         <span class="stat-label">Gêneros e Tags</span>
         <strong class="stat-value">{data.tagsCount != null ? data.tagsCount.toLocaleString("pt-BR") : "—"}</strong>
-        <span class="stat-hint">Taxonomia ativa</span>
+        <span class="stat-hint">Categorias do catálogo</span>
       </div>
       <ArrowRight size={14} class="stat-corner-arrow" />
     </a>
   </section>
 
-  <!-- 2. Hub de Ações Rápidas (Tactile Action Pills) -->
+  <!-- 2. Hub de Ações Rápidas (Apenas tarefas frequentes para evitar redundância com o menu) -->
   <section class="quick-actions-bar" aria-label="Ações Rápidas">
-    <span class="section-label">AÇÕES RÁPIDAS</span>
+    <span class="section-label">ATALHOS PRINCIPAIS</span>
     <div class="actions-grid">
       <a href="/admin/obras/nova" class="action-btn">
         <div class="action-btn-icon icon-add">
@@ -143,87 +141,43 @@
         </div>
         <div class="action-btn-text">
           <strong>Adicionar Obra</strong>
-          <span>Nova série</span>
+          <span>Nova série no catálogo</span>
         </div>
       </a>
 
-      <a href="/admin/obras" class="action-btn">
+      <a href="/admin/tickets" class="action-btn">
         <div class="action-btn-icon icon-works">
-          <Layers size={16} />
+          <Ticket size={16} />
         </div>
         <div class="action-btn-text">
-          <strong>Gerenciar Obras</strong>
-          <span>Ver catálogo completo</span>
+          <strong>Atender Chamados</strong>
+          <span>Relatórios e moderação</span>
         </div>
       </a>
 
-      <a href="/admin/tags" class="action-btn">
-        <div class="action-btn-icon icon-tags">
-          <Tags size={16} />
-        </div>
-        <div class="action-btn-text">
-          <strong>Gêneros & Tags</strong>
-          <span>Organizar categorias</span>
-        </div>
-      </a>
-
-      {#if isSiteAdminRole(data.role)}
-        <a href="/admin/gestao" class="action-btn">
-          <div class="action-btn-icon icon-users">
-            <Users size={16} />
-          </div>
-          <div class="action-btn-text">
-            <strong>Membros & Cargos</strong>
-            <span>Equipe e permissões</span>
-          </div>
-        </a>
-      {/if}
-
-      <!-- Preserved Features: Central do Importer, Saúde do Sistema, Scan Workspaces -->
-      <!-- Same roles as the page guards (importer/+page.server.ts, health/+page.server.ts): no shortcut into a 403. -->
       {#if isSiteStaffRole(data.role)}
-      <a href="/admin/importer" class="action-btn">
+      <a href="/admin/importer?tab=prioridades" class="action-btn">
         <div class="action-btn-icon icon-importer">
           <Activity size={16} />
         </div>
         <div class="action-btn-text">
-          <strong>Central do Importer</strong>
-          <span>Vazão & capacidade</span>
+          <strong>Priorizar no Importer</strong>
+          <span>Acelerar capítulos</span>
         </div>
       </a>
       {/if}
 
       {#if isSiteAdminRole(data.role)}
-      <a href="/admin/health" class="action-btn">
-        <div class="action-btn-icon icon-health">
-          <HeartPulse size={16} />
+      <a href="/admin/loja" class="action-btn">
+        <div class="action-btn-icon icon-tags">
+          <ShoppingBag size={16} />
         </div>
         <div class="action-btn-text">
-          <strong>Saúde do Sistema</strong>
-          <span>Telemetria & status</span>
+          <strong>Loja de Cosméticos</strong>
+          <span>Itens, frames e banners</span>
         </div>
       </a>
       {/if}
-
-      <a href="/scan" class="action-btn">
-        <div class="action-btn-icon icon-scan">
-          <Users size={16} />
-        </div>
-        <div class="action-btn-text">
-          <strong>Workspaces Scan</strong>
-          <span>Painel dos parceiros</span>
-        </div>
-      </a>
-
-      <a href="/" target="_blank" rel="noopener noreferrer" class="action-btn action-btn-ext">
-        <div class="action-btn-icon icon-site">
-          <ArrowUpRight size={16} />
-        </div>
-        <div class="action-btn-text">
-          <strong>Site Público</strong>
-          <span>Visão dos leitores</span>
-        </div>
-      </a>
     </div>
   </section>
 
