@@ -16,7 +16,7 @@ import {
 import { createSessionRow, decryptSecret, hashRecoveryCode, recoveryFingerprint, RECOVERY_FP_SQL } from '$lib/server/account-security';
 import { verifyTotp } from '$lib/server/totp';
 import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
-import { sendBrevoEmail } from '$lib/server/brevo';
+import { sendTransactionalEmail } from '$lib/server/email-service';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName } from '$lib/server/recipient-identity';
 import { invalidateUserSession } from '$lib/server/session-cache';
@@ -235,13 +235,16 @@ export const actions = {
             ctaLabel: 'Confirmar Minha Conta',
             securityNotice: 'Se você não solicitou este e-mail, ignore esta mensagem.'
           });
-          const mailRes = await sendBrevoEmail({
+          const mailRes = await sendTransactionalEmail({
+            eventType: 'AUTH_CONFIRMATION',
             toEmail: targetUser.email,
             toName: recipientName,
             subject,
             htmlContent: html,
             textContent: text,
-            tags: ['email-confirmation']
+            tags: ['email-confirmation'],
+            expiresAt: (nowSec + 86400) * 1000,
+            platformEnv: platform?.env
           });
 
           if (mailRes && !mailRes.success) {
@@ -425,13 +428,16 @@ export const actions = {
             ctaLabel: 'Confirmar Minha Conta',
             securityNotice: 'O link expira em 24 horas. Se você não criou esta conta, ignore esta mensagem.'
           });
-          const mailRes = await sendBrevoEmail({
+          const mailRes = await sendTransactionalEmail({
+            eventType: 'AUTH_CONFIRMATION',
             toEmail: ybReg.user.email,
             toName: recipientName,
             subject,
             htmlContent: html,
             textContent: text,
-            tags: ['email-confirmation']
+            tags: ['email-confirmation'],
+            expiresAt: (nowSec + 86400) * 1000,
+            platformEnv: platform?.env
           });
           if (mailRes && !mailRes.success) {
             console.error('[SIGNUP_EMAIL_FAILED]', { status: mailRes.status, rateLimited: Boolean(mailRes.isRateLimit) });
@@ -496,13 +502,16 @@ export const actions = {
             ctaLabel: 'Redefinir Minha Senha',
             securityNotice: 'Se você não solicitou a recuperação, pode ignorar esta mensagem com segurança. O link expira em 1 hora.'
           });
-          await sendBrevoEmail({
+          await sendTransactionalEmail({
+            eventType: 'AUTH_RECOVERY',
             toEmail: targetUser.email,
             toName: recipientName,
             subject,
             htmlContent: html,
             textContent: text,
-            tags: ['password-recovery']
+            tags: ['password-recovery'],
+            expiresAt: (nowSec + 3600) * 1000,
+            platformEnv: platform?.env
           });
         }
       } catch (ybRecErr) {
