@@ -132,4 +132,37 @@ describe('Onda 5 â€” Taxonomia de Fontes, Erros, Lacunas e Endpoint de RecuperaÃ
     expect(dupPost.status).toBe(200);
     expect(await dupPost.json()).toMatchObject({ alreadyRunning: true });
   });
+
+  it('triggerRecoveryRun chama withYugabyteTransaction com (env, callback) na ordem correta', async () => {
+    vi.resetModules();
+    vi.doUnmock('$lib/server/importer-recovery');
+    const txCalls: Array<{ firstIsEnv: boolean; secondIsFn: boolean }> = [];
+    vi.doMock('$lib/server/importer-snapshot', () => ({ invalidateImporterSnapshotCache: vi.fn() }));
+    vi.doMock('$lib/server/yugabyte', () => ({
+      executeYugabyteSql: vi.fn(async (sql: string) => {
+        if (/INSERT INTO public\.importer_recovery_runs/i.test(sql)) {
+          return { rows: [{ id: '99999999-9999-4999-8999-999999999999' }] };
+        }
+        if (/FROM public\.importer_recovery_runs r/i.test(sql)) {
+          return { rows: [{ id: '99999999-9999-4999-8999-999999999999', status: 'COMPLETED', in_processing_count: 0, live_completed_count: 0 }] };
+        }
+        return { rows: [] };
+      }),
+      withYugabyteTransaction: vi.fn(async (envArg: any, fnArg: any) => {
+        txCalls.push({ firstIsEnv: Boolean(envArg?.marker), secondIsFn: typeof fnArg === 'function' });
+        const client = {
+          query: vi.fn(async () => ({ rows: [{ analyzed: 0, human_review: 0, external_blocked: 0 }] })),
+        };
+        return await fnArg(client);
+      }),
+    }));
+    const { triggerRecoveryRun } = await import('../src/lib/server/importer-recovery');
+    const res = await triggerRecoveryRun(
+      { marker: true },
+      { triggerType: 'MANUAL_GLOBAL', actorId: '11111111-1111-4111-8111-111111111111' },
+    );
+    expect(txCalls).toEqual([{ firstIsEnv: true, secondIsFn: true }]);
+    expect(res.alreadyRunning).toBe(false);
+    expect(res.run.id).toBe('99999999-9999-4999-8999-999999999999');
+  });
 });
