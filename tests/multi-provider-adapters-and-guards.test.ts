@@ -126,7 +126,7 @@ describe('Sender, SendPulse & Unified Email Service Guards + Adapters', () => {
       'fetch',
       vi.fn(async (url: any, init: any) => {
         calls.push({ url: String(url), init });
-        if (String(url).includes('api.sender.net')) {
+        if (new URL(String(url)).hostname === 'api.sender.net') {
           return new Response(JSON.stringify({ data: { id: 'snd-msg-42' } }), { status: 200 });
         }
         return new Response(JSON.stringify({ result: true, id: 'sp-msg-99' }), { status: 200 });
@@ -182,7 +182,7 @@ describe('Sender, SendPulse & Unified Email Service Guards + Adapters', () => {
   it('NEVER falls back from Sender to Brevo/SendPulse on Sender failure, even when fallback env is enabled', async () => {
     process.env.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK = 'true';
     const fetchMock = vi.fn(async (url: any) => {
-      expect(String(url)).toContain('api.sender.net');
+      expect(new URL(String(url)).hostname).toBe('api.sender.net');
       return new Response(JSON.stringify({ message: 'Too Many Requests' }), {
         status: 429,
         headers: { 'retry-after': '45' }
@@ -217,7 +217,7 @@ describe('Sender, SendPulse & Unified Email Service Guards + Adapters', () => {
       'fetch',
       vi.fn(async (url: any) => {
         urls.push(String(url));
-        if (String(url).includes('api.sendpulse.com')) {
+        if (new URL(String(url)).hostname === 'api.sendpulse.com') {
           return new Response(JSON.stringify({ message: 'Sender domain not verified' }), { status: 422 });
         }
         return new Response(JSON.stringify({ messageId: '<brevo-fb-1>' }), { status: 201 });
