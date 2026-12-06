@@ -19,11 +19,29 @@ import { invalidateObraAuxCache } from '$lib/server/obra-cache';
 
 const DEFAULT_STAGING_ROOT = '/srv/project-nox/private-storage/manual-uploads';
 const MAX_CONCURRENT_JOBS = 2;
-const CHAPTER_CONCURRENCY = 2;
-const PAGE_CONCURRENCY = 6;
+const CHAPTER_CONCURRENCY = 4;
+const PAGE_CONCURRENCY = 8;
+const MAX_GLOBAL_UPLOAD_INFLIGHT = 18;
 const STALE_STAGING_MS = 6 * 60 * 60 * 1000;
 const CANCEL_CHECK_CACHE_MS = 2_500;
 const MAX_RATE_LIMIT_RETRIES = 5;
+
+let globalUploadInFlight = 0;
+const globalUploadWaiters: Array<() => void> = [];
+
+async function withGlobalUploadSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (globalUploadInFlight >= MAX_GLOBAL_UPLOAD_INFLIGHT) {
+    await new Promise<void>((resolve) => globalUploadWaiters.push(resolve));
+  }
+  globalUploadInFlight++;
+  try {
+    return await fn();
+  } finally {
+    globalUploadInFlight--;
+    const next = globalUploadWaiters.shift();
+    if (next) next();
+  }
+}
 
 export interface ManualJobRow {
   id: string;
@@ -226,33 +244,35 @@ async function uploadSliceWithRetry(options: {
   userId: string;
   workId: string;
 }): Promise<StagedUploadedMediaItem> {
-  for (let attempt = 1; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
-    try {
-      return await uploadBatchPageToTelegram({
-        bytes: options.bytes,
-        mime: options.mime,
-        width: options.width,
-        height: options.height,
-        purpose: 'staff_manual',
-        userId: options.userId,
-        workId: options.workId,
-      });
-    } catch (err) {
-      const retryAfterSec =
-        err instanceof RateLimitError
-          ? Number((err as any).retryAfter || 10)
-          : /429|RateLimit/i.test((err as Error)?.message || '')
-            ? 10
-            : 0;
-      if (retryAfterSec > 0 && attempt < MAX_RATE_LIMIT_RETRIES) {
-        const waitMs = Math.min(35_000, Math.max(2_000, retryAfterSec * 1000)) + Math.floor(Math.random() * 600);
-        await new Promise((r) => setTimeout(r, waitMs));
-        continue;
+  return await withGlobalUploadSlot(async () => {
+    for (let attempt = 1; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+      try {
+        return await uploadBatchPageToTelegram({
+          bytes: options.bytes,
+          mime: options.mime,
+          width: options.width,
+          height: options.height,
+          purpose: 'staff_manual',
+          userId: options.userId,
+          workId: options.workId,
+        });
+      } catch (err) {
+        const retryAfterSec =
+          err instanceof RateLimitError
+            ? Number((err as any).retryAfter || 10)
+            : /429|RateLimit/i.test((err as Error)?.message || '')
+              ? 10
+              : 0;
+        if (retryAfterSec > 0 && attempt < MAX_RATE_LIMIT_RETRIES) {
+          const waitMs = Math.min(35_000, Math.max(2_000, retryAfterSec * 1000)) + Math.floor(Math.random() * 600);
+          await new Promise((r) => setTimeout(r, waitMs));
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
-  }
-  throw new Error('Falha ao enviar página após múltiplas tentativas.');
+    throw new Error('Falha ao enviar página após múltiplas tentativas.');
+  });
 }
 
 async function cleanupOrphanMediaIds(mediaIds: string[]): Promise<void> {
@@ -398,7 +418,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
             perPageSlices[idx] = sliceItems;
 
             completedPages += 1;
-            if (completedPages - lastReportedPages >= 4 || completedPages === stream!.length) {
+            if (completedPages - lastReportedPages >= 8 || completedPages === stream!.length) {
               lastReportedPages = completedPages;
               await executeYugabyteSql(
                 `UPDATE public.manual_upload_job_chapters SET processed_pages = GREATEST(processed_pages, $2), updated_at = now() WHERE id = $1`,
@@ -465,6 +485,24 @@ async function runJob(job: ManualJobRow): Promise<void> {
                 })
               ]
             );
+            await client.query(
+              `UPDATE public.manual_upload_job_chapters
+               SET status = 'DONE', processed_pages = $3, result_chapter_id = $2, finished_at = now(), updated_at = now()
+               WHERE id = $1`,
+              [ch.id, cur.id, orderedItems.length]
+            );
+            await client.query(
+              `UPDATE public.manual_upload_jobs
+               SET processed_chapters = processed_chapters + 1,
+                   replaced_chapters = replaced_chapters + 1,
+                   processed_pages = processed_pages + $2,
+                   converted_webp_pages = converted_webp_pages + $3,
+                   original_bytes = original_bytes + $4,
+                   final_bytes = final_bytes + $5,
+                   updated_at = now()
+               WHERE id = $1`,
+              [job.id, orderedMediaIds.length, chConvertedWebp, chOriginalBytes, chFinalBytes]
+            );
             return { status: 'replaced' as const, chapterId: cur.id };
           }
 
@@ -527,6 +565,24 @@ async function runJob(job: ManualJobRow): Promise<void> {
               JSON.stringify({ source: 'manual_batch_worker', job_id: job.id, work_id: job.work_id, pages: orderedMediaIds.length })
             ]
           );
+          await client.query(
+            `UPDATE public.manual_upload_job_chapters
+             SET status = 'DONE', processed_pages = $3, result_chapter_id = $2, finished_at = now(), updated_at = now()
+             WHERE id = $1`,
+            [ch.id, targetChapterId, orderedItems.length]
+          );
+          await client.query(
+            `UPDATE public.manual_upload_jobs
+             SET processed_chapters = processed_chapters + 1,
+                 published_chapters = published_chapters + 1,
+                 processed_pages = processed_pages + $2,
+                 converted_webp_pages = converted_webp_pages + $3,
+                 original_bytes = original_bytes + $4,
+                 final_bytes = final_bytes + $5,
+                 updated_at = now()
+             WHERE id = $1`,
+            [job.id, orderedMediaIds.length, chConvertedWebp, chOriginalBytes, chFinalBytes]
+          );
           return { status: 'published' as const, chapterId: targetChapterId };
         });
 
@@ -545,34 +601,6 @@ async function runJob(job: ManualJobRow): Promise<void> {
              SET processed_chapters = processed_chapters + 1, skipped_chapters = skipped_chapters + 1, updated_at = now()
              WHERE id = $1`,
             [job.id]
-          );
-        } else {
-          await executeYugabyteSql(
-            `UPDATE public.manual_upload_job_chapters
-             SET status = 'DONE', processed_pages = $3, result_chapter_id = $2, finished_at = now(), updated_at = now()
-             WHERE id = $1`,
-            [ch.id, outcome.chapterId, orderedItems.length]
-          );
-          await executeYugabyteSql(
-            `UPDATE public.manual_upload_jobs
-             SET processed_chapters = processed_chapters + 1,
-                 published_chapters = published_chapters + $2,
-                 replaced_chapters = replaced_chapters + $3,
-                 processed_pages = processed_pages + $4,
-                 converted_webp_pages = converted_webp_pages + $5,
-                 original_bytes = original_bytes + $6,
-                 final_bytes = final_bytes + $7,
-                 updated_at = now()
-             WHERE id = $1`,
-            [
-              job.id,
-              outcome.status === 'published' ? 1 : 0,
-              outcome.status === 'replaced' ? 1 : 0,
-              orderedMediaIds.length,
-              chConvertedWebp,
-              chOriginalBytes,
-              chFinalBytes
-            ]
           );
         }
       } catch (err) {

@@ -8,7 +8,7 @@ const MAX_INPUT_PIXELS = 80_000_000;
 const MAX_IMAGE_WIDTH = 10_000;
 const MAX_IMAGE_HEIGHT = 60_000;
 const MAX_CHAPTER_SLICES = 8;
-const MAX_SHARP_CONCURRENCY = 2;
+const MAX_SHARP_CONCURRENCY = 3;
 const CHAPTER_IMAGE_PURPOSES = new Set(['staff_manual', 'staff_chapter', 'scan_chapter']);
 
 let sharpActive = 0;
@@ -209,14 +209,14 @@ async function encodeSharpSlice(
   fallbackHeight: number
 ): Promise<ConvertedChapterPage> {
   const sliced = region ? basePipeline.clone().extract(region) : basePipeline.clone();
-  let res = (await sliced.webp({ quality: 84, effort: 2 }).toBuffer({ resolveWithObject: true })) as {
+  let res = (await sliced.webp({ quality: 83, effort: 1 }).toBuffer({ resolveWithObject: true })) as {
     data: Buffer;
     info: { width: number; height: number };
   };
   let out = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
   if (out.byteLength > MAX_SINGLE_PAGE_BYTES) {
     const retryPipe = region ? basePipeline.clone().extract(region) : basePipeline.clone();
-    res = (await retryPipe.webp({ quality: 74, effort: 2 }).toBuffer({ resolveWithObject: true })) as {
+    res = (await retryPipe.webp({ quality: 74, effort: 1 }).toBuffer({ resolveWithObject: true })) as {
       data: Buffer;
       info: { width: number; height: number };
     };

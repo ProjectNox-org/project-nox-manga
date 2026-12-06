@@ -1,8 +1,12 @@
+import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
 import { PUBLIC_SETTING_KEYS } from '$lib/server/editor-actions';
 
-export const load = async ({ platform }: any) => {
+export const load = async ({ locals, platform }: any) => {
+  if (!locals.user || locals.role !== 'ADMIN') {
+    throw error(403, 'Acesso restrito ao Líder.');
+  }
   const platformEnv = platform?.env;
 
   const [settingsRes, poolsRes, shardsRes, historyRes] = await Promise.all([
@@ -32,6 +36,10 @@ export const load = async ({ platform }: any) => {
     let botLabel = shard.bot_reference;
     if (shard.bot_reference === 'MANGA_STORAGE_01') botLabel = 'Manga Bot 01';
     else if (shard.bot_reference === 'MANGA_STORAGE_2') botLabel = 'Manga Bot 02';
+    else if (shard.bot_reference === 'MANGA_STORAGE_03') botLabel = 'Manga Bot 03';
+    else if (shard.bot_reference === 'MANGA_STORAGE_04') botLabel = 'Manga Bot 04';
+    else if (shard.bot_reference === 'MANGA_STORAGE_05') botLabel = 'Manga Bot 05';
+    else if (shard.bot_reference === 'MANGA_STORAGE_06') botLabel = 'Manga Bot 06';
     else if (shard.bot_reference === 'STAFF_STORAGE') botLabel = 'Staff Bot';
     else if (shard.bot_reference === 'PROFILE_MEDIA') botLabel = 'Profile Bot';
     else if (shard.bot_reference === 'PARTNER_STORAGE') botLabel = 'Partner Bot';
