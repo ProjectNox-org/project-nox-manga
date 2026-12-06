@@ -12,11 +12,15 @@ const mocks = vi.hoisted(() => ({
   executeYugabyteSql: vi.fn(),
   withYugabyteTransaction: vi.fn(),
   txQuery: vi.fn(),
-  checkAuthAttemptAbuse: vi.fn(async (_input: any) => 'allowed')
+  checkAuthAttemptAbuse: vi.fn(async (_input: any) => 'allowed'),
+  checkCanonicalAuthSubjectAbuse: vi.fn(async (_input: any) => 'allowed')
 }));
 
 vi.mock('$lib/server/invites', () => ({ claimInvite: mocks.claimInvite }));
-vi.mock('$lib/server/auth-abuse-limit', () => ({ checkAuthAttemptAbuse: mocks.checkAuthAttemptAbuse }));
+vi.mock('$lib/server/auth-abuse-limit', () => ({
+  checkAuthAttemptAbuse: mocks.checkAuthAttemptAbuse,
+  checkCanonicalAuthSubjectAbuse: mocks.checkCanonicalAuthSubjectAbuse
+}));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
 vi.mock('$lib/server/yugabyte', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
@@ -111,15 +115,49 @@ describe('account actions', () => {
     expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
     expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
   });
-  it.each(['entrar', 'cadastrar', 'recuperar'])(
-    'rejects invalid email for %s before calling Auth',
-    async (mode) => {
-      const e = event(mode, { email: 'invalid', password: 'long-password' });
+  it.each([
+    ['entrar', 'Nome De Exibicao!'],
+    ['cadastrar', 'invalid'],
+    ['recuperar', 'invalid']
+  ])(
+    'rejects invalid identifier for %s before calling Auth',
+    async (mode, badIdentifier) => {
+      const e = event(mode, { email: badIdentifier, password: 'long-password' });
       expect(await actions.default(e)).toMatchObject({ status: 400 });
       expect(mocks.authenticateWithYugabyte).not.toHaveBeenCalled();
       expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
     }
   );
+
+  it('never fails login on a 7-character password with a 10-character length message', async () => {
+    mocks.authenticateWithYugabyte.mockResolvedValueOnce({
+      success: false,
+      error: { message: 'E-mail, @usuário ou senha incorretos.', status: 400 }
+    });
+    const res = await actions.default(event('entrar', { email: 'reader@example.invalid', password: '1234567' }));
+    expect(res).toMatchObject({ status: 400 });
+    expect(String((res as any).data?.message || '')).not.toContain('10 caracteres');
+    expect(mocks.authenticateWithYugabyte).toHaveBeenCalledWith('reader@example.invalid', '1234567', undefined);
+  });
+
+  it('allows login via handle and @handle and applies canonical rate-limit when account resolves', async () => {
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid' }]
+    });
+    const e = event('entrar', { email: '@Reader_QA', password: '1234567' });
+    await expect(actions.default(e)).rejects.toMatchObject({ status: 303, location: '/biblioteca' });
+    expect(mocks.checkAuthAttemptAbuse).toHaveBeenCalledWith(expect.objectContaining({ mode: 'entrar', subject: '@reader_qa' }));
+    expect(mocks.checkCanonicalAuthSubjectAbuse).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: 'entrar', canonicalId: '11111111-1111-1111-1111-111111111111' })
+    );
+    expect(mocks.authenticateWithYugabyte).toHaveBeenCalledWith('@Reader_QA', '1234567', undefined);
+
+    mocks.checkCanonicalAuthSubjectAbuse.mockResolvedValueOnce('limited');
+    mocks.executeYugabyteSql.mockResolvedValueOnce({
+      rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid' }]
+    });
+    expect(await actions.default(event('entrar', { email: 'reader_qa', password: '1234567' }))).toMatchObject({ status: 429 });
+  });
 
   it.each(['short', 'x'.repeat(129)])('rejects password outside limits', async (password) => {
     const e = event('cadastrar', { email: 'reader@example.invalid', password });
@@ -177,28 +215,98 @@ describe('account actions', () => {
 
   it('sends registration confirmation without claiming unverified roles', async () => {
     const e = event('cadastrar', {
+      displayName: 'Reader QA',
       username: 'reader_qa',
       email: 'reader@example.invalid',
-      password: 'long-password'
+      emailConfirm: 'reader@example.invalid',
+      password: 'long-password',
+      passwordConfirm: 'long-password'
     });
     expect(await actions.default(e)).toMatchObject({ success: true });
     expect(mocks.registerWithYugabyte).toHaveBeenCalledWith(
       'reader@example.invalid',
       'long-password',
       'reader_qa',
-      '',
+      'Reader QA',
       undefined
     );
     expect(mocks.claimInvite).not.toHaveBeenCalled();
   });
 
+  it('validates displayName, reserved handles, email confirmation and password confirmation on signup', async () => {
+    expect(
+      await actions.default(
+        event('cadastrar', {
+          username: 'reader_qa',
+          email: 'reader@example.invalid',
+          emailConfirm: 'reader@example.invalid',
+          password: 'long-password',
+          passwordConfirm: 'long-password'
+        })
+      )
+    ).toMatchObject({ status: 400 });
+
+    expect(
+      await actions.default(
+        event('cadastrar', {
+          displayName: 'Admin',
+          username: 'admin',
+          email: 'reader@example.invalid',
+          emailConfirm: 'reader@example.invalid',
+          password: 'long-password',
+          passwordConfirm: 'long-password'
+        })
+      )
+    ).toMatchObject({ status: 400 });
+
+    expect(
+      await actions.default(
+        event('cadastrar', {
+          displayName: 'Reader QA',
+          username: 'reader_qa',
+          email: 'reader@example.invalid',
+          emailConfirm: 'other@example.invalid',
+          password: 'long-password',
+          passwordConfirm: 'long-password'
+        })
+      )
+    ).toMatchObject({ status: 400 });
+
+    expect(
+      await actions.default(
+        event('cadastrar', {
+          displayName: 'Reader QA',
+          username: 'reader_qa',
+          email: 'reader@example.invalid',
+          emailConfirm: 'reader@example.invalid',
+          password: 'long-password',
+          passwordConfirm: 'different-password'
+        })
+      )
+    ).toMatchObject({ status: 400 });
+
+    expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
+  });
+
   it('requires a username before attempting registration', async () => {
-    const missing = event('cadastrar', { email: 'reader@example.invalid', password: 'long-password' });
+    const missing = event('cadastrar', {
+      displayName: 'Reader QA',
+      email: 'reader@example.invalid',
+      emailConfirm: 'reader@example.invalid',
+      password: 'long-password',
+      passwordConfirm: 'long-password'
+    });
     expect(await actions.default(missing)).toMatchObject({
       status: 400,
       data: { message: 'Informe um @handle para criar sua conta.' }
     });
     expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
+  });
+
+  it('shows confirmed-email notice when redirected with confirmado=1', () => {
+    const e = event();
+    e.url.searchParams.set('confirmado', '1');
+    expect(load(e).notice).toContain('confirmado');
   });
 
   it('shows expired-link guidance without reflecting arbitrary query text', () => {
@@ -314,7 +422,7 @@ describe('password recovery for accounts without a stored password', () => {
   it('compares the same canonical fingerprint when resetting the password', async () => {
     const token = await issueRecoveryToken({ encrypted_password: null, updated_at: updatedAt });
 
-    const e = event('redefinir', { email: 'reader@example.invalid', password: 'new-long-password' });
+    const e = event('redefinir', { email: 'reader@example.invalid', password: 'new-long-password', passwordConfirm: 'new-long-password' });
     e.cookies.get.mockImplementation((name: string) =>
       name === 'nox-recovery-pending' ? token : undefined
     );
