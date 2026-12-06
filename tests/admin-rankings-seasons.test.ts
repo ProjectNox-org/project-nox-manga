@@ -14,6 +14,7 @@ vi.mock('$lib/server/yugabyte', () => ({
 
 import { load } from '../src/routes/admin/rankings/+page.server';
 import { POST } from '../src/routes/api/admin/rankings/reset/+server';
+import { POST as autoResetPost } from '../src/routes/api/internal/season-auto-reset/+server';
 import { formatSaoPaulo, parseSeasonDate, validateSeasonInput } from '../src/lib/server/seasons-admin';
 
 const admin = { user: { id: '10000000-0000-4000-8000-000000000001', email: 'a@x' }, role: 'ADMIN' };
@@ -44,5 +45,32 @@ describe('season input rules (M27)', () => {
     expect(validateSeasonInput({ name: 'Teste', starts_at: '2027-02-01T00:00', ends_at: '2027-01-01T00:00' })).toMatchObject({ ok: false });
     expect(validateSeasonInput({ name: 'Teste', starts_at: '2027-01-01T00:00', ends_at: '2027-03-01T00:00' })).toMatchObject({ ok: true });
     expect(formatSaoPaulo('2027-01-01T03:00:00Z')).toBe('2027-01-01 00:00:00 -03:00');
+  });
+});
+
+describe('season-auto-reset security & preflight', () => {
+  it('rejects unauthenticated or wrong Bearer calls with 401', async () => {
+    const reqNoAuth = new Request('https://nox.invalid/api/internal/season-auto-reset', { method: 'POST' });
+    await expect(
+      (autoResetPost as any)({
+        request: reqNoAuth,
+        locals: { user: null, role: null },
+        platform: { env: { NOX_STORAGE_BRIDGE_TOKEN: 'secret-token' } },
+        url: new URL('https://nox.invalid/api/internal/season-auto-reset')
+      })
+    ).rejects.toMatchObject({ status: 401 });
+
+    const reqBadAuth = new Request('https://nox.invalid/api/internal/season-auto-reset', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong' }
+    });
+    await expect(
+      (autoResetPost as any)({
+        request: reqBadAuth,
+        locals: { user: null, role: null },
+        platform: { env: { NOX_STORAGE_BRIDGE_TOKEN: 'secret-token' } },
+        url: new URL('https://nox.invalid/api/internal/season-auto-reset')
+      })
+    ).rejects.toMatchObject({ status: 401 });
   });
 });

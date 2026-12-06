@@ -2,6 +2,7 @@ import { json, error as kitError } from '@sveltejs/kit';
 import { editor } from '$lib/server/db';
 import { storeImage, RateLimitError } from '$lib/server/media';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { isSiteAdminRole } from '$lib/role-labels';
 
 export const POST = async ({ request, locals, url, platform }: any) => {
   if (!locals.user) {
@@ -24,8 +25,8 @@ export const POST = async ({ request, locals, url, platform }: any) => {
     resolvedPurpose = rawPurpose || 'scan_candidate_media';
   } else if (scanId) {
     if (['scan_logo', 'scan_banner', 'scan_media'].includes(rawPurpose || '')) {
-      // Check if caller is OWNER, ADMIN, MANAGER or platform ADMIN
-      if (locals.role !== 'ADMIN') {
+      // Check if caller is OWNER, ADMIN, MANAGER or platform ADMIN/MODERATOR
+      if (!isSiteAdminRole(locals.role)) {
         const memRes = await executeYugabyteSql(
           `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1;`,
           [scanId, locals.user.id],

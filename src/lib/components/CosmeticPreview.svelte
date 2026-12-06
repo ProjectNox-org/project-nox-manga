@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Crown, ShieldCheck, Users } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
-  import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
+  import { resolveBannerBackground } from '$lib/cosmetic-banners';
   import { getNameColorInfo } from '$lib/name-colors';
 
   type Item = Record<string, any>;
@@ -14,9 +14,24 @@
 
   let style = $derived(item.style_data || {});
   let bannerBackground = $derived(
-    CURATED_BANNER_BACKGROUNDS[item.id] || item.asset_url || style.background || '#1e1b4b'
+    (item.asset_url ? `url(${item.asset_url}) center/cover no-repeat` : null) ||
+      style.background ||
+      resolveBannerBackground(item.id) ||
+      '#1e1b4b'
   );
-  let colorInfo = $derived(getNameColorInfo(item.id));
+  let colorInfo = $derived.by(() => {
+    if (item.kind === 'NAME_COLOR' && item.style_data && (item.style_data.style || item.style_data.color || item.style_data.gradient)) {
+      const s = item.style_data;
+      const className = s.animationClass || (s.gradient || s.isGradient ? 'nox-anim-grad-flow' : 'nox-color-static');
+      const inlineStyle =
+        s.style ||
+        (s.gradient
+          ? `background-image: ${s.gradient};`
+          : `color: ${s.color || '#ffffff'}; text-shadow: 0 0 8px ${s.color || '#ffffff'}66;`);
+      return { className, style: inlineStyle, isAnimated: className !== 'nox-color-static', rawColor: s.color || null };
+    }
+    return getNameColorInfo(item.id);
+  });
   let titleCat = $derived(item.title_category || 'LOJA_RANKING');
 </script>
 

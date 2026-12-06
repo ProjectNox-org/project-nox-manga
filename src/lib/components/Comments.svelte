@@ -33,7 +33,7 @@
   import MentionAutocomplete from '$lib/components/MentionAutocomplete.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
-  import { CURATED_BANNER_BACKGROUNDS } from '$lib/cosmetic-banners';
+  import { resolveBannerBackground } from '$lib/cosmetic-banners';
 
   export type Comment = {
     id: string;
@@ -1306,7 +1306,7 @@
     {@const isCollapsed = collapsedThreads.has(comment.id)}
     {@const authorColor = getNameColorInfo(comment.members?.name_color)}
     {@const bannerKey = comment.members?.equipped_comment_banner_id || comment.members?.equipped_banner_id}
-    {@const commentBanner = bannerKey ? (CURATED_BANNER_BACKGROUNDS[bannerKey] || bannerKey) : null}
+    {@const commentBanner = resolveBannerBackground(bannerKey)}
     {@const hasLiked = profile && comment.comment_likes?.some((l) => l.user_id === profile.id)}
     {@const isAuthor = profile && profile.id === comment.user_id}
     {@const isEditing = editingCommentId === comment.id}

@@ -24,7 +24,7 @@ BEGIN
       AND NOT a.suspended
       AND u.email_confirmed_at IS NOT NULL
       AND (
-        a.role IN ('ADMIN', 'STAFF_SITE', 'EDITOR')
+        a.role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR')
         OR p_purpose IN ('avatar', 'banner', 'profile_banner', 'comment_banner', 'comment_media', 'comment_attachment')
         OR (
           p_purpose IN ('scan_logo', 'scan_banner', 'scan_chapter')

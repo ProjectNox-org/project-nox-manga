@@ -59,18 +59,33 @@ async function saveWork(client: Client, d: Data) {
   }
   const rating = d.content_rating === 'ADULT_18' || (intOrNull(d.age_rating) ?? 0) >= 18 ? 'ADULT_18' : 'GENERAL';
   const ageRating = rating === 'ADULT_18' ? 18 : (intOrNull(d.age_rating) ?? 12);
-  // B-053: optimistic check. The editor sends the updated_at it loaded; if someone saved in between (another
-  // tab or person), refuse instead of silently overwriting. Millisecond compare: JSON carries ms, PG has µs.
+  // B-053 + editorial_version: optimistic check using dedicated editorial_version (never bumped by views/Importer),
+  // with expected_updated_at fallback for legacy callers without expected_editorial_version.
+  const expectedEditorialVersion = intOrNull(d.expected_editorial_version);
+  const expectedUpdatedAt = text(d.expected_updated_at).trim() || null;
   if (uuidOrNull(d.id)) {
     const cur = await client.query(
-      `SELECT date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $2::timestamptz) AS same
+      `SELECT editorial_version,
+              date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $2::timestamptz) AS same
        FROM public.works WHERE id = $1::uuid FOR UPDATE`,
-      [uuidOrNull(d.id), text(d.expected_updated_at).trim() || null]
+      [uuidOrNull(d.id), expectedUpdatedAt]
     );
     // B30-017: an id means "edit"; the upsert below would recreate a work deleted meanwhile in another session.
     if (!cur.rows[0]) error(409, 'Esta obra foi excluída enquanto você editava. Nada foi salvo.');
-    if (text(d.expected_updated_at).trim() && !cur.rows[0].same) {
-      error(409, 'Esta obra foi alterada em outra aba ou por outra pessoa depois que você a abriu. Recarregue a página para ver a versão atual antes de salvar.');
+    if (d.force_overwrite !== true) {
+      if (expectedEditorialVersion != null && cur.rows[0].editorial_version != null) {
+        if (Number(cur.rows[0].editorial_version) !== expectedEditorialVersion) {
+          error(
+            409,
+            'Esta obra foi alterada em outra aba ou por outra pessoa depois que você a abriu. Recarregue a página ou confirme se deseja sobrescrever.'
+          );
+        }
+      } else if (expectedUpdatedAt && !cur.rows[0].same) {
+        error(
+          409,
+          'Esta obra foi alterada em outra aba ou por outra pessoa depois que você a abriu. Recarregue a página para ver a versão atual antes de salvar.'
+        );
+      }
     }
   }
   // B-060: the slug before this save goes into the audit entry, so /obra/<old-slug> can redirect.
@@ -91,8 +106,9 @@ async function saveWork(client: Client, d: Data) {
        slug = EXCLUDED.slug, title = EXCLUDED.title, aliases = EXCLUDED.aliases, synopsis = EXCLUDED.synopsis,
        description = EXCLUDED.description, author = EXCLUDED.author, artist = EXCLUDED.artist, kind = EXCLUDED.kind,
        status = EXCLUDED.status, year = EXCLUDED.year, age_rating = EXCLUDED.age_rating,
-       content_rating = EXCLUDED.content_rating, cover_id = EXCLUDED.cover_id, updated_at = now()
-     RETURNING id`,
+       content_rating = EXCLUDED.content_rating, cover_id = EXCLUDED.cover_id, updated_at = now(),
+       editorial_version = public.works.editorial_version + 1
+     RETURNING id, editorial_version, updated_at`,
     [
       uuidOrNull(d.id),
       slug,
@@ -171,7 +187,14 @@ async function saveWork(client: Client, d: Data) {
         .filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null))
         .map((k) => [k, { before: before[k] ?? null, after: after[k] ?? null }]))
     : null;
-  return { id, aliases_dropped: aliasesDropped, ...(prev && prev !== slug ? { previous_slug: prev } : {}), ...(changes ? { changes } : {}) };
+  return {
+    id,
+    editorial_version: res.rows[0].editorial_version != null ? Number(res.rows[0].editorial_version) : undefined,
+    updated_at: res.rows[0].updated_at ?? undefined,
+    aliases_dropped: aliasesDropped,
+    ...(prev && prev !== slug ? { previous_slug: prev } : {}),
+    ...(changes ? { changes } : {})
+  };
 }
 
 async function saveTag(client: Client, d: Data) {
@@ -320,9 +343,19 @@ async function saveShopItem(client: Client, d: Data, actorRole?: string) {
   const price = intOrNull(d.price_xp);
   if (!id || !name || price == null || Number.isNaN(price)) throw new EditorActionError('ID, nome e preço são obrigatórios.');
   if (price < 0) throw new EditorActionError('O preço não pode ser negativo.');
-  const color = d.style_data && typeof d.style_data === 'object' ? d.style_data.color : undefined;
-  if (d.kind === 'NAME_COLOR' && color !== undefined && !HEX_COLOR.test(String(color))) {
+  const isAnimated = d.is_animated === true || d.is_animated === 'true';
+  const rawColor = d.style_data && typeof d.style_data === 'object' ? d.style_data.color : undefined;
+  const colorStr = rawColor == null ? '' : String(rawColor).trim();
+  if (d.kind === 'NAME_COLOR' && !isAnimated && colorStr !== '' && !HEX_COLOR.test(colorStr)) {
     throw new EditorActionError('Cor inválida: use o formato hexadecimal #RRGGBB.');
+  }
+  if (d.create === true) {
+    const existing = await client.query(`SELECT id, name, status, is_active FROM public.shop_items WHERE id = $1 LIMIT 1`, [id]);
+    if (existing.rows[0]) {
+      const ex = existing.rows[0];
+      const archivedHint = ex.is_active === false || ex.status === 'ARCHIVED' ? ' (item arquivado/desativado)' : '';
+      error(409, `Já existe um item com o ID "${id}" (${ex.name}${archivedHint}). Escolha outro ID ou edite o item existente.`);
+    }
   }
   // B24-017: pricing is economic, so Staff edits cosmetics but only Líder/Moderador create items or change prices.
   if (!isSiteAdminRole(actorRole)) {
@@ -332,7 +365,7 @@ async function saveShopItem(client: Client, d: Data, actorRole?: string) {
       throw Object.assign(new EditorActionError('Somente Líder ou Moderador cria itens ou altera preços da loja.'), { code: '42501' });
     }
   }
-  // A create never overwrites: a taken ID fails with 23505 (409) instead of replacing another item.
+  // A create never overwrites; an edit updates in place via ON CONFLICT (id) DO UPDATE.
   await client.query(
     `INSERT INTO public.shop_items (id, name, description, kind, price_xp, rarity, is_animated, min_level, is_active, status, order_index, asset_url, style_data)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
@@ -348,7 +381,7 @@ async function saveShopItem(client: Client, d: Data, actorRole?: string) {
       d.kind,
       price,
       d.rarity || 'COMUM',
-      d.is_animated === true || d.is_animated === 'true',
+      isAnimated,
       intOrNull(d.min_level) ?? 1,
       d.is_active === undefined ? true : d.is_active === true || d.is_active === 'true',
       d.status || 'ACTIVE',

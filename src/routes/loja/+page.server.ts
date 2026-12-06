@@ -47,9 +47,12 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
           rarity: dbItem.rarity || curated.rarity,
           is_animated: dbItem.is_animated ?? curated.is_animated,
           order_index: dbItem.order_index ?? curated.order_index,
-          asset_url: dbItem.asset_url || curated.asset_url,
+          asset_url: dbItem.asset_url !== undefined && dbItem.asset_url !== null ? dbItem.asset_url : (curated.asset_url || ''),
           color_variants: dbItem.style_data?.color_variants || curated.color_variants,
-          style_data: { ...curated.style_data, ...(dbItem.style_data || {}) }
+          style_data:
+            dbItem.style_data && Object.keys(dbItem.style_data).length > 0
+              ? dbItem.style_data
+              : curated.style_data
         });
       } else {
         // Fallback default from catalog template

@@ -220,7 +220,7 @@
     <div class="header-title-wrap">
       <h1 class="admin-title">Rankings & Temporadas Cósmicas</h1>
       <p class="admin-subtitle">
-        Controle de ciclos trimestrais de 90 dias, estatísticas em tempo real, regras de progressão e auditoria de resets.
+        Controle de ciclos semestrais de 6 meses, pontuação sazonal, XP permanente, Hall da Fama e reset automático.
       </p>
     </div>
   </header>
@@ -264,9 +264,12 @@
         </div>
         <div class="timeline-item time-remaining">
           <Clock size={14} />
-          <span><strong>{daysLeft}d {hoursLeft}h</strong> restantes</span>
+          <span><strong>{daysLeft}d {hoursLeft}h</strong> restantes · Reset automático em {fmtBr(data.season.ends_at)}</span>
         </div>
       </div>
+      <p class="metric-subtext" style="margin-top:6px;">
+        Agendamento semestral (6 meses): quando a data de encerramento chegar, o sistema encerra a temporada, premia o Top 3 no Hall da Fama e inicia a próxima automaticamente.
+      </p>
       {/if}
     </div>
 
@@ -477,11 +480,10 @@
 
     <div class="impact-columns">
       <div class="impact-col will-reset">
-        <h4>O QUE É REDEFINIDO NO CICLO TRIMESTRAL:</h4>
+        <h4>O QUE É REDEFINIDO NO CICLO SEMESTRAL (6 MESES):</h4>
         <ul>
-          <li><strong>Season XP & Nível:</strong> Redefinido para 0 XP e Nível 0 para todos os leitores ({formatNumber(data.metrics.activeSeasonalMembers)} membros).</li>
-          <li><strong>Saldo de XP na Loja:</strong> Zerado no reset para incentivar compras antes do fim da temporada.</li>
-          <li><strong>Títulos de Marco de Nível:</strong> Temporários (desequipados até o membro reconquistar o nível).</li>
+          <li><strong>XP da Temporada (`season_xp`) & Nível Sazonal:</strong> Redefinido para 0 XP e Nível 0 para todos os leitores ({formatNumber(data.metrics.activeSeasonalMembers)} membros).</li>
+          <li><strong>Títulos de Marco de Nível Sazonal:</strong> Temporários (desequipados até o membro reconquistar o nível na nova temporada).</li>
           <li><strong>Hall da Fama:</strong> Os 3 primeiros colocados são arquivados com títulos permanentes de campeão.</li>
         </ul>
       </div>
@@ -489,6 +491,8 @@
       <div class="impact-col will-preserve">
         <h4>O QUE NUNCA É RESETADO (100% PRESERVADO):</h4>
         <ul>
+          <li><strong>XP Geral (`lifetime_xp`):</strong> Acumulado histórico permanente, nunca zerado em trocas de temporada.</li>
+          <li><strong>Saldo da Loja (`xp`):</strong> Mantido intacto para gastar em cosméticos a qualquer momento.</li>
           <li><strong>Cosméticos Comprados na Loja:</strong> 100% INTACTOS (todas as molduras, banners, cores e títulos de loja são eternos).</li>
           <li><strong>Títulos Exclusivos do Top 3:</strong> 100% PERMANENTES (concedidos aos vencedores e guardados no inventário para sempre).</li>
           <li><strong>Histórico e Auditoria:</strong> 100% PRESERVADOS (capítulos lidos e livro-razão de transações permanecem intactos).</li>
@@ -506,12 +510,12 @@
       </div>
       <span class="lock-indicator">
         <Lock size={13} />
-        Ação Protegida
+        {data.resetEnabled ? 'Reset Habilitado' : 'Bloqueado no Ambiente'}
       </span>
     </div>
 
     <p class="danger-description">
-      Esta ação encerra a temporada ativa ({data.season?.name ?? 'nenhuma'}), arquiva os líderes no Hall da Fama e reinicia a pontuação sazonal para abrir um novo ciclo de 90 dias.
+      Esta ação encerra imediatamente a temporada ativa ({data.season?.name ?? 'nenhuma'}), arquiva os líderes no Hall da Fama e reinicia o XP da temporada (`season_xp`) para abrir um novo ciclo de 6 meses (preservando XP Geral e saldo da Loja).
       Por segurança máxima, a confirmação exige digitação explícita.
     </p>
 

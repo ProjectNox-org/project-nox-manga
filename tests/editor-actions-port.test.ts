@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 const queries: string[] = [];
 const calls: { sql: string; params: any[] }[] = [];
 let sameVersion = true;
+let dbEditorialVersion = 1;
+let shopExists = true;
 let workGone = false;
 let storedSlug = 't';
 vi.mock('$lib/server/yugabyte', () => ({
@@ -12,15 +14,24 @@ vi.mock('$lib/server/yugabyte', () => ({
         queries.push(sql);
         calls.push({ sql, params });
         if (workGone && sql.includes('FOR UPDATE')) return { rows: [], rowCount: 0 };
+        if (sql.includes('SELECT id, name, status, is_active FROM public.shop_items')) {
+          return shopExists ? { rows: [{ id: params[0], name: 'Existente', status: 'ACTIVE', is_active: true }], rowCount: 1 } : { rows: [], rowCount: 0 };
+        }
         if (sql.includes('SELECT price_xp FROM public.shop_items')) return { rows: [{ price_xp: 100 }], rowCount: 1 };
         if (sql.includes('SELECT slug, title')) return { rows: [{ slug: storedSlug, title: 'T', kind: 'MANHWA', tags: [] }], rowCount: 1 };
-        return { rows: [{ id: '00000000-0000-4000-8000-000000000001', same: sameVersion }], rowCount: 1 };
+        if (sql.includes('INSERT INTO public.works')) {
+          return { rows: [{ id: '00000000-0000-4000-8000-000000000001', editorial_version: dbEditorialVersion + 1, updated_at: '2026-12-06T00:00:00.000Z' }], rowCount: 1 };
+        }
+        return { rows: [{ id: '00000000-0000-4000-8000-000000000001', editorial_version: dbEditorialVersion, same: sameVersion }], rowCount: 1 };
       },
     }),
 }));
 
 import { PUBLIC_SETTING_KEYS, cleanAliases, runEditorAction, runOwnerAction } from '../src/lib/server/editor-actions';
 import { buildWorkHistory } from '../src/lib/server/work-history';
+import { clearDynamicNameColors, getNameColorInfo, registerDynamicNameColor } from '../src/lib/name-colors';
+import { clearDynamicBanners, registerDynamicBanner, resolveBannerBackground } from '../src/lib/cosmetic-banners';
+import { resolveStoragePoolForPurpose } from '../src/lib/server/storage-router';
 
 describe('editor/owner action port (B-044)', () => {
   it('never lets the panel write the Importer control keys stored in settings', async () => {
@@ -128,9 +139,39 @@ describe('editor/owner action port (B-044)', () => {
     await expect(runEditorAction('shop_item', { ...item, price_xp: 5 }, 'a', undefined, 'STAFF_SITE')).rejects.toMatchObject({ code: '42501' });
     await expect(runEditorAction('shop_item', item, 'a', undefined, 'STAFF_SITE')).resolves.toMatchObject({ ok: true });
     await expect(runEditorAction('shop_item', { ...item, price_xp: 5 }, 'a', undefined, 'MODERATOR')).resolves.toMatchObject({ ok: true });
+    shopExists = true;
+    await expect(runEditorAction('shop_item', { ...item, create: true }, 'a', undefined, 'ADMIN')).rejects.toMatchObject({ status: 409 });
+    shopExists = false;
     calls.length = 0;
     await runEditorAction('shop_item', { ...item, create: true }, 'a', undefined, 'ADMIN');
     expect(calls.find((c) => c.sql.includes('INSERT INTO public.shop_items'))?.sql).not.toContain('ON CONFLICT');
+    await expect(
+      runEditorAction('shop_item', { ...item, is_animated: true, style_data: { color: '', animationClass: 'nox-anim-grad-flow', style: 'background-image: linear-gradient(135deg, #111, #222);' } }, 'a', undefined, 'ADMIN')
+    ).resolves.toMatchObject({ ok: true });
+  });
+
+  it('uses editorial_version to ignore updated_at drift while detecting real concurrent edits (Point 04)', async () => {
+    const base = { id: '00000000-0000-4000-8000-000000000001', title: 'T', slug: 't', kind: 'MANHWA', status: 'ONGOING', expected_editorial_version: 1, expected_updated_at: '2026-12-03T06:00:00.000Z' };
+    sameVersion = false;
+    dbEditorialVersion = 1;
+    await expect(runEditorAction('work', base, 'a')).resolves.toMatchObject({ ok: true, editorial_version: 2 });
+    dbEditorialVersion = 2;
+    await expect(runEditorAction('work', base, 'a')).rejects.toMatchObject({ status: 409 });
+    await expect(runEditorAction('work', { ...base, force_overwrite: true }, 'a')).resolves.toMatchObject({ ok: true, editorial_version: 3 });
+    dbEditorialVersion = 1;
+    sameVersion = true;
+  });
+
+  it('propagates dynamic shop color/banner edits and routes cosmetic uploads to PROFILE_MEDIA (Points 07 & 08)', () => {
+    clearDynamicNameColors();
+    clearDynamicBanners();
+    registerDynamicNameColor('color_violeta_eter', { color: '#123456', animationClass: 'nox-color-static' }, 'Violeta Editado');
+    expect(getNameColorInfo('color_violeta_eter').rawColor).toBe('#123456');
+    registerDynamicNameColor('custom_neon_1', { animationClass: 'nox-anim-grad-flow', style: 'background-image: linear-gradient(135deg, #00f, #0ff);' });
+    expect(getNameColorInfo('custom_neon_1').isAnimated).toBe(true);
+    registerDynamicBanner('banner_nebulosa_vazio', '/media/11111111-1111-4111-8111-111111111111', {});
+    expect(resolveBannerBackground('banner_nebulosa_vazio')).toContain('/media/11111111-1111-4111-8111-111111111111');
+    expect(resolveStoragePoolForPurpose('cosmetic')).toBe('PROFILE_MEDIA');
   });
 
   it('reorders shop items in one statement and rejects duplicate ids (B25-017)', async () => {

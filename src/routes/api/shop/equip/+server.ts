@@ -146,8 +146,8 @@ export const POST = async ({ request, locals, platform }: any) => {
             [baseItemId],
             platform?.env
           ),
-          executeYugabyteSql<{ xp: number; season_xp: number }>(
-            `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp
+          executeYugabyteSql<{ xp: number; season_xp: number; lifetime_xp: number }>(
+            `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp, COALESCE(lifetime_xp, xp, 0)::int AS lifetime_xp
              FROM public.members WHERE id = $1 LIMIT 1;`,
             [userId],
             platform?.env
@@ -155,17 +155,18 @@ export const POST = async ({ request, locals, platform }: any) => {
         ]);
 
         const xpRow = memberXpRes.rows?.[0];
-        const userLevel = getLevelFromXp(Math.max(Number(xpRow?.season_xp || 0), Number(xpRow?.xp || 0)));
+        const seasonLevel = getLevelFromXp(Number(xpRow?.season_xp || 0));
+        const permLevel = getLevelFromXp(Math.max(Number(xpRow?.lifetime_xp || 0), Number(xpRow?.xp || 0)));
 
         const freeItem = freeRes.rows?.[0];
-        if (freeItem && Number(freeItem.price_xp) === 0 && userLevel >= Number(freeItem.min_level || 1)) {
+        if (freeItem && Number(freeItem.price_xp) === 0 && permLevel >= Number(freeItem.min_level || 1)) {
           allowed = true;
         }
 
         // Check level-unlocked seasonal ranking titles
         if (!allowed && effectiveSlot === 'TITLE') {
           const seasonTitle = NOX_SEASON_ACHIEVEMENT_TITLES.find((t) => t.id === baseItemId);
-          if (seasonTitle && userLevel >= seasonTitle.minLevel) {
+          if (seasonTitle && seasonLevel >= seasonTitle.minLevel) {
             allowed = true;
           }
         }

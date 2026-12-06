@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { coverFallback } from '$lib/cover-fallback';
   import { page } from '$app/state';
-  import { goto, invalidateAll } from '$app/navigation';
+  import { afterNavigate, goto, invalidateAll } from '$app/navigation';
   import {
     Plus,
     Search,
@@ -21,20 +22,34 @@
 
   let { data } = $props();
 
-  let search = $state('');
-  let selectedKind = $state('ALL');
-  let selectedStatus = $state('ALL');
+  let search = $state(data.search || '');
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let selectedKind = $state(data.selectedKind || 'ALL');
+  let selectedStatus = $state(data.selectedStatus || 'ALL');
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let syncing = $state(false);
+  let lastSyncedSearch = $state((data.search || '').trim());
 
   $effect(() => {
-    search = data.search || '';
     selectedKind = data.selectedKind || 'ALL';
     selectedStatus = data.selectedStatus || 'ALL';
   });
 
-  function updateUrl(newParams: { q?: string; tipo?: string; status?: string; pagina?: number; situacao?: string; idade?: string; ordem?: string }) {
+  afterNavigate(({ type }) => {
+    const nextQ = data.search || '';
+    // Only sync from URL when navigating externally (e.g. Back/Forward or clear) or when input is unfocused
+    // and the URL didn't merely echo an older debounced value while the user kept typing.
+    if (type === 'popstate' || (document.activeElement !== searchInputEl && nextQ !== lastSyncedSearch)) {
+      search = nextQ;
+      lastSyncedSearch = nextQ.trim();
+    }
+  });
+
+  function updateUrl(
+    newParams: { q?: string; tipo?: string; status?: string; pagina?: number; situacao?: string; idade?: string; ordem?: string },
+    replaceHistory = false
+  ) {
     const url = new URL(page.url);
     for (const key of ['situacao', 'idade', 'ordem'] as const) {
       const v = newParams[key];
@@ -43,7 +58,9 @@
       else url.searchParams.delete(key);
     }
     if (newParams.q !== undefined) {
-      if (newParams.q.trim()) url.searchParams.set('q', newParams.q.trim());
+      const trimmed = newParams.q.trim();
+      lastSyncedSearch = trimmed;
+      if (trimmed) url.searchParams.set('q', trimmed);
       else url.searchParams.delete('q');
     }
     if (newParams.tipo !== undefined) {
@@ -58,23 +75,27 @@
       if (newParams.pagina > 1) url.searchParams.set('pagina', String(newParams.pagina));
       else url.searchParams.delete('pagina');
     }
-    goto(url.toString(), { keepFocus: true, noScroll: true });
+    goto(url.toString(), { keepFocus: true, noScroll: true, replaceState: replaceHistory });
   }
 
   let searchDebounceTimer: any = null;
+  onDestroy(() => {
+    clearTimeout(searchDebounceTimer);
+  });
+
   function handleSearchInput(e: Event) {
     const val = (e.target as HTMLInputElement).value;
     search = val;
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = setTimeout(() => {
-      updateUrl({ q: search, pagina: 1 });
+      updateUrl({ q: search, pagina: 1 }, true);
     }, 280);
   }
 
   function handleSearchKeyDown(e: KeyboardEvent) {
     if (e.key === 'Enter') {
       clearTimeout(searchDebounceTimer);
-      updateUrl({ q: search, pagina: 1 });
+      updateUrl({ q: search, pagina: 1 }, true);
     }
   }
 
@@ -192,6 +213,7 @@
     <div class="search-box">
       <Search size={16} class="search-icon" />
       <input
+        bind:this={searchInputEl}
         type="text"
         class="search-input"
         placeholder="Buscar por título, título alternativo, slug ou autor…"

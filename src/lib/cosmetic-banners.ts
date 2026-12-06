@@ -2339,3 +2339,44 @@ export const CURATED_BANNER_BACKGROUNDS: Record<string, string> = {
   'banner_torre_dos_quatro_elementos': svgToDataUri(BANNER_TORRE_DOS_QUATRO_ELEMENTOS_SVG),
   'banner_singularidade_cosmica_nox': svgToDataUri(BANNER_SINGULARIDADE_COSMICA_NOX_SVG),
 };
+
+const dynamicBannerRegistry: Record<string, string> = {};
+
+/**
+ * Registers or overrides a comment/profile banner background from database `shop_items`.
+ */
+export function registerDynamicBanner(
+  id: string,
+  assetUrl: string | null | undefined,
+  styleData?: Record<string, any> | null
+): void {
+  if (!id) return;
+  const url = typeof assetUrl === 'string' ? assetUrl.trim() : '';
+  const bg = styleData && typeof styleData.background === 'string' ? styleData.background.trim() : '';
+  if (url) {
+    dynamicBannerRegistry[id] = `url(${url}) center/cover no-repeat`;
+  } else if (bg) {
+    dynamicBannerRegistry[id] = bg;
+  }
+}
+
+export function clearDynamicBanners(): void {
+  for (const k of Object.keys(dynamicBannerRegistry)) {
+    delete dynamicBannerRegistry[k];
+  }
+}
+
+/**
+ * Resolves a banner ID or raw CSS background / asset URL to a CSS background value.
+ */
+export function resolveBannerBackground(bannerKey: string | null | undefined): string | null {
+  if (!bannerKey) return null;
+  const trimmed = bannerKey.trim();
+  if (!trimmed) return null;
+  if (dynamicBannerRegistry[trimmed]) return dynamicBannerRegistry[trimmed];
+  if (CURATED_BANNER_BACKGROUNDS[trimmed]) return CURATED_BANNER_BACKGROUNDS[trimmed];
+  if (trimmed.startsWith('/media/') || trimmed.startsWith('/cosmetics/') || trimmed.startsWith('http')) {
+    return `url(${trimmed}) center/cover no-repeat`;
+  }
+  return trimmed;
+}

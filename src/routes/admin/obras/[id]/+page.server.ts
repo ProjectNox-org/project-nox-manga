@@ -32,7 +32,7 @@ export const load = async ({ locals, params, platform }: any) => {
     isNova
       ? Promise.resolve({ rows: [] })
       : executeYugabyteSql(
-          `SELECT id,slug,title,aliases,synopsis,description,author,artist,kind,status,year,age_rating,published,featured,cover_id,updated_at,created_at,content_rating,views_total,metadata_provenance
+          `SELECT id,slug,title,aliases,synopsis,description,author,artist,kind,status,year,age_rating,published,featured,cover_id,updated_at,created_at,content_rating,views_total,metadata_provenance,editorial_version
            FROM public.works WHERE id = $1 LIMIT 1;`,
           [params.id],
           platform?.env

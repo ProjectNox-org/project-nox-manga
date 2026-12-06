@@ -881,6 +881,52 @@ export const NAME_COLOR_REGISTRY: Record<string, NameColorConfig> = {
   }
 };
 
+const dynamicNameColorRegistry: Record<string, NameColorConfig> = {};
+
+/**
+ * Registers or overrides a name color entry at runtime from database `shop_items`,
+ * ensuring admin edits to curated colors and newly created custom colors apply site-wide.
+ */
+export function registerDynamicNameColor(
+  id: string,
+  styleData: Record<string, any> | null | undefined,
+  name?: string
+): void {
+  if (!id || !styleData || typeof styleData !== 'object') return;
+  const animClass =
+    typeof styleData.animationClass === 'string' && styleData.animationClass.trim()
+      ? styleData.animationClass.trim()
+      : styleData.gradient || styleData.isGradient
+        ? 'nox-anim-grad-flow'
+        : 'nox-color-static';
+  const rawColor =
+    typeof styleData.color === 'string' && styleData.color.trim() ? styleData.color.trim() : undefined;
+  const inlineStyle =
+    typeof styleData.style === 'string' && styleData.style.trim()
+      ? styleData.style.trim()
+      : typeof styleData.gradient === 'string' && styleData.gradient.trim()
+        ? `background-image: ${styleData.gradient.trim()};`
+        : rawColor
+          ? `color: ${rawColor}; text-shadow: 0 0 8px ${rawColor}66;`
+          : '';
+  if (!inlineStyle && !rawColor) return;
+  dynamicNameColorRegistry[id] = {
+    id,
+    name: name || id,
+    animClass,
+    inlineStyle,
+    isAnimated: animClass !== 'nox-color-static' || Boolean(styleData.isGradient || styleData.gradient),
+    rawColor,
+    isGradient: Boolean(styleData.isGradient || styleData.gradient || inlineStyle.includes('gradient'))
+  };
+}
+
+export function clearDynamicNameColors(): void {
+  for (const k of Object.keys(dynamicNameColorRegistry)) {
+    delete dynamicNameColorRegistry[k];
+  }
+}
+
 /**
  * Resolves animation class and CSS styling for any name color ID or raw color value.
  */
@@ -895,6 +941,17 @@ export function getNameColorInfo(idOrValue: string | null | undefined): {
   }
 
   const trimmed = idOrValue.trim();
+
+  // 0. Dynamic DB overrides / custom colors (admin edits take precedence over static catalog)
+  if (dynamicNameColorRegistry[trimmed]) {
+    const config = dynamicNameColorRegistry[trimmed];
+    return {
+      className: config.animClass,
+      style: config.inlineStyle,
+      isAnimated: config.isAnimated,
+      rawColor: config.rawColor || null
+    };
+  }
 
   // 1. Direct registry lookup by catalog ID
   if (NAME_COLOR_REGISTRY[trimmed]) {
