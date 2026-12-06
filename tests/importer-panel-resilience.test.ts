@@ -10,11 +10,18 @@ vi.mock('$lib/server/yugabyte', () => ({
       throw new Error('simulated statement timeout');
     }
     if (/importer_heartbeat/.test(sql)) {
+      if (/\bupdated_at\b/.test(sql)) {
+        throw new Error('column "updated_at" does not exist');
+      }
       return {
         rows: [
           {
-            value: JSON.stringify({ runtimeInstanceId: 'worker-1', chapterWorkers: 24 }),
-            updated_at: new Date().toISOString(),
+            value: JSON.stringify({
+              runtimeInstanceId: 'worker-1',
+              chapterWorkers: 24,
+              liveness: { at: new Date().toISOString() },
+              site: { state: 'HEALTHY' },
+            }),
           },
         ],
       };
@@ -81,13 +88,15 @@ import { GET as errosGET } from '../src/routes/api/internal/importer/erros/+serv
 import { POST as recuperarPOST } from '../src/routes/api/internal/importer/recuperar/+server';
 
 describe('Importer Admin Panel Resilience & Honest Recovery Regression Suite', () => {
-  it('hydrates gapsMeta, ACTIVE staff priority count, and server-side workerActive using settings.updated_at fallback', async () => {
+  it('hydrates gapsMeta, ACTIVE staff priority count, and server-side workerActive from settings JSON value without updated_at', async () => {
     mockFailTaskCounts = false;
     sqlCalls.length = 0;
     const snap: any = await loadSnapshot(
       { locals: { user: { id: 'admin-1' }, role: 'ADMIN' }, platform: { env: {} } },
       { forceRefresh: true },
     );
+    const hbSql = sqlCalls.find((c) => /importer_heartbeat/.test(c.sql))?.sql || '';
+    expect(hbSql).not.toMatch(/\bupdated_at\b/);
     expect(snap.gapsMeta).toMatchObject({
       worksWithGaps: 1588,
       totalGaps: 43503,
@@ -96,6 +105,7 @@ describe('Importer Admin Panel Resilience & Honest Recovery Regression Suite', (
     });
     expect(snap.activePrioritiesCount).toBe(1);
     expect(snap.workerActive).toBe(true);
+    expect(snap.adaptiveCapacity?.siteHealth).toBe('HEALTHY');
     expect(typeof snap.heartbeatAgeSec).toBe('number');
   });
 

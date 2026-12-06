@@ -248,7 +248,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
 export async function loadYsqlImporterHeartbeat(platform: any): Promise<any | null> {
   try {
     const result = await executeYugabyteSql(
-      `SELECT value, updated_at FROM public.settings WHERE key = 'importer_heartbeat' LIMIT 1`,
+      `SELECT value FROM public.settings WHERE key = 'importer_heartbeat' LIMIT 1`,
       [],
       platform?.env,
     );
@@ -259,9 +259,14 @@ export async function loadYsqlImporterHeartbeat(platform: any): Promise<any | nu
     if (parsed && typeof parsed === 'object') {
       const resolvedObservedAt =
         parsed.observedAt ||
+        parsed.liveness?.at ||
+        parsed.liveness?.lease?.completedAt ||
+        parsed.site?.checkedAt ||
         parsed.telemetry?.created_at ||
+        parsed.updatedAt ||
+        parsed.timestamp ||
         parsed.created_at ||
-        (row?.updated_at ? new Date(row.updated_at).toISOString() : null);
+        null;
       if (resolvedObservedAt && !parsed.observedAt) {
         parsed.observedAt = resolvedObservedAt;
       }
@@ -819,7 +824,7 @@ async function buildSnapshot(
         heartbeatData?.adaptiveAdmission?.state ??
         (manualStopActive ? 'MANUAL_STOP' : null),
       pressureScore: reported(heartbeatData?.capacity?.pressureScore ?? heartbeatData?.adaptiveAdmission?.pressureScore),
-      siteHealth: heartbeatData?.capacity?.siteHealth ?? heartbeatData?.site?.status ?? null,
+      siteHealth: heartbeatData?.capacity?.siteHealth ?? heartbeatData?.site?.status ?? heartbeatData?.site?.state ?? null,
       reason: heartbeatData?.capacity?.pressureReason ?? heartbeatData?.adaptiveAdmission?.reason ?? telemetry?.cycle_reason ?? null,
       noProgressReason: heartbeatData?.noProgressReason ?? null,
       manualStopActive,
