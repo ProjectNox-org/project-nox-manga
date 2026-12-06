@@ -10,7 +10,7 @@
     lacunas: 'Com lacunas',
     saudaveis: 'Saudáveis',
     reconciliando: 'Reconciliando',
-    irresolviveis: 'Irresolvíveis'
+    irresolviveis: 'Aguardando recuperação'
   };
 
   let filtro = $state<GapFilter>('lacunas');
@@ -188,7 +188,7 @@
       <div><strong>{n(data.worksWithGaps)}</strong><span>obras com lacunas</span></div>
       <div><strong>{n(data.totalGaps)}</strong><span>capítulos faltando</span></div>
       <div><strong>{n(data.totalReconciling)}</strong><span>reconciliando</span></div>
-      <div class="is-blocked"><strong>{n(data.totalBlocked)}</strong><span>irresolvíveis agora</span></div>
+      <div class="is-blocked"><strong>{n(data.totalBlocked)}</strong><span>em recuperação / reavaliação</span></div>
     </div>
     <p class="gp-muted">
       Calculado em {new Date(data.computedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })} (atualiza a cada 6 min; "Recalcular agora" refaz na hora).{#if data.specials}&nbsp;{n(data.specials)} extras/especiais confirmados por fontes ainda não estão no leitor (não contam como lacuna).{/if}
@@ -227,7 +227,7 @@
               <div class="gp-states">
                 {#if w.gaps === 0}<span class="st-ok">Saudável</span>{:else}<span class="st-gap">{n(w.gaps)} faltando</span>{/if}
                 {#if w.reconciling}<span class="st-rec">{n(w.reconciling)} reconciliando</span>{/if}
-                {#if w.blocked}<span class="st-blocked">{n(w.blocked)} irresolvíveis</span>{/if}
+                {#if w.blocked}<span class="st-blocked">{n(w.blocked)} aguardando reavaliação</span>{/if}
                 {#if w.gaps - w.reconciling - w.blocked > 0}<span class="st-det">{n(w.gaps - w.reconciling - w.blocked)} sem tarefa</span>{/if}
               </div>
               {#if w.first_missing?.length}<p class="gp-first">Faltam: {w.first_missing.join(', ')}{w.gaps > w.first_missing.length ? '…' : ''}</p>{/if}

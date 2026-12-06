@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { ERROR_TASK_SQL, PATTERN_SQL, RATE_LIMIT_SQL, UNSAFE_REASON_SQL, retryBlocker, errorKind } from '$lib/importer-errors';
 
@@ -104,25 +105,29 @@ export const GET = async ({ locals, platform, url }: any) => {
     return json({ error: e.message }, { status: 400 });
   }
   try {
-    const { rows } = await executeYugabyteSql(SQL, params, platform?.env);
-    const row = rows[0] || {};
-    const nowMs = Date.now();
-    const all = (row.items || []) as any[];
-    const items = all.slice(0, PAGE).map((t) => ({
-      ...t,
-      kind: errorKind(t),
-      blocker: retryBlocker(t, t.source_waiting_until, nowMs),
-    }));
-    const last = items.at(-1);
-    return json({
-      computedAt: row.computed_at,
-      resolved: row.resolved ?? 0,
-      totals: row.totals,
-      groups: row.groups,
-      sources: row.sources,
-      items,
-      next: all.length > PAGE && last ? `${new Date(last.updated_at).toISOString()}|${last.id}` : null,
+    const cacheKey = `erros:${params.map((v) => v ?? '').join('|')}`;
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, cacheKey, 12_000, async () => {
+      const { rows } = await executeYugabyteSql(SQL, params, platform?.env);
+      const row = rows[0] || {};
+      const nowMs = Date.now();
+      const all = (row.items || []) as any[];
+      const items = all.slice(0, PAGE).map((t) => ({
+        ...t,
+        kind: errorKind(t),
+        blocker: retryBlocker(t, t.source_waiting_until, nowMs),
+      }));
+      const last = items.at(-1);
+      return {
+        computedAt: row.computed_at,
+        resolved: row.resolved ?? 0,
+        totals: row.totals,
+        groups: row.groups,
+        sources: row.sources,
+        items,
+        next: all.length > PAGE && last ? `${new Date(last.updated_at).toISOString()}|${last.id}` : null,
+      };
     });
+    return json(payload);
   } catch (e: any) {
     console.error('[IMPORTER_ERRORS_FAIL]', e?.message || e);
     return json({ error: 'Falha ao consultar os erros do Importer. Tente novamente.' }, { status: 500 });

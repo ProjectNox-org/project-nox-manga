@@ -55,6 +55,29 @@ export interface StoredMediaRecord {
   isOverflow: boolean;
 }
 
+export interface StagedUploadedMediaItem {
+  id: string;
+  providerKey: string;
+  messageId: string | null;
+  uniqueFileId: string | null;
+  chatId: string;
+  shardId: string;
+  poolId: string;
+  poolKey: StoragePoolKey;
+  botReference: string;
+  mime: string;
+  width: number;
+  height: number;
+  bytes: number;
+  sha256: string;
+  isOverflow: boolean;
+  userId: string;
+  purpose: string;
+  accessClass: 'PUBLIC' | 'AUTHENTICATED' | 'STAFF_ONLY' | 'SCAN_MEMBER' | 'ADMIN_ONLY' | 'STAGING';
+  scanId: string | null;
+  chapterId: string | null;
+}
+
 /** Best-effort physical cleanup for a Telegram object with persisted metadata. */
 export async function deleteTelegramObject(
   botReference: string,
@@ -321,6 +344,222 @@ export function resolveBotDownloadClient(botRef: string) {
   };
 }
 
+type CachedShardRow = {
+  shard_id: string;
+  pool_id: string;
+  backend: string;
+  bot_reference: string;
+  channel_id: string;
+  display_name: string;
+  write_status: string;
+  is_overflow: boolean;
+  owner_scan_id?: string | null;
+  recent_writes?: number;
+};
+
+type TokenBucket = { tokens: number; lastRefill: number };
+type PendingShardDelta = { okWrites: number; okBytes: number; lastLatencyMs: number };
+
+const POOL_SHARDS_TTL_MS = 30_000;
+const CHANNEL_BUCKET_CAPACITY = 15;
+const CHANNEL_REFILL_PER_MS = 18 / 60_000;
+const BOT_BUCKET_CAPACITY = 25;
+const BOT_REFILL_PER_MS = 25 / 1_000;
+const STATS_FLUSH_INTERVAL_MS = 8_000;
+
+const cachedPoolShards = new Map<string, { at: number; shards: CachedShardRow[] }>();
+const channelTokenBuckets = new Map<string, TokenBucket>();
+const botTokenBuckets = new Map<string, TokenBucket>();
+const localShardCooldownUntil = new Map<string, number>();
+const localShardInFlight = new Map<string, number>();
+const localShardVirtualWrites = new Map<string, number>();
+const pendingShardDeltas = new Map<string, PendingShardDelta>();
+let statsFlushTimerStarted = false;
+
+function isTestRuntimeEnv(): boolean {
+  return typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
+}
+
+function refillBucket(
+  map: Map<string, TokenBucket>,
+  key: string,
+  capacity: number,
+  ratePerMs: number,
+  now: number
+): TokenBucket {
+  let b = map.get(key);
+  if (!b) {
+    b = { tokens: capacity, lastRefill: now };
+    map.set(key, b);
+    return b;
+  }
+  const elapsed = Math.max(0, now - b.lastRefill);
+  if (elapsed > 0) {
+    b.tokens = Math.min(capacity, b.tokens + elapsed * ratePerMs);
+    b.lastRefill = now;
+  }
+  return b;
+}
+
+function shardWaitMs(shard: CachedShardRow, now: number): number {
+  const coolUntil = localShardCooldownUntil.get(shard.shard_id) || 0;
+  if (coolUntil > now) return coolUntil - now;
+
+  const chanKey = shard.channel_id || shard.shard_id;
+  const botKey = normalizeBotReference(shard.bot_reference || 'primary');
+  const cb = refillBucket(channelTokenBuckets, chanKey, CHANNEL_BUCKET_CAPACITY, CHANNEL_REFILL_PER_MS, now);
+  const bb = refillBucket(botTokenBuckets, botKey, BOT_BUCKET_CAPACITY, BOT_REFILL_PER_MS, now);
+  const chanWait = cb.tokens >= 1 ? 0 : Math.ceil((1 - cb.tokens) / CHANNEL_REFILL_PER_MS);
+  const botWait = bb.tokens >= 1 ? 0 : Math.ceil((1 - bb.tokens) / BOT_REFILL_PER_MS);
+  return Math.max(chanWait, botWait);
+}
+
+function consumeShardTokens(shard: CachedShardRow): void {
+  const now = Date.now();
+  const chanKey = shard.channel_id || shard.shard_id;
+  const botKey = normalizeBotReference(shard.bot_reference || 'primary');
+  const cb = refillBucket(channelTokenBuckets, chanKey, CHANNEL_BUCKET_CAPACITY, CHANNEL_REFILL_PER_MS, now);
+  const bb = refillBucket(botTokenBuckets, botKey, BOT_BUCKET_CAPACITY, BOT_REFILL_PER_MS, now);
+  cb.tokens = Math.max(0, cb.tokens - 1);
+  bb.tokens = Math.max(0, bb.tokens - 1);
+  localShardInFlight.set(shard.shard_id, (localShardInFlight.get(shard.shard_id) || 0) + 1);
+  localShardVirtualWrites.set(shard.shard_id, (localShardVirtualWrites.get(shard.shard_id) || 0) + 1);
+}
+
+function releaseShardInFlight(shardId: string): void {
+  const cur = localShardInFlight.get(shardId) || 0;
+  if (cur <= 1) localShardInFlight.delete(shardId);
+  else localShardInFlight.set(shardId, cur - 1);
+}
+
+function ensureShardStatsFlusher(): void {
+  if (statsFlushTimerStarted || isTestRuntimeEnv() || typeof setInterval !== 'function') return;
+  statsFlushTimerStarted = true;
+  const timer = setInterval(() => {
+    void flushPendingShardStats().catch(() => {});
+  }, STATS_FLUSH_INTERVAL_MS);
+  (timer as any).unref?.();
+}
+
+export async function flushPendingShardStats(): Promise<void> {
+  if (pendingShardDeltas.size === 0) return;
+  const batch = Array.from(pendingShardDeltas.entries());
+  pendingShardDeltas.clear();
+  try {
+    await executeYugabyteSql(
+      `UPDATE public.storage_shards s
+       SET recent_successes = COALESCE(s.recent_successes, 0) + u.writes,
+           recent_writes = COALESCE(s.recent_writes, 0) + u.writes,
+           recent_bytes = COALESCE(s.recent_bytes, 0) + u.bytes,
+           latency_ms = u.latency_ms,
+           last_success_at = now(),
+           last_write_at = now(),
+           last_selected_at = now(),
+           updated_at = now()
+       FROM unnest($1::uuid[], $2::int[], $3::bigint[], $4::int[]) AS u(id, writes, bytes, latency_ms)
+       WHERE s.id = u.id;`,
+      [
+        batch.map(([id]) => id),
+        batch.map(([, d]) => d.okWrites),
+        batch.map(([, d]) => d.okBytes),
+        batch.map(([, d]) => d.lastLatencyMs),
+      ]
+    );
+  } catch (err: any) {
+    console.warn('[SHARD_STATS_FLUSH_WARN]', err?.message || err);
+  }
+}
+
+function queueShardSuccessMetric(shardId: string, bytesLen: number, elapsedMs: number): void {
+  ensureShardStatsFlusher();
+  const prev = pendingShardDeltas.get(shardId);
+  if (prev) {
+    prev.okWrites += 1;
+    prev.okBytes += bytesLen;
+    prev.lastLatencyMs = Math.max(1, Math.round(elapsedMs));
+  } else {
+    pendingShardDeltas.set(shardId, {
+      okWrites: 1,
+      okBytes: bytesLen,
+      lastLatencyMs: Math.max(1, Math.round(elapsedMs)),
+    });
+  }
+}
+
+async function getCachedHealthyPoolShards(poolKey: StoragePoolKey): Promise<CachedShardRow[]> {
+  if (isTestRuntimeEnv()) return [];
+  const now = Date.now();
+  const cached = cachedPoolShards.get(poolKey);
+  if (cached && now - cached.at < POOL_SHARDS_TTL_MS && cached.shards.length > 0) {
+    return cached.shards;
+  }
+  const res = await executeYugabyteSql<CachedShardRow>(
+    `SELECT
+       s.id AS shard_id,
+       s.pool_id,
+       s.backend,
+       s.bot_reference,
+       s.channel_id,
+       s.display_name,
+       s.write_status,
+       (sp.key = 'OVERFLOW_STORAGE') AS is_overflow,
+       s.owner_scan_id,
+       COALESCE(s.recent_writes, 0)::int AS recent_writes
+     FROM public.storage_shards s
+     JOIN public.storage_pools sp ON sp.id = s.pool_id
+     WHERE sp.key = $1
+       AND sp.enabled = true
+       AND s.enabled = true
+       AND (s.write_status IN ('HEALTHY', 'DEGRADED')
+            OR (s.write_status = 'COOLDOWN' AND (s.cooldown_until IS NULL OR s.cooldown_until <= now())))
+     ORDER BY s.active_uploads ASC, (COALESCE(s.recent_writes, 0) * 10 + COALESCE(s.recent_bytes, 0) / 1048576) ASC, s.last_selected_at ASC NULLS FIRST`,
+    [poolKey]
+  );
+  const shards = (res.rows || []).filter((s) => hasConfiguredBotToken(s.bot_reference || 'primary'));
+  cachedPoolShards.set(poolKey, { at: Date.now(), shards });
+  return shards;
+}
+
+async function acquireOptimalCachedShard(
+  poolKey: StoragePoolKey,
+  attemptedShardIds: string[],
+  rateLimitedBotRefs: string[]
+): Promise<CachedShardRow | null> {
+  const shards = await getCachedHealthyPoolShards(poolKey);
+  if (shards.length === 0) return null;
+
+  const excludedShards = new Set(attemptedShardIds);
+  const excludedBots = new Set(rateLimitedBotRefs);
+  const now = Date.now();
+
+  const candidates = shards.filter((s) => !excludedShards.has(s.shard_id));
+  if (candidates.length === 0) return null;
+
+  const nonRateLimited = candidates.filter((s) => !excludedBots.has(normalizeBotReference(s.bot_reference || 'primary')));
+  const pool = nonRateLimited.length > 0 ? nonRateLimited : candidates;
+
+  let best: CachedShardRow | null = null;
+  let bestWait = Number.POSITIVE_INFINITY;
+  let bestLoad = Number.POSITIVE_INFINITY;
+
+  for (const s of pool) {
+    const wait = shardWaitMs(s, now);
+    const load = (localShardInFlight.get(s.shard_id) || 0) * 100 + (localShardVirtualWrites.get(s.shard_id) || 0) + (s.recent_writes || 0);
+    if (wait < bestWait || (wait === bestWait && load < bestLoad)) {
+      best = s;
+      bestWait = wait;
+      bestLoad = load;
+    }
+  }
+
+  if (!best) return null;
+  if (bestWait > 0 && !isTestRuntimeEnv() && !devFakeTelegramEnabled()) {
+    await new Promise((r) => setTimeout(r, Math.min(bestWait, 12_000)));
+  }
+  consumeShardTokens(best);
+  return best;
+}
+
 async function selectFailoverShard(
   poolKey: StoragePoolKey,
   attemptedShardIds: string[],
@@ -417,34 +656,41 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
     let effectivePoolKey: StoragePoolKey = poolKey;
     const attemptedShardIds: string[] = [];
     const rateLimitedBotRefs: string[] = [];
-    const MAX_SHARD_FAILOVER_ATTEMPTS = 5;
+    const MAX_SHARD_FAILOVER_ATTEMPTS = isTestRuntimeEnv() ? 5 : 14;
     let lastRetryAfter = 15;
     let lastError: unknown = null;
 
     for (let attempt = 1; attempt <= MAX_SHARD_FAILOVER_ATTEMPTS; attempt++) {
-      // 5. Select optimal shard (initial RPC call on attempt 1, distinct-bot failover on subsequent attempts)
-      let shard: Awaited<ReturnType<typeof selectFailoverShard>> = null;
-      if (attempt === 1) {
-        const shardQueryRes = await executeYugabyteSql<NonNullable<typeof shard>>(
-          `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
-          [effectivePoolKey, chapterId || null, scanId || null]
-        );
-        shard = shardQueryRes.rows?.[0] ?? null;
-
-        // Production guard: SCAN_MEDIA shards may exist in DB without TELEGRAM_BOT_SCAN_MEDIA configured.
-        if (shard && !hasConfiguredBotToken(shard.bot_reference || 'primary') && effectivePoolKey === 'SCAN_MEDIA') {
-          const fallbackRes = await executeYugabyteSql<NonNullable<typeof shard>>(
-            `SELECT * FROM public.select_optimal_storage_shard('PROFILE_MEDIA', $1, $2);`,
-            [chapterId || null, scanId || null]
+      // 5. Select optimal shard (30s pool cache + token bucket in production; RPC in test mode)
+      let shard: CachedShardRow | null = null;
+      let acquiredViaCache = false;
+      if (!isTestRuntimeEnv()) {
+        shard = await acquireOptimalCachedShard(effectivePoolKey, attemptedShardIds, rateLimitedBotRefs);
+        if (shard) acquiredViaCache = true;
+      }
+      if (!shard) {
+        if (attempt === 1) {
+          const shardQueryRes = await executeYugabyteSql<CachedShardRow>(
+            `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
+            [effectivePoolKey, chapterId || null, scanId || null]
           );
-          const fallbackShard = fallbackRes.rows?.[0];
-          if (fallbackShard && hasConfiguredBotToken(fallbackShard.bot_reference || '')) {
-            shard = fallbackShard;
-            effectivePoolKey = 'PROFILE_MEDIA';
+          shard = shardQueryRes.rows?.[0] ?? null;
+
+          // Production guard: SCAN_MEDIA shards may exist in DB without TELEGRAM_BOT_SCAN_MEDIA configured.
+          if (shard && !hasConfiguredBotToken(shard.bot_reference || 'primary') && effectivePoolKey === 'SCAN_MEDIA') {
+            const fallbackRes = await executeYugabyteSql<NonNullable<typeof shard>>(
+              `SELECT * FROM public.select_optimal_storage_shard('PROFILE_MEDIA', $1, $2);`,
+              [chapterId || null, scanId || null]
+            );
+            const fallbackShard = fallbackRes.rows?.[0];
+            if (fallbackShard && hasConfiguredBotToken(fallbackShard.bot_reference || '')) {
+              shard = fallbackShard;
+              effectivePoolKey = 'PROFILE_MEDIA';
+            }
           }
+        } else {
+          shard = await selectFailoverShard(effectivePoolKey, attemptedShardIds, rateLimitedBotRefs);
         }
-      } else {
-        shard = await selectFailoverShard(effectivePoolKey, attemptedShardIds, rateLimitedBotRefs);
       }
 
       if (!shard) {
@@ -477,11 +723,13 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
         [shard.pool_id, shardId, botRef, accessClass, scanId || null, chapterId || null, mediaId]
       );
 
-      // 7. Track upload start in control plane
-      await executeYugabyteSql(
-        `SELECT public.record_shard_upload_start($1);`,
-        [shardId]
-      );
+      // 7. Track upload start in control plane (batched in memory when cached)
+      if (!acquiredViaCache) {
+        await executeYugabyteSql(
+          `SELECT public.record_shard_upload_start($1);`,
+          [shardId]
+        );
+      }
 
       // 8. Resolve Telegram bot client for this shard
       const botClient = resolveBotClient(botRef, channelId);
@@ -504,10 +752,15 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
           mediaId
         );
       } catch (uploadErr) {
+        if (acquiredViaCache) releaseShardInFlight(shardId);
         const elapsedMs = Date.now() - startTime;
         const isTg = uploadErr instanceof TelegramStorageError;
         const statusCode = isTg ? uploadErr.status : undefined;
         const retryAfter = isTg ? uploadErr.retryAfter : undefined;
+
+        if (isTg && statusCode === 429) {
+          localShardCooldownUntil.set(shardId, Date.now() + (retryAfter && retryAfter > 0 ? retryAfter : 15) * 1000);
+        }
 
         // Report failure to circuit breaker (marks COOLDOWN if 429)
         await executeYugabyteSql(
@@ -545,13 +798,18 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
         throw uploadErr;
       }
 
+      if (acquiredViaCache) releaseShardInFlight(shardId);
       const elapsedMs = Date.now() - startTime;
 
-      // 9. Record success in circuit breaker & metrics
-      await executeYugabyteSql(
-        `SELECT public.record_shard_upload_result($1, true, $2, $3, null, null);`,
-        [shardId, elapsedMs, bytes.byteLength]
-      );
+      // 9. Record success in circuit breaker & metrics (batched every 8s when cached)
+      if (acquiredViaCache) {
+        queueShardSuccessMetric(shardId, bytes.byteLength, elapsedMs);
+      } else {
+        await executeYugabyteSql(
+          `SELECT public.record_shard_upload_result($1, true, $2, $3, null, null);`,
+          [shardId, elapsedMs, bytes.byteLength]
+        );
+      }
 
       // 10. Commit media record & location entry (p_message_id: receipt.messageId)
       try {
@@ -599,6 +857,250 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       releaseScanSlot();
     }
   }
+}
+
+/**
+ * High-throughput Telegram-only upload for batch chapter workers.
+ * Distributes pages across all cached healthy shards using in-memory channel/bot token buckets
+ * and zero per-page DB locks; DB rows are committed atomically per chapter via commitBatchChapterMedia.
+ */
+export async function uploadBatchPageToTelegram(
+  options: MediaUploadOptions & { width?: number; height?: number }
+): Promise<StagedUploadedMediaItem> {
+  const {
+    bytes,
+    purpose = 'staff_manual',
+    userId,
+    mediaId = crypto.randomUUID(),
+    scanId,
+    chapterId,
+    accessClass = 'PUBLIC'
+  } = options;
+
+  const info = options.width && options.height && options.mime
+    ? { mime: options.mime, width: options.width, height: options.height }
+    : inspectImage(bytes);
+
+  const hashBuffer = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
+  const hash = Array.from(new Uint8Array(hashBuffer), (b) => b.toString(16).padStart(2, '0')).join('');
+
+  const sieveDecision = classifyData({
+    type: 'image_binary',
+    sizeBytes: bytes.byteLength,
+    mimeType: info.mime,
+    sha256: hash,
+  });
+  if (!sieveDecision.allowTelegramStorage) {
+    throw new Error(`Media rejected by storage sieve: ${sieveDecision.reason}`);
+  }
+
+  const poolKey = resolveStoragePoolForPurpose(purpose);
+  const attemptedShardIds: string[] = [];
+  const rateLimitedBotRefs: string[] = [];
+  const maxAttempts = isTestRuntimeEnv() ? 5 : 14;
+  let lastRetryAfter = 15;
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let shard: CachedShardRow | null = await acquireOptimalCachedShard(
+      poolKey,
+      attemptedShardIds,
+      rateLimitedBotRefs
+    );
+    let acquiredViaCache = Boolean(shard);
+
+    if (!shard) {
+      if (attempt === 1) {
+        const res = await executeYugabyteSql<CachedShardRow>(
+          `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
+          [poolKey, chapterId || null, scanId || null]
+        );
+        shard = res.rows?.[0] ?? null;
+      } else {
+        shard = await selectFailoverShard(poolKey, attemptedShardIds, rateLimitedBotRefs);
+      }
+      acquiredViaCache = false;
+    }
+
+    if (!shard) {
+      if (attempt === 1) {
+        throw new Error(`Nenhum shard disponível para o pool [${poolKey}].`);
+      }
+      break;
+    }
+
+    const shardId = shard.shard_id;
+    const botRef = shard.bot_reference || 'primary';
+    const channelId = shard.channel_id;
+    const botClient = resolveBotClient(botRef, channelId);
+    const startTime = Date.now();
+
+    try {
+      const receipt = await botClient.client.upload(
+        bytes as unknown as Uint8Array<ArrayBuffer>,
+        info.mime,
+        mediaId
+      );
+      if (acquiredViaCache) releaseShardInFlight(shardId);
+      const elapsedMs = Date.now() - startTime;
+      queueShardSuccessMetric(shardId, bytes.byteLength, elapsedMs);
+
+      return {
+        id: mediaId,
+        providerKey: receipt.fileId,
+        messageId: receipt.messageId || null,
+        uniqueFileId: receipt.uniqueFileId || null,
+        chatId: receipt.chatId || channelId || botClient.chat,
+        shardId,
+        poolId: shard.pool_id,
+        poolKey,
+        botReference: normalizeBotReference(botRef),
+        mime: info.mime,
+        width: info.width,
+        height: info.height,
+        bytes: bytes.byteLength,
+        sha256: hash,
+        isOverflow: Boolean(shard.is_overflow),
+        userId,
+        purpose,
+        accessClass,
+        scanId: scanId || null,
+        chapterId: chapterId || null,
+      };
+    } catch (uploadErr) {
+      if (acquiredViaCache) releaseShardInFlight(shardId);
+      const elapsedMs = Date.now() - startTime;
+      const isTg = uploadErr instanceof TelegramStorageError;
+      const statusCode = isTg ? uploadErr.status : undefined;
+      const retryAfter = isTg ? uploadErr.retryAfter : undefined;
+
+      if (isTg && statusCode === 429) {
+        localShardCooldownUntil.set(shardId, Date.now() + (retryAfter && retryAfter > 0 ? retryAfter : 15) * 1000);
+        rateLimitedBotRefs.push(normalizeBotReference(botRef));
+        if (retryAfter && retryAfter > 0) lastRetryAfter = retryAfter;
+      }
+
+      void executeYugabyteSql(
+        `SELECT public.record_shard_upload_result($1, false, $2, 0, $3, $4);`,
+        [shardId, elapsedMs, statusCode || null, retryAfter || null]
+      ).catch(() => {});
+
+      attemptedShardIds.push(shardId);
+      lastError = uploadErr;
+
+      const isFailoverWorthy =
+        (isTg && statusCode === 429) ||
+        (isTg && (statusCode == null || statusCode >= 500 || uploadErr.stage === 'network'));
+      if (isFailoverWorthy && attempt < maxAttempts) continue;
+      if (isTg && statusCode === 429) throw new RateLimitError(lastRetryAfter);
+      throw uploadErr;
+    }
+  }
+
+  if (rateLimitedBotRefs.length > 0) throw new RateLimitError(lastRetryAfter);
+  throw (lastError instanceof Error ? lastError : new Error('Falha ao enviar mídia para os shards disponíveis.'));
+}
+
+/**
+ * Vectorized per-chapter DB commit for batch chapter pages uploaded via uploadBatchPageToTelegram.
+ * Must run inside a caller transaction; avoids global advisory locks and per-page SQL overhead.
+ */
+export async function commitBatchChapterMedia(
+  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  items: StagedUploadedMediaItem[]
+): Promise<void> {
+  if (!items.length) return;
+  await client.query(
+    `INSERT INTO public.media (
+       id, provider, provider_key, mime, width, height, bytes, sha256,
+       created_by, storage_ready, purpose, storage_pool_id, storage_shard_id,
+       bot_reference, access_class, scan_id, chapter_id
+     )
+     SELECT u.id, 'telegram', u.provider_key, u.mime, u.width, u.height, u.bytes, u.sha256,
+            u.created_by, true, u.purpose, u.pool_id, u.shard_id,
+            u.bot_ref, u.access_class, u.scan_id, u.chapter_id
+     FROM unnest(
+       $1::uuid[], $2::text[], $3::text[], $4::int[], $5::int[], $6::int[], $7::text[],
+       $8::uuid[], $9::text[], $10::uuid[], $11::uuid[], $12::text[], $13::text[], $14::uuid[], $15::uuid[]
+     ) AS u(id, provider_key, mime, width, height, bytes, sha256, created_by, purpose, pool_id, shard_id, bot_ref, access_class, scan_id, chapter_id);`,
+    [
+      items.map((i) => i.id),
+      items.map((i) => i.providerKey),
+      items.map((i) => i.mime),
+      items.map((i) => i.width),
+      items.map((i) => i.height),
+      items.map((i) => i.bytes),
+      items.map((i) => i.sha256),
+      items.map((i) => i.userId),
+      items.map((i) => i.purpose),
+      items.map((i) => i.poolId),
+      items.map((i) => i.shardId),
+      items.map((i) => i.botReference),
+      items.map((i) => i.accessClass),
+      items.map((i) => i.scanId),
+      items.map((i) => i.chapterId),
+    ]
+  );
+
+  await client.query(
+    `INSERT INTO public.media_records (
+       id, purpose, storage_pool_id, storage_shard_id, backend,
+       bot_reference, channel_id, message_id, file_id, unique_file_id,
+       checksum, size, mime_type, scan_id, work_id, chapter_id,
+       uploaded_by, access_class, status
+     )
+     SELECT u.id, u.purpose, u.pool_id, u.shard_id, 'TELEGRAM',
+            u.bot_ref, u.chat_id, u.message_id, u.file_id, u.unique_file_id,
+            u.sha256, u.bytes, u.mime, u.scan_id, NULL::uuid, u.chapter_id,
+            u.user_id, u.access_class, 'ACTIVE'
+     FROM unnest(
+       $1::uuid[], $2::text[], $3::uuid[], $4::uuid[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[],
+       $10::text[], $11::int[], $12::text[], $13::uuid[], $14::uuid[], $15::uuid[], $16::text[]
+     ) AS u(id, purpose, pool_id, shard_id, bot_ref, chat_id, message_id, file_id, unique_file_id, sha256, bytes, mime, scan_id, chapter_id, user_id, access_class)
+     ON CONFLICT (id) DO UPDATE SET
+       storage_pool_id = EXCLUDED.storage_pool_id,
+       storage_shard_id = EXCLUDED.storage_shard_id,
+       bot_reference = EXCLUDED.bot_reference,
+       channel_id = EXCLUDED.channel_id,
+       message_id = EXCLUDED.message_id,
+       file_id = EXCLUDED.file_id,
+       status = 'ACTIVE';`,
+    [
+      items.map((i) => i.id),
+      items.map((i) => i.purpose),
+      items.map((i) => i.poolId),
+      items.map((i) => i.shardId),
+      items.map((i) => i.botReference),
+      items.map((i) => i.chatId),
+      items.map((i) => i.messageId),
+      items.map((i) => i.providerKey),
+      items.map((i) => i.uniqueFileId),
+      items.map((i) => i.sha256),
+      items.map((i) => i.bytes),
+      items.map((i) => i.mime),
+      items.map((i) => i.scanId),
+      items.map((i) => i.chapterId),
+      items.map((i) => i.userId),
+      items.map((i) => i.accessClass),
+    ]
+  );
+
+  await client.query(
+    `INSERT INTO public.media_locations (
+       media_id, storage_shard_id, role, bot_reference, channel_id, message_id, file_id, status
+     )
+     SELECT u.id, u.shard_id, 'PRIMARY', u.bot_ref, u.chat_id, u.message_id, u.file_id, 'HEALTHY'
+     FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[])
+       AS u(id, shard_id, bot_ref, chat_id, message_id, file_id);`,
+    [
+      items.map((i) => i.id),
+      items.map((i) => i.shardId),
+      items.map((i) => i.botReference),
+      items.map((i) => i.chatId),
+      items.map((i) => i.messageId),
+      items.map((i) => i.providerKey),
+    ]
+  );
 }
 
 export interface PipelineFileUploadOptions {

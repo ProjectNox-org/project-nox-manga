@@ -87,8 +87,9 @@
   $effect(() => {
     if (!recoveryRun || (recoveryRun.status !== 'RUNNING' && recoveryRun.status !== 'DISPATCHED')) return;
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void refreshRecoveryStatus();
-    }, 4500);
+    }, 8000);
     return () => clearInterval(timer);
   });
 
@@ -194,11 +195,15 @@
         <span><strong>{n(recoveryRun.analyzed_count)}</strong> analisados</span> ·
         <span><strong>{n(recoveryRun.eligible_count)}</strong> elegíveis</span> ·
         <span><strong>{n(recoveryRun.dispatched_count)}</strong> encaminhados</span> ·
+        {#if recoveryRun.continuous}
+          <span><strong>{n(recoveryRun.batches_dispatched || 1)}</strong> lote(s)</span> ·
+          <span><strong>{n(recoveryRun.executed_count)}</strong> executados</span> ·
+        {/if}
         <span><strong>{n(recoveryRun.in_processing_count)}</strong> em processamento</span> ·
         <span><strong>{n(recoveryRun.completed_recovered_count)}</strong> efetivamente recuperados</span> ·
         <span><strong>{n(recoveryRun.closed_resolved_count)}</strong> obsoletos encerrados</span> ·
-        <span><strong>{n(recoveryRun.human_review_count)}</strong> ação humana</span> ·
-        <span><strong>{n(recoveryRun.external_blocked_count)}</strong> impedimento externo</span>
+        <span><strong>{n(recoveryRun.human_review_count)}</strong> revisão de vínculo</span> ·
+        <span><strong>{n(recoveryRun.temporary_external_count ?? recoveryRun.external_blocked_count)}</strong> impedimento temporário</span>
       </p>
     </div>
   {/if}

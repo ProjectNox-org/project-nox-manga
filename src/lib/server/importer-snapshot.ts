@@ -1,4 +1,5 @@
 import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { invalidateAdminAuxPanelCache } from '$lib/server/admin-cache';
 import { classifyEnabledSource } from '$lib/importer-sources';
 import { computePriorityProgress, type PriorityProgressStats } from '$lib/importer-priority';
 
@@ -271,6 +272,7 @@ let inFlightAuxMetadataPromise: Promise<any> | null = null;
 export function invalidateImporterSnapshotCache(): void {
   cachedSnapshotEntry = null;
   cachedAuxMetadataEntry = null;
+  invalidateAdminAuxPanelCache();
 }
 
 function parseJsonSafe(raw: unknown): Record<string, any> {
@@ -488,6 +490,9 @@ export async function loadSnapshot(
         return cachedSnapshotEntry.data;
       }
       if (ageMs < SNAPSHOT_STALE_TTL_MS) {
+        if (!inFlightSnapshotPromise) {
+          void buildSnapshot({ locals, platform }, false, isTestEnv).catch(() => {});
+        }
         return cachedSnapshotEntry.data;
       }
     }
@@ -710,7 +715,7 @@ async function buildSnapshot(
             sqlFailures,
           };
         },
-        1,
+        3,
       ),
       timed('aux_ysql_meta', () => loadAuxYsqlMetadata(platform?.env, forceRefresh)),
     ]);

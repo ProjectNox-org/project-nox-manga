@@ -169,15 +169,26 @@
       }
 
       jobId = created.jobId;
-      const chunkSize = Number(created.chunkSize || 4 * 1024 * 1024);
-
+      const chunkSize = Number(created.chunkSize || 16 * 1024 * 1024);
+      const offsets: number[] = [];
       for (let offset = 0; offset < file.size; offset += chunkSize) {
-        const end = Math.min(file.size, offset + chunkSize);
-        const slice = file.slice(offset, end);
-        await uploadChunkWithRetry(created.jobId, offset, slice);
-        uploadPercent = Math.min(100, Math.round((end / file.size) * 100));
-        uploadStatusText = `Enviando ZIP para o servidor: ${mb(end)} de ${mb(file.size)} (${uploadPercent}%)…`;
+        offsets.push(offset);
       }
+
+      let completedBytes = 0;
+      let cursor = 0;
+      const chunkWorkers = Array.from({ length: Math.min(3, offsets.length) }, async () => {
+        while (cursor < offsets.length) {
+          const offset = offsets[cursor++];
+          const end = Math.min(file.size, offset + chunkSize);
+          const slice = file.slice(offset, end);
+          await uploadChunkWithRetry(created.jobId, offset, slice);
+          completedBytes = Math.min(file.size, completedBytes + (end - offset));
+          uploadPercent = Math.min(100, Math.round((completedBytes / file.size) * 100));
+          uploadStatusText = `Enviando ZIP para o servidor: ${mb(completedBytes)} de ${mb(file.size)} (${uploadPercent}%)…`;
+        }
+      });
+      await Promise.all(chunkWorkers);
 
       step = 'parsing';
       const planRes = await fetch(`/api/admin/uploads/jobs/${created.jobId}/plan`, { method: 'POST' });

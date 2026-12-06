@@ -316,8 +316,15 @@ async function extractEntryBytesFromMemory(
   return out;
 }
 
+export interface StagedChapterStream {
+  readonly length: number;
+  readPage(index: number): Promise<{ name: string; bytes: Uint8Array }>;
+  close(): Promise<void>;
+}
+
 export interface StagedArchiveChapterLoader {
   loadChapterPages(outerEntry: CentralZipEntry, pages: StagedPageRef[]): Promise<Array<{ name: string; bytes: Uint8Array }>>;
+  openChapterStream(outerEntry: CentralZipEntry, pages: StagedPageRef[]): Promise<StagedChapterStream>;
   close(): Promise<void>;
 }
 
@@ -326,27 +333,46 @@ export async function openStagedZipLoader(filePath: string): Promise<StagedArchi
   const handle = await fsp.open(filePath, 'r');
   const budget: ZipBudget = { used: 0, max: MAX_MANUAL_TOTAL_UNCOMPRESSED };
 
-  return {
-    async loadChapterPages(outerEntry: CentralZipEntry, pages: StagedPageRef[]) {
-      if (pages.length === 0) return [];
-      const first = pages[0];
-      if (first.archiveKind === 'nested_entry') {
-        const nestedZipBytes = await extractEntryBytesFromHandle(handle, stat.size, outerEntry, MAX_MANUAL_NESTED_ZIP_BYTES, budget);
-        const results: Array<{ name: string; bytes: Uint8Array }> = [];
-        for (const p of pages) {
-          if (!p.nestedEntry) continue;
+  const openChapterStream = async (outerEntry: CentralZipEntry, pages: StagedPageRef[]): Promise<StagedChapterStream> => {
+    if (pages.length === 0) {
+      return { length: 0, async readPage() { throw new Error('Capítulo vazio.'); }, async close() {} };
+    }
+    const first = pages[0];
+    let nestedZipBytes: Uint8Array | null = null;
+    if (first.archiveKind === 'nested_entry') {
+      nestedZipBytes = await extractEntryBytesFromHandle(handle, stat.size, outerEntry, MAX_MANUAL_NESTED_ZIP_BYTES, budget);
+    }
+    return {
+      length: pages.length,
+      async readPage(index: number) {
+        const p = pages[index];
+        if (!p) throw new Error('Índice de página inválido.');
+        if (nestedZipBytes && p.nestedEntry) {
           const bytes = await extractEntryBytesFromMemory(nestedZipBytes, p.nestedEntry, MAX_MANUAL_PAGE_BYTES, budget);
-          results.push({ name: p.name, bytes });
+          return { name: p.name, bytes };
+        }
+        const bytes = await extractEntryBytesFromHandle(handle, stat.size, p.outerEntry, MAX_MANUAL_PAGE_BYTES, budget);
+        return { name: p.name, bytes };
+      },
+      async close() {
+        nestedZipBytes = null;
+      }
+    };
+  };
+
+  return {
+    openChapterStream,
+    async loadChapterPages(outerEntry: CentralZipEntry, pages: StagedPageRef[]) {
+      const stream = await openChapterStream(outerEntry, pages);
+      try {
+        const results: Array<{ name: string; bytes: Uint8Array }> = [];
+        for (let i = 0; i < stream.length; i++) {
+          results.push(await stream.readPage(i));
         }
         return results;
+      } finally {
+        await stream.close();
       }
-
-      const results: Array<{ name: string; bytes: Uint8Array }> = [];
-      for (const p of pages) {
-        const bytes = await extractEntryBytesFromHandle(handle, stat.size, p.outerEntry, MAX_MANUAL_PAGE_BYTES, budget);
-        results.push({ name: p.name, bytes });
-      }
-      return results;
     },
     async close() {
       await handle.close().catch(() => {});

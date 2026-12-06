@@ -1,5 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
+import { invalidateAdminAuxPanelCache } from '$lib/server/admin-cache';
+import { invalidateImporterSnapshotCache } from '$lib/server/importer-snapshot';
 import { getLatestRecoveryRun, triggerRecoveryRun } from '$lib/server/importer-recovery';
 
 const ALLOWED: readonly string[] = SITE_STAFF_ROLES;
@@ -35,6 +37,8 @@ export const POST = async ({ locals, platform, request }: any) => {
       scope: { source, workId, pattern, estado },
       actorId: locals.user.id,
     });
+    invalidateImporterSnapshotCache();
+    invalidateAdminAuxPanelCache();
     return json(res, { status: res.alreadyRunning ? 200 : 202 });
   } catch (e: any) {
     console.error('[IMPORTER_RECOVERY_POST_FAIL]', e?.message || e);

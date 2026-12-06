@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { computePriorityProgress } from '$lib/importer-priority';
 
@@ -97,40 +98,43 @@ export const GET = async ({ locals, platform }: any) => {
     return json({ error: 'Seu cargo não tem acesso à priorização do Importer.' }, { status: 403 });
   }
   try {
-    const { rows } = await executeYugabyteSql(SQL, [], platform?.env);
-    const enriched = rows.map((r: any) => {
-      if (!r.queue) return r;
-      const ratePerMin = Number(r.global_ch_per_min || 0);
-      const chapterPending = Number(r.queue.chapter_pending || 0);
-      const retryWait = Number(r.queue.retry_wait || 0);
-      const readyCount = Math.max(0, Number(r.queue.pending || 0) - retryWait);
-      const progress = computePriorityProgress({
-        catalogPublished: Number(r.total_published || 0),
-        publishedSinceRequest: Number(r.queue.published || 0),
-        pending: Number(r.queue.pending || 0),
-        running: Number(r.queue.running || 0),
-        retryWait,
-        blocked: Number(r.queue.blocked || 0),
-        currentChapter: r.queue.current_chapter ?? null,
+    const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, 'prioridades', 10_000, async () => {
+      const { rows } = await executeYugabyteSql(SQL, [], platform?.env);
+      const enriched = rows.map((r: any) => {
+        if (!r.queue) return r;
+        const ratePerMin = Number(r.global_ch_per_min || 0);
+        const chapterPending = Number(r.queue.chapter_pending || 0);
+        const retryWait = Number(r.queue.retry_wait || 0);
+        const readyCount = Math.max(0, Number(r.queue.pending || 0) - retryWait);
+        const progress = computePriorityProgress({
+          catalogPublished: Number(r.total_published || 0),
+          publishedSinceRequest: Number(r.queue.published || 0),
+          pending: Number(r.queue.pending || 0),
+          running: Number(r.queue.running || 0),
+          retryWait,
+          blocked: Number(r.queue.blocked || 0),
+          currentChapter: r.queue.current_chapter ?? null,
+        });
+        // Only compute ETA from actual recent throughput when chapter jobs are runnable and rate > 0.05/min.
+        const etaMinutes =
+          chapterPending > 0 && readyCount > 0 && ratePerMin > 0.05
+            ? Math.max(1, Math.ceil(chapterPending / ratePerMin))
+            : null;
+        return {
+          ...r,
+          progress,
+          eta_minutes: etaMinutes,
+        };
       });
-      // Only compute ETA from actual recent throughput when chapter jobs are runnable and rate > 0.05/min.
-      const etaMinutes =
-        chapterPending > 0 && readyCount > 0 && ratePerMin > 0.05
-          ? Math.max(1, Math.ceil(chapterPending / ratePerMin))
-          : null;
+      const active = enriched.filter((r: any) => r.queue);
       return {
-        ...r,
-        progress,
-        eta_minutes: etaMinutes,
+        computedAt: new Date().toISOString(),
+        activeCount: active.length,
+        active,
+        history: enriched.filter((r: any) => !r.queue && r.status !== 'CANCELLED')
       };
     });
-    const active = enriched.filter((r: any) => r.queue);
-    return json({
-      computedAt: new Date().toISOString(),
-      activeCount: active.length,
-      active,
-      history: enriched.filter((r: any) => !r.queue && r.status !== 'CANCELLED')
-    });
+    return json(payload);
   } catch (e: any) {
     console.error('[IMPORTER_PRIORITIES_FAIL]', e?.message || e);
     return json({ error: 'Falha ao carregar as prioridades. Tente novamente.' }, { status: 500 });

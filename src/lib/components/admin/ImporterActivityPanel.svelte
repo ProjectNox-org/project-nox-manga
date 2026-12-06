@@ -91,10 +91,16 @@
   }
 
   let debounce: ReturnType<typeof setTimeout>;
+  let mountedLoad = false;
   $effect(() => {
     void query;
     clearTimeout(debounce);
-    debounce = setTimeout(reload, 350);
+    if (!mountedLoad) {
+      mountedLoad = true;
+      void reload();
+      return;
+    }
+    debounce = setTimeout(reload, 250);
     return () => clearTimeout(debounce);
   });
   $effect(() => {

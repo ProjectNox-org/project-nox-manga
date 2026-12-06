@@ -8,7 +8,7 @@ const MAX_INPUT_PIXELS = 80_000_000;
 const MAX_IMAGE_WIDTH = 10_000;
 const MAX_IMAGE_HEIGHT = 60_000;
 const MAX_CHAPTER_SLICES = 8;
-const MAX_SHARP_CONCURRENCY = 4;
+const MAX_SHARP_CONCURRENCY = 2;
 const CHAPTER_IMAGE_PURPOSES = new Set(['staff_manual', 'staff_chapter', 'scan_chapter']);
 
 let sharpActive = 0;
@@ -47,15 +47,21 @@ export function isChapterImagePurpose(purpose: string | null | undefined): boole
   return CHAPTER_IMAGE_PURPOSES.has((purpose || '').trim().toLowerCase());
 }
 
-type SharpFactory = (
+type SharpPipeline = {
+  rotate: () => SharpPipeline;
+  clone: () => SharpPipeline;
+  metadata: () => Promise<{ width?: number; height?: number }>;
+  extract: (region: { left: number; top: number; width: number; height: number }) => SharpPipeline;
+  webp: (options: { quality?: number; effort?: number }) => SharpPipeline;
+  toBuffer: (options?: { resolveWithObject?: boolean }) => Promise<Buffer | { data: Buffer; info: { width: number; height: number } }>;
+};
+
+type SharpFactory = ((
   input: Buffer | Uint8Array,
   options?: { limitInputPixels?: boolean | number; failOn?: string }
-) => {
-  rotate: () => any;
-  metadata: () => Promise<{ width?: number; height?: number }>;
-  extract: (region: { left: number; top: number; width: number; height: number }) => any;
-  webp: (options: { quality?: number; effort?: number }) => any;
-  toBuffer: () => Promise<Buffer>;
+) => SharpPipeline) & {
+  concurrency?: (n?: number) => number;
+  cache?: (opts?: { memory?: number; files?: number; items?: number } | boolean) => unknown;
 };
 
 let sharpLoadAttempted = false;
@@ -64,11 +70,21 @@ let cachedSharp: SharpFactory | null = null;
 async function getSharp(): Promise<SharpFactory | null> {
   if (sharpLoadAttempted) return cachedSharp;
   sharpLoadAttempted = true;
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    cachedSharp = null;
+    return null;
+  }
   try {
     const pkgName = 'sharp';
     const mod = await import(/* @vite-ignore */ pkgName);
     const factory = (mod?.default || mod) as SharpFactory;
-    cachedSharp = typeof factory === 'function' ? factory : null;
+    if (typeof factory === 'function') {
+      factory.concurrency?.(1);
+      factory.cache?.({ memory: 24, files: 10, items: 50 });
+      cachedSharp = factory;
+    } else {
+      cachedSharp = null;
+    }
   } catch {
     cachedSharp = null;
   }
@@ -135,17 +151,15 @@ export async function ensureChapterPageWebp(inputBytes: Uint8Array): Promise<Cha
       let finalBytes = 0;
 
       if (height <= WEBP_MAX_SIDE) {
-        const buf = await encodeSharpSlice(sharp, inputBytes, null);
-        const outInfo = inspectImage(buf);
-        pages.push({ bytes: buf, width: outInfo.width, height: outInfo.height, mime: 'image/webp' });
-        finalBytes += buf.byteLength;
+        const encoded = await encodeSharpSlice(base.clone(), null, width, height);
+        pages.push(encoded);
+        finalBytes += encoded.bytes.byteLength;
       } else {
         for (let top = 0; top < height; top += SLICE_HEIGHT) {
           const sliceHeight = Math.min(SLICE_HEIGHT, height - top);
-          const buf = await encodeSharpSlice(sharp, inputBytes, { left: 0, top, width, height: sliceHeight });
-          const outInfo = inspectImage(buf);
-          pages.push({ bytes: buf, width: outInfo.width, height: outInfo.height, mime: 'image/webp' });
-          finalBytes += buf.byteLength;
+          const encoded = await encodeSharpSlice(base.clone(), { left: 0, top, width, height: sliceHeight }, width, sliceHeight);
+          pages.push(encoded);
+          finalBytes += encoded.bytes.byteLength;
         }
       }
 
@@ -189,21 +203,32 @@ export async function ensureChapterPageWebp(inputBytes: Uint8Array): Promise<Cha
 }
 
 async function encodeSharpSlice(
-  sharp: SharpFactory,
-  inputBytes: Uint8Array,
-  region: { left: number; top: number; width: number; height: number } | null
-): Promise<Uint8Array> {
-  const buildPipeline = () => {
-    const base = sharp(inputBytes, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'none' }).rotate();
-    return region ? base.extract(region) : base;
+  basePipeline: SharpPipeline,
+  region: { left: number; top: number; width: number; height: number } | null,
+  fallbackWidth: number,
+  fallbackHeight: number
+): Promise<ConvertedChapterPage> {
+  const sliced = region ? basePipeline.clone().extract(region) : basePipeline.clone();
+  let res = (await sliced.webp({ quality: 84, effort: 2 }).toBuffer({ resolveWithObject: true })) as {
+    data: Buffer;
+    info: { width: number; height: number };
   };
-
-  let out = new Uint8Array(await buildPipeline().webp({ quality: 86, effort: 4 }).toBuffer());
+  let out = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
   if (out.byteLength > MAX_SINGLE_PAGE_BYTES) {
-    out = new Uint8Array(await buildPipeline().webp({ quality: 76, effort: 4 }).toBuffer());
+    const retryPipe = region ? basePipeline.clone().extract(region) : basePipeline.clone();
+    res = (await retryPipe.webp({ quality: 74, effort: 2 }).toBuffer({ resolveWithObject: true })) as {
+      data: Buffer;
+      info: { width: number; height: number };
+    };
+    out = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
   }
   if (!isRealWebpMagic(out)) {
     throw new Error('Conversão para WebP produziu bytes inválidos.');
   }
-  return out;
+  return {
+    bytes: out,
+    width: Number(res.info?.width || fallbackWidth),
+    height: Number(res.info?.height || fallbackHeight),
+    mime: 'image/webp'
+  };
 }
