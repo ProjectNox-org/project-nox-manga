@@ -214,32 +214,106 @@ export async function verifySessionJwtAny(token: string, platformEnv?: any): Pro
   return null;
 }
 
+const EMAIL_IDENTIFIER_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const HANDLE_IDENTIFIER_RE = /^[a-z0-9_]{3,30}$/;
+
+export type ParsedLoginIdentifier =
+  | { kind: 'email'; email: string; rateSubject: string }
+  | { kind: 'handle'; handle: string; rateSubject: string }
+  | { kind: 'invalid'; rateSubject: string };
+
 /**
- * Direct authoritative YugabyteDB password authentication
+ * Classifies a login identifier strictly as an e-mail address OR an exclusive
+ * account handle (`@handle` or `handle`). Never accepts display_name.
+ */
+export function parseLoginIdentifier(raw: unknown): ParsedLoginIdentifier {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { kind: 'invalid', rateSubject: '' };
+
+  if (EMAIL_IDENTIFIER_RE.test(trimmed)) {
+    const email = trimmed.toLowerCase();
+    return { kind: 'email', email, rateSubject: email };
+  }
+
+  // Only allow at most one leading '@' for handle login; spaces/display names never match.
+  const withoutAt = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+  if (!withoutAt.includes('@')) {
+    const normalized = withoutAt.toLowerCase();
+    if (HANDLE_IDENTIFIER_RE.test(normalized)) {
+      return { kind: 'handle', handle: normalized, rateSubject: `@${normalized}` };
+    }
+  }
+
+  return { kind: 'invalid', rateSubject: trimmed.toLowerCase() };
+}
+
+/**
+ * Resolves an existing account ID & e-mail strictly from email or members.username
+ * (never display_name) for canonical rate-limit protection across identifier variants.
+ */
+export async function resolveCanonicalLoginTarget(
+  identifier: string,
+  platformEnv?: any
+): Promise<{ userId: string; email: string } | null> {
+  const parsed = parseLoginIdentifier(identifier);
+  if (parsed.kind === 'invalid') return null;
+
+  try {
+    const sql =
+      parsed.kind === 'email'
+        ? `SELECT id, email FROM auth.users WHERE LOWER(email) = LOWER($1) LIMIT 1;`
+        : `SELECT u.id, u.email
+             FROM public.members m
+             JOIN auth.users u ON u.id = m.id
+            WHERE LOWER(m.username) = LOWER($1)
+            LIMIT 1;`;
+    const param = parsed.kind === 'email' ? parsed.email : parsed.handle;
+    const res = await executeYugabyteSql(sql, [param], platformEnv);
+    const row = res?.rows?.[0];
+    if (!row?.id || !row?.email) return null;
+    return { userId: String(row.id), email: String(row.email) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Direct authoritative YugabyteDB password authentication by email or @handle
  */
 export async function authenticateWithYugabyte(
-  email: string,
+  identifier: string,
   pass: string,
   platformEnv?: any
 ): Promise<{ success: boolean; session?: AuthSession; error?: any }> {
-  const trimmedEmail = String(email || '').trim().toLowerCase();
+  const parsed = parseLoginIdentifier(identifier);
   const rawPassword = String(pass || '');
 
-  if (!trimmedEmail || !rawPassword) {
+  if (parsed.kind === 'invalid' || !rawPassword) {
     return {
       success: false,
-      error: { message: 'Informe seu e-mail e senha para continuar.', status: 400 }
+      error: { message: 'E-mail, @usuário ou senha incorretos.', status: 400 }
     };
   }
 
   try {
+    const lookupSql =
+      parsed.kind === 'email'
+        ? `SELECT u.id, u.email, u.encrypted_password, u.email_confirmed_at, u.raw_user_meta_data,
+                  (u.encrypted_password IS NOT NULL AND u.encrypted_password != '' AND u.encrypted_password = crypt($2, u.encrypted_password)) AS matched
+           FROM auth.users u
+           WHERE LOWER(u.email) = LOWER($1)
+           LIMIT 1;`
+        : `SELECT u.id, u.email, u.encrypted_password, u.email_confirmed_at, u.raw_user_meta_data,
+                  (u.encrypted_password IS NOT NULL AND u.encrypted_password != '' AND u.encrypted_password = crypt($2, u.encrypted_password)) AS matched
+           FROM public.members m
+           JOIN auth.users u ON u.id = m.id
+           WHERE LOWER(m.username) = LOWER($1)
+           LIMIT 1;`;
+    const lookupParam = parsed.kind === 'email' ? parsed.email : parsed.handle;
+
     const res = await executeYugabyteSql(
-      `SELECT id, email, encrypted_password, email_confirmed_at, raw_user_meta_data,
-              (encrypted_password IS NOT NULL AND encrypted_password != '' AND encrypted_password = crypt($2, encrypted_password)) AS matched
-       FROM auth.users
-       WHERE LOWER(email) = LOWER($1)
-       LIMIT 1;`,
-      [trimmedEmail, rawPassword],
+      lookupSql,
+      [lookupParam, rawPassword],
       platformEnv
     );
 
@@ -247,7 +321,7 @@ export async function authenticateWithYugabyte(
     if (!userRow || !userRow.matched) {
       return {
         success: false,
-        error: { message: 'Não foi possível entrar. Confira o e-mail, a senha e a confirmação da conta.', status: 400 }
+        error: { message: 'E-mail, @usuário ou senha incorretos.', status: 400 }
       };
     }
 

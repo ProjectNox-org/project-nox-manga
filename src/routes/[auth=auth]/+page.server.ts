@@ -5,7 +5,9 @@ import { claimInvite } from '$lib/server/invites';
 import { createNotification } from '$lib/server/notifications';
 import {
   authenticateWithYugabyte,
+  parseLoginIdentifier,
   registerWithYugabyte,
+  resolveCanonicalLoginTarget,
   setAuthCookie,
   getAuthSecret,
   signSessionJwt,
@@ -19,7 +21,8 @@ import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName } from '$lib/server/recipient-identity';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { checkAuthRateLimit } from '$lib/server/auth-rate-limit';
-import { checkAuthAttemptAbuse } from '$lib/server/auth-abuse-limit';
+import { checkAuthAttemptAbuse, checkCanonicalAuthSubjectAbuse } from '$lib/server/auth-abuse-limit';
+import { validateUsername } from '$lib/usernames';
 
 const DEFAULT_SITE_ORIGIN = 'https://projectnox.org';
 
@@ -61,6 +64,10 @@ export const load = ({ params, url, cookies }: any) => ({
   error:
     params.auth === 'entrar' && url.searchParams.get('erro') === 'link-expirado'
       ? 'Este link é inválido, já foi utilizado ou expirou. Solicite um novo link e abra o e-mail mais recente.'
+      : '',
+  notice:
+    params.auth === 'entrar' && url.searchParams.get('confirmado') === '1'
+      ? 'E-mail confirmado com sucesso! Agora você pode entrar com seu e-mail ou @usuário.'
       : ''
 });
 export const actions = {
@@ -147,7 +154,9 @@ export const actions = {
       cookies.delete('nox-2fa-pending', { path:'/' }); redirect(303, '/biblioteca');
     }
 
-    const rateDecision = await authRate(mode, email);
+    const parsedLogin = mode === 'entrar' ? parseLoginIdentifier(email) : null;
+    const rateSubject = mode === 'entrar' && parsedLogin ? parsedLogin.rateSubject || email : email;
+    const rateDecision = await authRate(mode, rateSubject);
     if (rateDecision === 'limited') {
       return fail(429, { message: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
     }
@@ -156,21 +165,35 @@ export const actions = {
     }
 
     if ((mode === 'cadastrar' || mode === 'entrar') && intent === 'resend_confirmation') {
-      if (!z.email().safeParse(email).success) {
-        return fail(400, { message: 'Informe um e-mail válido para reenviar a confirmação.' });
+      const parsedResend = parseLoginIdentifier(email);
+      if (parsedResend.kind === 'invalid') {
+        return fail(400, { message: 'Informe um e-mail ou @usuário válido para reenviar a confirmação.' });
       }
       try {
+        const resendQuerySql =
+          parsedResend.kind === 'email'
+            ? `SELECT u.id, u.email, u.email_confirmed_at,
+                      NULLIF(BTRIM(m.display_name), '') AS display_name,
+                      NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
+                      NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
+                      NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
+               FROM auth.users u
+               LEFT JOIN public.members m ON m.id = u.id
+               WHERE LOWER(u.email) = LOWER($1)
+               LIMIT 1;`
+            : `SELECT u.id, u.email, u.email_confirmed_at,
+                      NULLIF(BTRIM(m.display_name), '') AS display_name,
+                      NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
+                      NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
+                      NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
+               FROM public.members m
+               JOIN auth.users u ON u.id = m.id
+               WHERE LOWER(m.username) = LOWER($1)
+               LIMIT 1;`;
+        const resendParam = parsedResend.kind === 'email' ? parsedResend.email : parsedResend.handle;
         const userRes = await executeYugabyteSql(
-          `SELECT u.id, u.email, u.email_confirmed_at,
-                  NULLIF(BTRIM(m.display_name), '') AS display_name,
-                  NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
-                  NULLIF(BTRIM(u.raw_user_meta_data->>'display_name'), '') AS meta_display_name,
-                  NULLIF(LTRIM(BTRIM(u.raw_user_meta_data->>'username'), '@'), '') AS meta_username
-           FROM auth.users u
-           LEFT JOIN public.members m ON m.id = u.id
-           WHERE LOWER(u.email) = LOWER($1)
-           LIMIT 1;`,
-          [email],
+          resendQuerySql,
+          [resendParam],
           platform?.env
         );
         if (userRes.rows && userRes.rows[0]) {
@@ -255,16 +278,52 @@ export const actions = {
         message: 'Se houver uma conta pendente de confirmação com este e-mail, enviaremos um novo link de verificação.'
       };
     }
-    if (mode !== 'redefinir' && !z.email().safeParse(email).success)
-      return fail(400, { message: 'Informe um e-mail válido.' });
-    if (mode !== 'recuperar' && password.length < 10)
-      return fail(400, { message: 'Use uma senha com pelo menos 10 caracteres.' });
-    if (password.length > 128) return fail(400, { message: 'A senha pode ter até 128 caracteres.' });
+    if (mode === 'entrar') {
+      if (!parsedLogin || parsedLogin.kind === 'invalid') {
+        return fail(400, { message: 'E-mail, @usuário ou senha incorretos.' });
+      }
+      if (!password) {
+        return fail(400, { message: 'Informe sua senha para entrar.' });
+      }
+      if (password.length > 128) {
+        return fail(400, { message: 'A senha pode ter até 128 caracteres.' });
+      }
+
+      const canonicalTarget = await resolveCanonicalLoginTarget(email, platform?.env);
+      if (canonicalTarget && !isLocalBrowserDev && !platform?.env?.AUTH_ORIGIN_RATE_LIMIT) {
+        const canonicalAbuse = await checkCanonicalAuthSubjectAbuse({
+          event: { request, getClientAddress },
+          env: platform?.env,
+          mode,
+          canonicalId: canonicalTarget.userId
+        });
+        if (canonicalAbuse === 'limited') {
+          return fail(429, { message: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
+        }
+        if (canonicalAbuse === 'unavailable') {
+          return fail(503, { message: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
+        }
+      }
+    } else if (mode === 'cadastrar' || mode === 'recuperar') {
+      if (!z.email().safeParse(email).success) {
+        return fail(400, { message: 'Informe um e-mail válido.' });
+      }
+    }
+
+    if (mode === 'cadastrar' || mode === 'redefinir') {
+      if (password.length < 10) {
+        return fail(400, { message: 'Use uma senha com pelo menos 10 caracteres.' });
+      }
+      if (password.length > 128) {
+        return fail(400, { message: 'A senha pode ter até 128 caracteres.' });
+      }
+    }
+
     if (mode === 'entrar') {
       let authSuccess = false;
       let authError: any = null;
 
-      // 1. Authoritative direct YugabyteDB authentication (bcrypt in SQL, zero Supabase dependency)
+      // 1. Authoritative direct YugabyteDB authentication (email or @handle)
       const ybResult = await authenticateWithYugabyte(email, password, platform?.env);
        if (ybResult.success && ybResult.session) {
          const twoFactor = (await executeYugabyteSql(`SELECT 1 FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL LIMIT 1`, [ybResult.session.user.id], platform?.env)).rows[0];
@@ -287,7 +346,7 @@ export const actions = {
         return fail(400, {
           message: 'Verifique seu e-mail para continuar.',
           unconfirmed: true,
-          email
+          email: parsedLogin?.rateSubject || email
         });
       } else {
         authError = ybResult.error;
@@ -297,7 +356,7 @@ export const actions = {
 
       if (!authSuccess) {
         return fail(authError?.status && authError.status >= 500 ? 503 : 400, {
-          message: authError?.message || 'Não foi possível entrar. Confira o e-mail, a senha e a confirmação da conta.'
+          message: authError?.message || 'E-mail, @usuário ou senha incorretos.'
         });
       }
 
@@ -314,23 +373,29 @@ export const actions = {
     }
     if (mode === 'cadastrar') {
       const displayName = String(f.get('displayName') || f.get('display_name') || '').trim();
-      const rawUsername = String(f.get('username') || '').trim().toLowerCase();
+      const rawUsername = String(f.get('username') || '').trim().replace(/^@/, '').toLowerCase();
+      const emailConfirm = String(f.get('emailConfirm') ?? f.get('email_confirm') ?? '').trim().toLowerCase();
+      const passwordConfirm = String(f.get('passwordConfirm') ?? f.get('password_confirm') ?? '');
 
-      if (displayName && (displayName.length < 2 || displayName.length > 50)) {
-        return fail(400, { message: 'Nome de exibição deve ter entre 2 e 50 caracteres.' });
+      if (!displayName || displayName.length < 2 || displayName.length > 50) {
+        return fail(400, { message: 'Informe um nome de exibição entre 2 e 50 caracteres.' });
       }
       if (!rawUsername) {
         return fail(400, { message: 'Informe um @handle para criar sua conta.' });
       }
-      if (rawUsername.length < 3 || rawUsername.length > 30) {
-        return fail(400, { message: 'O nome de usuário (@) deve ter entre 3 e 30 caracteres.' });
+      const handleValidation = validateUsername(rawUsername);
+      if (!handleValidation.ok) {
+        return fail(400, { message: handleValidation.reason });
       }
-      if (!/^[a-z0-9_]+$/.test(rawUsername)) {
-        return fail(400, { message: 'O nome de usuário deve conter apenas letras minúsculas, números e sublinhados (_).' });
+      if (!emailConfirm || email.toLowerCase() !== emailConfirm) {
+        return fail(400, { message: 'Os dois campos de e-mail precisam ser iguais.' });
+      }
+      if (!passwordConfirm || password !== passwordConfirm) {
+        return fail(400, { message: 'As duas senhas digitadas precisam ser iguais.' });
       }
 
       // 1. Authoritative direct YugabyteDB registration
-      const registrationData = { username: rawUsername };
+      const registrationData = { username: handleValidation.username };
       const ybReg = await registerWithYugabyte(email, password, registrationData.username, displayName, platform?.env);
       if (ybReg.success && ybReg.user) {
         try {
@@ -452,6 +517,10 @@ export const actions = {
       };
     }
     if (mode === 'redefinir') {
+      const passwordConfirm = String(f.get('passwordConfirm') ?? f.get('password_confirm') ?? '');
+      if (!passwordConfirm || password !== passwordConfirm) {
+        return fail(400, { message: 'As duas senhas digitadas precisam ser iguais.' });
+      }
       const recoveryCookie = cookies.get('nox-recovery-pending');
       if (!recoveryCookie) return fail(401, { message: 'Abra o link de recuperação enviado para seu e-mail.' });
       const payload = await verifySessionJwtAny(recoveryCookie, platform?.env);

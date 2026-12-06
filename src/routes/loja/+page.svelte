@@ -14,6 +14,7 @@
     CheckCircle2,
     Crown,
     X,
+    Search,
     Eye,
     ArrowUpDown,
     Filter,
@@ -44,6 +45,7 @@
   let activeTab = $state<'ALL' | 'AVATAR_FRAME' | 'NAME_COLOR' | 'PROFILE_BANNER' | 'TITLE'>('ALL');
   let activeRarity = $state<'ALL' | 'COMUM' | 'INCOMUM' | 'RARA' | 'EPICA' | 'LENDARIA' | 'MITICA'>('ALL');
   let sortBy = $state<'relevance' | 'price_asc' | 'price_desc' | 'level'>('relevance');
+  let searchQuery = $state('');
 
   let busyItemId = $state<string | null>(null);
   let feedbackMessage = $state<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -79,7 +81,7 @@
   }
 
   let currentXp = $derived(data.profile?.xp ?? 0);
-  let levelXp = $derived(Math.max(data.profile?.season_xp ?? 0, data.profile?.xp ?? 0));
+  let levelXp = $derived(Math.max(data.profile?.lifetime_xp ?? 0, data.profile?.season_xp ?? 0, data.profile?.xp ?? 0));
   let userLevel = $derived(Math.floor(Math.sqrt(1 + levelXp / 50)));
 
   let equippedFrame = $derived(data.profile?.avatar_frame_id ?? data.profile?.frame_id ?? null);
@@ -151,6 +153,25 @@
     MITICA: { label: 'Mítica', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.15)', border: 'rgba(244, 63, 94, 0.45)' }
   };
 
+  function normalizeSearchText(value: string): string {
+    return String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  }
+
+  let normalizedSearchQuery = $derived(normalizeSearchText(searchQuery));
+  let hasActiveFilters = $derived(
+    Boolean(normalizedSearchQuery) || activeTab !== 'ALL' || activeRarity !== 'ALL'
+  );
+
+  function resetShopFilters() {
+    searchQuery = '';
+    activeTab = 'ALL';
+    activeRarity = 'ALL';
+  }
+
   let filteredItems = $derived(
     (data.items || [])
       .filter((item: any) => {
@@ -160,6 +181,10 @@
           return false;
         }
         if (activeRarity !== 'ALL' && (item.rarity || 'COMUM') !== activeRarity) return false;
+        if (normalizedSearchQuery) {
+          const itemName = normalizeSearchText(item.name || '');
+          if (!itemName.includes(normalizedSearchQuery)) return false;
+        }
         return true;
       })
       .sort((a: any, b: any) => {
@@ -776,8 +801,29 @@
       <span class="swipe-arrow">›</span>
     </div>
 
-    <!-- Controls Bar: Rarity Filters & Sort Order -->
+    <!-- Controls Bar: Search, Rarity Filters & Sort Order -->
     <section class="controls-bar">
+      <div class="shop-search-wrap">
+        <Search size={15} class="shop-search-icon" aria-hidden="true" />
+        <input
+          type="search"
+          bind:value={searchQuery}
+          placeholder="Buscar cosmético pelo nome..."
+          aria-label="Buscar cosmético pelo nome"
+          class="shop-search-input"
+        />
+        {#if searchQuery}
+          <button
+            type="button"
+            class="shop-search-clear"
+            onclick={() => (searchQuery = '')}
+            aria-label="Limpar busca"
+          >
+            <X size={14} />
+          </button>
+        {/if}
+      </div>
+
       <div class="rarity-filters">
         <span class="filter-label">
           <Filter size={14} />
@@ -826,7 +872,18 @@
         <div class="empty-shop">
           <ShoppingBag size={42} class="empty-icon" />
           <h3 class="empty-title">Nenhum cosmético encontrado</h3>
-          <p class="empty-desc">Tente alterar os filtros de categoria ou raridade acima.</p>
+          <p class="empty-desc">
+            {#if normalizedSearchQuery}
+              Não encontramos nenhum item chamado "{searchQuery.trim()}" com os filtros atuais.
+            {:else}
+              Tente alterar os filtros de categoria ou raridade acima.
+            {/if}
+          </p>
+          {#if hasActiveFilters}
+            <button type="button" class="empty-reset-btn" onclick={resetShopFilters}>
+              Limpar busca e filtros
+            </button>
+          {/if}
         </div>
       {:else}
         {#each filteredItems as item (item.id)}
@@ -2076,13 +2133,90 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1.25rem;
+    gap: 1rem 1.25rem;
     background: rgba(14, 17, 29, 0.6);
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 12px;
-    padding: 0.75rem 1.25rem;
+    padding: 0.75rem 1.1rem;
     margin-bottom: 2rem;
     flex-wrap: wrap;
+  }
+
+  .shop-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 230px;
+    max-width: 300px;
+    min-width: 0;
+  }
+
+  :global(.shop-search-icon) {
+    position: absolute;
+    left: 0.8rem;
+    color: #94a3b8;
+    pointer-events: none;
+  }
+
+  .shop-search-input {
+    width: 100%;
+    min-height: 38px;
+    padding: 0.42rem 2.25rem 0.42rem 2.25rem;
+    border-radius: 8px;
+    background: #0e111d;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+    font-size: 0.86rem;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .shop-search-input::placeholder {
+    color: #64748b;
+  }
+
+  .shop-search-input:focus {
+    border-color: #8b5cf6;
+    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.2);
+  }
+
+  .shop-search-clear {
+    position: absolute;
+    right: 0.45rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #cbd5e1;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .shop-search-clear:hover {
+    background: rgba(255, 255, 255, 0.16);
+    color: #ffffff;
+  }
+
+  .empty-reset-btn {
+    margin-top: 0.9rem;
+    padding: 0.55rem 1.1rem;
+    border-radius: 9px;
+    border: 1px solid rgba(167, 139, 250, 0.35);
+    background: rgba(139, 92, 246, 0.16);
+    color: #e9d5ff;
+    font-size: 0.84rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+
+  .empty-reset-btn:hover {
+    background: rgba(139, 92, 246, 0.28);
   }
 
   .rarity-filters {
@@ -3384,6 +3518,17 @@
       align-items: flex-start;
       gap: 0.85rem;
       padding: 0.75rem 1rem;
+    }
+
+    .shop-search-wrap {
+      width: 100%;
+      max-width: none;
+      flex: none;
+    }
+
+    .shop-search-input {
+      min-height: 42px;
+      font-size: 0.95rem;
     }
 
     .rarity-filters {

@@ -10,12 +10,12 @@ describe('Project Nox account identity', () => {
   it('requires @handle with a debounced availability hint', () => {
     expect(page).toContain('setTimeout(async () =>');
     expect(page).toContain('/api/auth/check-username?username=');
-    expect(page).toContain('<span>@Handle</span>');
-    expect(page).toContain('placeholder="@seuusuario"');
-    expect(page).toContain('Obrigatório · 3–30 caracteres');
-    expect(page).toContain('usernameStatus === \'available\'');
+    expect(page).toContain('<span>Handle exclusivo</span>');
+    expect(page).toContain('placeholder="seuusuario"');
+    expect(page).toContain('Identificador único e exclusivo');
+    expect(page).toContain("usernameStatus !== 'available'");
     expect(server).toContain("Informe um @handle para criar sua conta.");
-    expect(server).toContain('username: rawUsername');
+    expect(server).toContain('username: handleValidation.username');
     expect(server).not.toContain('RESERVED_HANDLES.has(rawUsername)');
   });
 

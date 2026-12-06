@@ -209,6 +209,53 @@ export const AUTH_ATTEMPT_LIMITS = Object.freeze({
   windowMs: 900_000
 });
 
+export async function checkCanonicalAuthSubjectAbuse({
+  event,
+  env,
+  mode,
+  canonicalId,
+  now = Date.now()
+}: {
+  event: any;
+  env: any;
+  mode: string;
+  canonicalId: string;
+  now?: number;
+}): Promise<AbuseDecision> {
+  const id = String(canonicalId || '').trim().toLowerCase();
+  if (!id || id.length > 256 || !mode || mode.length > 64) return 'unavailable';
+  let secret: string;
+  try {
+    secret = getAuthSecret(env);
+  } catch {
+    return 'unavailable';
+  }
+  const { windowMs } = AUTH_ATTEMPT_LIMITS;
+  const windowStart = new Date(Math.floor(now / windowMs) * windowMs);
+  const ip = trustedClientIp(event);
+  // Canonical account bucket shares the budget across e-mail, handle and @handle
+  // without double-counting the per-IP auth:origin bucket.
+  const specs: Array<{ scope: string; subject: string; limit: number }> = [
+    { scope: `auth:${mode}:canonical-account`, subject: id, limit: AUTH_ATTEMPT_LIMITS.account }
+  ];
+  if (ip) {
+    specs.push({ scope: `auth:${mode}:canonical-subject`, subject: `${ip}\0${id}`, limit: AUTH_ATTEMPT_LIMITS.subject });
+  }
+  try {
+    const buckets: Bucket[] = await Promise.all(
+      specs.map(async (spec) => ({
+        scope: spec.scope,
+        hash: await subjectDigest(secret, spec.scope, spec.subject),
+        limit: spec.limit
+      }))
+    );
+    const hits = await bump(windowStart, buckets, env);
+    return buckets.some((bucket, index) => hits[index] > bucket.limit) ? 'limited' : 'allowed';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 export async function checkAuthAttemptAbuse({
   event,
   env,

@@ -104,7 +104,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
         executeYugabyteSql(`SELECT item_id FROM member_inventory WHERE user_id = $1;`, [locals.user.id], platform?.env),
         executeYugabyteSql(
           `SELECT id, username, display_name, avatar_id, avatar_crop, banner_id, equipped_banner_id,
-                  equipped_comment_banner_id, xp, season_xp, avatar_frame_id, name_color,
+                  equipped_comment_banner_id, xp, season_xp, lifetime_xp, avatar_frame_id, name_color,
                   equipped_title_id, equipped_site_title_id, equipped_scan_title_id,
                   privacy_show_scans, privacy_scan_mode, admin_hide_scan_badges, created_at
            FROM members WHERE id = $1 LIMIT 1;`,
@@ -135,6 +135,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
         equipped_comment_banner_id: p.equipped_comment_banner_id ?? null,
         xp: p.xp,
         season_xp: p.season_xp ?? p.xp ?? 0,
+        lifetime_xp: p.lifetime_xp ?? p.xp ?? 0,
         frame_id: p.avatar_frame_id,
         name_color: p.name_color,
         title_id: p.equipped_title_id,
