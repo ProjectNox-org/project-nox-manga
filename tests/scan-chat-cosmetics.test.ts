@@ -51,13 +51,13 @@ describe('official scan chat cosmetics integration', () => {
     const avatarSrc = readFileSync(resolve('src/lib/components/UserAvatar.svelte'), 'utf8');
 
     expect(chatTabSrc).toContain('resolveMessageAuthorProfile');
-    expect(chatTabSrc).toContain('resolveEquippedCommentBanner(authorProfile)');
+    expect(chatTabSrc).toContain('resolveEquippedCommentBannerVisual(authorProfile)');
     expect(chatTabSrc).toContain('crop={authorProfile.avatar_crop}');
     expect(chatTabSrc).toContain('frameId={authorProfile.avatar_frame_id}');
     expect(chatTabSrc).toContain('chat-banner-backdrop-wrap');
 
     expect(detailsSrc).toContain('noteAuthorProfile');
-    expect(detailsSrc).toContain('resolveEquippedCommentBanner(noteAuthorProfile)');
+    expect(detailsSrc).toContain('resolveEquippedCommentBannerVisual(noteAuthorProfile)');
     expect(detailsSrc).toContain('frameId={noteAuthorProfile?.avatar_frame_id ?? null}');
     expect(detailsSrc).toContain('note-banner-backdrop-wrap');
     expect(avatarSrc).toContain('prefers-reduced-motion: reduce');

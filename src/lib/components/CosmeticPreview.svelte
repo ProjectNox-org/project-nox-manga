@@ -2,6 +2,7 @@
   import { Crown, ShieldCheck, Users } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { resolveBannerBackground } from '$lib/cosmetic-banners';
+  import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
 
   type Item = Record<string, any>;
@@ -76,14 +77,37 @@
     </span>
   </div>
 {:else if item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER'}
-  <div class="banner-demo-wrap" style={`background: ${bannerBackground};`}>
+  <div
+    class="banner-demo-wrap"
+    style={!item.asset_url ? `background: ${bannerBackground};` : 'background: #141624;'}
+  >
+    {#if item.asset_url}
+      <img
+        src={item.asset_url}
+        alt=""
+        class="cosmetic-banner-media"
+        style={getCosmeticImageStyle(style.media_framing, 'cover')}
+      />
+    {/if}
     <span class="banner-label">{item.name}</span>
   </div>
 {:else if item.kind === 'BADGE'}
-  <span
-    class="badge-demo"
-    style={`color: ${style.color || '#dfc28d'}; background: ${style.background || 'rgba(223, 194, 141, 0.15)'};`}
-  >{item.name}</span>
+  {#if item.asset_url}
+    <span class="badge-demo-img-wrap" title={item.name}>
+      <img
+        src={item.asset_url}
+        alt={item.name}
+        class="badge-demo-img"
+        style={getCosmeticImageStyle(style.media_framing, 'contain')}
+      />
+      <span>{item.name}</span>
+    </span>
+  {:else}
+    <span
+      class="badge-demo"
+      style={`color: ${style.color || '#dfc28d'}; background: ${style.background || 'rgba(223, 194, 141, 0.15)'};`}
+    >{item.name}</span>
+  {/if}
 {/if}
 
 <style>
@@ -137,6 +161,8 @@
     overflow: hidden;
   }
   .banner-label {
+    position: relative;
+    z-index: 1;
     color: white;
     font-weight: 700;
     font-size: 0.8rem;
@@ -144,5 +170,30 @@
     background: rgba(0, 0, 0, 0.45);
     padding: 0.25rem 0.65rem;
     border-radius: 9999px;
+  }
+  .cosmetic-banner-media {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .badge-demo-img-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.3rem 0.7rem;
+    border-radius: 9999px;
+    background: rgba(223, 194, 141, 0.12);
+    border: 1px solid rgba(223, 194, 141, 0.35);
+    color: #dfc28d;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+  .badge-demo-img {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    flex-shrink: 0;
   }
 </style>

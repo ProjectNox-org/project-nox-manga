@@ -74,7 +74,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
           const ybRes = await executeYugabyteSql(
             `SELECT id, kind, name, asset_url, style_data
              FROM shop_items
-             WHERE kind IN ('AVATAR_FRAME', 'NAME_COLOR', 'COMMENT_BANNER', 'PROFILE_BANNER');`,
+             WHERE kind IN ('AVATAR_FRAME', 'NAME_COLOR', 'COMMENT_BANNER', 'PROFILE_BANNER', 'BADGE');`,
             [],
             platform?.env,
             controller.signal

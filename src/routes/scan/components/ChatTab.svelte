@@ -43,7 +43,8 @@
     parseChatAttachmentLink,
     type ParsedChatAttachment
   } from '$lib/scan-chat-attachments';
-  import { resolveEquippedCommentBanner } from '$lib/comment-banner';
+  import { resolveEquippedCommentBannerVisual } from '$lib/comment-banner';
+  import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
 
   let {
@@ -1929,7 +1930,7 @@
               {@const authorUsername = resolveMessageAuthorUsername(msg)}
               {@const authorDisplay = msg.user?.display_name || msg.user?.username || 'Membro'}
               {@const authorProfile = resolveMessageAuthorProfile(msg)}
-              {@const authorCommentBanner = !isGrouped ? resolveEquippedCommentBanner(authorProfile) : null}
+              {@const authorCommentBanner = !isGrouped ? resolveEquippedCommentBannerVisual(authorProfile) : null}
               {@const authorColor = getNameColorInfo(authorProfile.name_color)}
               <div
                 class="message-card"
@@ -1941,7 +1942,18 @@
               >
                 {#if authorCommentBanner}
                   <div class="chat-banner-backdrop-wrap" aria-hidden="true">
-                    <div class="chat-comment-banner-bg" style="background: {authorCommentBanner};"></div>
+                    {#if authorCommentBanner.assetUrl}
+                      <div class="chat-comment-banner-bg">
+                        <img
+                          src={authorCommentBanner.assetUrl}
+                          alt=""
+                          class="chat-comment-banner-img"
+                          style={getCosmeticImageStyle(authorCommentBanner.framing, 'cover')}
+                        />
+                      </div>
+                    {:else if authorCommentBanner.background}
+                      <div class="chat-comment-banner-bg" style="background: {authorCommentBanner.background};"></div>
+                    {/if}
                     <div class="chat-comment-banner-mask"></div>
                   </div>
                 {/if}
@@ -3587,9 +3599,17 @@
   .chat-comment-banner-bg {
     position: absolute;
     inset: 0;
-    background-size: cover !important;
-    background-position: center !important;
+    background-size: cover;
+    background-position: center;
     opacity: 0.22;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .chat-comment-banner-img {
+    width: 100%;
+    height: 100%;
+    display: block;
     pointer-events: none;
   }
 

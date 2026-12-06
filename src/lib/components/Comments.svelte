@@ -33,7 +33,8 @@
   import MentionAutocomplete from '$lib/components/MentionAutocomplete.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { getNameColorInfo } from '$lib/name-colors';
-  import { resolveBannerBackground } from '$lib/cosmetic-banners';
+  import { resolveBannerVisual } from '$lib/cosmetic-banners';
+  import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
 
   export type Comment = {
     id: string;
@@ -1306,7 +1307,7 @@
     {@const isCollapsed = collapsedThreads.has(comment.id)}
     {@const authorColor = getNameColorInfo(comment.members?.name_color)}
     {@const bannerKey = comment.members?.equipped_comment_banner_id || comment.members?.equipped_banner_id}
-    {@const commentBanner = resolveBannerBackground(bannerKey)}
+    {@const commentBanner = resolveBannerVisual(bannerKey)}
     {@const hasLiked = profile && comment.comment_likes?.some((l) => l.user_id === profile.id)}
     {@const isAuthor = profile && profile.id === comment.user_id}
     {@const isEditing = editingCommentId === comment.id}
@@ -1355,7 +1356,18 @@
           class:is-level-deep={node.depth >= 2}
         >
           {#if commentBanner}
-            <div class="comment-banner-bg" style="background: {commentBanner};" aria-hidden="true"></div>
+            {#if commentBanner.assetUrl}
+              <div class="comment-banner-bg" aria-hidden="true">
+                <img
+                  src={commentBanner.assetUrl}
+                  alt=""
+                  class="comment-banner-img"
+                  style={getCosmeticImageStyle(commentBanner.framing, 'cover')}
+                />
+              </div>
+            {:else if commentBanner.background}
+              <div class="comment-banner-bg" style="background: {commentBanner.background};" aria-hidden="true"></div>
+            {/if}
             <div class="comment-banner-mask" aria-hidden="true"></div>
           {/if}
 
@@ -2703,10 +2715,18 @@
   .comment-banner-bg {
     position: absolute;
     inset: 0;
-    background-size: cover !important;
-    background-position: center !important;
-    opacity: 0.14;
+    background-size: cover;
+    background-position: center;
+    opacity: 0.16;
+    overflow: hidden;
     z-index: 0;
+    pointer-events: none;
+  }
+
+  .comment-banner-img {
+    width: 100%;
+    height: 100%;
+    display: block;
     pointer-events: none;
   }
 

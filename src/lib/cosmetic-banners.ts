@@ -2340,7 +2340,24 @@ export const CURATED_BANNER_BACKGROUNDS: Record<string, string> = {
   'banner_singularidade_cosmica_nox': svgToDataUri(BANNER_SINGULARIDADE_COSMICA_NOX_SVG),
 };
 
-const dynamicBannerRegistry: Record<string, string> = {};
+import {
+  normalizeCosmeticFraming,
+  type CosmeticImageFraming
+} from './cosmetic-framing';
+
+export interface BannerVisual {
+  background: string | null;
+  assetUrl: string | null;
+  framing: CosmeticImageFraming | null;
+}
+
+type DynamicBannerEntry = {
+  background: string;
+  assetUrl: string | null;
+  framing: CosmeticImageFraming | null;
+};
+
+const dynamicBannerRegistry: Record<string, DynamicBannerEntry> = {};
 
 /**
  * Registers or overrides a comment/profile banner background from database `shop_items`.
@@ -2353,10 +2370,20 @@ export function registerDynamicBanner(
   if (!id) return;
   const url = typeof assetUrl === 'string' ? assetUrl.trim() : '';
   const bg = styleData && typeof styleData.background === 'string' ? styleData.background.trim() : '';
+  const framing = url ? normalizeCosmeticFraming(styleData?.media_framing, 'cover') : null;
   if (url) {
-    dynamicBannerRegistry[id] = `url(${url}) center/cover no-repeat`;
+    const pos = framing ? `${framing.x}% ${framing.y}%` : 'center';
+    dynamicBannerRegistry[id] = {
+      background: `url(${url}) ${pos}/cover no-repeat`,
+      assetUrl: url,
+      framing
+    };
   } else if (bg) {
-    dynamicBannerRegistry[id] = bg;
+    dynamicBannerRegistry[id] = {
+      background: bg,
+      assetUrl: null,
+      framing: null
+    };
   }
 }
 
@@ -2373,10 +2400,38 @@ export function resolveBannerBackground(bannerKey: string | null | undefined): s
   if (!bannerKey) return null;
   const trimmed = bannerKey.trim();
   if (!trimmed) return null;
-  if (dynamicBannerRegistry[trimmed]) return dynamicBannerRegistry[trimmed];
+  if (dynamicBannerRegistry[trimmed]) return dynamicBannerRegistry[trimmed].background;
   if (CURATED_BANNER_BACKGROUNDS[trimmed]) return CURATED_BANNER_BACKGROUNDS[trimmed];
   if (trimmed.startsWith('/media/') || trimmed.startsWith('/cosmetics/') || trimmed.startsWith('http')) {
     return `url(${trimmed}) center/cover no-repeat`;
   }
   return trimmed;
+}
+
+/**
+ * Resolves full visual info (image URL + non-destructive framing OR CSS background) for banners.
+ */
+export function resolveBannerVisual(bannerKey: string | null | undefined): BannerVisual | null {
+  if (!bannerKey) return null;
+  const trimmed = bannerKey.trim();
+  if (!trimmed) return null;
+  const dyn = dynamicBannerRegistry[trimmed];
+  if (dyn) {
+    return {
+      background: dyn.background,
+      assetUrl: dyn.assetUrl,
+      framing: dyn.framing
+    };
+  }
+  if (CURATED_BANNER_BACKGROUNDS[trimmed]) {
+    return { background: CURATED_BANNER_BACKGROUNDS[trimmed], assetUrl: null, framing: null };
+  }
+  if (trimmed.startsWith('/media/') || trimmed.startsWith('/cosmetics/') || trimmed.startsWith('http')) {
+    return {
+      background: `url(${trimmed}) center/cover no-repeat`,
+      assetUrl: trimmed,
+      framing: normalizeCosmeticFraming(null, 'cover')
+    };
+  }
+  return { background: trimmed, assetUrl: null, framing: null };
 }

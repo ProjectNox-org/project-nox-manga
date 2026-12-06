@@ -192,7 +192,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
 
     member.equipped_banner_id
       ? executeYugabyteSql(
-          `SELECT style_data FROM public.shop_items WHERE id = $1 LIMIT 1;`,
+          `SELECT asset_url, style_data FROM public.shop_items WHERE id = $1 LIMIT 1;`,
           [member.equipped_banner_id],
           platform?.env
         ).catch(() => ({ rows: [] }))
@@ -339,7 +339,14 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     }
   }
 
-  const cosmeticBanner = cosmeticBannerRes.rows[0]?.style_data || null;
+  const rawCosmeticBanner = cosmeticBannerRes.rows[0] || null;
+  const cosmeticBanner = rawCosmeticBanner
+    ? {
+        ...(rawCosmeticBanner.style_data || {}),
+        asset_url: rawCosmeticBanner.asset_url || null,
+        framing: rawCosmeticBanner.style_data?.media_framing || null
+      }
+    : null;
 
   return {
     member: {

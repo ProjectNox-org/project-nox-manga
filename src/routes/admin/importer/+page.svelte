@@ -125,9 +125,6 @@
     ceiling: data.adaptiveCapacity?.ceiling ?? 12,
     source: data.adaptiveCapacity?.thresholdsReported ? 'informadas pelo heartbeat' : 'padrão do Importer (heartbeat não informa a configuração em uso)'
   });
-  // B-043: these job controls write to importer_queue/importer_work_health, tables of the retired engine that the
-  // Importer V3 (importer_lite_tasks) never reads, so they could only fail. Hidden until V3 controls exist.
-  const LEGACY_QUEUE_CONTROLS = false;
   const UNAVAILABLE_PART_LABELS: Record<string, string> = {
     cap_min: 'Cap/min (telemetria de publicação)',
     heartbeat: 'heartbeat do worker',
@@ -769,31 +766,36 @@
       <!-- M15: series by window (1h/6h/24h/7d), by source/priority/work, durations, idle vs stalled, CSV -->
       <section class="chart-section-card"><ImporterThroughputPanel {bands} /></section>
 
-      <!-- Architecture Governance Summary -->
-      <section class="governance-card">
-        <div class="gov-icon-box">
-          <Info size={22} class="text-gold" />
-        </div>
-        <div class="gov-text">
-          <h4 class="gov-title">Princípios da Arquitetura Always-On</h4>
-          <div class="gov-bullets">
-            <div class="gov-bullet">
-              <strong>Faixas Operacionais de Vazão:</strong> Piso operacional de <strong>{bands.floor} cap/min</strong>, faixa de cruzeiro ideal entre <strong>{bands.low}–{bands.high} cap/min</strong>, throughput preferido de <strong>{bands.preferred} cap/min</strong> e teto máximo de segurança de <strong>{bands.ceiling} cap/min</strong> (proteção do Yugabyte e site) — {bands.source}.
-            </div>
-            <div class="gov-bullet">
-              <strong>Throughput Governor (AIMD):</strong> A concorrência escala se a vazão estiver abaixo do piso e a infraestrutura estiver verde. Se houver gargalo de memória, lag ou fila, o status expõe <code>THROUGHPUT_CONSTRAINED</code> com o fator limitante.
-            </div>
-            <div class="gov-bullet">
-              <strong>Auto-Emergency Pause & Auto-Resume:</strong> Sob latência catastrófica sustentada do site (P95 &ge; 10s por &ge;3 ciclos), novos claims são pausados sem derrubar o processo. A retomada ocorre automaticamente quando o site estabilizar (&lt;1500ms por 2 min).
+      <!-- Progressive Disclosure: Technical Architecture Summary -->
+      <details class="tech-disclosure">
+        <summary class="tech-disclosure-summary">Detalhes Técnicos de Vazão e Proteção (Avançado)</summary>
+        <section class="governance-card">
+          <div class="gov-icon-box">
+            <Info size={22} class="text-gold" />
+          </div>
+          <div class="gov-text">
+            <h4 class="gov-title">Regras Automáticas de Proteção e Velocidade</h4>
+            <div class="gov-bullets">
+              <div class="gov-bullet">
+                <strong>Ritmo de Importação:</strong> Piso de <strong>{bands.floor} cap/min</strong>, faixa ideal de <strong>{bands.low}–{bands.high} cap/min</strong>, ritmo alvo de <strong>{bands.preferred} cap/min</strong> e limite máximo de segurança de <strong>{bands.ceiling} cap/min</strong> — {bands.source}.
+              </div>
+              <div class="gov-bullet">
+                <strong>Controle Adaptativo:</strong> O ritmo ajusta automaticamente conforme a resposta do site e do banco de dados para evitar lentidão aos leitores.
+              </div>
+              <div class="gov-bullet">
+                <strong>Pausa e Retomada Automática:</strong> Se o site ficar muito lento, novas tarefas pausam temporariamente e retomam sozinhas quando estabilizar.
+              </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
+      </details>
     </div>
   {/if}
 
-  <!-- Always-On Adaptive Capacity & Rate Telemetry Overview -->
+  <!-- Progressive Disclosure: Adaptive Capacity & Rate Telemetry (Collapsed for lay Staff clarity) -->
   {#if currentTab === 'resumo' || currentTab === ''}
+  <details class="tech-disclosure">
+    <summary class="tech-disclosure-summary">Telemetria Técnica em Tempo Real (Avançado)</summary>
   <section class="adaptive-capacity-section" aria-label="Capacidade Adaptativa e Vazão">
     <div class="adaptive-cards-grid">
       <!-- Card 1: Throughput / Rate Telemetry -->
@@ -801,9 +803,9 @@
         <div class="card-header">
           <div class="card-title-group">
             <Activity size={17} class="text-blue" />
-            <span class="card-title">CAPÍTULOS / MIN (VAZÃO)</span>
+            <span class="card-title">CAPÍTULOS / MIN (VELOCIDADE)</span>
           </div>
-          <span class="rate-badge">Real-Time Telemetry</span>
+          <span class="rate-badge">Tempo Real</span>
         </div>
         <div class="card-body">
           <div class="rate-metrics-row">
@@ -902,6 +904,7 @@
       </div>
     </div>
   </section>
+  </details>
   {/if}
 
   {#if currentTab === 'prioridades'}
@@ -1495,30 +1498,15 @@
                 <!-- Ações -->
                 <td class="td-actions">
                   <div class="action-btn-group">
-                    {#if LEGACY_QUEUE_CONTROLS}
-                    <form
-                      method="POST"
-                      action="?/reconcile"
-                      use:enhance={() => {
-                        reconcilingWorkId = item.work_id;
-                        return async ({ update }) => {
-                          await update();
-                          reconcilingWorkId = null;
-                        };
-                      }}
+                    <span class="badge-auto">Automático (V3)</span>
+                    <button
+                      type="button"
+                      class="btn-reconcile-action"
+                      onclick={() => openManifestModal(item)}
+                      title="Ver detalhes completos da obra e fontes mapeadas"
                     >
-                      <input type="hidden" name="work_id" value={item.work_id} />
-                      <button
-                        type="submit"
-                        class="btn-reconcile-action"
-                        disabled={reconcilingWorkId === item.work_id || item.health_status === 'RECONCILING'}
-                        title="Executar reconciliação imediata em todas as fontes (Nexus, MangaFlix, Manhastro, MangoToons)"
-                      >
-                        <RotateCw size={13} class={reconcilingWorkId === item.work_id || item.health_status === 'RECONCILING' ? 'animate-spin' : ''} />
-                        <span>{reconcilingWorkId === item.work_id ? 'Reconciliando...' : 'Reconciliar'}</span>
-                      </button>
-                    </form>
-                    {/if}
+                      <span>Detalhes</span>
+                    </button>
 
                     <button
                       type="button"
@@ -1727,63 +1715,6 @@
                         <span>Ver detalhes</span>
                       </button>
 
-                      {#if job.status === 'PAUSED_BY_STAFF'}
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <button type="submit" class="dropdown-item item-success">
-                            <Play size={13} class="icon-emerald" />
-                            <span>Retomar job</span>
-                          </button>
-                        </form>
-                        {/if}
-                      {:else}
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/pauseJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <button type="submit" class="dropdown-item">
-                            <Pause size={13} class="icon-amber" />
-                            <span>Pausar (Staff)</span>
-                          </button>
-                        </form>
-                        {/if}
-                      {/if}
-
-                      <div class="dropdown-submenu-header">Adiar execução:</div>
-                      <div class="dropdown-btn-group">
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <input type="hidden" name="hours" value="1" />
-                          <button type="submit" class="dropdown-mini-btn" title="Adiar por 1 hora">+1h</button>
-                        </form>
-                        {/if}
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <input type="hidden" name="hours" value="6" />
-                          <button type="submit" class="dropdown-mini-btn" title="Adiar por 6 horas">+6h</button>
-                        </form>
-                        {/if}
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <input type="hidden" name="hours" value="24" />
-                          <button type="submit" class="dropdown-mini-btn" title="Adiar por 24 horas">+24h</button>
-                        </form>
-                        {/if}
-                      </div>
-
-                      {#if LEGACY_QUEUE_CONTROLS}
-                      <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
-                        <input type="hidden" name="job_id" value={job.id} />
-                        <button type="submit" class="dropdown-item item-danger">
-                          <Ban size={13} class="icon-rose" />
-                          <span>Cancelar job</span>
-                        </button>
-                      </form>
-                      {/if}
-
                       {#if (job.payload as any)?.workId}
                         <div class="dropdown-divider"></div>
                         <form method="POST" action="?/prioritize" use:enhance={() => { activeMenuJobId = null; }}>
@@ -1793,16 +1724,6 @@
                             <span>Priorizar obra</span>
                           </button>
                         </form>
-
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/freezeWork" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="work_id" value={(job.payload as any).workId} />
-                          <button type="submit" class="dropdown-item item-warning">
-                            <Snowflake size={13} class="icon-cyan" />
-                            <span>Congelar obra</span>
-                          </button>
-                        </form>
-                        {/if}
                       {/if}
                     </div>
                   {/if}
@@ -1841,17 +1762,7 @@
             </p>
           </div>
           {#if (data.retryJobs || []).length > 0}
-            {#if LEGACY_QUEUE_CONTROLS}
-            <form method="POST" action="?/retryAll" use:enhance>
-              <input type="hidden" name="source" value="ALL" />
-              <button type="submit" class="btn-retry-all-header" title="Reenfileirar todos os jobs em retry para agora">
-                <RotateCw size={13} />
-                <span>Retry todos ({(data.retryJobs || []).length})</span>
-              </button>
-            </form>
-            {:else}
-              <span class="legacy-controls-note" title="Retry, pausa, adiamento e cancelamento por job ainda não existem para o Importer V3; o Importer reprocessa os retries automaticamente.">Retry automático pelo Importer V3</span>
-            {/if}
+            <span class="legacy-controls-note" title="O Importer reprocessa as tentativas automaticamente respeitando o tempo de espera de cada fonte.">Reprocessamento automático ativo</span>
           {/if}
         </div>
 
@@ -1943,16 +1854,6 @@
 
                 <!-- Card Actions -->
                 <div class="retry-card-actions">
-                  {#if LEGACY_QUEUE_CONTROLS}
-                  <form method="POST" action="?/retryJob" use:enhance>
-                    <input type="hidden" name="job_id" value={job.id} />
-                    <button type="submit" class="btn-action-retry-now" title="Executar retry agora">
-                      <RotateCw size={12} />
-                      <span>Retry agora</span>
-                    </button>
-                  </form>
-                  {/if}
-
                   <button
                     type="button"
                     class="btn-action-details"
@@ -1994,51 +1895,6 @@
                           <span>Ver detalhes</span>
                         </button>
 
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/pauseJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <button type="submit" class="dropdown-item">
-                            <Pause size={13} class="icon-amber" />
-                            <span>Pausar (Staff)</span>
-                          </button>
-                        </form>
-                        {/if}
-
-                        <div class="dropdown-submenu-header">Adiar execução:</div>
-                        <div class="dropdown-btn-group">
-                          {#if LEGACY_QUEUE_CONTROLS}
-                          <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                            <input type="hidden" name="job_id" value={job.id} />
-                            <input type="hidden" name="hours" value="1" />
-                            <button type="submit" class="dropdown-mini-btn" title="Adiar por 1 hora">+1h</button>
-                          </form>
-                          {/if}
-                          {#if LEGACY_QUEUE_CONTROLS}
-                          <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                            <input type="hidden" name="job_id" value={job.id} />
-                            <input type="hidden" name="hours" value="6" />
-                            <button type="submit" class="dropdown-mini-btn" title="Adiar por 6 horas">+6h</button>
-                          </form>
-                          {/if}
-                          {#if LEGACY_QUEUE_CONTROLS}
-                          <form method="POST" action="?/postponeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                            <input type="hidden" name="job_id" value={job.id} />
-                            <input type="hidden" name="hours" value="24" />
-                            <button type="submit" class="dropdown-mini-btn" title="Adiar por 24 horas">+24h</button>
-                          </form>
-                          {/if}
-                        </div>
-
-                        {#if LEGACY_QUEUE_CONTROLS}
-                        <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
-                          <input type="hidden" name="job_id" value={job.id} />
-                          <button type="submit" class="dropdown-item item-danger">
-                            <Ban size={13} class="icon-rose" />
-                            <span>Cancelar job</span>
-                          </button>
-                        </form>
-                        {/if}
-
                         {#if (job.payload as any)?.workId}
                           <div class="dropdown-divider"></div>
                           <form method="POST" action="?/prioritize" use:enhance={() => { activeMenuJobId = null; }}>
@@ -2048,16 +1904,6 @@
                               <span>Priorizar obra</span>
                             </button>
                           </form>
-
-                          {#if LEGACY_QUEUE_CONTROLS}
-                          <form method="POST" action="?/freezeWork" use:enhance={() => { activeMenuJobId = null; }}>
-                            <input type="hidden" name="work_id" value={(job.payload as any).workId} />
-                            <button type="submit" class="dropdown-item item-warning">
-                              <Snowflake size={13} class="icon-cyan" />
-                              <span>Congelar obra</span>
-                            </button>
-                          </form>
-                          {/if}
                         {/if}
                       </div>
                     {/if}
@@ -2121,16 +1967,6 @@
                 </div>
 
                 <div class="job-actions-wrap" style="display: flex; align-items: center; gap: 8px;">
-                  {#if LEGACY_QUEUE_CONTROLS}
-                  <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                    <input type="hidden" name="job_id" value={job.id} />
-                    <button type="submit" class="btn-action-retry" style="background: rgba(16, 185, 129, 0.15); color: #34d399; border-color: rgba(16, 185, 129, 0.3);">
-                      <Play size={12} />
-                      <span>Retomar</span>
-                    </button>
-                  </form>
-                  {/if}
-
                   <button
                     type="button"
                     class="btn-icon-dots"
@@ -2157,26 +1993,6 @@
                         <Info size={13} class="icon-sky" />
                         <span>Ver detalhes</span>
                       </button>
-
-                      {#if LEGACY_QUEUE_CONTROLS}
-                      <form method="POST" action="?/resumeJob" use:enhance={() => { activeMenuJobId = null; }}>
-                        <input type="hidden" name="job_id" value={job.id} />
-                        <button type="submit" class="dropdown-item item-success">
-                          <Play size={13} class="icon-emerald" />
-                          <span>Retomar job</span>
-                        </button>
-                      </form>
-                      {/if}
-
-                      {#if LEGACY_QUEUE_CONTROLS}
-                      <form method="POST" action="?/cancelJob" use:enhance={() => { activeMenuJobId = null; }}>
-                        <input type="hidden" name="job_id" value={job.id} />
-                        <button type="submit" class="dropdown-item item-danger">
-                          <Ban size={13} class="icon-rose" />
-                          <span>Cancelar job</span>
-                        </button>
-                      </form>
-                      {/if}
                     </div>
                   {/if}
                 </div>
@@ -2717,61 +2533,6 @@
 
       <!-- Modal Actions -->
       <div class="modal-actions">
-        {#if selectedJobForDetails.status === 'RETRY'}
-          {#if LEGACY_QUEUE_CONTROLS}
-          <form method="POST" action="?/retryJob" use:enhance={() => { selectedJobForDetails = null; }}>
-            <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
-            <button type="submit" class="btn-modal-submit">
-              <RotateCw size={14} />
-              <span>Retry Agora</span>
-            </button>
-          </form>
-          {/if}
-        {/if}
-
-        {#if selectedJobForDetails.status === 'PAUSED_BY_STAFF'}
-          {#if LEGACY_QUEUE_CONTROLS}
-          <form method="POST" action="?/resumeJob" use:enhance={() => { selectedJobForDetails = null; }}>
-            <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
-            <button type="submit" class="btn-modal-submit">
-              <Play size={14} />
-              <span>Retomar Job</span>
-            </button>
-          </form>
-          {/if}
-        {:else}
-          {#if LEGACY_QUEUE_CONTROLS}
-          <form method="POST" action="?/pauseJob" use:enhance={() => { selectedJobForDetails = null; }}>
-            <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
-            <button type="submit" class="btn-modal-cancel">
-              <Pause size={14} />
-              <span>Pausar (Staff)</span>
-            </button>
-          </form>
-          {/if}
-        {/if}
-
-        {#if LEGACY_QUEUE_CONTROLS}
-        <form method="POST" action="?/postponeJob" use:enhance={() => { selectedJobForDetails = null; }}>
-          <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
-          <input type="hidden" name="hours" value="6" />
-          <button type="submit" class="btn-modal-cancel">
-            <Clock size={14} />
-            <span>Adiar (+6h)</span>
-          </button>
-        </form>
-        {/if}
-
-        {#if LEGACY_QUEUE_CONTROLS}
-        <form method="POST" action="?/cancelJob" use:enhance={() => { selectedJobForDetails = null; }}>
-          <input type="hidden" name="job_id" value={selectedJobForDetails.id} />
-          <button type="submit" class="btn-modal-danger">
-            <Ban size={14} />
-            <span>Cancelar Job</span>
-          </button>
-        </form>
-        {/if}
-
         <button
           type="button"
           class="btn-modal-cancel"
@@ -7488,4 +7249,36 @@
   .period-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 0.75rem 0 0.4rem; }
   .period-bar { flex: 1; background: #d4af37; border-radius: 2px 2px 0 0; min-width: 2px; }
   .period-bar.zero { background: rgba(255,255,255,0.12); }
+  .tech-disclosure {
+    margin: 12px 0;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.02);
+    overflow: hidden;
+  }
+  .tech-disclosure-summary {
+    cursor: pointer;
+    padding: 0.8rem 1rem;
+    min-height: 44px;
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #cbd5e1;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    user-select: none;
+  }
+  .tech-disclosure[open] .tech-disclosure-summary {
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .tech-disclosure > :not(summary) {
+    margin: 0.75rem;
+  }
+  .badge-auto {
+    font-size: 0.72rem;
+    color: #94a3b8;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.12);
+  }
 </style>

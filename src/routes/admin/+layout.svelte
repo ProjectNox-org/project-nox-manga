@@ -129,67 +129,96 @@
     };
     window.addEventListener('nox:importer-tab', syncImporterTab);
 
-    // --- GESTURE NAVIGATION FOR MOBILE SIDEBAR ---
+    // --- GESTURE NAVIGATION FOR MOBILE SIDEBAR (Point 12) ---
     let startX = 0;
     let startY = 0;
     let isTracking = false;
     let isEdgeSwipe = false;
 
-    const EDGE_THRESHOLD = 45; // px from the left edge of viewport
-    const MIN_SWIPE_DISTANCE = 50; // px
-    const HORIZONTAL_BIAS = 1.5; // horizontal movement must dominate vertical
+    const MOBILE_MAX_WIDTH = 950;
+    const EDGE_THRESHOLD = 96; // wide enough to avoid iOS/Android OS edge back-swipe dead zone
+    const MIN_OPEN_DISTANCE = 56;
+    const MIN_CLOSE_DISTANCE = 48;
+    const HORIZONTAL_BIAS = 1.5;
 
     function isInteractiveOrScrollable(el: HTMLElement | null): boolean {
       if (!el || typeof el.closest !== 'function') return false;
-      return Boolean(
+      if (
         el.closest(
-          'input, textarea, select, [contenteditable="true"], .table-responsive, .table-container, .horizontal-scroll, pre, code'
+          '[data-no-drawer-swipe], input, textarea, select, button, [role="slider"], [contenteditable="true"], .table-responsive, .table-container, .table-wrap, .horizontal-scroll, .loja-tabs-nav, .tabs-nav-bar, .filter-pills-row, .importer-tabs, pre, code'
         )
-      );
+      ) {
+        return true;
+      }
+      // Reject gestures starting inside any genuinely horizontally scrollable container
+      let cur: HTMLElement | null = el;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (cur.scrollWidth > cur.clientWidth + 4) {
+          const ovX = window.getComputedStyle(cur).overflowX;
+          if (ovX === 'auto' || ovX === 'scroll') return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+
+    function hasOpenModal(): boolean {
+      return Boolean(document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]'));
     }
 
     function onTouchStart(e: TouchEvent) {
-      if (e.touches.length !== 1) return;
+      isTracking = false;
+      isEdgeSwipe = false;
+      if (window.innerWidth > MOBILE_MAX_WIDTH || e.touches.length !== 1) return;
+      if (!mobileDrawerOpen && hasOpenModal()) return;
       const touch = e.touches[0];
       startX = touch.clientX;
       startY = touch.clientY;
 
       if (!mobileDrawerOpen) {
-        // Only start tracking if gesture begins near left viewport edge
-        if (startX <= EDGE_THRESHOLD) {
-          const target = e.target as HTMLElement;
-          if (!isInteractiveOrScrollable(target)) {
-            isTracking = true;
-            isEdgeSwipe = true;
-          }
+        if (startX <= EDGE_THRESHOLD && !isInteractiveOrScrollable(e.target as HTMLElement | null)) {
+          isTracking = true;
+          isEdgeSwipe = true;
         }
       } else {
-        // When drawer is open, any swipe to the left on sidebar or backdrop closes it
         isTracking = true;
         isEdgeSwipe = false;
       }
+    }
+
+    function onTouchMove(e: TouchEvent) {
+      if (!isTracking || e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const absX = Math.abs(touch.clientX - startX);
+      const absY = Math.abs(touch.clientY - startY);
+      // Cancel horizontal swipe tracking early if user is scrolling vertically
+      if (absY > 12 && absY > absX) {
+        isTracking = false;
+      }
+    }
+
+    function onTouchCancel() {
+      isTracking = false;
+      isEdgeSwipe = false;
     }
 
     function onTouchEnd(e: TouchEvent) {
       if (!isTracking) return;
       isTracking = false;
 
-      if (e.changedTouches.length === 0) return;
+      if (window.innerWidth > MOBILE_MAX_WIDTH || e.changedTouches.length === 0) return;
       const touch = e.changedTouches[0];
       const deltaX = touch.clientX - startX;
       const deltaY = touch.clientY - startY;
       const absX = Math.abs(deltaX);
       const absY = Math.abs(deltaY);
 
-      if (absX >= MIN_SWIPE_DISTANCE && absX > absY * HORIZONTAL_BIAS) {
-        if (!mobileDrawerOpen && isEdgeSwipe && deltaX > 0) {
-          // Swipe right from left edge -> OPEN drawer
-          mobileDrawerOpen = true;
-        } else if (mobileDrawerOpen && deltaX < 0) {
-          // Swipe left -> CLOSE drawer
-          mobileDrawerOpen = false;
-        }
+      if (!mobileDrawerOpen && isEdgeSwipe && deltaX >= MIN_OPEN_DISTANCE && absX > absY * HORIZONTAL_BIAS) {
+        mobileDrawerOpen = true;
+      } else if (mobileDrawerOpen && deltaX <= -MIN_CLOSE_DISTANCE && absX > absY * 1.3) {
+        mobileDrawerOpen = false;
       }
+      isEdgeSwipe = false;
     }
 
     function onKeyDown(e: KeyboardEvent) {
@@ -199,12 +228,16 @@
     }
 
     window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
       window.removeEventListener('nox:importer-tab', syncImporterTab);
       window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchcancel', onTouchCancel);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('keydown', onKeyDown);
     };
