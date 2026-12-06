@@ -1441,9 +1441,9 @@
   }
 
   .work-alias-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
+    display: inline-block;
+    vertical-align: middle;
+    line-height: 1.4;
     font-size: 11px;
     color: #c0a8f8;
     background: rgba(181, 154, 245, 0.12);
