@@ -608,9 +608,9 @@
                 <Users size={14} />
                 <span>Membros</span>
               </button>
-              <button class="btn-icon edit" onclick={() => openEditModal(scan)} title="Editar scan" aria-label={`Editar scan ${scan.name}`}>
+              <button class="btn-icon edit" onclick={() => openEditModal(scan)} title="Configurar scan" aria-label={`Configurar scan ${scan.name}`}>
                 <Edit3 size={14} />
-                <span>Editar</span>
+                <span>Configurar</span>
               </button>
               {#if !scan.is_official}
                 <button

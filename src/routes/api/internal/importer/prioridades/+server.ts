@@ -88,6 +88,7 @@ FROM public.importer_staff_requests r
 LEFT JOIN public.works w ON w.id = r.work_id
 LEFT JOIN public.members req ON req.id = r.requested_by
 LEFT JOIN public.members can ON can.id = r.cancelled_by
+WHERE r.status <> 'CANCELLED'
 ORDER BY (r.status IN ('QUEUED', 'IMPORTING', 'RETRYING', 'BLOCKED')) DESC, coalesce(r.cancelled_at, r.created_at) DESC
 LIMIT 25`;
 
@@ -124,7 +125,12 @@ export const GET = async ({ locals, platform }: any) => {
       };
     });
     const active = enriched.filter((r: any) => r.queue);
-    return json({ computedAt: new Date().toISOString(), active, history: enriched.filter((r: any) => !r.queue) });
+    return json({
+      computedAt: new Date().toISOString(),
+      activeCount: active.length,
+      active,
+      history: enriched.filter((r: any) => !r.queue && r.status !== 'CANCELLED')
+    });
   } catch (e: any) {
     console.error('[IMPORTER_PRIORITIES_FAIL]', e?.message || e);
     return json({ error: 'Falha ao carregar as prioridades. Tente novamente.' }, { status: 500 });
