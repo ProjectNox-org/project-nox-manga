@@ -14,10 +14,13 @@
     Clock
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
+  import { SvelteSet } from 'svelte/reactivity';
   import { relativeTime } from '$lib/types';
   import { getSiteRoleLabel } from '$lib/role-labels';
 
   let { data, form } = $props();
+
+  const failedAvatars = new SvelteSet<string>();
 
   let filterRole = $state<'ALL' | 'ADMIN' | 'MODERATOR' | 'STAFF_SITE'>('ALL');
   let searchQuery = $state('');
@@ -261,8 +264,13 @@
         <div class="staff-card" class:role-admin={member.role === 'ADMIN'}>
           <div class="card-top">
             <div class="avatar-wrap" class:admin-glow={member.role === 'ADMIN'}>
-              {#if member.avatarId}
-                <img src="/media/{member.avatarId}" alt="" class="avatar-img" />
+              {#if member.avatarId && !failedAvatars.has(member.avatarId)}
+                <img
+                  src="/media/{member.avatarId}"
+                  alt=""
+                  class="avatar-img"
+                  onerror={() => failedAvatars.add(member.avatarId)}
+                />
               {:else}
                 <div class="avatar-initial">
                   {member.displayName.charAt(0).toUpperCase()}
@@ -446,8 +454,13 @@
                 }}
               >
                 <div class="user-result-avatar">
-                  {#if user.avatar_id}
-                    <img src="/media/{user.avatar_id}" alt="" class="avatar-img" />
+                  {#if user.avatar_id && !failedAvatars.has(user.avatar_id)}
+                    <img
+                      src="/media/{user.avatar_id}"
+                      alt=""
+                      class="avatar-img"
+                      onerror={() => failedAvatars.add(user.avatar_id)}
+                    />
                   {:else}
                     <span>{user.display_name.charAt(0).toUpperCase()}</span>
                   {/if}
@@ -474,8 +487,13 @@
         {#if selectedUser}
           <div class="selected-user-card">
             <div class="selected-user-avatar">
-              {#if selectedUser.avatar_id}
-                <img src="/media/{selectedUser.avatar_id}" alt="" class="avatar-img" />
+              {#if selectedUser.avatar_id && !failedAvatars.has(selectedUser.avatar_id)}
+                <img
+                  src="/media/{selectedUser.avatar_id}"
+                  alt=""
+                  class="avatar-img"
+                  onerror={() => failedAvatars.add(selectedUser.avatar_id)}
+                />
               {:else}
                 <span>{selectedUser.display_name.charAt(0).toUpperCase()}</span>
               {/if}

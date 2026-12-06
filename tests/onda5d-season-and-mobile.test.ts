@@ -339,14 +339,18 @@ describe('Onda 5D: Season 1 6-Month Window, Reset & Hall of Fame Isolation', () 
     expect(duplicate.status).toBe(409);
   });
 
-  it('aligns migration SQL and public ranking fallback dates to the 6-month Season 1 window', async () => {
+  it('aligns migration SQL and public ranking fallback dates to the 6-month Season 1 BRT-midnight window', async () => {
     const repoRoot = process.cwd();
     const migrationSql = await fsp.readFile(
-      path.join(repoRoot, 'supabase/migrations/20261206070000_fix_season1_six_month_window.sql'),
+      path.join(repoRoot, 'supabase/migrations/20261206080000_align_season1_brt_midnight.sql'),
       'utf8'
     );
     const rankingServer = await fsp.readFile(
       path.join(repoRoot, 'src/routes/ranking/+page.server.ts'),
+      'utf8'
+    );
+    const rankingSvelte = await fsp.readFile(
+      path.join(repoRoot, 'src/routes/ranking/+page.svelte'),
       'utf8'
     );
     const hallServer = await fsp.readFile(
@@ -354,12 +358,15 @@ describe('Onda 5D: Season 1 6-Month Window, Reset & Hall of Fame Isolation', () 
       'utf8'
     );
 
-    expect(migrationSql).toContain("'2026-12-06 00:11:59.453691+00'");
-    expect(migrationSql).toContain("'2027-06-06 00:11:59.453691+00'");
-    expect(rankingServer).toContain('2026-12-06T00:11:59.453Z');
-    expect(rankingServer).toContain('2027-06-06T00:11:59.453Z');
-    expect(hallServer).toContain('2026-12-06T00:11:59.453Z');
-    expect(hallServer).toContain('2027-06-06T00:11:59.453Z');
+    expect(migrationSql).toContain("'2026-12-06 03:00:00+00'");
+    expect(migrationSql).toContain("'2027-06-06 03:00:00+00'");
+    expect(rankingServer).toContain('2026-12-06T03:00:00.000Z');
+    expect(rankingServer).toContain('2027-06-06T03:00:00.000Z');
+    expect(hallServer).toContain('2026-12-06T03:00:00.000Z');
+    expect(hallServer).toContain('2027-06-06T03:00:00.000Z');
+    expect(rankingSvelte).not.toContain('01/10/2026');
+    expect(rankingSvelte).not.toContain('31/12/2026');
+    expect(rankingSvelte).toContain('formatSeasonDateBrt');
   });
 });
 
@@ -371,21 +378,29 @@ describe('Onda 5D: Importer Label Sanitization & Mobile Responsiveness Guards', 
     expect(formatReadableChapterLabel('s|000000000000|extra||')).toBe('extra');
   });
 
-  it('includes mobile card responsiveness, above-the-fold batch banner, and ScrollableTabsRow integration', async () => {
+  it('includes mobile card responsiveness, CSS cascade ordering, health hero & staff fallback guards, and ScrollableTabsRow integration', async () => {
     const repoRoot = process.cwd();
-    const [batchModal, workEditor, importerPage, lojaPage, ticketsPage, adminLayout] = await Promise.all([
+    const [batchModal, workEditor, importerPage, lojaPage, ticketsPage, adminLayout, healthPage, staffPage] = await Promise.all([
       fsp.readFile(path.join(repoRoot, 'src/lib/components/BatchChapterModal.svelte'), 'utf8'),
       fsp.readFile(path.join(repoRoot, 'src/routes/admin/obras/[id]/+page.svelte'), 'utf8'),
       fsp.readFile(path.join(repoRoot, 'src/routes/admin/importer/+page.svelte'), 'utf8'),
       fsp.readFile(path.join(repoRoot, 'src/routes/admin/loja/+page.svelte'), 'utf8'),
       fsp.readFile(path.join(repoRoot, 'src/routes/admin/tickets/+page.svelte'), 'utf8'),
-      fsp.readFile(path.join(repoRoot, 'src/routes/admin/+layout.svelte'), 'utf8')
+      fsp.readFile(path.join(repoRoot, 'src/routes/admin/+layout.svelte'), 'utf8'),
+      fsp.readFile(path.join(repoRoot, 'src/routes/admin/health/+page.svelte'), 'utf8'),
+      fsp.readFile(path.join(repoRoot, 'src/routes/admin/staff/+page.svelte'), 'utf8')
     ]);
 
     expect(batchModal).toContain('@media (max-width: 640px)');
     expect(batchModal).toContain('grid-template-columns: auto minmax(0, 1fr)');
     expect(workEditor).toContain('data-testid="chapters-mobile-cards"');
     expect(workEditor.indexOf('manual-upload-job-banner')).toBeLessThan(workEditor.indexOf('id="capitulos"'));
+    const hideIdx = workEditor.lastIndexOf('.chapters-mobile-list {\n    display: none;');
+    const mobMediaIdx = workEditor.indexOf('@media (max-width: 768px)');
+    expect(hideIdx).toBeGreaterThan(-1);
+    expect(hideIdx).toBeLessThan(mobMediaIdx);
+    expect(healthPage).toContain('.header-main > div:not(.header-icon-wrap)');
+    expect(staffPage).toContain('failedAvatars');
     expect(importerPage).toContain('<ScrollableTabsRow');
     expect(lojaPage).toContain('<ScrollableTabsRow');
     expect(ticketsPage).toContain('<ScrollableTabsRow');

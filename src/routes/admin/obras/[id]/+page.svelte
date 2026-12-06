@@ -2317,6 +2317,10 @@
     background: rgba(223, 194, 141, 0.25);
   }
 
+  .chapters-mobile-list {
+    display: none;
+  }
+
   @media (max-width: 768px) {
     .provenance-panel {
       padding: 14px;
@@ -2559,9 +2563,6 @@
   .field-optional {
     font-weight: 400;
     color: #98a2b8;
-  }
-  .chapters-mobile-list {
-    display: none;
   }
 
   .bg-job-banner {
