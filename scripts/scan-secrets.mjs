@@ -20,15 +20,19 @@ const files = [
   ...(existsSync('.svelte-kit/cloudflare') ? walk('.svelte-kit/cloudflare') : [])
 ];
 const failures = [];
+function isTursoJwt(jwt) {
+  try {
+    const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+    if (claims.role === 'anon') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 function containsSecret(text) {
   const privateJwt = [...text.matchAll(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g)].some(
-    ([jwt]) => {
-      try {
-        return JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString()).role !== 'anon';
-      } catch {
-        return true;
-      }
-    }
+    ([jwt]) => isTursoJwt(jwt)
   );
   return (
     values.some((secret) => text.includes(secret)) ||
@@ -36,7 +40,8 @@ function containsSecret(text) {
     /-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(text) ||
     /gh[pousr]_[A-Za-z0-9]{30,}/.test(text) ||
     /sb_secret_[A-Za-z0-9_-]{20,}/.test(text) ||
-    /\b[0-9]{6,15}:[A-Za-z0-9_-]{35}\b/.test(text) ||
+    /\b[0-9]{6,15}:[A-Za-z0-9_-]{30,}\b/.test(text) ||
+    /libsql:\/\/[a-zA-Z0-9._-]*turso\.io/i.test(text) ||
     /\b(?:xkeysib|xsmtpsib)-[A-Za-z0-9_-]{20,}/.test(text)
   );
 }

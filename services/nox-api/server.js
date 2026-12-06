@@ -13,13 +13,12 @@ await import('./seguranca.js').then((m) => m.default(app));
 const COOKIE = 'nox-auth-token';
 const SESSION_DAYS = 30;
 const ok = (reply, data = {}) => reply.send({ ok: true, ...data });
-// B-065: legacy parallel auth is off. It checked the same auth.users passwords as the site but had no auth
-// rate limit, 2FA or suspension check; the site authenticates through SvelteKit. Matched on the resolved route.
-// B-066: legacy anonymous writes keyed visitor_id by the raw nox-visitor cookie, so a forged cookie equal to a
-// (public) user id overwrote/deleted that user's rating or reaction; the site uses the SvelteKit routes (B-059).
+// B-065/B-066/NOINDEX: legacy parallel auth, raw-visitor writes, and unauthenticated sitemap enumeration are off.
+// Auth goes through SvelteKit; visitor writes use prefixed keys (B-059); sitemap enumeration is disabled for NOINDEX.
 const LEGACY_OFF = new Set(['/api/auth/register', '/api/auth/confirm', '/api/auth/login', '/api/auth/reset/request', '/api/auth/reset/confirm',
   'POST /api/avaliacoes', 'DELETE /api/avaliacoes/:slug', 'POST /api/capitulos/:id/reacoes',
-  'POST /api/chapters/:id/view', 'POST /api/works/:id/rating', 'DELETE /api/works/:id/rating']);
+  'POST /api/chapters/:id/view', 'POST /api/works/:id/rating', 'DELETE /api/works/:id/rating',
+  'GET /api/sitemap/dia']);
 app.addHook('onRequest', async (req, reply) => {
   const url = req.routeOptions?.url;
   if (LEGACY_OFF.has(url) || LEGACY_OFF.has(`${req.method} ${url}`)) return reply.code(410).send({ ok: false, error: 'endpoint_desativado' });
