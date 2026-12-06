@@ -531,6 +531,7 @@
   .banner-stage-img {
     position: absolute;
     inset: 0;
+    z-index: 1;
   }
 
   .badge-stage-inner {

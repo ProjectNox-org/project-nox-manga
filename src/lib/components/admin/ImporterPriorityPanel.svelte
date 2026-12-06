@@ -314,7 +314,7 @@
             · {n(r.queue.blocked)} bloqueadas · {n(r.queue.published)} capítulo(s) publicado(s) desde o pedido ({n(r.total_published)} no total)
           </span>
           {#if waitReason}
-            <p class="pr-muted" style="margin:0;">{waitReason}{#if r.queue.last_error} Último aviso: <code>{r.queue.last_error}</code>{/if}</p>
+            <p class="pr-muted" style="margin:0;">{waitReason}{#if r.queue.last_error} · Último aviso: <code>{r.queue.last_error}</code>{/if}</p>
           {/if}
           {#if r.queue.pending === 0}
             <p class="pr-info">Sem tarefas pendentes: todos os capítulos conhecidos já avançaram.{#if (r.queue.metadata_paused ?? 0) > 0} ({n(r.queue.metadata_paused)} tarefa(s) interna(s) de metadados em pausa não impedem encerrar.){/if} Encerre para voltar ao monitoramento normal.</p>
