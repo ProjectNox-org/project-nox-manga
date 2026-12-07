@@ -16,6 +16,7 @@ import { type sendBrevoEmail } from './brevo';
 import { computeOutboxRetryDisposition } from './email-outbox-reliability';
 import { sendTransactionalEmail } from './email-service';
 import { withPostgresTransaction } from './postgres';
+import { formatRecipientGreetingName } from './recipient-identity';
 
 export const ACCOUNT_EMAIL_NOTICE_SUBJECT = 'Aviso de segurança: e-mail da sua conta foi alterado';
 export const ACCOUNT_EMAIL_MAX_ATTEMPTS = 5;
@@ -44,37 +45,44 @@ export function maskEmail(email: string): string {
 
 // Only the masked NEW address is rendered; the raw address never enters the row.
 // Must remain <= MAX_HTML_CHARS (2048) to satisfy the database CHECK constraint.
-export function buildAccountEmailNoticeHtml(maskedNewEmail: string): string {
+export function buildAccountEmailNoticeHtml(maskedNewEmail: string, recipientName?: string): string {
   const masked = escapeHtmlText(String(maskedNewEmail || '').slice(0, 110));
+  const cleanName = formatRecipientGreetingName({ fallbackName: recipientName });
+  const greetHtml = cleanName
+    ? `Olá, <strong style="color:#fff;">${escapeHtmlText(cleanName)}</strong>,`
+    : 'Olá,';
   const html =
-    `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>` +
-    `<body style="margin:0;padding:16px;background:#07080d;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#f8fafc;">` +
-    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#111422;border:1px solid #262b42;border-radius:14px;overflow:hidden;">` +
-    `<tr><td style="padding:20px;background:#121526;border-bottom:1px solid #23283d;text-align:center;">` +
-    `<img src="https://projectnox.org/brand/nox-logo-email.png" alt="Project Nox" width="44" height="44" style="display:block;margin:0 auto 8px;border-radius:10px;">` +
+    `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>` +
+    `<body style="margin:0;padding:16px;background:#07080d;font-family:system-ui,sans-serif;color:#f8fafc;">` +
+    `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#111422;border:1px solid #262b42;border-radius:14px;">` +
+    `<tr><td align="center" style="padding:20px;background:#121526;border-bottom:1px solid #23283d;text-align:center;">` +
+    `<img src="https://projectnox.org/brand/nox-logo-email.png" alt="Project Nox" width="56" height="56" style="display:block;margin:0 auto 8px;border-radius:12px;">` +
     `<div style="font-size:11px;font-weight:800;letter-spacing:.26em;color:#dfc28d;">PROJECT</div>` +
     `<div style="font-size:20px;font-weight:900;letter-spacing:.2em;color:#b59af5;margin-top:2px;">NOX</div>` +
-    `<div style="margin-top:12px;"><span style="display:inline-block;padding:4px 12px;border-radius:9999px;background:#2b1620;border:1px solid #ef4444;color:#fca5a5;font-size:10px;font-weight:800;letter-spacing:.08em;">ALERTA DE SEGURANÇA</span></div>` +
+    `<div style="margin-top:10px;"><span style="display:inline-block;padding:4px 12px;border-radius:99px;background:#2b1620;border:1px solid #ef4444;color:#fca5a5;font-size:10px;font-weight:800;">ALERTA DE SEGURANÇA</span></div>` +
     `</td></tr>` +
-    `<tr><td style="padding:22px 24px;color:#e2e8f0;font-size:14px;line-height:1.55;">` +
-    `<p style="margin:0 0 12px;">O endereço de e-mail da sua conta Project Nox foi alterado para <strong style="color:#fff;overflow-wrap:anywhere;">${masked}</strong>.</p>` +
-    `<p style="margin:0 0 18px;color:#cbd5e1;">Se não foi você, redefina a senha imediatamente: todas as sessões existentes foram encerradas.</p>` +
+    `<tr><td align="center" style="padding:22px;color:#e2e8f0;font-size:14px;line-height:1.5;text-align:center;">` +
+    `<p style="margin:0 0 10px;color:#cbd5e1;">${greetHtml}</p>` +
+    `<p style="margin:0 0 12px;">O e-mail da conta Project Nox mudou para <strong style="color:#fff;overflow-wrap:anywhere;">${masked}</strong>.</p>` +
+    `<p style="margin:0 0 16px;color:#cbd5e1;">Se não foi você, redefina a senha agora: todas as sessões foram encerradas.</p>` +
     `<a href="https://projectnox.org/recuperar" style="display:inline-block;padding:11px 22px;border-radius:9px;background:#7c3aed;color:#fff;font-weight:700;text-decoration:none;font-size:13px;">Redefinir senha →</a>` +
     `</td></tr>` +
-    `<tr><td style="padding:14px 20px;background:#0b0d17;border-top:1px solid #23283d;text-align:center;font-size:11px;color:#94a3b8;">Aviso obrigatório de segurança &bull; Project Nox (projectnox.org)</td></tr>` +
+    `<tr><td align="center" style="padding:14px;background:#0b0d17;border-top:1px solid #23283d;text-align:center;font-size:11px;color:#94a3b8;">Aviso obrigatório de segurança &bull; projectnox.org</td></tr>` +
     `</table></body></html>`;
   if (html.length <= MAX_HTML_CHARS) return html;
   // Fallback for pathological strings whose HTML-entity expansion exceeds 2048 chars.
-  return `<!doctype html><html lang="pt-BR"><body style="font-family:system-ui,sans-serif;line-height:1.5"><p>O endereço de e-mail da sua conta Project Nox foi alterado para <strong>${masked.slice(0, 64)}</strong>.</p><p>Se não foi você, redefina a senha imediatamente: todas as sessões existentes foram encerradas.</p></body></html>`.slice(0, MAX_HTML_CHARS);
+  return `<!doctype html><html lang="pt-BR"><body style="font-family:system-ui,sans-serif;line-height:1.5;text-align:center;"><p>${greetHtml}</p><p>O endereço de e-mail da sua conta Project Nox foi alterado para <strong>${masked.slice(0, 64)}</strong>.</p><p>Se não foi você, redefina a senha imediatamente: todas as sessões existentes foram encerradas.</p></body></html>`.slice(0, MAX_HTML_CHARS);
 }
 
 // Plain-text alternative of the same notice, sent as Brevo textContent. It
 // carries the same masked address as the HTML part; line breaks inside the
 // masked value are collapsed so a hostile newline cannot forge notice lines.
-export function buildAccountEmailNoticeText(maskedNewEmail: string): string {
+export function buildAccountEmailNoticeText(maskedNewEmail: string, recipientName?: string): string {
   const masked = String(maskedNewEmail).replace(/[\r\n]+/g, ' ');
+  const cleanName = formatRecipientGreetingName({ fallbackName: recipientName });
+  const prefix = cleanName ? `Olá, ${cleanName}, o` : 'O';
   const text =
-    `O endereço de e-mail da sua conta Project Nox foi alterado para ${masked}.\n\n` +
+    `${prefix} endereço de e-mail da sua conta Project Nox foi alterado para ${masked}.\n\n` +
     `Se não foi você, redefina a senha imediatamente: todas as sessões existentes foram encerradas.`;
   return text.length <= MAX_TEXT_CHARS ? text : text.slice(0, MAX_TEXT_CHARS);
 }
@@ -92,7 +100,13 @@ export function nextRetrySeconds(attempts: number): number {
 // ON CONFLICT makes a token replay a no-op instead of a duplicate notice.
 export async function enqueueAccountEmailNotice(
   client: SqlClient,
-  { userId, oldEmail, newEmail, fingerprint }: { userId: string; oldEmail: string; newEmail: string; fingerprint: string }
+  {
+    userId,
+    oldEmail,
+    newEmail,
+    fingerprint,
+    recipientName
+  }: { userId: string; oldEmail: string; newEmail: string; fingerprint: string; recipientName?: string }
 ): Promise<boolean> {
   const maskedNewEmail = maskEmail(newEmail);
   const res = await client.query(
@@ -104,8 +118,8 @@ export async function enqueueAccountEmailNotice(
       userId,
       oldEmail,
       ACCOUNT_EMAIL_NOTICE_SUBJECT,
-      buildAccountEmailNoticeHtml(maskedNewEmail),
-      buildAccountEmailNoticeText(maskedNewEmail),
+      buildAccountEmailNoticeHtml(maskedNewEmail, recipientName),
+      buildAccountEmailNoticeText(maskedNewEmail, recipientName),
       accountEmailIdempotencyKey(userId, fingerprint)
     ]
   );

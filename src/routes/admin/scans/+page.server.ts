@@ -526,7 +526,7 @@ export const actions: Actions = {
       try {
         await createNotification({
           recipientUserId: partnerReq.user_id,
-          type: 'SYSTEM_ANNOUNCEMENT',
+          type: 'APPLICATION_APPROVED',
           title: 'Parceria de Scan Aprovada! 🎉',
           body: `Parabéns! Sua solicitação para a scan "${partnerReq.scan_name}" foi aprovada pela administração do Project Nox. Seu painel de gestão (/scan) já está liberado!`,
           deepLink: '/scan',
@@ -537,7 +537,7 @@ export const actions: Actions = {
       try {
         await createNotification({
           recipientUserId: partnerReq.user_id,
-          type: 'SYSTEM_ANNOUNCEMENT',
+          type: 'APPLICATION_UPDATE',
           title: 'Solicitação de Parceria de Scan',
           body: `Sua solicitação para a scan "${partnerReq.scan_name}" foi recusada pela administração.${reason ? ` Motivo: ${reason}` : ''}`,
           deepLink: '/scans/cadastrar'

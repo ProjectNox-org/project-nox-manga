@@ -453,7 +453,8 @@ export async function registerWithPostgres(
   pass: string,
   rawUsername: string,
   displayName: string,
-  platformEnv?: any
+  platformEnv?: any,
+  termsConsent?: { termsVersion?: string; privacyVersion?: string }
 ): Promise<{ success: boolean; user?: any; error?: any }> {
   const trimmedEmail = String(email || '').trim().toLowerCase();
   const rawPassword = String(pass || '');
@@ -478,7 +479,9 @@ export async function registerWithPostgres(
         handle: username,
         email: trimmedEmail,
         password: rawPassword,
-        displayName: name
+        displayName: name,
+        termsVersion: termsConsent?.termsVersion,
+        privacyVersion: termsConsent?.privacyVersion
       })
     );
 

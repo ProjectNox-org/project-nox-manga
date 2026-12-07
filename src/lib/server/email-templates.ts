@@ -1,3 +1,5 @@
+import { formatRecipientGreetingName } from './recipient-identity';
+
 export interface EmailTemplateParams {
   type: string;
   title: string;
@@ -48,7 +50,7 @@ export function generateEmailHtml({
   ctaLabel: customCtaLabel,
   securityNotice
 }: EmailTemplateParams): RenderedEmail {
-  const cleanRecipientName = typeof recipientName === 'string' ? recipientName.trim() : '';
+  const cleanRecipientName = formatRecipientGreetingName({ fallbackName: recipientName }) ?? '';
   const safeLink = (deepLink || '/').trim() || '/';
   const fullUrl = safeLink.startsWith('http')
     ? safeLink
@@ -432,23 +434,25 @@ export function generateEmailHtml({
   const cleanCta = rawCta.replace(/(&rarr;|&amp;rarr;|→|->|\s)+$/g, '').trim();
   const ctaButtonHtml = `${escapeHtml(cleanCta)} →`;
 
-  // Render metadata rows if provided
+  // Render metadata rows if provided (symmetrically centered)
   let metaHtml = '';
   if (meta && Object.keys(meta).length > 0) {
     const rows = Object.entries(meta).map(([key, value]) => `
       <tr>
-        <td class="meta-key" style="padding: 9px 12px; font-size: 11px; font-weight: 700; color: #8e8a9c; text-transform: uppercase; letter-spacing: 0.06em; width: 35%; border-bottom: 1px solid #1f2334; vertical-align: top;">
+        <td align="center" class="meta-key" style="padding: 9px 14px 2px 14px; font-size: 10.5px; font-weight: 700; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.08em; vertical-align: top; text-align: center;">
           ${escapeHtml(key)}
         </td>
-        <td class="meta-val" style="padding: 9px 12px; font-size: 13.5px; font-weight: 600; color: #f4f1f8; border-bottom: 1px solid #1f2334; vertical-align: top; overflow-wrap: anywhere; word-break: break-word;">
+      </tr>
+      <tr>
+        <td align="center" class="meta-val meta-row" style="padding: 0 14px 10px 14px; font-size: 13.5px; font-weight: 600; color: #f8fafc; border-bottom: 1px solid #1f2334; vertical-align: top; text-align: center; overflow-wrap: anywhere; word-break: break-word;">
           ${escapeHtml(value)}
         </td>
       </tr>
     `).join('');
 
     metaHtml = `
-      <div style="margin: 0 0 18px 0;">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin: 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;">
+      <div style="margin: 0 auto 18px auto; text-align: center;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" class="meta-table" style="margin: 0 auto; background: #0d101c; border: 1px solid #262b42; border-radius: 8px; overflow: hidden;">
           ${rows}
         </table>
       </div>
@@ -498,21 +502,22 @@ export function generateEmailHtml({
       .email-outer { background-color: #f1f5f9 !important; }
       .email-container { background-color: #ffffff !important; border-color: #cbd5e1 !important; box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12) !important; }
       .header-cell { background: #121526 !important; border-bottom-color: #272c45 !important; }
-      .content-cell { background-color: #ffffff !important; }
-      .greeting-text { color: #334155 !important; }
+      .content-cell { background-color: #ffffff !important; text-align: center !important; }
+      .greeting-text { color: #334155 !important; text-align: center !important; }
       .greeting-strong { color: #0f172a !important; }
-      .main-title { color: #0f172a !important; }
-      .body-box { background-color: #f8fafc !important; border-top-color: #cbd5e1 !important; border-right-color: #cbd5e1 !important; border-bottom-color: #cbd5e1 !important; color: #1e293b !important; }
+      .main-title { color: #0f172a !important; text-align: center !important; }
+      .body-box { background-color: #f8fafc !important; border-right-color: #cbd5e1 !important; border-bottom-color: #cbd5e1 !important; border-left-color: #cbd5e1 !important; color: #1e293b !important; text-align: center !important; }
       .meta-table { background-color: #f8fafc !important; border-color: #cbd5e1 !important; }
-      .meta-key { color: #475569 !important; border-bottom-color: #e2e8f0 !important; }
-      .meta-val { color: #0f172a !important; border-bottom-color: #e2e8f0 !important; }
-      .fallback-wrap { border-top-color: #e2e8f0 !important; }
-      .fallback-label { color: #475569 !important; }
-      .fallback-url { background-color: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #5b21b6 !important; }
-      .security-note { background-color: #f8fafc !important; border: 1px solid #e2e8f0 !important; color: #334155 !important; }
-      .footer-cell { background-color: #f8fafc !important; border-top-color: #e2e8f0 !important; color: #475569 !important; }
-      .footer-tagline { color: #64748b !important; }
-      .footer-links { color: #475569 !important; }
+      .meta-row { border-bottom-color: #e2e8f0 !important; text-align: center !important; }
+      .meta-key { color: #475569 !important; text-align: center !important; }
+      .meta-val { color: #0f172a !important; text-align: center !important; }
+      .fallback-wrap { border-top-color: #e2e8f0 !important; text-align: center !important; }
+      .fallback-label { color: #475569 !important; text-align: center !important; }
+      .fallback-url { background-color: #f1f5f9 !important; border-color: #cbd5e1 !important; color: #5b21b6 !important; text-align: center !important; }
+      .security-note { background-color: #f8fafc !important; border: 1px solid #e2e8f0 !important; color: #334155 !important; text-align: center !important; }
+      .footer-cell { background-color: #f8fafc !important; border-top-color: #e2e8f0 !important; color: #475569 !important; text-align: center !important; }
+      .footer-tagline { color: #64748b !important; text-align: center !important; }
+      .footer-links { color: #475569 !important; text-align: center !important; }
       .footer-link { color: #6d28d9 !important; }
     }
     @media only screen and (max-width: 600px) {
@@ -573,32 +578,34 @@ export function generateEmailHtml({
           <!-- BODY: Main Content Block                                       -->
           <!-- ============================================================= -->
           <tr>
-            <td class="content-cell" style="padding: 30px 32px 32px 32px;">
+            <td align="center" class="content-cell" style="padding: 30px 32px 32px 32px; text-align: center;">
               
               <!-- Personalized Greeting -->
-              <p class="greeting-text" style="margin: 0 0 14px 0; font-size: 15px; color: #cbd5e1; line-height: 1.5; overflow-wrap: anywhere; word-break: break-word;">
+              <p class="greeting-text" style="margin: 0 0 14px 0; font-size: 15px; color: #cbd5e1; line-height: 1.5; text-align: center; overflow-wrap: anywhere; word-break: break-word;">
                 ${cleanRecipientName
                   ? `Olá, <strong class="greeting-strong" style="color: #ffffff; font-weight: 700; overflow-wrap: anywhere; word-break: break-word;">${escapeHtml(cleanRecipientName)}</strong>,`
                   : 'Olá,'}
               </p>
 
               <!-- Main Title -->
-              <h1 class="main-title" style="margin: 0 0 16px 0; font-size: 21px; font-weight: 800; color: #ffffff; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; word-break: break-word;">
+              <h1 class="main-title" style="margin: 0 0 16px 0; font-size: 21px; font-weight: 800; color: #ffffff; line-height: 1.35; letter-spacing: -0.01em; text-align: center; overflow-wrap: anywhere; word-break: break-word;">
                 ${escapeHtml(title)}
               </h1>
 
               <!-- Context Capsule (When Applicable) -->
               ${context ? `
-              <div style="margin: 0 0 18px 0; display: inline-block; background: #1b2038; border: 1px solid rgba(181, 154, 245, 0.35); padding: 6px 12px; border-radius: 6px; font-size: 12px; color: #e2d9fb; font-weight: 700; letter-spacing: 0.02em; overflow-wrap: anywhere; word-break: break-word;">
-                ${escapeHtml(context)}
+              <div style="margin: 0 auto 18px auto; text-align: center;">
+                <span style="display: inline-block; background: #1b2038; border: 1px solid rgba(181, 154, 245, 0.35); padding: 6px 14px; border-radius: 6px; font-size: 12px; color: #e2d9fb; font-weight: 700; letter-spacing: 0.02em; text-align: center; overflow-wrap: anywhere; word-break: break-word;">
+                  ${escapeHtml(context)}
+                </span>
               </div>
               ` : ''}
 
               <!-- Key Metadata Rows (If provided) -->
-              ${metaHtml.replace('style="margin: 0; background: #0c0d15; border: 1px solid #202436; border-radius: 8px; overflow: hidden;"', 'class="meta-table" style="margin: 0; background: #0d101c; border: 1px solid #262b42; border-radius: 8px; overflow: hidden;"').replaceAll('color: #8e8a9c;', 'color: #94a3b8;').replaceAll('color: #f4f1f8;', 'color: #f8fafc;')}
+              ${metaHtml}
 
               <!-- Highlighted Body Box -->
-              <div class="body-box" style="background-color: #171b2e; border: 1px solid #29304a; border-left: 3px solid ${badgeColor}; border-radius: 8px; padding: 18px 20px; margin: 16px 0 24px 0; color: #e2e8f0; font-size: 14.5px; line-height: 1.65; overflow-wrap: anywhere; word-break: break-word;">
+              <div class="body-box" style="background-color: #171b2e; border: 1px solid #29304a; border-top: 3px solid ${badgeColor}; border-radius: 8px; padding: 18px 20px; margin: 16px auto 24px auto; color: #e2e8f0; font-size: 14.5px; line-height: 1.65; text-align: center; overflow-wrap: anywhere; word-break: break-word;">
                 ${escapeHtml(body).replace(/\n/g, '<br>')}
               </div>
 
@@ -646,16 +653,16 @@ export function generateEmailHtml({
           <!-- FOOTER: Institutional Links, Preferences & Copyright          -->
           <!-- ============================================================= -->
           <tr>
-            <td class="footer-cell" bgcolor="#0b0d17" style="padding: 22px 28px; background-color: #0b0d17; border-top: 1px solid #23283d; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.6;">
-              <p style="margin: 0 0 6px 0;">
+            <td align="center" class="footer-cell" bgcolor="#0b0d17" style="padding: 22px 28px; background-color: #0b0d17; border-top: 1px solid #23283d; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.6;">
+              <p style="margin: 0 0 6px 0; text-align: center;">
                 ${isMandatorySecurity
                   ? 'Aviso obrigatório de segurança e acesso da sua conta <strong>Project Nox</strong>.'
                   : 'Comunicação operacional da equipe e plataforma <strong>Project Nox</strong>.'}
               </p>
-              <p class="footer-tagline" style="margin: 0 0 10px 0; color: #94a3b8;">
+              <p class="footer-tagline" style="margin: 0 0 10px 0; color: #94a3b8; text-align: center;">
                 Histórias que nascem nas sombras e conquistam a noite.
               </p>
-              <p class="footer-links" style="margin: 0; font-size: 11px; color: #94a3b8;">
+              <p class="footer-links" style="margin: 0; font-size: 11px; color: #94a3b8; text-align: center;">
                 &copy; ${currentYear} Project Nox &bull; <a href="${escapeHtml(cleanBaseUrl)}" class="footer-link" style="color: #b59af5; text-decoration: none;">projectnox.org</a>
               </p>
             </td>

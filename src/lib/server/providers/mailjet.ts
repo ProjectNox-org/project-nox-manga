@@ -200,20 +200,29 @@ export async function getMailjetAccountHealth({
 
 export async function queryMailjetMessageStatus({
   messageId,
+  customId,
   platformEnv
 }: {
   messageId?: string | null;
+  customId?: string | null;
   platformEnv?: any;
-}): Promise<{ ok: boolean; status?: string; delivered?: boolean }> {
+}): Promise<{ ok: boolean; status?: string; delivered?: boolean; messageId?: string }> {
   const id = String(messageId || '').trim();
-  if (!/^\d+$/.test(id)) return { ok: false };
+  const cleanCustomId = String(customId || '').trim().slice(0, 64);
+  const endpoint = /^\d+$/.test(id)
+    ? `https://api.mailjet.com/v3/REST/message/${id}`
+    : cleanCustomId
+      ? `https://api.mailjet.com/v3/REST/message?CustomID=${encodeURIComponent(cleanCustomId)}`
+      : null;
+  if (!endpoint) return { ok: false };
+
   const { apiKey, secretKey } = resolveMailjetCredentials(platformEnv);
   if (!apiKey || !secretKey) return { ok: false };
 
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(`https://api.mailjet.com/v3/REST/message/${id}`, {
+    const res = await fetch(endpoint, {
       headers: {
         Accept: 'application/json',
         Authorization: buildMailjetBasicAuth(apiKey, secretKey)
@@ -225,10 +234,12 @@ export async function queryMailjetMessageStatus({
     const data: any = await res.json().catch(() => ({}));
     const row = Array.isArray(data?.Data) ? data.Data[0] : null;
     const rawStatus = String(row?.Status || '').trim().toLowerCase();
+    const resolvedId = row?.ID !== undefined && row?.ID !== null ? String(row.ID).trim() : id || undefined;
     return {
       ok: Boolean(row),
       status: rawStatus || undefined,
-      delivered: rawStatus === 'sent'
+      delivered: rawStatus === 'sent',
+      messageId: resolvedId
     };
   } catch {
     return { ok: false };
@@ -430,7 +441,8 @@ export async function sendMailjetEmail(
     };
   } catch (err: any) {
     const aborted = err?.name === 'AbortError';
-    console.error('[MAILJET_EXCEPTION]', aborted ? 'AbortError' : 'request_failed');
+    const causeCode = typeof err?.cause?.code === 'string' ? err.cause.code.slice(0, 32) : null;
+    console.error('[MAILJET_EXCEPTION]', aborted ? 'AbortError' : causeCode || 'request_failed');
     return {
       success: false,
       status: aborted ? 504 : 500,

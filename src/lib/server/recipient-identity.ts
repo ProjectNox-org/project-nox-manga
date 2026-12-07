@@ -16,16 +16,34 @@ export interface RecipientContact {
 const CACHE_TTL_MS = 60_000;
 const contactCache = new Map<string, { value: RecipientContact; expires: number }>();
 
-function cleanText(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
+function cleanEmailField(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+const EMAIL_LIKE_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_GREETING_NAME_LENGTH = 80;
+
+function sanitizeIdentityCandidate(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const collapsed = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (!collapsed) return undefined;
+  if (EMAIL_LIKE_RE.test(collapsed) || UUID_LIKE_RE.test(collapsed)) return undefined;
+  return collapsed.length > MAX_GREETING_NAME_LENGTH
+    ? collapsed.slice(0, MAX_GREETING_NAME_LENGTH).trim()
+    : collapsed;
+}
+
+function cleanText(raw: unknown): string | undefined {
+  return sanitizeIdentityCandidate(raw);
 }
 
 function cleanHandle(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().replace(/^@+/, '').trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return sanitizeIdentityCandidate(trimmed);
 }
 
 /**
@@ -98,7 +116,7 @@ export async function resolveRecipientContact(
     );
     const row = authRes.rows?.[0];
     if (row) {
-      email = cleanText(row.email) || null;
+      email = cleanEmailField(row.email);
       hasMemberColumns = 'display_name' in row || 'username' in row;
       name = formatRecipientGreetingName({
         displayName: row.display_name,
@@ -124,7 +142,7 @@ export async function resolveRecipientContact(
         [userId],
         platformEnv
       );
-      email = cleanText(authFallback.rows?.[0]?.email) || null;
+      email = cleanEmailField(authFallback.rows?.[0]?.email);
     } catch {
       // Ignore
     }
@@ -151,7 +169,7 @@ export async function resolveRecipientContact(
       );
       const row = legacyRes.rows?.[0];
       if (row) {
-        email = cleanText(row.email) || null;
+        email = cleanEmailField(row.email);
         name =
           name ||
           formatRecipientGreetingName({

@@ -18,9 +18,13 @@ vi.mock('$lib/server/postgres', () => ({
   executePostgresSql: mocks.executePostgresSql
 }));
 
-vi.mock('$lib/server/recipient-identity', () => ({
-  resolveRecipientContact: mocks.resolveRecipientContact
-}));
+vi.mock('$lib/server/recipient-identity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('$lib/server/recipient-identity')>();
+  return {
+    ...actual,
+    resolveRecipientContact: mocks.resolveRecipientContact
+  };
+});
 
 vi.mock('$lib/server/notifications', () => ({
   processPendingEmailOutbox: mocks.processPendingEmailOutbox

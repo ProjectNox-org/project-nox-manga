@@ -2,11 +2,17 @@ import { getBrevoAccountQuota, sendBrevoEmail, type BrevoAccountQuotaSnapshot } 
 import {
   getEnvValue,
   isAutomatedTestRuntime,
+  isEmailSinkEnabled,
   type EmailFailureKind,
   type EmailProviderId,
   type ProviderSendResult
 } from './email-guard';
-import { assertProviderPolicyBoundary, isProviderAllowedForCategory, resolveEmailRoute } from './email-router';
+import { assertProviderPolicyBoundary, isProviderAllowedForCategory, resolveEmailRoute, type EmailEventRoute } from './email-router';
+import {
+  checkRecipientSuppression,
+  releaseProviderQuota,
+  tryReserveProviderQuota
+} from './email-quota-control';
 import { getMailjetAccountHealth, sendMailjetEmail, type MailjetAccountHealthSnapshot } from './providers/mailjet';
 import { getResendAccountHealth, sendResendEmail, type ResendAccountHealthSnapshot } from './providers/resend';
 import {
@@ -76,7 +82,8 @@ const PRE_ACCEPTANCE_FALLBACK_FAILURE_KINDS = new Set<EmailFailureKind>([
   'PRE_ACCEPTANCE_QUOTA',
   'PRE_ACCEPTANCE_DOMAIN',
   'PRE_ACCEPTANCE_RATE_LIMIT',
-  'PRE_ACCEPTANCE_AUTH'
+  'PRE_ACCEPTANCE_AUTH',
+  'PRE_ACCEPTANCE_SUPPRESSED'
 ]);
 
 /**
@@ -238,13 +245,104 @@ export async function sendTransactionalEmail(
     ...params,
     customHeaders: sanitizeOutboundHeaders(route.eventType, params.customHeaders)
   };
+  const mandatoryEvent = isMandatorySecurityEvent(route.eventType);
 
-  const primary = (await dispatchToProvider(chosenProvider, sanitizedParams)) ?? {
-    success: false,
-    status: 500,
-    provider: chosenProvider,
-    error: 'Resposta indefinida do provedor de e-mail'
+  const attemptProviderWithGuards = async (
+    provider: EmailProviderId,
+    activeRoute: EmailEventRoute
+  ): Promise<ProviderSendResult> => {
+    const suppression = await checkRecipientSuppression({
+      recipientEmail: sanitizedParams.toEmail,
+      provider,
+      isMandatory: mandatoryEvent,
+      platformEnv: sanitizedParams.platformEnv
+    });
+    if (suppression.suppressed) {
+      if (suppression.blocksMandatory || !suppression.fallbackEligible) {
+        console.warn('[EMAIL_SUPPRESSION_BLOCKED]', {
+          eventType: activeRoute.eventType,
+          provider,
+          reason: suppression.reason,
+          mandatory: mandatoryEvent
+        });
+        return {
+          success: false,
+          status: 403,
+          provider,
+          error: 'Destinatário suprimido para este canal de envio',
+          isPermanentFailure: true,
+          blockedReason: suppression.reason || 'recipient_suppressed',
+          deliveryStage: 'BLOCKED',
+          sentToNetwork: false,
+          failureKind: 'BLOCKED'
+        };
+      }
+      console.warn('[EMAIL_SUPPRESSION_PROVIDER_SKIP]', {
+        eventType: activeRoute.eventType,
+        provider,
+        reason: suppression.reason
+      });
+      return {
+        success: false,
+        status: 403,
+        provider,
+        error: `Provedor ${provider} suprimido por descadastro anterior; buscando alternativa segura`,
+        isPermanentFailure: false,
+        blockedReason: suppression.reason || 'provider_unsubscribed',
+        deliveryStage: 'RETRYABLE',
+        sentToNetwork: false,
+        failureKind: 'PRE_ACCEPTANCE_SUPPRESSED'
+      };
+    }
+
+    const skipQuota = isEmailSinkEnabled(sanitizedParams.platformEnv);
+    const quota = skipQuota
+      ? { allowed: true as const }
+      : await tryReserveProviderQuota({
+          provider,
+          category: activeRoute.category,
+          priority: activeRoute.priority,
+          recipientEmail: sanitizedParams.toEmail,
+          platformEnv: sanitizedParams.platformEnv
+        });
+    if (!quota.allowed) {
+      const reason = quota.reason || `${provider}_quota_exceeded`;
+      const isRate = reason.includes('second') || reason.includes('hour');
+      console.warn('[EMAIL_QUOTA_PREVENTIVE_BLOCK]', {
+        eventType: activeRoute.eventType,
+        provider,
+        reason,
+        retryAfterSeconds: quota.retryAfterSeconds ?? null
+      });
+      return {
+        success: false,
+        status: 429,
+        provider,
+        error: `Cota preventiva atingida em ${provider} (${reason})`,
+        isRateLimit: true,
+        isQuotaExhausted: !isRate,
+        retryAfterSeconds: quota.retryAfterSeconds ?? 60,
+        deliveryStage: 'RETRYABLE',
+        sentToNetwork: false,
+        failureKind: isRate ? 'PRE_ACCEPTANCE_RATE_LIMIT' : 'PRE_ACCEPTANCE_QUOTA'
+      };
+    }
+
+    const dispatched = (await dispatchToProvider(provider, sanitizedParams)) ?? {
+      success: false,
+      status: 500,
+      provider,
+      error: 'Resposta indefinida do provedor de e-mail'
+    };
+
+    if (!dispatched.success && dispatched.sentToNetwork === false) {
+      await releaseProviderQuota(quota.reservation, sanitizedParams.platformEnv);
+    }
+
+    return dispatched;
   };
+
+  const primary = await attemptProviderWithGuards(chosenProvider, route);
   const primaryNormalized: ProviderSendResult = {
     ...primary,
     provider: primary.provider || chosenProvider,
@@ -279,12 +377,7 @@ export async function sendTransactionalEmail(
 
     tried.add(fallbackProvider);
     const prevProvider = lastResult.provider || chosenProvider;
-    const secondary = (await dispatchToProvider(fallbackProvider, sanitizedParams)) ?? {
-      success: false,
-      status: 500,
-      provider: fallbackProvider,
-      error: 'Resposta indefinida do provedor de fallback'
-    };
+    const secondary = await attemptProviderWithGuards(fallbackProvider, route);
     const secondaryNormalized: ProviderSendResult = {
       ...secondary,
       provider: secondary.provider || fallbackProvider,

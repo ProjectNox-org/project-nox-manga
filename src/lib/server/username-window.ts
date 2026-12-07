@@ -167,8 +167,18 @@ export async function claimHandleForSignup(
     handle,
     email,
     password,
-    displayName
-  }: { userId: string; handle: string; email: string; password: string; displayName: string }
+    displayName,
+    termsVersion,
+    privacyVersion
+  }: {
+    userId: string;
+    handle: string;
+    email: string;
+    password: string;
+    displayName: string;
+    termsVersion?: string;
+    privacyVersion?: string;
+  }
 ): Promise<{ username: string }> {
   const username = String(handle).trim().toLowerCase();
   const at = await lockAndClock(client);
@@ -214,5 +224,27 @@ export async function claimHandleForSignup(
      ON CONFLICT (user_id) DO NOTHING`,
     [userId]
   );
+
+  if (termsVersion || privacyVersion) {
+    // Use savepoint so isolated pre-migration test DBs without the legal columns never abort the signup transaction.
+    try {
+      await client.query('SAVEPOINT sp_terms_consent');
+      await client.query(
+        `UPDATE public.members
+            SET terms_version = COALESCE($2, terms_version),
+                terms_accepted_at = CASE WHEN $2 IS NOT NULL THEN COALESCE(terms_accepted_at, now()) ELSE terms_accepted_at END,
+                privacy_version_acknowledged = COALESCE($3, privacy_version_acknowledged),
+                privacy_acknowledged_at = CASE WHEN $3 IS NOT NULL THEN COALESCE(privacy_acknowledged_at, now()) ELSE privacy_acknowledged_at END
+          WHERE id = $1`,
+        [userId, termsVersion ?? null, privacyVersion ?? null]
+      );
+      await client.query('RELEASE SAVEPOINT sp_terms_consent');
+    } catch (err: any) {
+      await client.query('ROLLBACK TO SAVEPOINT sp_terms_consent').catch(() => {});
+      if (err?.code !== '42703') {
+        throw err;
+      }
+    }
+  }
   return { username };
 }

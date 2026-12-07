@@ -35,6 +35,7 @@
   let emailConfirm = $state('');
   let password = $state('');
   let passwordConfirm = $state('');
+  let acceptTerms = $state(false);
 
   let usernameStatus = $state<'idle' | 'checking' | 'available' | 'error'>('idle');
   let usernameMessage = $state('');
@@ -176,6 +177,11 @@
       if (password !== passwordConfirm) {
         event.preventDefault();
         clientError = 'As duas senhas digitadas precisam ser iguais.';
+        return;
+      }
+      if (!acceptTerms) {
+        event.preventDefault();
+        clientError = 'Você precisa aceitar os Termos de Uso para criar sua conta.';
         return;
       }
       return;
@@ -745,6 +751,34 @@
               </div>
             {/if}
 
+            {#if data.mode === 'cadastrar'}
+              <div class="terms-consent-box">
+                <label class="terms-check-label" for="acceptTerms">
+                  <input
+                    id="acceptTerms"
+                    type="checkbox"
+                    name="acceptTerms"
+                    value="on"
+                    bind:checked={acceptTerms}
+                    onchange={() => (clientError = '')}
+                    required
+                    aria-required="true"
+                    class="terms-checkbox"
+                  />
+                  <span class="terms-check-text">
+                    Li e aceito os
+                    <a href="/termos" target="_blank" rel="noopener noreferrer" class="legal-inline-link">Termos de Uso</a>
+                    do Project Nox.
+                  </span>
+                </label>
+                <p class="legal-disclosure">
+                  Ao criar sua conta, você declara ciência da
+                  <a href="/privacidade" target="_blank" rel="noopener noreferrer" class="legal-inline-link">Política de Privacidade</a>
+                  e concorda em receber e-mails essenciais da conta (confirmação, recuperação e alertas de segurança) e avisos operacionais caso integre Staff ou Scans. Não enviamos marketing.
+                </p>
+              </div>
+            {/if}
+
             <button
               type="submit"
               class="btn-submit-auth"
@@ -785,7 +819,11 @@
 
           <p class="privacy-note">
             Seu e-mail é confidencial e nunca aparece publicamente.
-            <a href="/privacidade" class="privacy-link">Termos e Privacidade</a>
+            <span class="privacy-links-row">
+              <a href="/termos" class="privacy-link">Termos de Uso</a>
+              <span aria-hidden="true">&bull;</span>
+              <a href="/privacidade" class="privacy-link">Política de Privacidade</a>
+            </span>
           </p>
         </footer>
       </section>
@@ -1366,6 +1404,61 @@
     color: #64748b;
     line-height: 1.5;
     margin: 0;
+  }
+
+  .privacy-links-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-left: 0.25rem;
+  }
+
+  .terms-consent-box {
+    background: rgba(15, 19, 34, 0.78);
+    border: 1px solid rgba(167, 139, 250, 0.2);
+    border-radius: 12px;
+    padding: 0.85rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .terms-check-label {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    cursor: pointer;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    color: #e2e8f0;
+  }
+
+  .terms-checkbox {
+    width: 17px;
+    height: 17px;
+    margin-top: 0.14rem;
+    accent-color: #8b5cf6;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .legal-inline-link {
+    color: #c4b5fd;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .legal-inline-link:hover {
+    color: #ffffff;
+  }
+
+  .legal-disclosure {
+    margin: 0;
+    padding-left: 1.68rem;
+    font-size: 0.74rem;
+    line-height: 1.48;
+    color: #94a3b8;
   }
 
   .privacy-link {
