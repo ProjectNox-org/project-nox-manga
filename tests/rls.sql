@@ -7,7 +7,7 @@ insert into auth.users(id,email,email_confirmed_at,raw_user_meta_data) values
  ('10000003-0000-4000-8000-000000000003','nox-user-test@example.invalid',now(),'{"username":"user_test","role":"ADMIN","is_admin":true}'),
  ('10000004-0000-4000-8000-000000000004','nox-unconfirmed-test@example.invalid',null,'{"username":"unconfirmed_test"}');
 update public.access_roles set role='ADMIN' where user_id='10000001-0000-4000-8000-000000000001';
-update public.access_roles set role='EDITOR' where user_id='10000002-0000-4000-8000-000000000002';
+update public.access_roles set role='STAFF_SITE' where user_id='10000002-0000-4000-8000-000000000002';
 select pg_temp.assert_true((select role='USER' from public.access_roles where user_id='10000003-0000-4000-8000-000000000003'),'signup metadata cannot set role');
 select pg_temp.assert_true(not exists(select 1 from pg_tables where schemaname='public' and not rowsecurity),'all public tables have RLS');
 insert into public.media(id,provider,provider_key,mime,width,height,bytes,sha256,created_by) values
@@ -98,7 +98,7 @@ select pg_temp.assert_true((select count(*)=1 from public.notifications where ki
 select public.member_action('library','{"work_id":"30000000-0000-4000-8000-000000000001","status":"COMPLETED"}');
 select pg_temp.assert_true((select count(*)=1 from public.notifications where kind='achievement' and dedupe_key='completed:30000000-0000-4000-8000-000000000001'),'completion notification created');
 select set_config('request.jwt.claim.sub','10000001-0000-4000-8000-000000000001',true);
-select public.owner_action('role','{"id":"10000003-0000-4000-8000-000000000003","role":"EDITOR"}');
+select public.owner_action('role','{"id":"10000003-0000-4000-8000-000000000003","role":"STAFF_SITE"}');
 select set_config('request.jwt.claim.sub','10000003-0000-4000-8000-000000000003',true);
 select pg_temp.assert_true((select count(*)=1 from public.notifications where user_id='10000003-0000-4000-8000-000000000003' and kind='editorial'),'editorial notification created on promotion');
 select set_config('request.jwt.claim.sub','10000001-0000-4000-8000-000000000001',true);

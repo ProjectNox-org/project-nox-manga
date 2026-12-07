@@ -374,7 +374,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   }
   const currentScan = matchedScan || myScans[0];
   const isScanLeader = isScanLeaderRole(currentScan.role);
-  const isGlobalEditor = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
+  const isGlobalEditor = ['ADMIN', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
   // This is intentionally narrower than management. The historical policy
   // exposes free-form candidate answers to scan leaders and global ADMIN only.
@@ -2806,7 +2806,7 @@ export const actions: Actions = {
       const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_opening_ysql($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) AS result`,
         [
-          scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), openingId,
+          scanId, locals.user.id, ['ADMIN', 'STAFF_SITE'].includes(locals.role || ''), openingId,
           positionId, title || '', description, requirements, language, experienceLevel, availability, slots, notes, status
         ],
         platform?.env
@@ -2886,7 +2886,7 @@ export const actions: Actions = {
     try {
       const result = await executePostgresSql<{ result: any }>(
         `SELECT public.review_scan_application_ysql($1, $2, $3, $4, $5, $6, $7) AS result`,
-        [applicationId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), action, notes, addToTeam, initialRole],
+        [applicationId, locals.user.id, ['ADMIN', 'STAFF_SITE'].includes(locals.role || ''), action, notes, addToTeam, initialRole],
         platform?.env
       );
       data = result.rows[0]?.result;
@@ -2987,7 +2987,7 @@ export const actions: Actions = {
     try {
       const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_member_position_ysql('ASSIGN', $1, $2, $3, $4, $5, $6) AS result`,
-        [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId, isPrimary],
+        [scanId, locals.user.id, ['ADMIN', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId, isPrimary],
         platform?.env
       );
       if (userId !== locals.user.id) {
@@ -3034,7 +3034,7 @@ export const actions: Actions = {
     try {
       const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_member_position_ysql('REMOVE', $1, $2, $3, $4, $5, false) AS result`,
-        [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
+        [scanId, locals.user.id, ['ADMIN', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
         platform?.env
       );
       if (userId !== locals.user.id) {
@@ -3081,7 +3081,7 @@ export const actions: Actions = {
     try {
       const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_member_position_ysql('SET_PRIMARY', $1, $2, $3, $4, $5, true) AS result`,
-        [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
+        [scanId, locals.user.id, ['ADMIN', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
         platform?.env
       );
       if (userId !== locals.user.id) {

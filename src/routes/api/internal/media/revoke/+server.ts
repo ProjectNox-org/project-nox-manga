@@ -35,7 +35,7 @@ export const POST: RequestHandler = async ({ request, url, platform, cookies }) 
       if (jwt) {
         try {
           const session = await resolveSessionData(null, jwt, accessToken, platform?.env);
-          if (['STAFF_SITE', 'ADMIN', 'EDITOR'].includes(session?.role || '')) {
+          if (['STAFF_SITE', 'ADMIN'].includes(session?.role || '')) {
             isAuthorized = true;
           }
         } catch {

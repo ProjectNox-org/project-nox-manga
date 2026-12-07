@@ -1,5 +1,5 @@
 
-const GESTORES = new Set(['ADMIN', 'STAFF_SITE', 'EDITOR', 'GERENTE']);
+const GESTORES = new Set(['ADMIN', 'STAFF_SITE', 'GERENTE']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function sessao(req, pool) {
@@ -78,7 +78,7 @@ export default async function adminRoutes(app, pool) {
     if (!UUID_RE.test(req.params.id)) return reply.code(400).send({ ok: false, erro: 'id_invalido' });
     if (String(u.role).toUpperCase() !== 'ADMIN') return reply.code(403).send({ ok: false, erro: 'apenas_admin' });
     const papel = String((req.body || {}).papel || '').toUpperCase();
-    if (!['ADMIN', 'STAFF_SITE', 'EDITOR', 'GERENTE', 'USER'].includes(papel))
+    if (!['ADMIN', 'STAFF_SITE', 'GERENTE', 'USER'].includes(papel))
       return reply.code(400).send({ ok: false, erro: 'papel_invalido' });
     const { rows } = await pool.query(
       `INSERT INTO public.access_roles (user_id, role, suspended)

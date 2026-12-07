@@ -88,7 +88,7 @@
         return { label: 'Gerente', badgeClass: 'badge-gerente', icon: Sparkles };
       case 'DEVELOPER':
         return { label: 'Developer', badgeClass: 'badge-dev', icon: Code };
-      case 'EDITOR':
+      case 'STAFF_SITE':
         return { label: 'Staff do Site', badgeClass: 'badge-staff', icon: FileEdit };
       case 'SUPORTE':
         return { label: 'Suporte', badgeClass: 'badge-suporte', icon: Headphones };

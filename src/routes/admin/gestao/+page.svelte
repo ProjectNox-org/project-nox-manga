@@ -55,7 +55,6 @@
     ADMIN: 'Líder',
     MODERATOR: 'Moderador',
     STAFF_SITE: 'Staff do Site',
-    EDITOR: 'Staff do Site',
     USER: 'Leitor'
   };
   const ACAO_LABELS: Record<string, string> = {
@@ -348,7 +347,7 @@
                 {:else}
                   <select
                     class="role-select"
-                    class:role-editor={m.role === 'STAFF_SITE' || m.role === 'EDITOR'}
+                    class:role-editor={m.role === 'STAFF_SITE'}
                     value={m.role || 'USER'}
                     aria-label="Cargo de {m.display_name}"
                     disabled={busy}
@@ -435,7 +434,7 @@
               {:else}
                 <select
                   class="role-select"
-                  class:role-editor={m.role === 'STAFF_SITE' || m.role === 'EDITOR'}
+                  class:role-editor={m.role === 'STAFF_SITE'}
                   value={m.role || 'USER'}
                   aria-label="Cargo de {m.display_name}"
                   disabled={busy}

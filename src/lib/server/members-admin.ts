@@ -37,7 +37,7 @@ export async function listMembers(q: string, page: number, env?: any) {
       `SELECT (SELECT count(*) FROM public.members)::int AS members,
               count(*) FILTER (WHERE role = 'ADMIN')::int AS admin,
               count(*) FILTER (WHERE role = 'MODERATOR')::int AS moderator,
-              count(*) FILTER (WHERE role IN ('STAFF_SITE', 'EDITOR'))::int AS staff,
+              count(*) FILTER (WHERE role = 'STAFF_SITE')::int AS staff,
               count(*) FILTER (WHERE suspended)::int AS suspended
          FROM public.access_roles`,
       [],

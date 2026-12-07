@@ -37,7 +37,7 @@ export default async function admin2Routes(app, pool) {
     r.rows[0].papel = papelDe(r.rows);
     return r.rows[0];
   }
-  const GESTAO = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE']);
+  const GESTAO = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE']);
   const ADMIN_ONLY_SECOES = new Set(['health', 'staff', 'gestao']);
   const MODERATOR_SECOES = new Set(['reports']);
 

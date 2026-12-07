@@ -96,9 +96,9 @@ test('capture admin visual pages across viewports', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: `${ARTIFACT_DIR}/admin-chapter-editor-desktop.png`, fullPage: true });
 
-  // 11. Role EDITOR Desktop (1440px - verify EDITOR does NOT see Gestão or Configurações in sidebar)
+  // 11. Role STAFF_SITE Desktop (1440px - verify STAFF_SITE does NOT see Gestão or Configurações in sidebar)
   await page.setViewportSize({ width: 1440, height: 950 });
-  await page.goto('/preview-admin?view=dashboard&role=EDITOR');
+  await page.goto('/preview-admin?view=dashboard&role=STAFF_SITE');
   await page.waitForSelector('.dashboard-shell');
   await expect(page.locator('.operator-badge')).toContainText('Staff do Site');
   await expect(page.locator('.nav-group:has-text("Gestão do Sistema")')).toHaveCount(0);

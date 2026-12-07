@@ -141,7 +141,7 @@ describe('Onda 5C Security Hardening: Job Routes IDOR & Info Exposure', () => {
     const { POST: postStart } = await import('../src/routes/api/admin/uploads/jobs/[id]/start/+server');
     const { POST: postCancel } = await import('../src/routes/api/admin/uploads/jobs/[id]/cancel/+server');
 
-    const staffLocals = { user: { id: 'other-editor-id' }, role: 'EDITOR' };
+    const staffLocals = { user: { id: 'other-editor-id' }, role: 'STAFF_SITE' };
 
     const getRes = await getJob({
       params: { id: '11111111-1111-4111-8111-111111111111' },

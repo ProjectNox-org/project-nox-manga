@@ -772,7 +772,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   } else if (body.scope === 'member' && body.action === 'comment_delete' && locals.user?.id) {
     const cId = String(body.data?.id || body.data?.comment_id || '').trim();
     if (!cId) error(400, 'id do comentário obrigatório');
-    const isStaff = ['ADMIN', 'MODERATOR', 'EDITOR'].includes(locals.role || '');
+    const isStaff = ['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '');
     const delRes = await executePostgresSql<{ id: string }>(
       `UPDATE comments
        SET removed = true, updated_at = NOW()

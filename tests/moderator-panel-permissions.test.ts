@@ -64,7 +64,7 @@ describe('Moderador panel permissions (OBS-007)', () => {
   });
 
   it('opens the editor pages (editor()) to Líder, Moderador and Staff only', () => {
-    for (const role of ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR']) expect(() => editor({ user: { id: 'u' }, role } as any)).not.toThrow();
-    for (const role of ['GERENTE', 'USER']) expect(() => editor({ user: { id: 'u' }, role } as any)).toThrow();
+    for (const role of ['ADMIN', 'MODERATOR', 'STAFF_SITE']) expect(() => editor({ user: { id: 'u' }, role } as any)).not.toThrow();
+    for (const role of ['EDITOR', 'GERENTE', 'USER']) expect(() => editor({ user: { id: 'u' }, role } as any)).toThrow();
   });
 });

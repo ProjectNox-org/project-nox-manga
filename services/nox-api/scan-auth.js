@@ -1,4 +1,4 @@
-const SITE_STAFF_ROLES = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE', 'EDITOR']);
+const SITE_STAFF_ROLES = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE']);
 
 export async function usuario(req, pool) {
   const tok = req.cookies?.['nox-auth-token'];

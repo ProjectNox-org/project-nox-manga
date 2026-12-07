@@ -69,10 +69,10 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
     const decoded = { sub: userId, email: 'editor1@nox.test', exp: Math.floor(Date.now() / 1000) + 3600, session_id: '22222222-2222-4222-8222-222222222222', token_use: 'session' };
     const token = await signSessionJwt(decoded, TEST_SECRET);
 
-    userRoles.set(userId, { role: 'EDITOR', suspended: false });
+    userRoles.set(userId, { role: 'STAFF_SITE', suspended: false });
     const queryCountBefore = sqlQueryCount;
     const firstSession = await resolveSessionData(null, decoded, token);
-    expect(firstSession.role).toBe('EDITOR');
+    expect(firstSession.role).toBe('STAFF_SITE');
     expect(sqlQueryCount).toBe(queryCountBefore + 1);
 
     // Unchanged role: cache hit costs only the persistence check
@@ -130,7 +130,7 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 
-  it('rejects EDITOR/STAFF_SITE callers attempting owner scope on /api/action with 403', async () => {
+  it('rejects STAFF_SITE callers attempting owner scope on /api/action with 403', async () => {
     const ownerReq = new Request('https://nox.test/api/action', {
       method: 'POST',
       body: JSON.stringify({ scope: 'owner', action: 'set_role', data: { id: 'target-user', role: 'ADMIN' } })
@@ -138,7 +138,7 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
     await expect(
       actionPost({
         request: ownerReq,
-        locals: { user: { id: 'editor-1' }, role: 'EDITOR' }
+        locals: { user: { id: 'editor-1' }, role: 'STAFF_SITE' }
       } as any)
     ).rejects.toMatchObject({ status: 403 });
   });
@@ -148,9 +148,9 @@ describe('RBAC enforcement and immediate session cache revocation', () => {
     const decoded = { sub: targetUserId, email: 'target99@nox.test', exp: Math.floor(Date.now() / 1000) + 3600, session_id: '44444444-4444-4444-8444-444444444444', token_use: 'session' };
     const token = await signSessionJwt(decoded, TEST_SECRET);
 
-    userRoles.set(targetUserId, { role: 'EDITOR', suspended: false });
+    userRoles.set(targetUserId, { role: 'STAFF_SITE', suspended: false });
     const activeSession = await resolveSessionData(null, decoded, token);
-    expect(activeSession.role).toBe('EDITOR');
+    expect(activeSession.role).toBe('STAFF_SITE');
 
     const ownerReq = new Request('https://nox.test/api/action', {
       method: 'POST',

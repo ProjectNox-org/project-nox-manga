@@ -44,7 +44,7 @@
     if (!member || member.userId === data.currentUserId) return false;
     if (data.isAdmin) return true;
     if (data.isModerator) {
-      return member.role === 'STAFF_SITE' || member.role === 'EDITOR';
+      return member.role === 'STAFF_SITE';
     }
     return false;
   }
@@ -53,7 +53,7 @@
     (data.staff || []).filter((member: any) => {
       if (filterRole === 'ADMIN' && member.role !== 'ADMIN') return false;
       if (filterRole === 'MODERATOR' && member.role !== 'MODERATOR') return false;
-      if (filterRole === 'STAFF_SITE' && member.role !== 'STAFF_SITE' && member.role !== 'EDITOR') return false;
+      if (filterRole === 'STAFF_SITE' && member.role !== 'STAFF_SITE') return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         return (
@@ -292,7 +292,7 @@
               class="role-badge"
               class:gold={member.role === 'ADMIN'}
               class:blue={member.role === 'MODERATOR'}
-              class:purple={member.role === 'STAFF_SITE' || member.role === 'EDITOR'}
+              class:purple={member.role === 'STAFF_SITE'}
             >
               {#if member.role === 'ADMIN'}
                 <Crown size={12} />
@@ -609,8 +609,8 @@
           </p>
 
           <div class="role-switch-options">
-            <label class="switch-option-label" class:selected={showRoleModal.role === 'STAFF_SITE' || showRoleModal.role === 'EDITOR'}>
-              <input type="radio" name="role" value="STAFF_SITE" checked={showRoleModal.role === 'STAFF_SITE' || showRoleModal.role === 'EDITOR'} />
+            <label class="switch-option-label" class:selected={showRoleModal.role === 'STAFF_SITE'}>
+              <input type="radio" name="role" value="STAFF_SITE" checked={showRoleModal.role === 'STAFF_SITE'} />
               <div>
                 <strong>Staff do Site</strong>
                 <span>Criação, edição e publicação de capítulos</span>

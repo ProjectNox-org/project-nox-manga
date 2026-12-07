@@ -187,7 +187,7 @@ export async function verifyOutboxItemEligibility(
           return { eligible: false, reason: 'recipient_no_longer_admin_or_moderator' };
         }
       } else if (normalized === 'TICKET_REPORT' || normalized === 'TICKET_ASSIGNED') {
-        if (!['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(role)) {
+        if (!['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(role)) {
           return { eligible: false, reason: 'recipient_no_longer_site_staff' };
         }
       }

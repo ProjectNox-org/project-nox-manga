@@ -24,7 +24,7 @@ export function createBridge({ authorize, source }: Dependencies) {
       const token = request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/)?.[1];
       if (!token || token.length > 8192) return reply({ message: 'Autenticação necessária' }, 401);
       const access = await authorize(token);
-      if (!access || !['ADMIN', 'EDITOR'].includes(access.role || ''))
+      if (!access || !['ADMIN', 'STAFF_SITE'].includes(access.role || ''))
         return reply({ message: 'Acesso negado' }, 403);
       const reader = request.body?.getReader();
       if (!reader) return reply({ message: 'Solicitação inválida' }, 400);

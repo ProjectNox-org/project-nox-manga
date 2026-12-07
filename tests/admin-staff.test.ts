@@ -66,7 +66,7 @@ describe('/admin/staff PageServerLoad & Actions', () => {
     const mockStaffRows = [
       {
         user_id: 'editor-uuid',
-        role: 'EDITOR',
+        role: 'STAFF_SITE',
         suspended: false,
         username: 'editor1',
         display_name: 'Editor Um',
@@ -86,13 +86,13 @@ describe('/admin/staff PageServerLoad & Actions', () => {
     const result = (await load({ locals: adminLocals } as any)) as any;
     expect(result.staff.length).toBe(1);
     expect(result.staff[0].username).toBe('editor1');
-    expect(result.staff[0].role).toBe('EDITOR');
+    expect(result.staff[0].role).toBe('STAFF_SITE');
   });
 
   it('validates permissions on updateRole action', async () => {
     const editorLocals = {
       user: { id: 'editor-uuid' },
-      role: 'EDITOR'
+      role: 'STAFF_SITE'
     };
 
     const form = new FormData();

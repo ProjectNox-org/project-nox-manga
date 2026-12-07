@@ -3,7 +3,7 @@ import { buildWorkSearchCondition } from './search-helper.js';
 import { papel, temAcessoScan, usuario } from './scan-auth.js';
 
 export default async function scan2Routes(app, pool) {
-  const GESTAO = ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'];
+  const GESTAO = ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE'];
 
   app.get('/api/scan/works/search', async (req, reply) => {
     const u = await usuario(req, pool);

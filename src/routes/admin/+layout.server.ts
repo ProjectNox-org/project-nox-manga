@@ -6,7 +6,7 @@ import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
 const ADMIN_LAYOUT_COUNTS_TTL_MS = 30_000;
 
 export const load = async ({ locals, platform }: any) => {
-  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin');
   }
 

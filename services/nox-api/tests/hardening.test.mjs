@@ -78,7 +78,7 @@ test('POST /api/invite rejects arbitrary roles and uses cryptographic invite cod
   const pool = {
     async query(sql, params) {
       if (sql.includes('FROM public.api_session')) return { rows: [{ id: 'u1', email: 'e@test' }] };
-      if (sql.includes('FROM public.access_roles')) return { rows: [{ role: 'EDITOR', suspended: false }] };
+      if (sql.includes('FROM public.access_roles')) return { rows: [{ role: 'STAFF_SITE', suspended: false }] };
       if (sql.includes('INSERT INTO public.scan_invites')) {
         return { rows: [{ id: 'i1', code: params[1], role: params[2], expires_at: 'now', status: 'PENDING' }] };
       }
@@ -103,7 +103,7 @@ test('admin2 enforces ADMIN for health/staff/gestao and avoids multi-query fanou
   const pool = {
     async query(sql) {
       if (sql.includes('FROM public.api_session')) {
-        return { rows: [{ id: 'u1', email: 'e@test', role: 'EDITOR', suspended: false }] };
+        return { rows: [{ id: 'u1', email: 'e@test', role: 'STAFF_SITE', suspended: false }] };
       }
       if (sql.includes('FROM public.works')) workQueries++;
       return { rows: [{ n: 1 }] };

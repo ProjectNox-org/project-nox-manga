@@ -21,7 +21,7 @@ function safeTokenCompare(provided: string, expected: string): boolean {
 
 function verifyAuthorization(request: Request, locals: App.Locals, platformEnv?: any): void {
   // Allow authenticated staff / admin users
-  if (locals.user && ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (locals.user && ['ADMIN', 'STAFF_SITE'].includes(locals.role || '')) {
     return;
   }
 

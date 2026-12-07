@@ -17,7 +17,7 @@ describe('limited staff bridge', () => {
   for (const action of ['members', 'authorize_staff'])
     it(`editor cannot use ${action}`, async () => {
       const source = vi.fn();
-      const handle = createBridge({ source, authorize: async () => ({ role: 'EDITOR', caller: {} }) });
+      const handle = createBridge({ source, authorize: async () => ({ role: 'STAFF_SITE', caller: {} }) });
       expect((await handle(request({ action, id: '10000000-0000-4000-8000-000000000000' }))).status).toBe(
         403
       );
@@ -38,7 +38,7 @@ describe('limited staff bridge', () => {
     const from = vi.fn(() => chain);
     const handle = createBridge({
       source: () => ({ from }),
-      authorize: async () => ({ role: 'EDITOR', caller: {} })
+      authorize: async () => ({ role: 'STAFF_SITE', caller: {} })
     });
     expect(
       (await handle(request({ action: 'final', id: '10000000-0000-4000-8000-000000000000' }))).status

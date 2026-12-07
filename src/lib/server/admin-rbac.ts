@@ -9,7 +9,7 @@ import {
   type CanonicalSiteRole
 } from '$lib/role-labels';
 
-export const ALLOWED_ADMIN_AREA_ROLES = ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'] as const;
+export const ALLOWED_ADMIN_AREA_ROLES = ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE'] as const;
 
 export function isStaffOrAdminRole(rawRole?: string | null): boolean {
   return normalizeSiteRole(rawRole) !== 'USER';
@@ -40,7 +40,7 @@ export function evaluateRoleChangePermission(params: {
   const currentCanonical = normalizeSiteRole(params.currentTargetRole);
   const requestedUpper = String(params.requestedRole || '').trim().toUpperCase();
 
-  if (!['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'USER'].includes(requestedUpper)) {
+  if (!['ADMIN', 'MODERATOR', 'STAFF_SITE', 'USER'].includes(requestedUpper)) {
     return { allowed: false, status: 400, message: 'Cargo solicitado inválido.' };
   }
 

@@ -19,7 +19,7 @@ function safeTokenCompare(provided: string, expected: string): boolean {
 }
 
 function verifyAuthorization(request: Request, locals: App.Locals, platformEnv?: any): void {
-  if (locals.user && ['ADMIN', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (locals.user && ['ADMIN', 'STAFF_SITE'].includes(locals.role || '')) {
     return;
   }
   const expectedToken = platformEnv?.NOX_STORAGE_BRIDGE_TOKEN || env.NOX_STORAGE_BRIDGE_TOKEN;

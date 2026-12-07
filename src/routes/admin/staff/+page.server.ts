@@ -20,7 +20,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
                 m.username, m.display_name, m.avatar_id, m.xp, m.created_at
          FROM public.access_roles ar
          LEFT JOIN public.members m ON m.id = ar.user_id
-         WHERE ar.role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR')
+         WHERE ar.role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE')
          ORDER BY CASE ar.role
            WHEN 'ADMIN' THEN 1
            WHEN 'MODERATOR' THEN 2
@@ -32,7 +32,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
 
       return (res.rows || []).map((sr: any) => ({
         userId: sr.user_id,
-        role: sr.role as 'ADMIN' | 'MODERATOR' | 'STAFF_SITE' | 'EDITOR',
+        role: sr.role as 'ADMIN' | 'MODERATOR' | 'STAFF_SITE',
         suspended: Boolean(sr.suspended),
         updatedAt: sr.created_at || null,
         username: sr.username || 'desconhecido',
@@ -56,7 +56,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     total: staffList.length,
     admins: staffList.filter((s) => s.role === 'ADMIN').length,
     moderators: staffList.filter((s) => s.role === 'MODERATOR').length,
-    editors: staffList.filter((s) => s.role === 'STAFF_SITE' || s.role === 'EDITOR').length,
+    editors: staffList.filter((s) => s.role === 'STAFF_SITE').length,
     suspended: staffList.filter((s) => s.suspended).length
   };
 
@@ -81,7 +81,7 @@ export const actions: Actions = {
     const userId = String(formData.get('userId') || '').trim();
     const role = String(formData.get('role') || '').trim();
 
-    if (!userId || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'USER'].includes(role)) {
+    if (!userId || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'USER'].includes(role)) {
       return fail(400, { error: 'Parâmetros inválidos para alteração de cargo.' });
     }
 
@@ -114,7 +114,7 @@ export const actions: Actions = {
     const userId = String(formData.get('userId') || '').trim();
     const role = String(formData.get('role') || '').trim();
 
-    if (!userId || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(role)) {
+    if (!userId || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(role)) {
       return fail(400, { error: 'Selecione um usuário e um cargo válido.' });
     }
 
