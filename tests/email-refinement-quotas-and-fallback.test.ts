@@ -313,7 +313,7 @@ describe('Preventive multi-provider quotas, critical reserves & concurrency', ()
     expect(authMandatory.success).toBe(true);
     expect(authMandatory.provider).toBe('resend');
     expect(authMandatory.fallbackUsed).toBe(true);
-    expect(sentUrls.every((u) => u.includes('api.resend.com'))).toBe(true);
+    expect(sentUrls.every((u) => new URL(u).hostname === 'api.resend.com')).toBe(true);
 
     // Non-mandatory APPLICATION_UPDATE respects opt-out and does NOT bypass
     const optionalRes = await sendTransactionalEmail({

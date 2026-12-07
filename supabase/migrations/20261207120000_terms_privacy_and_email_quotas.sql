@@ -47,10 +47,33 @@ CREATE TABLE IF NOT EXISTS public.email_recipient_suppressions (
 CREATE INDEX IF NOT EXISTS idx_email_recipient_suppressions_hash
   ON public.email_recipient_suppressions (recipient_hash);
 
+ALTER TABLE public.email_provider_quota_counters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.email_provider_known_contacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.email_recipient_suppressions ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE
+  public.email_provider_quota_counters,
+  public.email_provider_known_contacts,
+  public.email_recipient_suppressions
+  FROM PUBLIC;
+
 DO $do$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'nox_app') THEN
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_provider_quota_counters TO nox_app';
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_provider_known_contacts TO nox_app';
-    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_recipient_suppressions TO nox_app';
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE public.email_provider_quota_counters, public.email_provider_known_contacts, public.email_recipient_suppressions FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE public.email_provider_quota_counters, public.email_provider_known_contacts, public.email_recipient_suppressions FROM authenticated';
+  END IF;
+  IF to_regrole('nox_app') IS NOT NULL THEN
+    EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.email_provider_quota_counters, public.email_provider_known_contacts, public.email_recipient_suppressions TO nox_app';
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'email_provider_quota_counters' AND policyname = 'nox_app_all') THEN
+      CREATE POLICY nox_app_all ON public.email_provider_quota_counters FOR ALL TO nox_app USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'email_provider_known_contacts' AND policyname = 'nox_app_all') THEN
+      CREATE POLICY nox_app_all ON public.email_provider_known_contacts FOR ALL TO nox_app USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'email_recipient_suppressions' AND policyname = 'nox_app_all') THEN
+      CREATE POLICY nox_app_all ON public.email_recipient_suppressions FOR ALL TO nox_app USING (true) WITH CHECK (true);
+    END IF;
   END IF;
 END $do$;
