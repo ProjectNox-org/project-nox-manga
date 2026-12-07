@@ -477,7 +477,10 @@ describe('Wave 2A: Title-Only Search, Adult Opt-In Default OFF, New Filters & Ty
 
     // 6. services/nox-api/catalog.js excludes adult works by default and allows only with authorized adult session
     const routes: Record<string, any> = {};
-    await catalogNoxApi({ get: (p: string, h: any) => (routes[p] = h) }, db);
+    await catalogNoxApi(
+      { get: (p: string, optsOrH: any, h?: any) => (routes[p] = typeof optsOrH === 'function' ? optsOrH : h) },
+      db
+    );
     const noxDefault = await routes['/api/obras']({ query: { q: 'Deus' }, cookies: {} }, { header: vi.fn() });
     expect(noxDefault.itens.some((w: any) => w.slug === 'obra-adulta-secreta')).toBe(false);
 

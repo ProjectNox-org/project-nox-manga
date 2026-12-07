@@ -6,7 +6,7 @@ import catalogRoutes from '../catalog.js';
 function setup() {
   const routes = {};
   const sqls = [];
-  const app = { get: (p, h) => (routes[p] = h) };
+  const app = { get: (p, optsOrH, h) => (routes[p] = typeof optsOrH === 'function' ? optsOrH : h) };
   const pool = {
     async query(sql) {
       sqls.push(sql);

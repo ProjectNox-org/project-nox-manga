@@ -47,7 +47,7 @@ async function isAdultAuthorized(req, pool) {
 export default async function catalog(app, pool) {
   // lista com busca opcional, paginação por offset
   // nox:filtros-v2
-  app.get('/api/obras', async (req, reply) => {
+  app.get('/api/obras', { config: { rateLimit: { max: 2000, timeWindow: '1 minute' } } }, async (req, reply) => {
     const limit = intOr(req.query.limit, 20, 1, LIM_MAX);
     const offset = intOr(req.query.offset, 0, 0, 1_000_000);
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -198,7 +198,7 @@ export default async function catalog(app, pool) {
     };
   });
 
-  app.get('/api/filtros', async () => {
+  app.get('/api/filtros', { config: { rateLimit: { max: 2000, timeWindow: '1 minute' } } }, async () => {
     const kinds = await pool.query(
       `SELECT kind AS valor, count(*)::int AS n FROM works w WHERE w.published IS NOT FALSE AND ${NORMAL_WORK_SQL} AND w.kind IS NOT NULL AND w.kind <> '' GROUP BY kind ORDER BY n DESC`
     );
@@ -208,7 +208,7 @@ export default async function catalog(app, pool) {
     return { kinds: kinds.rows, status: status.rows };
   });
 
-  app.get('/api/obras/:slug', async (req, reply) => {
+  app.get('/api/obras/:slug', { config: { rateLimit: { max: 2000, timeWindow: '1 minute' } } }, async (req, reply) => {
     const allowAdult = await isAdultAuthorized(req, pool);
     const { rows } = await pool.query(
       `SELECT w.id, w.slug, w.title, w.aliases, w.synopsis, w.description, w.author, w.artist,
@@ -226,7 +226,7 @@ export default async function catalog(app, pool) {
   });
 
   // capítulos publicados da obra, ordem de leitura
-  app.get('/api/obras/:slug/capitulos', async (req, reply) => {
+  app.get('/api/obras/:slug/capitulos', { config: { rateLimit: { max: 2000, timeWindow: '1 minute' } } }, async (req, reply) => {
     const allowAdult = await isAdultAuthorized(req, pool);
     const limit = intOr(req.query.limit, 50, 1, LIM_MAX);
     const offset = intOr(req.query.offset, 0, 0, 1_000_000);
@@ -251,7 +251,7 @@ export default async function catalog(app, pool) {
   });
 
   // capítulo isolado (cabeçalho do leitor)
-  app.get('/api/capitulos/:id', async (req, reply) => {
+  app.get('/api/capitulos/:id', { config: { rateLimit: { max: 2000, timeWindow: '1 minute' } } }, async (req, reply) => {
     const allowAdult = await isAdultAuthorized(req, pool);
     const { rows } = await pool.query(
       `SELECT c.id, c.number, c.display_number, c.title, c.published_at, c.language,
@@ -277,7 +277,7 @@ export default async function catalog(app, pool) {
   });
 
   // páginas na ordem de leitura, com metadados de mídia (a mídia em si vem pelo gateway)
-  app.get('/api/capitulos/:id/paginas', async (req, reply) => {
+  app.get('/api/capitulos/:id/paginas', { config: { rateLimit: { max: 2000, timeWindow: '1 minute' } } }, async (req, reply) => {
     const allowAdult = await isAdultAuthorized(req, pool);
     const cap = await pool.query(
       `SELECT c.id, w.content_rating, w.age_rating FROM chapters c JOIN works w ON w.id = c.work_id
