@@ -399,7 +399,7 @@ export async function runPurge24h(options = {}) {
   const maxDeletes = Number.isFinite(options.maxDeletes) ? options.maxDeletes : 5000;
   const mediaCacheMaxBytes = Number.isFinite(options.mediaCacheMaxBytes)
     ? options.mediaCacheMaxBytes
-    : 1 * 1024 * 1024 * 1024;
+    : 768 * 1024 * 1024;
   const mediaCacheMaxAgeMs = Number.isFinite(options.mediaCacheMaxAgeMs)
     ? options.mediaCacheMaxAgeMs
     : 7 * DAY_MS;

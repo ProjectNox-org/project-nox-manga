@@ -24,7 +24,7 @@ export const GET: RequestHandler = async ({ url, platform }: any) => {
     });
   }
 
-  // Bounded DB probe with 1000ms strict timeout against authoritative YugabyteDB
+  // Bounded DB probe with 1000ms strict timeout against authoritative PostgreSQL 18
   try {
     const probeRes = await withTimeout(
       executePostgresSql('SELECT id FROM works LIMIT 1;', [], platform?.env),
@@ -34,7 +34,7 @@ export const GET: RequestHandler = async ({ url, platform }: any) => {
     );
 
     if (!probeRes || !probeRes.rows) {
-      throw new Error('YugabyteDB probe timeout or unavailable');
+      throw new Error('PostgreSQL probe timeout or unavailable');
     }
 
     return json(

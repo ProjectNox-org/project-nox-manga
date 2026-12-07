@@ -27,7 +27,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
   const isStaff = isSiteStaffRole(locals.role);
   const preview = isStaff && ['1', 'true'].includes(url.searchParams.get('preview') || '');
 
-  // 1. Authoritative lookup of complete work bundle in YugabyteDB in a SINGLE round-trip
+  // 1. Authoritative lookup of complete work bundle in PostgreSQL 18 in a SINGLE round-trip
   // To prevent any shared edge cache pollution, only authenticated user IDs are passed for
   // personalized rating resolution during SSR. Anonymous visitors receive clean public aggregates.
   let work: any = null;
@@ -35,7 +35,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
   let publicTags: any[] = [];
   let ratingRes: any = null;
 
-  const yugabyteBundle = await fetchFullWorkPageFromPostgres(
+  const pgBundle = await fetchFullWorkPageFromPostgres(
     params.slug,
     locals.user?.id || undefined,
     locals.user?.id,
@@ -43,21 +43,21 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     platform?.env
   );
 
-  if (yugabyteBundle && yugabyteBundle.work) {
-    work = yugabyteBundle.work;
-    chaptersList = yugabyteBundle.chapters;
-    publicTags = yugabyteBundle.tags;
-    ratingRes = yugabyteBundle.rating;
+  if (pgBundle && pgBundle.work) {
+    work = pgBundle.work;
+    chaptersList = pgBundle.chapters;
+    publicTags = pgBundle.tags;
+    ratingRes = pgBundle.rating;
   }
 
-  // 2. Direct lookup in YugabyteDB if not found in bundle
+  // 2. Direct lookup in PostgreSQL 18 if not found in bundle
   if (!work) {
     try {
       const workSql = isTargetUuid
         ? `SELECT * FROM public.works WHERE published = true AND id = $1 LIMIT 1;`
         : `SELECT * FROM public.works WHERE published = true AND LOWER(slug) = LOWER($1) LIMIT 1;`;
-      const ybWorkRes = await executePostgresSql(workSql, [params.slug], platform?.env);
-      work = ybWorkRes.rows[0] || null;
+      const pgWorkRes = await executePostgresSql(workSql, [params.slug], platform?.env);
+      work = pgWorkRes.rows[0] || null;
     } catch (err: any) {
       console.warn('[OBRA_POSTGRES_WORK_LOOKUP_WARN]', err?.message || err);
     }
@@ -262,7 +262,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
       })()
     : Promise.resolve({ library: null, hasLiked: false, progress: [] });
 
-  const hasPostgresWorkBundle = Boolean(yugabyteBundle?.work);
+  const hasPostgresWorkBundle = Boolean(pgBundle?.work);
 
   const chaptersPromise = hasPostgresWorkBundle
     ? Promise.resolve(chaptersList)
