@@ -12,11 +12,18 @@ describe('authentication email templates', () => {
     it(`${name} uses the site's token-hash callback without scripts or third-party links`, () => {
       const html = readFileSync(`supabase/templates/${name}.html`, 'utf8');
       expect(html).toContain('lang="pt-BR"');
+      expect(html).toContain('https://projectnox.org/brand/nox-logo-email.png');
       expect(html).toContain('PROJECT NOX');
       expect(html).toContain('PROJECT');
       expect(html).toContain('NOX');
       expect(html).toContain('#dfc28d'); // Gold
       expect(html).toContain('#b59af5'); // Purple
+      const tplIconPos = html.indexOf('https://projectnox.org/brand/nox-logo-email.png');
+      const tplProjectPos = html.indexOf('PROJECT', tplIconPos);
+      const tplNoxPos = html.indexOf('NOX', tplProjectPos);
+      expect(tplIconPos).toBeGreaterThan(-1);
+      expect(tplIconPos).toBeLessThan(tplProjectPos);
+      expect(tplProjectPos).toBeLessThan(tplNoxPos);
       expect(html).toContain(
         `href="https://projectnox.org/auth/confirm?token_hash={{ .TokenHash }}&amp;type=${type}"`
       );
@@ -33,6 +40,7 @@ describe('transactional email generator (generateEmailHtml)', () => {
     'AUTH_CONFIRMATION',
     'AUTH_RECOVERY',
     'AUTH_EMAIL_CHANGE',
+    'ACCOUNT_EMAIL_CHANGE_NOTICE',
     'SECURITY_PASSWORD_CHANGED',
     'SECURITY_2FA_ENABLED',
     'SECURITY_2FA_DISABLED',
@@ -89,11 +97,28 @@ describe('transactional email generator (generateEmailHtml)', () => {
       expect(res.subject).toBeTruthy();
       expect(res.html).toContain('<!DOCTYPE html>');
       expect(res.html).toContain('lang="pt-BR"');
-      // Logo lockup colors and centered alignment
+      // Official icon & brand lockup colors in strict top-down hierarchy
+      expect(res.html).toContain('https://projectnox.org/brand/nox-logo-email.png');
       expect(res.html).toContain('#dfc28d'); // Gold PROJECT
       expect(res.html).toContain('#b59af5'); // Purple NOX
       expect(res.html).toContain('PROJECT');
       expect(res.html).toContain('NOX');
+      const iconPos = res.html.indexOf('https://projectnox.org/brand/nox-logo-email.png');
+      const projectPos = res.html.indexOf('PROJECT', iconPos);
+      const noxPos = res.html.indexOf('NOX', projectPos);
+      const titlePos = res.html.indexOf(`Teste de Notificação para ${type}`, noxPos);
+      const ctaPos = res.html.indexOf('cta-button', titlePos);
+      const footerPos = res.html.indexOf('footer-cell', ctaPos);
+      expect(iconPos).toBeGreaterThan(-1);
+      expect(iconPos).toBeLessThan(projectPos);
+      expect(projectPos).toBeLessThan(noxPos);
+      expect(noxPos).toBeLessThan(titlePos);
+      expect(titlePos).toBeLessThan(ctaPos);
+      expect(ctaPos).toBeLessThan(footerPos);
+      if (type === 'ACCOUNT_EMAIL_CHANGE_NOTICE') {
+        expect(res.html).toContain('ALERTA DE SEGURANÇA');
+        expect(res.html).toContain('Aviso obrigatório de segurança e acesso');
+      }
       // Recipient name & metadata
       expect(res.html).toContain('Awerkori');
       expect(res.html).toContain('Distant Sky');

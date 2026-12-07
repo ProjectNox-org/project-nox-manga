@@ -61,7 +61,6 @@ export function generateEmailHtml({
   let badgeText: string;
   let defaultSubject: string;
   let defaultCtaLabel: string;
-  let headerNotice: string | null = null;
 
   switch (type) {
     // -------------------------------------------------------------------------
@@ -74,7 +73,6 @@ export function generateEmailHtml({
       badgeText = 'RELATÓRIO DE CONTEÚDO';
       defaultSubject = `[Project Nox] Relatório de Conteúdo: ${context || title}`;
       defaultCtaLabel = 'Verificar Relatório no Painel';
-      headerNotice = 'Ação administrativa necessária para a Staff do Site';
       break;
 
     case 'TICKET_SCAN_APPLICATION':
@@ -84,7 +82,6 @@ export function generateEmailHtml({
       badgeText = 'INSCRIÇÃO DE SCAN';
       defaultSubject = `[Project Nox] Nova Parceria de Scan: ${context || title}`;
       defaultCtaLabel = 'Revisar Inscrição no Painel';
-      headerNotice = 'Candidatura de parceria aguardando homologação global';
       break;
 
     case 'TICKET_MODERATION':
@@ -94,7 +91,6 @@ export function generateEmailHtml({
       badgeText = 'OCORRÊNCIA DE MODERAÇÃO';
       defaultSubject = `[Project Nox] Moderação de Conteúdo: ${context || title}`;
       defaultCtaLabel = 'Analisar Ocorrência no Painel';
-      headerNotice = 'Denúncia de conduta submetida para avaliação administrativa';
       break;
 
     case 'TICKET_WORK_REQUEST':
@@ -104,7 +100,6 @@ export function generateEmailHtml({
       badgeText = 'VÍNCULO DE OBRA';
       defaultSubject = `[Project Nox] Solicitação de Obra: ${context || title}`;
       defaultCtaLabel = 'Revisar Solicitação no Painel';
-      headerNotice = 'Nova solicitação de vínculo editorial aguardando análise';
       break;
 
     case 'TICKET_ASSIGNED':
@@ -114,7 +109,6 @@ export function generateEmailHtml({
       badgeText = 'TICKET ATRIBUÍDO';
       defaultSubject = `[Project Nox] Ticket Atribuído a Você: ${context || title}`;
       defaultCtaLabel = 'Abrir Ticket no Painel';
-      headerNotice = 'Um chamado administrativo foi atribuído diretamente a você';
       break;
 
     case 'STAFF_ROLE_UPDATED':
@@ -124,7 +118,6 @@ export function generateEmailHtml({
       badgeText = 'EQUIPE DO SITE';
       defaultSubject = `[Project Nox] Atualização de Cargo na Staff: ${context || title}`;
       defaultCtaLabel = 'Acessar Painel do Site';
-      headerNotice = 'Alteração oficial de cargo e permissões na plataforma';
       break;
 
     // -------------------------------------------------------------------------
@@ -137,7 +130,6 @@ export function generateEmailHtml({
       badgeText = 'TAREFA DE PRODUÇÃO';
       defaultSubject = `[Scan] Nova Tarefa Atribuída: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Abrir Tarefa no Painel da Scan';
-      headerNotice = 'Atribuição operacional na equipe de produção';
       break;
 
     case 'STAGE_READY':
@@ -147,7 +139,6 @@ export function generateEmailHtml({
       badgeText = 'ETAPA DISPONÍVEL';
       defaultSubject = `[Scan] Etapa Pronta para Produção: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Reivindicar Etapa no Pipeline';
-      headerNotice = 'Etapa liberada para reivindicação no pipeline';
       break;
 
     case 'SCAN_CHAPTER_PUBLISHED':
@@ -157,7 +148,6 @@ export function generateEmailHtml({
       badgeText = 'CAPÍTULO PUBLICADO';
       defaultSubject = `[Scan] Capítulo Publicado: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Ver Capítulo na Scan';
-      headerNotice = 'Capítulo produzido pela sua equipe já está no ar';
       break;
 
     case 'DEADLINE_WARNING':
@@ -167,7 +157,6 @@ export function generateEmailHtml({
       badgeText = 'PRAZO PRÓXIMO';
       defaultSubject = `[Scan] Lembrete de Prazo: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Ver Calendário de Entregas';
-      headerNotice = 'Atenção ao prazo da sua etapa de produção na scan';
       break;
 
     case 'DEADLINE_EXTENDED':
@@ -177,7 +166,6 @@ export function generateEmailHtml({
       badgeText = 'PRAZO PRORROGADO';
       defaultSubject = `[Scan] Prazo Prorrogado: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Acompanhar Etapa no Painel';
-      headerNotice = 'Atualização de cronograma na produção do capítulo';
       break;
 
     case 'STAGE_DEVOLVED':
@@ -187,7 +175,6 @@ export function generateEmailHtml({
       badgeText = 'ETAPA DEVOLVIDA';
       defaultSubject = `[Scan] Etapa Devolvida à Fila: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Ver Pipeline da Scan';
-      headerNotice = 'Uma etapa retornou à fila por expiração ou devolução';
       break;
 
     case 'TASK_REMINDER_STALE':
@@ -197,7 +184,6 @@ export function generateEmailHtml({
       badgeText = 'LEMBRETE DE TAREFA';
       defaultSubject = `[Scan] Lembrete: Tarefa em Andamento — ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Continuar Trabalho no Painel';
-      headerNotice = 'Acompanhamento de produção da sua equipe de scan';
       break;
 
     case 'STAGE_UNCLAIMED_REMINDER':
@@ -207,7 +193,6 @@ export function generateEmailHtml({
       badgeText = 'ETAPA AGUARDANDO RESPONSÁVEL';
       defaultSubject = `[Scan] Etapa Aguardando Responsável: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Assumir Etapa no Pipeline';
-      headerNotice = 'Capítulo disponível aguardando início de produção na scan';
       break;
 
     case 'SCAN_INVITE':
@@ -217,7 +202,6 @@ export function generateEmailHtml({
       badgeText = 'CONVITE PARA EQUIPE';
       defaultSubject = `[Scan] Convite para a Equipe: ${context || title}`;
       defaultCtaLabel = 'Ver Convite no Painel da Scan';
-      headerNotice = 'Convite oficial para integrar a equipe de uma Scan';
       break;
 
     case 'SCAN_ROLE_UPDATED':
@@ -227,7 +211,6 @@ export function generateEmailHtml({
       badgeText = 'CARGOS ATUALIZADOS';
       defaultSubject = `[Scan] Cargos Atualizados: ${context || title}`;
       defaultCtaLabel = 'Acessar Painel da Scan';
-      headerNotice = 'Atualização de funções e permissões editoriais na equipe';
       break;
 
     case 'SCAN_MEMBER_REMOVED':
@@ -237,7 +220,6 @@ export function generateEmailHtml({
       badgeText = 'EQUIPE DA SCAN';
       defaultSubject = `[Scan] Alteração de Vínculo na Equipe: ${context || title}`;
       defaultCtaLabel = 'Ver Minhas Scans';
-      headerNotice = 'Atualização de vínculo como membro da Scan';
       break;
 
     case 'SCAN_OWNERSHIP_TRANSFER':
@@ -247,7 +229,6 @@ export function generateEmailHtml({
       badgeText = 'POSSE DA SCAN';
       defaultSubject = `[Scan] Transferência de Posse: ${context || title}`;
       defaultCtaLabel = 'Gerenciar Transferência na Scan';
-      headerNotice = 'Solicitação ou decisão sobre liderança máxima da Scan';
       break;
 
     case 'QC_ISSUE':
@@ -257,7 +238,6 @@ export function generateEmailHtml({
       badgeText = 'CONTROLE DE QUALIDADE';
       defaultSubject = `[Scan] Revisão de QC Pendente: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Verificar Observações de QC';
-      headerNotice = 'Revisão e apontamentos de qualidade do capítulo';
       break;
 
     case 'APPLICATION':
@@ -267,7 +247,6 @@ export function generateEmailHtml({
       badgeText = 'RECRUTAMENTO DE SCAN';
       defaultSubject = `[Scan] Nova Candidatura de Membro: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Avaliar Candidatura na Scan';
-      headerNotice = 'Nova inscrição de membro recebida para a equipe';
       break;
 
     case 'APPLICATION_RECEIVED':
@@ -277,7 +256,6 @@ export function generateEmailHtml({
       badgeText = 'INSCRIÇÃO RECEBIDA';
       defaultSubject = `[Project Nox] Inscrição recebida${context ? ` — ${context}` : ''}`;
       defaultCtaLabel = 'Acompanhar na Página da Scan';
-      headerNotice = 'Sua candidatura foi registrada e aguarda avaliação pela equipe';
       break;
 
     case 'APPLICATION_APPROVED':
@@ -287,7 +265,6 @@ export function generateEmailHtml({
       badgeText = 'INSCRIÇÃO APROVADA';
       defaultSubject = `[Project Nox] Parabéns! Sua inscrição foi aprovada${context ? ` — ${context}` : ''}`;
       defaultCtaLabel = 'Acessar Painel da Equipe';
-      headerNotice = 'Bem-vindo(a) à equipe de produção no Project Nox';
       break;
 
     case 'APPLICATION_UPDATE':
@@ -297,7 +274,6 @@ export function generateEmailHtml({
       badgeText = 'RESPOSTA DE RECRUTAMENTO';
       defaultSubject = `[Scan] Atualização da sua Candidatura: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Ver Detalhes da Candidatura';
-      headerNotice = 'Atualização oficial do seu processo seletivo';
       break;
 
     case 'MURAL_POST':
@@ -307,7 +283,6 @@ export function generateEmailHtml({
       badgeText = 'MURAL DA SCAN';
       defaultSubject = `[Scan] Comunicado no Mural: ${context ? context + ' — ' : ''}${title}`;
       defaultCtaLabel = 'Abrir Mural da Equipe';
-      headerNotice = 'Comunicado interno para os membros da equipe';
       break;
 
     // -------------------------------------------------------------------------
@@ -322,7 +297,6 @@ export function generateEmailHtml({
         ? `${actorName} mencionou você no chat${context ? ` (${context})` : ''} — Project Nox`
         : `Você recebeu uma menção no chat${context ? ` (${context})` : ''} — Project Nox`;
       defaultCtaLabel = 'Abrir Mensagem no Chat';
-      headerNotice = 'Você foi citado(a) diretamente no chat interno da equipe';
       break;
 
     case 'ROLE_MENTION':
@@ -334,7 +308,6 @@ export function generateEmailHtml({
         ? `${actorName} mencionou seu cargo no Project Nox`
         : `Menção destinada ao seu cargo no Project Nox`;
       defaultCtaLabel = 'Ver Mensagem da Equipe';
-      headerNotice = 'Chamado coletivo para a sua função na scan';
       break;
 
     case 'SYSTEM':
@@ -345,7 +318,6 @@ export function generateEmailHtml({
       badgeText = 'COMUNICADO OFICIAL';
       defaultSubject = `[Project Nox] ${title}`;
       defaultCtaLabel = 'Acessar no Project Nox';
-      headerNotice = 'Informativo institucional da administração';
       break;
 
     // -------------------------------------------------------------------------
@@ -358,7 +330,6 @@ export function generateEmailHtml({
       badgeText = 'CONFIRMAÇÃO DE CADASTRO';
       defaultSubject = 'Boas-vindas ao Project Nox — Confirme seu e-mail';
       defaultCtaLabel = 'Confirmar Meu E-mail';
-      headerNotice = 'Acesso pessoal à plataforma Project Nox';
       break;
 
     case 'AUTH_RECOVERY':
@@ -368,7 +339,6 @@ export function generateEmailHtml({
       badgeText = 'RECUPERAÇÃO DE CONTA';
       defaultSubject = 'Recupere o acesso à sua conta — Project Nox';
       defaultCtaLabel = 'Redefinir Minha Senha';
-      headerNotice = 'Segurança e controle de acesso à sua conta';
       break;
 
     case 'AUTH_EMAIL_CHANGE':
@@ -378,12 +348,20 @@ export function generateEmailHtml({
       badgeText = 'ALTERAÇÃO DE E-MAIL';
       defaultSubject = 'Confirme seu novo endereço de e-mail — Project Nox';
       defaultCtaLabel = 'Confirmar Novo E-mail';
-      headerNotice = 'Atualização de credenciais de acesso';
       break;
 
     // -------------------------------------------------------------------------
     // 6. Alertas Críticos de Segurança da Conta
     // -------------------------------------------------------------------------
+    case 'ACCOUNT_EMAIL_CHANGE_NOTICE':
+      badgeColor = '#ef4444'; // Red Security Alert
+      badgeBg = 'rgba(239, 68, 68, 0.14)';
+      badgeBorder = 'rgba(239, 68, 68, 0.4)';
+      badgeText = 'ALERTA DE SEGURANÇA';
+      defaultSubject = '[Project Nox] Aviso de Alteração de E-mail da Conta';
+      defaultCtaLabel = 'Verificar Segurança da Minha Conta';
+      break;
+
     case 'SECURITY_PASSWORD_CHANGED':
       badgeColor = '#ef4444'; // Red Security Alert
       badgeBg = 'rgba(239, 68, 68, 0.14)';
@@ -391,7 +369,6 @@ export function generateEmailHtml({
       badgeText = 'ALERTA DE SEGURANÇA';
       defaultSubject = '[Project Nox] Alerta de Segurança: Senha Alterada com Sucesso';
       defaultCtaLabel = 'Verificar Segurança da Minha Conta';
-      headerNotice = 'Alteração de credenciais críticas na sua conta';
       break;
 
     case 'ACCOUNT_STATUS_CHANGED':
@@ -401,7 +378,6 @@ export function generateEmailHtml({
       badgeText = 'SITUAÇÃO DA CONTA';
       defaultSubject = `[Project Nox] ${title}`;
       defaultCtaLabel = 'Acessar Project Nox';
-      headerNotice = 'Comunicação oficial sobre a situação da sua conta';
       break;
 
     case 'SECURITY_SESSIONS_REVOKED':
@@ -411,7 +387,6 @@ export function generateEmailHtml({
       badgeText = 'ALERTA DE SEGURANÇA';
       defaultSubject = '[Project Nox] Sessões da Sua Conta Foram Encerradas';
       defaultCtaLabel = 'Verificar Segurança da Minha Conta';
-      headerNotice = 'Todas as sessões anteriores da sua conta foram revogadas';
       break;
 
     case 'SECURITY_2FA_ENABLED':
@@ -421,7 +396,6 @@ export function generateEmailHtml({
       badgeText = 'SEGURANÇA DA CONTA';
       defaultSubject = '[Project Nox] Autenticação em Duas Etapas (2FA) Ativada';
       defaultCtaLabel = 'Gerenciar Segurança da Conta';
-      headerNotice = 'Proteção adicional ativada no acesso à sua conta';
       break;
 
     case 'SECURITY_2FA_DISABLED':
@@ -431,7 +405,6 @@ export function generateEmailHtml({
       badgeText = 'ALERTA DE SEGURANÇA';
       defaultSubject = '[Project Nox] Alerta de Segurança: Autenticação 2FA Desativada';
       defaultCtaLabel = 'Revisar Segurança da Minha Conta';
-      headerNotice = 'A proteção em duas etapas foi removida da sua conta';
       break;
 
     case 'SECURITY_RECOVERY_CODES_REGENERATED':
@@ -441,7 +414,6 @@ export function generateEmailHtml({
       badgeText = 'SEGURANÇA DA CONTA';
       defaultSubject = '[Project Nox] Códigos de Recuperação do 2FA Regenerados';
       defaultCtaLabel = 'Verificar Segurança da Minha Conta';
-      headerNotice = 'Novos códigos de recuperação foram emitidos e os anteriores invalidados';
       break;
 
     default:
@@ -486,7 +458,11 @@ export function generateEmailHtml({
   const currentYear = new Date().getFullYear();
   const cleanBaseUrl = baseUrl.replace(/\/$/, '');
   const logoUrl = `${cleanBaseUrl}/brand/nox-logo-email.png`;
-  const isMandatorySecurity = type.startsWith('AUTH_') || type.startsWith('SECURITY_') || type === 'ACCOUNT_STATUS_CHANGED';
+  const isMandatorySecurity =
+    type.startsWith('AUTH_') ||
+    type.startsWith('SECURITY_') ||
+    type === 'ACCOUNT_STATUS_CHANGED' ||
+    type === 'ACCOUNT_EMAIL_CHANGE_NOTICE';
   const preheaderSource = `${badgeText} — ${title}. ${body}`.replace(/\s+/g, ' ').trim();
   const preheaderText = preheaderSource.length > 140 ? `${preheaderSource.slice(0, 137)}...` : preheaderSource;
 
@@ -589,11 +565,6 @@ export function generateEmailHtml({
                 </span>
               </div>
 
-              ${headerNotice ? `
-              <div style="margin: 12px auto 0 auto; font-size: 12px; color: #cbd5e1; text-align: center; max-width: 440px; line-height: 1.45;">
-                ${escapeHtml(headerNotice)}
-              </div>
-              ` : ''}
 
             </td>
           </tr>
