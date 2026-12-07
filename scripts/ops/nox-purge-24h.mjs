@@ -13,6 +13,7 @@
  */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -511,7 +512,14 @@ async function defaultPgLookupManualJob(jobId) {
     throw new Error('DATABASE_URL_MISSING');
   }
   if (!pgPool) {
-    const pgMod = await import('pg');
+    let pgMod;
+    try {
+      pgMod = await import('pg');
+    } catch {
+      const fallbackPkg = process.env.NOX_PG_PACKAGE_JSON || '/srv/project-nox/current/package.json';
+      const req = createRequire(fallbackPkg);
+      pgMod = req('pg');
+    }
     const Pool = pgMod.default?.Pool || pgMod.Pool;
     pgPool = new Pool({ connectionString: connStr, max: 2, connectionTimeoutMillis: 4000, query_timeout: 5000 });
   }
