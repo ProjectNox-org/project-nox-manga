@@ -97,7 +97,14 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       event.url.pathname === '/api/mihon/progress' &&
       !originHeader &&
       /^Bearer\s+[A-Za-z0-9_-]+$/i.test(event.request.headers.get('authorization') || '');
-    if (!isInternal && !isMihonBearerApi && originHeader !== event.url.origin) error(403, 'Origem inválida');
+    const isEmailWebhook =
+      event.request.method === 'POST' &&
+      /^\/api\/webhooks\/email\/(brevo|sender|sendpulse)$/.test(event.url.pathname) &&
+      !originHeader &&
+      !extractFullAuthCookie(event.cookies.getAll());
+    if (!isInternal && !isMihonBearerApi && !isEmailWebhook && originHeader !== event.url.origin) {
+      error(403, 'Origem inválida');
+    }
     const isScanProductionUpload = event.url.pathname === '/api/scan/production/upload';
     const max = isScanProductionUpload
       ? 524_288_000 // 500 MB for private pipeline RAWs and artifacts
