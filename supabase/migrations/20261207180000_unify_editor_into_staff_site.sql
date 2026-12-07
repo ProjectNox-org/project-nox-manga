@@ -151,6 +151,13 @@ BEGIN
     AND storage_ready = false
     AND created_at < now() - interval '5 minutes';
 
+  -- Free storage cap ONLY for supabase provider (not applied to telegram)
+  IF p_provider = 'supabase' AND (
+    SELECT coalesce(sum(bytes), 0) FROM public.media WHERE provider = 'supabase'
+  ) + p_bytes > 750000000 THEN
+    RAISE EXCEPTION 'A reserva de armazenamento gratuito foi atingida';
+  END IF;
+
   INSERT INTO public.media(
     id, provider, provider_key, mime, width, height, bytes, sha256, created_by, storage_ready, purpose
   ) VALUES (
@@ -158,6 +165,9 @@ BEGIN
   );
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.reserve_media(uuid,uuid,text,text,integer,integer,integer,text,text) FROM public,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.reserve_media(uuid,uuid,text,text,integer,integer,integer,text,text) TO service_role;
 
 -- 5. Update media RLS policies when present (Supabase / pg_policies parity)
 DO $do$
