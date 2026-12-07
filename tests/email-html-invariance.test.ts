@@ -138,4 +138,38 @@ describe('Rule II: Approved HTML & visual identity invariance across Brevo, Send
     expect(decodedNotice).toBe(noticeHtml);
     expect(decodedNotice).toContain('https://projectnox.org/brand/nox-logo-email.png');
   });
+
+  it('strips List-Unsubscribe headers on mandatory security notifications across providers', async () => {
+    const capturedHeaders: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: any, init: any) => {
+        const parsed = JSON.parse(String(init.body));
+        capturedHeaders.push(parsed.headers || parsed.email?.headers || null);
+        return new Response(JSON.stringify({ messageId: 'sec-1', id: 'sec-1' }), { status: 201 });
+      })
+    );
+
+    const rendered = generateEmailHtml({
+      type: 'ACCOUNT_EMAIL_CHANGE_NOTICE',
+      title: 'Aviso de alteração de e-mail',
+      body: 'Seu e-mail foi atualizado.',
+      deepLink: '/me?tab=security'
+    });
+
+    await sendTransactionalEmail({
+      eventType: 'ACCOUNT_EMAIL_CHANGE_NOTICE',
+      toEmail: 'old@gmail.com',
+      subject: rendered.subject,
+      htmlContent: rendered.html,
+      textContent: rendered.text,
+      customHeaders: {
+        'List-Unsubscribe': '<https://projectnox.org/unsubscribe>',
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+        'X-Custom-Keep': 'true'
+      }
+    });
+
+    expect(capturedHeaders[0]).toEqual({ 'X-Custom-Keep': 'true' });
+  });
 });

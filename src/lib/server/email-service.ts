@@ -114,11 +114,39 @@ async function dispatchToProvider(
   return hasBrevoPlatformOverride ? sendBrevoEmail(common, params.platformEnv) : sendBrevoEmail(common);
 }
 
+const MANDATORY_SECURITY_PREFIXES = ['AUTH_', 'SECURITY_'] as const;
+const MANDATORY_SECURITY_TYPES = new Set(['ACCOUNT_STATUS_CHANGED', 'ACCOUNT_EMAIL_CHANGE_NOTICE']);
+
+function isMandatorySecurityEvent(eventType: string): boolean {
+  const normalized = String(eventType || '').trim().toUpperCase();
+  return (
+    MANDATORY_SECURITY_TYPES.has(normalized) ||
+    MANDATORY_SECURITY_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  );
+}
+
+function sanitizeOutboundHeaders(
+  eventType: string,
+  headers?: Record<string, string>
+): Record<string, string> | undefined {
+  if (!headers) return undefined;
+  const mandatory = isMandatorySecurityEvent(eventType);
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (mandatory && /^list-unsubscribe(-post)?$/i.test(k.trim())) {
+      continue;
+    }
+    out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Central deterministic email router & dispatcher.
  * - Preserves Rule I: Scans, Staff, Tickets, Moderation & Admin events go EXCLUSIVELY through Sender (never fallback).
  * - Preserves Rule II: HTML & text content pass unmodified to the chosen adapter.
  * - Never sends expired time-bound tokens (password recovery / email confirmation / email change).
+ * - Never attaches List-Unsubscribe headers on mandatory security notifications.
  * - Never logs recipient email addresses, secrets, tokens or bodies.
  */
 export async function sendTransactionalEmail(
@@ -168,7 +196,12 @@ export async function sendTransactionalEmail(
     entityType: params.entityType
   });
 
-  const primary = (await dispatchToProvider(chosenProvider, params)) ?? {
+  const sanitizedParams: SendTransactionalEmailParams = {
+    ...params,
+    customHeaders: sanitizeOutboundHeaders(route.eventType, params.customHeaders)
+  };
+
+  const primary = (await dispatchToProvider(chosenProvider, sanitizedParams)) ?? {
     success: false,
     status: 500,
     provider: chosenProvider,
@@ -207,7 +240,7 @@ export async function sendTransactionalEmail(
     isPreAcceptanceFallbackEligible(primaryNormalized)
   ) {
     const fallbackProvider = route.fallbackProvider;
-    const secondary = (await dispatchToProvider(fallbackProvider, params)) ?? {
+    const secondary = (await dispatchToProvider(fallbackProvider, sanitizedParams)) ?? {
       success: false,
       status: 500,
       provider: fallbackProvider,
