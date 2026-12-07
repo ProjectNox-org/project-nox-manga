@@ -220,7 +220,8 @@ describe('account actions', () => {
       email: 'reader@example.invalid',
       emailConfirm: 'reader@example.invalid',
       password: 'long-password',
-      passwordConfirm: 'long-password'
+      passwordConfirm: 'long-password',
+      acceptTerms: 'on'
     });
     expect(await actions.default(e)).toMatchObject({ success: true });
     expect(mocks.registerWithPostgres).toHaveBeenCalledWith(
@@ -228,9 +229,26 @@ describe('account actions', () => {
       'long-password',
       'reader_qa',
       'Reader QA',
-      undefined
+      undefined,
+      { termsVersion: '2026-12-07', privacyVersion: '2026-12-07' }
     );
     expect(mocks.claimInvite).not.toHaveBeenCalled();
+  });
+
+  it('requires explicit Terms of Use acceptance during signup', async () => {
+    const e = event('cadastrar', {
+      displayName: 'Reader QA',
+      username: 'reader_qa',
+      email: 'reader@example.invalid',
+      emailConfirm: 'reader@example.invalid',
+      password: 'long-password',
+      passwordConfirm: 'long-password'
+    });
+    expect(await actions.default(e)).toMatchObject({
+      status: 400,
+      data: { message: 'Você precisa aceitar os Termos de Uso para criar sua conta.' }
+    });
+    expect(mocks.registerWithPostgres).not.toHaveBeenCalled();
   });
 
   it('validates displayName, reserved handles, email confirmation and password confirmation on signup', async () => {

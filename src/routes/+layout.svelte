@@ -581,6 +581,7 @@
 
       <div class="footer-links">
         <a href="/dmca">DMCA</a>
+        <a href="/termos">Termos</a>
         <a href="/privacidade">Privacidade</a>
         <a href="/sobre">Sobre Nox</a>
       </div>

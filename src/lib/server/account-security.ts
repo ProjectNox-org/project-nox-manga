@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { executePostgresSql, withPostgresTransaction } from './postgres';
 import { getAuthSecret, signSessionJwt, verifySessionJwt } from './postgres-auth';
 import { enqueueAccountEmailNotice } from './account-email-outbox';
+import { formatRecipientGreetingName } from './recipient-identity';
 
 const key = (env?: any) => createHash('sha256').update(`nox-totp-v1:${getAuthSecret(env)}`).digest();
 export function encryptSecret(secret: string, env?: any): string {
@@ -100,9 +101,16 @@ export async function applyEmailChange({ userId, newEmail, oldEmail, fingerprint
       if (res.rowCount !== 1) return false;
       // Email is an authentication factor: retire every existing session in the same commit.
       await client.query(`UPDATE public.member_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
+      const memRes = await client
+        .query(`SELECT NULLIF(BTRIM(display_name), '') AS display_name, NULLIF(LTRIM(BTRIM(username), '@'), '') AS username FROM public.members WHERE id = $1 LIMIT 1`, [userId])
+        .catch(() => ({ rows: [] as any[] }));
+      const memRow = memRes?.rows?.[0];
+      const recipientName = memRow
+        ? formatRecipientGreetingName({ displayName: memRow.display_name, username: memRow.username })
+        : undefined;
       // The security notice row commits with the swap or not at all. Fail-closed
       // is deliberate: losing the notice would leave the change silent.
-      await enqueueAccountEmailNotice(client, { userId, oldEmail, newEmail, fingerprint });
+      await enqueueAccountEmailNotice(client, { userId, oldEmail, newEmail, fingerprint, recipientName });
       // Clear any pending email-change banner row when the table is provisioned.
       const pendingTbl = await client.query(`SELECT to_regclass('public.member_pending_email_changes') AS tbl`).catch(() => ({ rows: [{ tbl: null }] }));
       if (pendingTbl.rows?.[0]?.tbl) {

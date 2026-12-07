@@ -19,6 +19,7 @@ import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgre
 import { sendTransactionalEmail } from '$lib/server/email-service';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName } from '$lib/server/recipient-identity';
+import { TERMS_VERSION, PRIVACY_VERSION } from '$lib/legal';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { checkAuthRateLimit } from '$lib/server/auth-rate-limit';
 import { checkAuthAttemptAbuse, checkCanonicalAuthSubjectAbuse } from '$lib/server/auth-abuse-limit';
@@ -396,10 +397,17 @@ export const actions = {
       if (!passwordConfirm || password !== passwordConfirm) {
         return fail(400, { message: 'As duas senhas digitadas precisam ser iguais.' });
       }
+      const rawAcceptTerms = String(f.get('acceptTerms') ?? f.get('accept_terms') ?? '').trim().toLowerCase();
+      if (!['on', 'true', '1', 'yes', 'sim'].includes(rawAcceptTerms)) {
+        return fail(400, { message: 'Você precisa aceitar os Termos de Uso para criar sua conta.' });
+      }
 
       // 1. Authoritative direct YugabyteDB registration
       const registrationData = { username: handleValidation.username };
-      const ybReg = await registerWithPostgres(email, password, registrationData.username, displayName, platform?.env);
+      const ybReg = await registerWithPostgres(email, password, registrationData.username, displayName, platform?.env, {
+        termsVersion: TERMS_VERSION,
+        privacyVersion: PRIVACY_VERSION
+      });
       if (ybReg.success && ybReg.user) {
         try {
           const secret = getAuthSecret(platform?.env);

@@ -22,6 +22,7 @@ import { ensureImporterPanelWarmerBooted } from '$lib/server/importer-panel-warm
 const PUBLIC_ROUTES: Array<{ pattern: RegExp; methods: string[] }> = [
   { pattern: /^\/sobre\/?$/, methods: ['GET', 'HEAD'] },
   { pattern: /^\/privacidade\/?$/, methods: ['GET', 'HEAD'] },
+  { pattern: /^\/termos\/?$/, methods: ['GET', 'HEAD'] },
   { pattern: /^\/dmca\/?$/, methods: ['GET', 'HEAD'] },
   // Local-only logout explicitly states that the server session is not revoked.
   { pattern: /^\/logout-local\/?$/, methods: ['GET', 'HEAD', 'POST'] }

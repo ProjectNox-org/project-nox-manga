@@ -2,6 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { getEnvValue, type EmailProviderId } from '$lib/server/email-guard';
+import { recordRecipientSuppression } from '$lib/server/email-quota-control';
 import { executePostgresSql } from '$lib/server/postgres';
 
 const VALID_PROVIDERS = new Set<EmailProviderId>(['brevo', 'sendpulse', 'mailjet', 'resend']);
@@ -266,19 +267,61 @@ function extractMessageIdForProvider(provider: EmailProviderId, item: any): stri
   return '';
 }
 
-function extractWebhookEvents(provider: EmailProviderId, payload: any): Array<{ messageId: string; event: string }> {
+function extractRecipientEmailFromItem(item: any): string | undefined {
+  const candidates = [
+    item?.email,
+    item?.recipient,
+    item?.Recipient,
+    item?.to_email,
+    item?.data?.email,
+    Array.isArray(item?.data?.to) ? item.data.to[0] : item?.data?.to,
+    Array.isArray(item?.to) ? item.to[0] : item?.to
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim())) {
+      return raw.trim().toLowerCase();
+    }
+  }
+  return undefined;
+}
+
+function classifySuppressionFromEvent(
+  rawEvent: string
+): { reason: 'HARD_BOUNCE' | 'SPAM_COMPLAINT' | 'PROVIDER_UNSUBSCRIBED'; blocksMandatory: boolean } | null {
+  const ev = String(rawEvent || '').trim().toLowerCase();
+  if (!ev) return null;
+  if (['hard_bounce', 'email.bounced', 'message.bounced', 'bounces/new', 'bounce'].includes(ev)) {
+    return { reason: 'HARD_BOUNCE', blocksMandatory: true };
+  }
+  if (['spam', 'spam_complaint', 'complaint', 'email.complained'].includes(ev)) {
+    return { reason: 'SPAM_COMPLAINT', blocksMandatory: true };
+  }
+  if (['unsub', 'unsubscribed', 'unsubscribe'].includes(ev)) {
+    return { reason: 'PROVIDER_UNSUBSCRIBED', blocksMandatory: false };
+  }
+  return null;
+}
+
+function extractWebhookEvents(
+  provider: EmailProviderId,
+  payload: any
+): Array<{ messageId: string; event: string; recipientEmail?: string }> {
   const items = Array.isArray(payload)
     ? payload
     : Array.isArray(payload?.events)
       ? payload.events
       : [payload];
-  const out: Array<{ messageId: string; event: string }> = [];
+  const out: Array<{ messageId: string; event: string; recipientEmail?: string }> = [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const messageId = extractMessageIdForProvider(provider, item);
     const rawEvent = item.event || item.event_type || item.type || item.status || item?.data?.event;
     if (messageId && typeof rawEvent === 'string' && rawEvent.trim()) {
-      out.push({ messageId, event: rawEvent.trim().slice(0, 64) });
+      out.push({
+        messageId,
+        event: rawEvent.trim().slice(0, 64),
+        recipientEmail: extractRecipientEmailFromItem(item)
+      });
     }
   }
   return out;
@@ -324,6 +367,18 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
   let updated = 0;
 
   for (const ev of events) {
+    const sup = classifySuppressionFromEvent(ev.event);
+    if (sup && ev.recipientEmail) {
+      await recordRecipientSuppression({
+        recipientEmail: ev.recipientEmail,
+        provider,
+        reason: sup.reason,
+        blocksMandatory: sup.blocksMandatory,
+        lastEvent: ev.event,
+        platformEnv
+      }).catch(() => {});
+    }
+
     const mapped = mapProviderEventToDeliveryStatus(ev.event);
     if (!mapped.deliveryStatus) continue;
     const rank = mapped.rank || deliveryStatusRank(mapped.deliveryStatus);
