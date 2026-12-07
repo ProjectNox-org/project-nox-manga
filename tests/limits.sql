@@ -15,7 +15,7 @@ set local role postgres;
 update auth.users set email_confirmed_at=now() where id='11000002-0000-4000-8000-000000000002';
 set local role authenticated;
 select pg_temp.assert_true(public.claim_editor_invite(),'verified exact email can claim');
-select pg_temp.assert_true(public.current_role()='EDITOR','invitation grants editor only');
+select pg_temp.assert_true(public.current_role()='STAFF_SITE','invitation grants staff_site only');
 select pg_temp.assert_true(not public.claim_editor_invite(),'invitation single use');
 do $$begin perform public.revoke_editor_invite('someone@example.invalid');raise exception 'FAIL: editor revoked invitation';exception when insufficient_privilege then null;end$$;
 do $$begin perform public.reserve_media(gen_random_uuid(),auth.uid(),'supabase','image/png',1,1,1,'hash','editorial');raise exception 'FAIL: direct client bypassed media server';exception when insufficient_privilege then null;end$$;

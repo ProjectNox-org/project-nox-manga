@@ -338,7 +338,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
     const memberUserIds = new Set(members.map((m: any) => m.id));
     const isViewerScanMember = Boolean(viewerId && memberUserIds.has(viewerId));
     const isViewerScanAdmin = members.some((m: any) => m.id === viewerId && ['OWNER', 'ADMIN'].includes(m.role));
-    const isViewerGlobalAdmin = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
+    const isViewerGlobalAdmin = ['ADMIN', 'STAFF_SITE'].includes(locals.role || '');
     const isPlatformOwner =
       ['ADMIN', 'STAFF_SITE'].includes(locals.role || '') ||
       (viewerId && viewerId === '732fbe87-5040-41fb-9983-0aedb2af44c8');
@@ -681,7 +681,7 @@ export const actions: Actions = {
     try {
       const result = await executePostgresSql<{ result: any }>(
         `SELECT public.moderate_scan_comment_ysql($1, $2, $3, $4) AS result`,
-        [commentId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), actionType],
+        [commentId, locals.user.id, ['ADMIN', 'STAFF_SITE'].includes(locals.role || ''), actionType],
         platform?.env
       );
       data = result.rows[0]?.result;

@@ -123,7 +123,7 @@ export const load = async ({
   platform?: App.Platform;
 }) => {
   // Original origin/main roles. GERENTE is a Scan-internal role, not a site role; do not admit it here.
-  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
     throw error(403, 'Acesso restrito à equipe');
   }
 

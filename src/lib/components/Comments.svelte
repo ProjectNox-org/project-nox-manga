@@ -99,11 +99,9 @@
       role === 'ADMIN' ||
       role === 'MODERATOR' ||
       role === 'STAFF_SITE' ||
-      role === 'EDITOR' ||
       (profile as any)?.role === 'ADMIN' ||
       (profile as any)?.role === 'MODERATOR' ||
-      (profile as any)?.role === 'STAFF_SITE' ||
-      (profile as any)?.role === 'EDITOR'
+      (profile as any)?.role === 'STAFF_SITE'
     )
   );
 

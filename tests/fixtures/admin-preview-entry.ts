@@ -7,7 +7,7 @@ const { default: Harness } = await import('./AdminPreviewHarness.svelte');
 
 const params = new URLSearchParams(window.location.search);
 const page = params.get('view') || 'dashboard';
-const role = (params.get('role') || 'ADMIN') as 'ADMIN' | 'EDITOR';
+const role = (params.get('role') || 'ADMIN') as 'ADMIN' | 'STAFF_SITE';
 
 mount(Harness, {
   target: document.getElementById('preview-root')!,

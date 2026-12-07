@@ -30,7 +30,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
   const userRole = memberRes.rows[0].role;
   const isScanLeader = ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole);
-  const isGlobalEditor = ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || '');
+  const isGlobalEditor = ['ADMIN', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
   const canReadAllApplicationAnswers = isScanLeader || locals.role === 'ADMIN';
 

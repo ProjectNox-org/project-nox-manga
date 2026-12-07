@@ -22,7 +22,7 @@ async function papel(pool, uid) {
 }
 
 export default async function denunciaRoutes(app, pool) {
-  const GESTAO = new Set(['ADMIN','STAFF_SITE','EDITOR','GERENTE']);
+  const GESTAO = new Set(['ADMIN','STAFF_SITE','GERENTE']);
 
   app.post('/api/report', async (req, reply) => {
     const u = await usuario(req, pool);

@@ -230,7 +230,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
   }
 
   const rawInventory = inventoryRes.rows || [];
-  const isViewerGlobalAdmin = ['ADMIN', 'MODERATOR', 'EDITOR'].includes(locals.role || '');
+  const isViewerGlobalAdmin = ['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '');
 
   const titleCtx = await loadUnifiedCosmeticsAndTitles(
     member,
@@ -399,7 +399,7 @@ export const actions = {
 
   moderateUserScans: async ({ request, locals, platform }: any) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
-    if (!['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
       return fail(403, { message: 'Acesso negado: permissão insuficiente.' });
     }
     const formData = await request.formData();

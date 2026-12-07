@@ -43,7 +43,7 @@ async function usuario(req, pool) {
   return rows[0] || null;
 }
 
-const STAFF_UPLOAD_ROLES = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE', 'EDITOR']);
+const STAFF_UPLOAD_ROLES = new Set(['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE']);
 
 function scrubToken(s) {
   return String(s || '').replace(/bot\d{6,12}:[A-Za-z0-9_-]+/g, 'bot[REDACTED]');

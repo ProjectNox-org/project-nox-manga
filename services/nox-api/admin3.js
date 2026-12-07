@@ -9,7 +9,7 @@ export default async function admin3(app, pool) {
        where s.token = $1 and s.expires_at > now() limit 1`, [ck]);
     return r.rows[0] || null;
   };
-  const okPapel = (role) => ['ADMIN','STAFF_SITE','EDITOR','GERENTE'].includes(role);
+  const okPapel = (role) => ['ADMIN','STAFF_SITE','GERENTE'].includes(role);
   app.get('/api/admin/obra/:id', async (req, reply) => {
     const u = await papel(req);
     reply.header('cache-control', 'no-store');

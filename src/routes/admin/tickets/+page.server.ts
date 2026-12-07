@@ -29,7 +29,7 @@ const REPORTS_PAGE = 100;
 const MODERATION_TARGETS = ['COMMENT', 'USER'];
 
 export const load: PageServerLoad = async ({ locals, url, platform }) => {
-  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR', 'GERENTE'].includes(locals.role || '')) {
+  if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin/tickets');
   }
 
@@ -854,7 +854,7 @@ export const actions: Actions = {
 
     const staff = await executePostgresSql(
       `SELECT 1 FROM public.access_roles WHERE user_id = $1 AND role = ANY($2::text[]) AND NOT COALESCE(suspended, false)`,
-      [assigneeId, ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR']],
+      [assigneeId, ['ADMIN', 'MODERATOR', 'STAFF_SITE']],
       platform?.env
     );
     if (!staff.rows[0]) return fail(400, { error: 'Essa pessoa não é Staff ativa do site.' });
@@ -1287,7 +1287,7 @@ export const actions: Actions = {
   },
 
   claimTicket: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
       return fail(403, { message: 'Não autorizado.' });
     }
 
@@ -1390,7 +1390,7 @@ export const actions: Actions = {
   },
 
   releaseTicket: async ({ request, locals, platform }) => {
-    if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'].includes(locals.role || '')) {
+    if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
       return fail(403, { message: 'Não autorizado.' });
     }
 

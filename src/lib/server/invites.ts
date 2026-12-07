@@ -57,7 +57,7 @@ export async function claimInvite(locals: App.Locals, platformEnv?: any) {
     );
     if (inviteRes.rows && inviteRes.rows.length > 0) {
       const updated = await executePostgresSql<{ user_id: string }>(
-        `UPDATE public.access_roles SET role = 'EDITOR' WHERE user_id = $1 AND role = 'USER' RETURNING user_id;`,
+        `UPDATE public.access_roles SET role = 'STAFF_SITE' WHERE user_id = $1 AND role = 'USER' RETURNING user_id;`,
         [locals.user.id],
         platformEnv
       );
@@ -72,13 +72,13 @@ export async function claimInvite(locals: App.Locals, platformEnv?: any) {
           recipientUserId: locals.user.id,
           actorUserId: null,
           type: 'STAFF_ROLE_UPDATED',
-          title: 'Promoção confirmada: Editor no Project Nox',
-          body: 'Seu convite para Editor foi ativado com sucesso. Você já pode acessar as ferramentas editoriais.',
+          title: 'Promoção confirmada: Staff do Site no Project Nox',
+          body: 'Seu convite para a equipe do site foi ativado com sucesso. Você já pode acessar as ferramentas editoriais.',
           deepLink: '/admin',
-          context: 'Editor',
+          context: 'Staff do Site',
           meta: {
             'Cargo anterior': 'Leitor',
-            'Novo cargo': 'Editor'
+            'Novo cargo': 'Staff do Site'
           },
           priority: 'HIGH',
           platform: platformEnv ? { env: platformEnv } : undefined

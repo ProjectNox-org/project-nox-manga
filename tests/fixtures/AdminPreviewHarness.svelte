@@ -11,7 +11,7 @@
   import Scans from '../../src/routes/admin/scans/+page.svelte';
   import storageData from './storage-preview-data.json';
 
-  let { page = 'dashboard', role = 'ADMIN' } = $props<{ page?: string; role?: 'ADMIN' | 'EDITOR' }>();
+  let { page = 'dashboard', role = 'ADMIN' } = $props<{ page?: string; role?: 'ADMIN' | 'STAFF_SITE' }>();
 
   let baseData = $derived({
     profile: {
@@ -210,7 +210,7 @@
         id: 'm-2',
         username: 'kuro_editor',
         display_name: 'Kuro Staff',
-        access_roles: { role: 'EDITOR', suspended: false }
+        access_roles: { role: 'STAFF_SITE', suspended: false }
       },
       {
         id: 'm-3',
@@ -367,7 +367,7 @@
     isAdmin: role === 'ADMIN',
     staff: [
       { userId: 'usr-1', displayName: 'Awerkori', username: 'awerkori', avatarId: null, role: 'ADMIN', createdAt: '2026-01-01T00:00:00Z', suspended: false, xp: 1200 },
-      { userId: 'usr-2', displayName: 'Vitor Editor', username: 'vitor', avatarId: null, role: 'EDITOR', createdAt: '2026-02-01T00:00:00Z', suspended: false, xp: 450 }
+      { userId: 'usr-2', displayName: 'Vitor Editor', username: 'vitor', avatarId: null, role: 'STAFF_SITE', createdAt: '2026-02-01T00:00:00Z', suspended: false, xp: 450 }
     ],
     counts: { total: 2, admins: 1, editors: 1, suspended: 0 }
   });

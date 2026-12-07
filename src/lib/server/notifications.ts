@@ -985,13 +985,13 @@ export async function getAdminAndModeratorUserIds(platformEnv?: any): Promise<st
 }
 
 /**
- * Busca todos os membros com acesso editorial/staff (ADMIN, MODERATOR, STAFF_SITE e EDITOR não suspensos)
+ * Busca todos os membros com acesso editorial/staff (ADMIN, MODERATOR e STAFF_SITE não suspensos)
  * Garante lista única de IDs sem repetição, mesmo se um usuário possuir múltiplos papéis
  */
 export async function getStaffAndAdminUserIds(platformEnv?: any): Promise<string[]> {
   try {
     const res = await executePostgresSql(
-      `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR') AND suspended = false;`,
+      `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE') AND suspended = false;`,
       [],
       platformEnv
     );

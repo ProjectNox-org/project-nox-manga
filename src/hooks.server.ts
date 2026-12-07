@@ -289,7 +289,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
         }
       });
     }
-    if (!['STAFF_SITE', 'MODERATOR', 'ADMIN', 'EDITOR', 'GERENTE'].includes(event.locals.role || '')) {
+    if (!['STAFF_SITE', 'MODERATOR', 'ADMIN', 'GERENTE'].includes(event.locals.role || '')) {
       // No panel access at all: 'Voltar ao painel' would loop back into this 403.
       return adminForbidden(event.request, 'Esta área é exclusiva da equipe editorial.', { href: '/', label: 'Voltar ao início' });
     }

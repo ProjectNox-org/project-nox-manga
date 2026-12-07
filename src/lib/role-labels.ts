@@ -6,10 +6,10 @@
 export type CanonicalSiteRole = 'ADMIN' | 'MODERATOR' | 'STAFF_SITE' | 'USER';
 
 // Global panel permission policy (owner decision 2026-12-03, OBS-007). Líder (ADMIN) > Moderador (MODERATOR)
-// > Staff (STAFF_SITE/EDITOR). MODERATOR is a global administrator just below the Líder; GERENTE is a
+// > Staff do Site (STAFF_SITE). MODERATOR is a global administrator just below the Líder; GERENTE is a
 // Scan-internal role and is deliberately absent. Owner-only operations keep checking role === 'ADMIN'.
 /** Editorial and operational work: works, chapters, tags, shop, Importer, staff previews, reports. */
-export const SITE_STAFF_ROLES = ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR'] as const;
+export const SITE_STAFF_ROLES = ['ADMIN', 'MODERATOR', 'STAFF_SITE'] as const;
 /** Global administration: health, rankings, members and staff management, moderation, ticket overrides. */
 export const SITE_ADMIN_ROLES = ['ADMIN', 'MODERATOR'] as const;
 export const isSiteStaffRole = (role?: string | null) => (SITE_STAFF_ROLES as readonly string[]).includes(role || '');
@@ -51,7 +51,7 @@ export function normalizeSiteRole(rawRole?: string | null): CanonicalSiteRole {
   const upper = String(rawRole || '').trim().toUpperCase();
   if (upper === 'ADMIN') return 'ADMIN';
   if (upper === 'MODERATOR') return 'MODERATOR';
-  if (upper === 'STAFF_SITE' || upper === 'EDITOR' || upper === 'GERENTE') return 'STAFF_SITE';
+  if (upper === 'STAFF_SITE' || upper === 'GERENTE') return 'STAFF_SITE';
   return 'USER';
 }
 
