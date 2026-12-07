@@ -29,7 +29,7 @@ describe('home view counters refresh', () => {
     expect(view).toContain("invalidatePostgresLkgPrefix('home_most_read')");
     expect(view).toContain("invalidatePostgresLkgPrefix('recent_releases_')");
     const callIdx = view.indexOf('invalidateHomePublicCache()');
-    const returnIdx = view.indexOf('if (yugabyteCounted)');
+    const returnIdx = view.indexOf('if (postgresCounted)');
     expect(returnIdx).toBeGreaterThan(-1);
     expect(callIdx).toBeGreaterThan(returnIdx);
   });

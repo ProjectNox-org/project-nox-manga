@@ -1,9 +1,9 @@
 import { json, error } from '@sveltejs/kit';
-import * as yugabyteModule from '$lib/server/postgres';
-const { executePostgresSql, fetchWorkFromPostgres, fetchWorkTagsFromPostgres, fetchCatalogFromPostgres } = yugabyteModule;
+import * as postgresModule from '$lib/server/postgres';
+const { executePostgresSql, fetchWorkFromPostgres, fetchWorkTagsFromPostgres, fetchCatalogFromPostgres } = postgresModule;
 
 export const GET = async ({ locals, params, url, platform }: any) => {
-  const runWithSession = yugabyteModule.withPostgresReadSession || ((_env: any, fn: any) => fn(_env));
+  const runWithSession = postgresModule.withPostgresReadSession || ((_env: any, fn: any) => fn(_env));
   return runWithSession(platform?.env, async (platformEnv: any) => {
     const parts = params.path.split('/');
     const page = Math.floor(Math.max(1, Math.min(10000, Number(url.searchParams.get('page')) || 1)));

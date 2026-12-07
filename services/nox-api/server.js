@@ -5,7 +5,8 @@ import pg from 'pg';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const { Pool } = pg;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 8, idleTimeoutMillis: 30000 });
+const API_POOL_MAX = Math.max(2, Math.min(8, Number(process.env.PG_POOL_MAX || 5) || 5));
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: API_POOL_MAX, idleTimeoutMillis: 30000 });
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 await app.register(cookie, { secret: process.env.COOKIE_SECRET });
 await import('./seguranca.js').then((m) => m.default(app));
@@ -178,5 +179,5 @@ await import('./social2.js').then((m) => m.default(app, pool));
   await import('./mihon.js').then((m) => m.default(app, pool));
 await import('./bib.js').then((m) => m.default(app, pool));
   await import('./social.js').then((m) => m.default(app, pool));
-await mediaRoutes(app, {});
+await mediaRoutes(app, { pool });
 await app.listen({ host: '127.0.0.1', port: Number(process.env.PORT || 3000) });

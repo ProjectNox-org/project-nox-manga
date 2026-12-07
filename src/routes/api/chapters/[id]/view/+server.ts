@@ -13,9 +13,9 @@ async function hashString(str: string): Promise<string> {
 }
 
 
-let yugabyteTableEnsured = false;
-async function ensureYugabyteViewsTable(platformEnv?: any) {
-  if (yugabyteTableEnsured) return;
+let postgresViewsTableEnsured = false;
+async function ensurePostgresViewsTable(platformEnv?: any) {
+  if (postgresViewsTableEnsured) return;
   try {
     await executePostgresSql(
       `CREATE TABLE IF NOT EXISTS public.chapter_views (
@@ -32,7 +32,7 @@ async function ensureYugabyteViewsTable(platformEnv?: any) {
       [],
       platformEnv
     );
-    yugabyteTableEnsured = true;
+    postgresViewsTableEnsured = true;
   } catch (err: any) {
     console.warn('[POSTGRES_VIEWS_TABLE_ENSURE]', err?.message || err);
   }
@@ -70,13 +70,13 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
   }
 
 
-  let yugabyteCounted = false;
+  let postgresCounted = false;
   let dbError: string | null = null;
   let row: any = null;
   let workViewsTotal = 0;
   let chapterViewsTotal = 0;
 
-  // 1. Authoritative recording in YugabyteDB in a SINGLE atomic CTE statement (1 round-trip instead of 5)
+  // 1. Authoritative recording in PostgreSQL 18 in a SINGLE atomic CTE statement (1 round-trip instead of 5)
   try {
     const runSingleRoundTrip = async (sessionEnv: any) =>
       executePostgresSql<{
@@ -140,7 +140,7 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
           return await runSingleRoundTrip(sessionEnv);
         } catch (err: any) {
           if (err?.code === '42P01') {
-            await ensureYugabyteViewsTable(sessionEnv);
+            await ensurePostgresViewsTable(sessionEnv);
             return await runSingleRoundTrip(sessionEnv);
           }
           throw err;
@@ -154,7 +154,7 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
       if (!row.recent && row.chapter_views_total !== null) {
         chapterViewsTotal = Number(row.chapter_views_total || 0);
         workViewsTotal = Number(row.work_views_total || 0);
-        yugabyteCounted = true;
+        postgresCounted = true;
       }
     }
   } catch (err: any) {
@@ -162,7 +162,7 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
     console.warn('[VIEW_POSTGRES_RECORD_ERROR]', dbError);
   }
 
-  if (yugabyteCounted) {
+  if (postgresCounted) {
     invalidateHomePublicCache();
     invalidateTrendingCache();
     // Bundles LKG da home ordenam/exibem views_total: nao podem sobreviver a uma view nova.
