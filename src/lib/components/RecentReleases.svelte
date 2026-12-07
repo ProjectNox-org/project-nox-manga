@@ -117,19 +117,34 @@
           <!-- Mini Cover Thumbnail -->
           <a href="/obra/{rel.workSlug}" class="cover-thumb-link" tabindex="-1">
             <div class="thumb-wrap">
-              <img
-                use:fallbackCover
-                use:deferImage={{ src: isEager ? null : thumbCover }}
-                src={isEager ? thumbCover : undefined}
-                alt={titleDecoded}
-                class="thumb-img"
-                class:blurred-cover={effectiveBlur}
-                width="68"
-                height="94"
-                loading={isEager ? "eager" : "lazy"}
-                fetchpriority={isEager ? "high" : "auto"}
-                decoding="async"
-              />
+              {#if isEager}
+                <img
+                  use:fallbackCover
+                  src={thumbCover}
+                  alt={titleDecoded}
+                  class="thumb-img"
+                  class:blurred-cover={effectiveBlur}
+                  width="68"
+                  height="94"
+                  loading="eager"
+                  fetchpriority="high"
+                  decoding="async"
+                />
+              {:else}
+                <img
+                  use:fallbackCover
+                  use:deferImage={{ src: thumbCover }}
+                  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
+                  alt={titleDecoded}
+                  class="thumb-img"
+                  class:blurred-cover={effectiveBlur}
+                  width="68"
+                  height="94"
+                  loading="lazy"
+                  fetchpriority="auto"
+                  decoding="async"
+                />
+              {/if}
               {#if isAdult}
                 <span class="adult-badge-mini">+18</span>
               {/if}

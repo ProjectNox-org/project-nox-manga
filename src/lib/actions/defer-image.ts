@@ -8,6 +8,9 @@ type DeferredImageOptions = {
 const DEFERRED_PLACEHOLDER_SRC =
   'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/%3E';
 
+const isPlaceholderSrc = (v: string | null | undefined) =>
+  !v || v === DEFERRED_PLACEHOLDER_SRC || v.startsWith('data:image/svg+xml,');
+
 // A page can contain dozens of covers with the same visibility threshold.
 // Share an observer for each margin instead of allocating one per image.
 type ObserverGroup = {
@@ -50,7 +53,7 @@ export function deferImage(node: HTMLImageElement, initial: DeferredImageOptions
   let unobserve: (() => void) | null = null;
   let options = initial;
   const initialSrcAttr = node.getAttribute('src');
-  let loaded = Boolean(initialSrcAttr && initialSrcAttr !== DEFERRED_PLACEHOLDER_SRC);
+  let loaded = Boolean(initialSrcAttr && !isPlaceholderSrc(initialSrcAttr));
 
   const stop = () => {
     unobserve?.();
@@ -59,7 +62,7 @@ export function deferImage(node: HTMLImageElement, initial: DeferredImageOptions
 
   const applyPlaceholder = () => {
     const currentAttr = node.getAttribute('src');
-    if (!currentAttr || currentAttr === DEFERRED_PLACEHOLDER_SRC) {
+    if (isPlaceholderSrc(currentAttr)) {
       node.dataset.deferred = 'true';
       if (currentAttr !== DEFERRED_PLACEHOLDER_SRC) {
         node.src = DEFERRED_PLACEHOLDER_SRC;
@@ -98,9 +101,9 @@ export function deferImage(node: HTMLImageElement, initial: DeferredImageOptions
         } else {
           observe();
         }
-      } else if (next.src && next.src !== previousSrc) {
-        // A keyed card can receive an updated cover after it was displayed.
-        // Keep the already-visible card current without observing it again.
+      } else if (next.src && (next.src !== previousSrc || isPlaceholderSrc(node.getAttribute('src')))) {
+        // A keyed card can receive an updated cover after it was displayed,
+        // or a reactive sibling binding update can leave a placeholder src.
         delete node.dataset.deferred;
         node.src = next.src;
       }
