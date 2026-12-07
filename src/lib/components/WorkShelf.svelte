@@ -383,19 +383,34 @@
           {@const metric = periodMetric(work)}
           <a href="/obra/{work.slug}" class="shelf-card">
             <div class="card-cover-box">
-              <img
-                use:fallbackCover
-                use:deferImage={{ src: isEager ? null : shelfCover, rootMargin: '800px 300px' }}
-                src={isEager ? shelfCover : undefined}
-                alt=""
-                class="card-img"
-                class:blurred-cover={effectiveBlur}
-                width="210"
-                height="300"
-                loading={isEager ? "eager" : "lazy"}
-                fetchpriority={priority}
-                decoding="async"
-              />
+              {#if isEager}
+                <img
+                  use:fallbackCover
+                  src={shelfCover}
+                  alt=""
+                  class="card-img"
+                  class:blurred-cover={effectiveBlur}
+                  width="210"
+                  height="300"
+                  loading="eager"
+                  fetchpriority={priority}
+                  decoding="async"
+                />
+              {:else}
+                <img
+                  use:fallbackCover
+                  use:deferImage={{ src: shelfCover, rootMargin: '800px 300px' }}
+                  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
+                  alt=""
+                  class="card-img"
+                  class:blurred-cover={effectiveBlur}
+                  width="210"
+                  height="300"
+                  loading="lazy"
+                  fetchpriority="auto"
+                  decoding="async"
+                />
+              {/if}
               <div class="card-glow"></div>
 
               <!-- Top-Left Views + Top-Right Kind Badges (flex-wrapping prevents overlap on narrow cards) -->

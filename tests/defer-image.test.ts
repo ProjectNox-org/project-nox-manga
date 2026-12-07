@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deferImage } from '../src/lib/actions/defer-image';
 
@@ -74,5 +76,36 @@ describe('deferred cover loading', () => {
     expect(node.src).toBe('/new');
     expect(FakeObserver.instances).toHaveLength(1);
     action.destroy();
+  });
+
+  it('observes SSR static svg placeholder, survives reactive updates without losing src, and guards Svelte templates', () => {
+    vi.stubGlobal('IntersectionObserver', FakeObserver);
+    const node = {
+      src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E",
+      dataset: {},
+      getAttribute() { return this.src || null; }
+    } as unknown as HTMLImageElement;
+    const action = deferImage(node, { src: '/cover-a' });
+    expect(node.dataset.deferred).toBe('true');
+    expect(FakeObserver.instances[0].observed.has(node)).toBe(true);
+    FakeObserver.instances[0].trigger(node);
+    expect(node.src).toBe('/cover-a');
+    expect(node.dataset.deferred).toBeUndefined();
+
+    // Simulate Svelte resetting src back to placeholder during sibling prop re-render (e.g. blurNsfw toggle)
+    node.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E";
+    action.update({ src: '/cover-a' });
+    expect(node.src).toBe('/cover-a');
+    action.destroy();
+
+    for (const relPath of [
+      '../src/lib/components/WorkShelf.svelte',
+      '../src/lib/components/WorkCard.svelte',
+      '../src/lib/components/RecentReleases.svelte',
+      '../src/routes/lancamentos/+page.svelte'
+    ]) {
+      const code = readFileSync(fileURLToPath(new URL(relPath, import.meta.url)), 'utf8');
+      expect(code).not.toMatch(/use:deferImage=\{[\s\S]{0,160}src=\{[^}]*:\s*undefined\s*\}/);
+    }
   });
 });

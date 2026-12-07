@@ -98,19 +98,34 @@
   <div class="card-inner">
     <div class="card-media">
       {#if hasCover}
-        <img
-          use:fallbackCover
-          use:deferImage={{ src: eager ? null : coverSrc }}
-          src={eager ? coverSrc : undefined}
-          alt="Capa de {decodeHtmlEntities(work.title)}"
-          loading={eager ? 'eager' : 'lazy'}
-          fetchpriority={priority}
-          decoding="async"
-          width="300"
-          height="420"
-          class="card-img"
-          class:blurred-cover={effectiveBlur}
-        />
+        {#if eager}
+          <img
+            use:fallbackCover
+            src={coverSrc}
+            alt="Capa de {decodeHtmlEntities(work.title)}"
+            loading="eager"
+            fetchpriority={priority}
+            decoding="async"
+            width="300"
+            height="420"
+            class="card-img"
+            class:blurred-cover={effectiveBlur}
+          />
+        {:else}
+          <img
+            use:fallbackCover
+            use:deferImage={{ src: coverSrc }}
+            src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
+            alt="Capa de {decodeHtmlEntities(work.title)}"
+            loading="lazy"
+            fetchpriority="auto"
+            decoding="async"
+            width="300"
+            height="420"
+            class="card-img"
+            class:blurred-cover={effectiveBlur}
+          />
+        {/if}
       {:else}
         <div class="cover-placeholder" aria-hidden="true">{placeholderLetter}</div>
       {/if}
