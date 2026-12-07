@@ -1,5 +1,5 @@
 import { executePostgresSql } from '$lib/server/postgres';
-import { normalizeBotReference, KNOWN_MANGA_SHARDS } from '$lib/server/storage-router';
+import { normalizeBotReference } from '$lib/server/storage-router';
 
 export type ReconciliationStatus =
   | 'OK'

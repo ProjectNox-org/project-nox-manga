@@ -155,7 +155,7 @@ export const GET: RequestHandler = async ({ url, locals, platform }: any) => {
     return b.xp - a.xp;
   });
 
-  const candidates = rawList.slice(0, 10).map(({ xp, score, ...rest }) => rest);
+  const candidates = rawList.slice(0, 10).map(({ xp: _xp, score: _score, ...rest }) => rest);
 
   return json({
     candidates

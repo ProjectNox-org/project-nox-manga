@@ -5,7 +5,7 @@ import { executePostgresSql } from '$lib/server/postgres';
 
 const startTime = Date.now();
 
-export const GET: RequestHandler = async ({ locals, url, platform }: any) => {
+export const GET: RequestHandler = async ({ url, platform }: any) => {
   const checkDb = url.searchParams.has('db');
 
   const baseResponse: Record<string, any> = {

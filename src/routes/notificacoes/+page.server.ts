@@ -1,5 +1,4 @@
 import { redirect, fail } from '@sveltejs/kit';
-import { withTimeout } from '$lib/server/resilience';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { executePostgresSql } from '$lib/server/postgres';
 import type { PageServerLoad, Actions } from './$types';
@@ -10,9 +9,9 @@ export const load: PageServerLoad = async ({ locals, url, platform }: any) => {
   }
 
   const userId = locals.user.id;
-  let rawNotifications: any[] = [];
-  let totalCount = 0;
-  let unreadCount = 0;
+  let rawNotifications: any[];
+  let totalCount: number;
+  let unreadCount: number;
 
   try {
     const [notifsSql, countsSql] = await Promise.all([
@@ -106,7 +105,7 @@ export const actions: Actions = {
     const id = String(formData.get('id') || '').trim();
     if (!id) return fail(400, { message: 'ID da notificação obrigatório' });
 
-    let updatedCount = 0;
+    let updatedCount: number;
     try {
       const res = await executePostgresSql(
         `UPDATE notifications SET read_at = now() WHERE id = $1 AND user_id = $2;`,
@@ -150,7 +149,7 @@ export const actions: Actions = {
     const id = String(formData.get('id') || '').trim();
     if (!id) return fail(400, { message: 'ID da notificação obrigatório' });
 
-    let deletedCount = 0;
+    let deletedCount: number;
     try {
       const res = await executePostgresSql(
         `DELETE FROM notifications WHERE id = $1 AND user_id = $2;`,
