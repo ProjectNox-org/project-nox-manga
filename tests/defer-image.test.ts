@@ -16,7 +16,7 @@ class FakeObserver {
 }
 
 function image() {
-  return { src: '', getAttribute: () => null } as unknown as HTMLImageElement;
+  return { src: '', dataset: {}, getAttribute() { return this.src || null; } } as unknown as HTMLImageElement;
 }
 
 describe('deferred cover loading', () => {
@@ -31,10 +31,12 @@ describe('deferred cover loading', () => {
     expect(vertical.observed.size).toBe(50);
     expect(horizontal.observed.size).toBe(50);
     vertical.trigger(images[0], false);
-    expect(images[0].src).toBe('');
+    expect(images[0].dataset.deferred).toBe('true');
+    expect(images[0].src.startsWith('data:image/svg+xml')).toBe(true);
     vertical.trigger(images[0]);
     expect(images[0].src).toBe('/cover/0');
-    expect(images[1].src).toBe('');
+    expect(images[0].dataset.deferred).toBeUndefined();
+    expect(images[1].src.startsWith('data:image/svg+xml')).toBe(true);
     actions.forEach((action) => action.destroy());
     expect(vertical.observed.size).toBe(0);
     expect(horizontal.observed.size).toBe(0);

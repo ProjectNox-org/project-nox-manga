@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { member } from '$lib/server/db';
 import { dispatchMentions } from '$lib/server/mentions';
 import { stripSpoilers } from '$lib/comments';
-import { createNotification } from '$lib/server/notifications';
+import {
+  createNotification,
+  redactDeletedCommentNotifications,
+  syncCommentEditNotifications
+} from '$lib/server/notifications';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
@@ -169,6 +173,14 @@ export const POST = async ({ request, locals, platform }: any) => {
     });
 
     const deletedIds = (deleteRes?.rows || []).map((r) => r.id);
+    if (deletedIds.length > 0) {
+      await redactDeletedCommentNotifications({
+        commentIds: deletedIds,
+        platformEnv: platform?.env
+      }).catch((err) => {
+        console.warn('[ACTION] redactDeletedCommentNotifications failed:', err);
+      });
+    }
     if (targetComment.user_id !== locals.user.id) {
       await auditModeration(platform?.env, locals.user.id, 'moderation_comment_delete_api', commentId, {
         comment_author_id: targetComment.user_id,
@@ -380,7 +392,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     return json({ ok: true, age_status: ageStatus, blur_nsfw: blurNsfw });
   }
 
-  // Handle 'clear_history' action directly on YugabyteDB
+  // Handle 'clear_history' action directly on YugabyteDB (never touches xp_awards)
   if (body.scope === 'member' && body.action === 'clear_history') {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
 
@@ -394,6 +406,199 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     invalidateUserSession(locals.user.id);
     return json({ ok: true });
+  }
+
+  // Handle 'delete_history_items' action directly on YugabyteDB (never touches xp_awards)
+  if (body.scope === 'member' && body.action === 'delete_history_items') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+
+    const rawList = Array.isArray(body.data?.chapterIds)
+      ? body.data.chapterIds
+      : Array.isArray(body.data?.chapter_ids)
+        ? body.data.chapter_ids
+        : body.data?.chapterId || body.data?.chapter_id
+          ? [body.data.chapterId || body.data.chapter_id]
+          : [];
+
+    const chapterIds = Array.from(
+      new Set(
+        rawList
+          .map((id: unknown) => normalizeChapterUuid(id))
+          .filter((id: string | null): id is string => Boolean(id))
+      )
+    ).slice(0, 500);
+
+    if (chapterIds.length === 0) {
+      error(400, 'chapterIds obrigatório');
+    }
+
+    const delRes = await executePostgresSql(
+      `DELETE FROM public.reading WHERE user_id = $1 AND chapter_id = ANY($2::uuid[]) RETURNING chapter_id;`,
+      [locals.user.id, chapterIds],
+      platform?.env
+    ).catch((err: any) => {
+      console.error('[ACTION_DELETE_HISTORY_ITEMS_ERROR]', err?.message);
+      error(500, 'Falha ao remover itens do histórico');
+    });
+
+    invalidateUserSession(locals.user.id);
+    return json({ ok: true, deletedCount: delRes.rows?.length ?? delRes.rowCount ?? 0, chapterIds });
+  }
+
+  // Manual mark chapters as read — STRICT ANTI-XP:
+  // Updates public.reading ONLY. Never inserts into xp_awards, never updates members.xp,
+  // never records chapter_views, and never triggers achievements.
+  if (body.scope === 'member' && body.action === 'mark_chapters_read') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+
+    const rawList = Array.isArray(body.data?.chapterIds)
+      ? body.data.chapterIds
+      : Array.isArray(body.data?.chapter_ids)
+        ? body.data.chapter_ids
+        : body.data?.chapterId || body.data?.chapter_id
+          ? [body.data.chapterId || body.data.chapter_id]
+          : [];
+
+    const requestedIds = Array.from(
+      new Set(
+        rawList
+          .map((id: unknown) => normalizeChapterUuid(id))
+          .filter((id: string | null): id is string => Boolean(id))
+      )
+    ).slice(0, 500);
+
+    if (requestedIds.length === 0) {
+      error(400, 'chapterIds obrigatório');
+    }
+
+    const optionalWorkId = normalizeChapterUuid(body.data?.workId ?? body.data?.work_id);
+
+    const validRes = await executePostgresSql<{ id: string; work_id: string; total_pages: number }>(
+      `SELECT c.id, c.work_id, GREATEST(1, COUNT(p.position)::int) AS total_pages
+       FROM public.chapters c
+       JOIN public.works w ON w.id = c.work_id
+       LEFT JOIN public.pages p ON p.chapter_id = c.id
+       WHERE c.id = ANY($1::uuid[])
+         AND ($2::uuid IS NULL OR c.work_id = $2::uuid)
+         AND c.published_at IS NOT NULL
+         AND w.published IS NOT FALSE
+       GROUP BY c.id, c.work_id;`,
+      [requestedIds, optionalWorkId],
+      platform?.env
+    ).catch((err: any) => {
+      console.error('[ACTION_MARK_READ_LOOKUP_ERROR]', err?.message);
+      error(500, 'Falha ao validar capítulos');
+    });
+
+    const validChapters = validRes.rows || [];
+    if (validChapters.length === 0) {
+      error(404, 'Nenhum capítulo publicado válido encontrado.');
+    }
+
+    const validIds = validChapters.map((c) => c.id);
+    const validPages = validChapters.map((c) => Math.max(1, Number(c.total_pages || 1)));
+
+    const upsertRes = await executePostgresSql<{
+      chapter_id: string;
+      page: number;
+      max_page: number;
+      completed_at: string;
+    }>(
+      `WITH cfg AS (
+         SELECT pg_catalog.set_config('nox.skip_reading_ach_eval', '1', true)
+       )
+       INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
+       SELECT $1::uuid, u.chapter_id, u.total_pages, u.total_pages, NOW(), NOW(), NOW()
+       FROM cfg, UNNEST($2::uuid[], $3::int[]) AS u(chapter_id, total_pages)
+       ON CONFLICT (user_id, chapter_id) DO UPDATE SET
+         page = GREATEST(reading.page, EXCLUDED.page),
+         max_page = GREATEST(reading.max_page, EXCLUDED.max_page),
+         updated_at = NOW(),
+         completed_at = COALESCE(reading.completed_at, NOW())
+       RETURNING chapter_id, page, max_page, completed_at;`,
+      [locals.user.id, validIds, validPages],
+      platform?.env
+    ).catch((err: any) => {
+      console.error('[ACTION_MARK_READ_UPSERT_ERROR]', err?.message);
+      error(500, 'Falha ao marcar capítulos como lidos');
+    });
+
+    invalidateUserSession(locals.user.id);
+    return json({
+      ok: true,
+      updatedCount: upsertRes.rows?.length ?? validIds.length,
+      chapterIds: validIds,
+      chapters: upsertRes.rows || [],
+      xp_award: null
+    });
+  }
+
+  // Manual unmark chapters as read — STRICT LEDGER IMMUTABILITY:
+  // Clears reading completion state (or deletes reading row when preserveHistory !== true),
+  // while NEVER deleting or altering public.xp_awards so re-reading cannot farm duplicate XP.
+  if (body.scope === 'member' && body.action === 'unmark_chapters_read') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+
+    const rawList = Array.isArray(body.data?.chapterIds)
+      ? body.data.chapterIds
+      : Array.isArray(body.data?.chapter_ids)
+        ? body.data.chapter_ids
+        : body.data?.chapterId || body.data?.chapter_id
+          ? [body.data.chapterId || body.data.chapter_id]
+          : [];
+
+    const requestedIds = Array.from(
+      new Set(
+        rawList
+          .map((id: unknown) => normalizeChapterUuid(id))
+          .filter((id: string | null): id is string => Boolean(id))
+      )
+    ).slice(0, 500);
+
+    if (requestedIds.length === 0) {
+      error(400, 'chapterIds obrigatório');
+    }
+
+    const preserveHistory = Boolean(body.data?.preserveHistory);
+
+    let updatedIds: string[];
+    if (preserveHistory) {
+      const updRes = await executePostgresSql<{ chapter_id: string }>(
+        `UPDATE public.reading
+         SET completed_at = NULL,
+             page = 1,
+             max_page = 1,
+             updated_at = NOW()
+         WHERE user_id = $1 AND chapter_id = ANY($2::uuid[])
+         RETURNING chapter_id;`,
+        [locals.user.id, requestedIds],
+        platform?.env
+      ).catch((err: any) => {
+        console.error('[ACTION_UNMARK_READ_UPDATE_ERROR]', err?.message);
+        error(500, 'Falha ao marcar capítulos como não lidos');
+      });
+      updatedIds = (updRes.rows || []).map((r) => r.chapter_id);
+    } else {
+      const delRes = await executePostgresSql<{ chapter_id: string }>(
+        `DELETE FROM public.reading
+         WHERE user_id = $1 AND chapter_id = ANY($2::uuid[])
+         RETURNING chapter_id;`,
+        [locals.user.id, requestedIds],
+        platform?.env
+      ).catch((err: any) => {
+        console.error('[ACTION_UNMARK_READ_DELETE_ERROR]', err?.message);
+        error(500, 'Falha ao marcar capítulos como não lidos');
+      });
+      updatedIds = (delRes.rows || []).map((r) => r.chapter_id);
+    }
+
+    invalidateUserSession(locals.user.id);
+    return json({
+      ok: true,
+      updatedCount: updatedIds.length,
+      chapterIds: requestedIds,
+      xp_award: null
+    });
   }
 
   // Handle 'equip_title' action directly on YugabyteDB
@@ -782,6 +987,12 @@ export const POST = async ({ request, locals, platform }: any) => {
       platform?.env
     ).catch(() => ({ rows: [] }));
     if (!delRes.rows[0]) error(403, 'Você não tem permissão para excluir este comentário ou ele não existe');
+    await redactDeletedCommentNotifications({
+      commentIds: [cId],
+      platformEnv: platform?.env
+    }).catch((err) => {
+      console.warn('[ACTION] redactDeletedCommentNotifications fallback failed:', err);
+    });
     data = { ok: true, deleted_id: cId };
     problem = null;
   } else if (body.scope === 'member' && body.action === 'profile' && locals.user?.id) {
@@ -1029,6 +1240,16 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     let parentUserId: string | null = null;
+
+    if (isEdit && commentId) {
+      await syncCommentEditNotifications({
+        commentId: String(commentId),
+        body: commentBody,
+        platformEnv: platform?.env
+      }).catch((err) => {
+        console.warn('[ACTION] syncCommentEditNotifications failed:', err);
+      });
+    }
 
     if (workPublished && parentId && !isEdit) {
       try {

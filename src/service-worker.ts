@@ -14,6 +14,10 @@ const VALID_CACHES = new Set([CACHE_APP, CACHE_MEDIA, CACHE_DATA]);
 
 // Maximum cached media items (covers + chapter pages) to stay within device storage limits while supporting 500-1000 page chapters
 const MAX_MEDIA_ENTRIES = 2500;
+const MEDIA_TRIM_INTERVAL_MS = 60_000;
+const MEDIA_TRIM_EVERY_WRITES = 50;
+let mediaWritesSinceTrim = 0;
+let lastMediaTrimAt = 0;
 
 // Precache essential application bundle and static brand assets
 const PRECACHE_ASSETS = [
@@ -177,21 +181,39 @@ self.addEventListener('fetch', (event: FetchEvent) => {
             const cc = response.headers.get('cache-control') || '';
             // Only store public, non-private, non-no-store media
             if (!cc.includes('private') && !cc.includes('no-store')) {
-              // Store with timestamp header to track local cache freshness
-              const headers = new Headers(response.headers);
-              headers.set('X-Nox-Cached-At', String(Date.now()));
-              const bodyBlob = await response.clone().blob();
-              const stampedResponse = new Response(bodyBlob, {
-                status: response.status,
-                statusText: response.statusText,
-                headers
-              });
-              await mediaCache.put(event.request, stampedResponse);
-              trimCache(CACHE_MEDIA, MAX_MEDIA_ENTRIES);
+              // Clone synchronously and write to CacheStorage asynchronously so image delivery never blocks
+              const cloned = response.clone();
+              event.waitUntil(
+                (async () => {
+                  try {
+                    const headers = new Headers(cloned.headers);
+                    headers.set('X-Nox-Cached-At', String(Date.now()));
+                    const bodyBlob = await cloned.blob();
+                    const stampedResponse = new Response(bodyBlob, {
+                      status: cloned.status,
+                      statusText: cloned.statusText,
+                      headers
+                    });
+                    await mediaCache.put(event.request, stampedResponse);
+                    mediaWritesSinceTrim += 1;
+                    const now = Date.now();
+                    if (
+                      mediaWritesSinceTrim >= MEDIA_TRIM_EVERY_WRITES ||
+                      now - lastMediaTrimAt >= MEDIA_TRIM_INTERVAL_MS
+                    ) {
+                      mediaWritesSinceTrim = 0;
+                      lastMediaTrimAt = now;
+                      await trimCache(CACHE_MEDIA, MAX_MEDIA_ENTRIES);
+                    }
+                  } catch {
+                    // Non-fatal background cache write failure
+                  }
+                })()
+              );
             }
           } else if (response.status === 401 || response.status === 403 || response.status === 404) {
             // Revoked, private, +18 or deleted: immediately evict from client CacheStorage
-            await mediaCache.delete(event.request);
+            event.waitUntil(mediaCache.delete(event.request).catch(() => {}));
           }
           return response;
         } catch {

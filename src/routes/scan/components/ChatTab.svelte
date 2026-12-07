@@ -33,7 +33,10 @@
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import EmojiPicker from '$lib/components/EmojiPicker.svelte';
+  import GifPicker, { type SelectedGif } from '$lib/components/GifPicker.svelte';
   import ChatPermissionsEditor from './ChatPermissionsEditor.svelte';
+  import '$lib/styles/cosmetic-banner.css';
   import {
     appendGranularPermissionsToFormData,
     createPermissionStateFromRecord,
@@ -121,6 +124,10 @@
   // Dropdown & Picker states
   let activeMenuMsgId = $state<string | null>(null);
   let activeEmojiPickerMsgId = $state<string | null>(null);
+  let showComposerEmojiPicker = $state(false);
+  let showComposerGifPicker = $state(false);
+  let chatFileInputEl = $state<HTMLInputElement | null>(null);
+  const QUICK_REACTION_EMOJIS = ['👍', '❤️', '🎉', '😂', '🔥', '👀'] as const;
 
   // Desktop right-click & Mobile long-press Discord context menus
   let desktopContextMenu = $state<{ msg: any; x: number; y: number } | null>(null);
@@ -142,6 +149,8 @@
     e.stopPropagation();
     activeMenuMsgId = null;
     activeEmojiPickerMsgId = null;
+    showComposerEmojiPicker = false;
+    showComposerGifPicker = false;
     adminContextMenu = null;
     closeMobileMsgMenu();
 
@@ -408,6 +417,7 @@
   let handleChatActivity: (() => void) | null = null;
   let handleGlobalPointerDown: ((e: PointerEvent) => void) | null = null;
   let handleWindowBlurOrResize: (() => void) | null = null;
+  let handleWindowFocus: (() => void) | null = null;
 
   function scheduleNextChatPoll() {
     if (chatPollTimer) {
@@ -467,22 +477,41 @@
         lastChatInteraction = Date.now();
       };
       handleGlobalPointerDown = (e: PointerEvent) => {
-        if (desktopContextMenu && desktopMenuEl && !desktopMenuEl.contains(e.target as Node)) {
+        const targetNode = e.target as HTMLElement | null;
+        if (desktopContextMenu && desktopMenuEl && !desktopMenuEl.contains(targetNode)) {
           desktopContextMenu = null;
         }
-        if (adminContextMenu && adminMenuEl && !adminMenuEl.contains(e.target as Node)) {
+        if (adminContextMenu && adminMenuEl && !adminMenuEl.contains(targetNode)) {
           adminContextMenu = null;
+        }
+        if (
+          activeEmojiPickerMsgId &&
+          !targetNode?.closest('.emoji-picker-popover, .hover-action-btn, .btn-add-reaction-pill')
+        ) {
+          activeEmojiPickerMsgId = null;
+        }
+        if (
+          (showComposerEmojiPicker || showComposerGifPicker) &&
+          !targetNode?.closest('.composer-picker-anchor, .btn-composer-emoji, .btn-composer-gif')
+        ) {
+          showComposerEmojiPicker = false;
+          showComposerGifPicker = false;
         }
       };
       handleWindowBlurOrResize = () => {
         desktopContextMenu = null;
         adminContextMenu = null;
       };
+      handleWindowFocus = () => {
+        lastChatInteraction = Date.now();
+        void loadChatSnapshot();
+      };
       window.addEventListener('keydown', handleChatActivity, { passive: true });
       window.addEventListener('click', handleChatActivity, { passive: true });
       window.addEventListener('pointerdown', handleGlobalPointerDown, { passive: true });
       window.addEventListener('resize', handleWindowBlurOrResize, { passive: true });
       window.addEventListener('blur', handleWindowBlurOrResize);
+      window.addEventListener('focus', handleWindowFocus);
     }
   });
 
@@ -502,6 +531,9 @@
       if (handleWindowBlurOrResize) {
         window.removeEventListener('resize', handleWindowBlurOrResize);
         window.removeEventListener('blur', handleWindowBlurOrResize);
+      }
+      if (handleWindowFocus) {
+        window.removeEventListener('focus', handleWindowFocus);
       }
     }
     for (const item of Object.values(typingUsers)) {
@@ -905,7 +937,7 @@
   }
 
   type MessageSegment = {
-    type: 'text' | 'mention_user' | 'mention_role' | 'link' | 'image_attachment' | 'file_attachment';
+    type: 'text' | 'mention_user' | 'mention_role' | 'link' | 'image_attachment' | 'file_attachment' | 'gif';
     value: string;
     href?: string;
     username?: string;
@@ -914,6 +946,42 @@
 
   let lightboxAttachment = $state<ParsedChatAttachment | null>(null);
   let brokenChatImageIds = $state<Record<string, boolean>>({});
+  let brokenChatGifUrls = $state<Record<string, boolean>>({});
+
+  async function insertEmojiAtCursor(emoji: string) {
+    if (!emoji) return;
+    const el = textareaEl;
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const before = messageInput.slice(0, start);
+      const after = messageInput.slice(end);
+      messageInput = `${before}${emoji}${after}`;
+      const nextPos = start + emoji.length;
+      await tick();
+      el.focus();
+      el.setSelectionRange(nextPos, nextPos);
+    } else {
+      messageInput = `${messageInput}${emoji}`;
+      await tick();
+      textareaEl?.focus();
+    }
+  }
+
+  async function insertGifIntoComposer(gif: SelectedGif) {
+    const gifUrl = String(gif?.gifUrl || '').trim();
+    if (!gifUrl) return;
+    const cleanTitle = String(gif?.title || 'GIF')
+      .replace(/[[\]()\r\n]+/g, ' ')
+      .trim() || 'GIF';
+    const token = `![${cleanTitle}](${gifUrl})`;
+    messageInput = messageInput
+      ? `${messageInput}${messageInput.endsWith('\n') ? '' : '\n'}${token}`
+      : token;
+    showComposerGifPicker = false;
+    await tick();
+    textareaEl?.focus();
+  }
 
   let teamLookup = $derived.by(() => {
     const byId: Record<string, any> = {};
@@ -923,6 +991,14 @@
       const uid = m?.user_id || m?.id || u?.id;
       const username = m?.username || u?.username || '';
       const displayName = m?.display_name || u?.display_name || username || 'Membro';
+      const rawTeamCommentBanner = m?.equipped_comment_banner_id ?? u?.equipped_comment_banner_id ?? null;
+      const rawTeamProfileBanner = m?.equipped_banner_id ?? u?.equipped_banner_id ?? null;
+      const resolvedTeamBanner =
+        typeof rawTeamCommentBanner === 'string' && rawTeamCommentBanner.trim() !== ''
+          ? rawTeamCommentBanner
+          : (typeof rawTeamProfileBanner === 'string' && rawTeamProfileBanner.trim() !== ''
+              ? rawTeamProfileBanner
+              : null);
       const normalized = {
         id: uid,
         username,
@@ -930,7 +1006,8 @@
         avatar_id: m?.avatar_id ?? u?.avatar_id ?? null,
         avatar_crop: m?.avatar_crop ?? u?.avatar_crop ?? null,
         avatar_frame_id: m?.avatar_frame_id ?? u?.avatar_frame_id ?? null,
-        equipped_comment_banner_id: m?.equipped_comment_banner_id ?? u?.equipped_comment_banner_id ?? null,
+        equipped_comment_banner_id: resolvedTeamBanner,
+        equipped_banner_id: rawTeamProfileBanner,
         name_color: m?.name_color ?? u?.name_color ?? null,
         privacy_show_cosmetics: m?.privacy_show_cosmetics ?? u?.privacy_show_cosmetics ?? true
       };
@@ -951,10 +1028,23 @@
         ? u.privacy_show_cosmetics !== false
         : teamMember?.privacy_show_cosmetics !== false;
     const rawFrame = 'avatar_frame_id' in u ? u.avatar_frame_id : (teamMember?.avatar_frame_id ?? null);
-    const rawBanner =
+    const explicitCommentBanner =
       'equipped_comment_banner_id' in u
         ? u.equipped_comment_banner_id
-        : (teamMember?.equipped_comment_banner_id ?? null);
+        : teamMember?.equipped_comment_banner_id;
+    const explicitProfileBanner =
+      'equipped_banner_id' in u
+        ? u.equipped_banner_id
+        : teamMember?.equipped_banner_id;
+    const hasExplicitUnequip =
+      explicitCommentBanner === 'none' || explicitCommentBanner === 'default';
+    const rawBanner = hasExplicitUnequip
+      ? explicitCommentBanner
+      : typeof explicitCommentBanner === 'string' && explicitCommentBanner.trim() !== ''
+        ? explicitCommentBanner
+        : typeof explicitProfileBanner === 'string' && explicitProfileBanner.trim() !== ''
+          ? explicitProfileBanner
+          : null;
     const rawColor = 'name_color' in u ? u.name_color : (teamMember?.name_color ?? null);
     return {
       id: uid || null,
@@ -964,6 +1054,7 @@
       avatar_crop: 'avatar_crop' in u ? u.avatar_crop : (teamMember?.avatar_crop ?? null),
       avatar_frame_id: privacyAllowed ? rawFrame : null,
       equipped_comment_banner_id: privacyAllowed ? rawBanner : null,
+      equipped_banner_id: privacyAllowed ? explicitProfileBanner ?? null : null,
       name_color: privacyAllowed ? rawColor : null,
       privacy_show_cosmetics: privacyAllowed
     };
@@ -1004,7 +1095,7 @@
   }
 
   function safeChatHref(value: string): string | null {
-    if (value.startsWith('/api/scan/attachments/')) return value;
+    if (value.startsWith('/api/scan/attachments/') || value.startsWith('/media/')) return value;
     try {
       const url = new URL(value);
       return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
@@ -1013,16 +1104,21 @@
     }
   }
 
+  function isLikelyGifHref(href: string): boolean {
+    return /\.(gif|webp)(?:[?#]|$)/i.test(href) || /tenor\.com|giphy\.com|klipy\.com/i.test(href);
+  }
+
   function formatMessageSegments(text: string): MessageSegment[] {
     if (!text) return [];
     const segments: MessageSegment[] = [];
-    const token = /(?:📎\s*)?\[([^\]]+)\]\(([^)]+)\)(?:\s*\(([^)]+(?:KB|MB|B|bytes))\))?|(@[a-zA-Z0-9_À-ÿ-]+)/g;
+    const token = /(!?)(?:📎\s*)?\[([^\]]+)\]\(([^)]+)\)(?:\s*\(([^)]+(?:KB|MB|B|bytes))\))?|(@[a-zA-Z0-9_À-ÿ-]+)/g;
     let cursor = 0;
     for (const match of text.matchAll(token)) {
       const offset = match.index ?? 0;
       if (offset > cursor) segments.push({ type: 'text', value: text.slice(cursor, offset) });
-      if (match[1] !== undefined) {
-        const attachment = parseChatAttachmentLink(match[1], match[2], match[3]);
+      if (match[2] !== undefined) {
+        const isMarkdownImage = match[1] === '!';
+        const attachment = !isMarkdownImage ? parseChatAttachmentLink(match[2], match[3], match[4]) : null;
         if (attachment) {
           segments.push({
             type: attachment.kind === 'image' ? 'image_attachment' : 'file_attachment',
@@ -1031,11 +1127,15 @@
             attachment
           });
         } else {
-          const href = safeChatHref(match[2]);
-          segments.push(href ? { type: 'link', value: match[1], href } : { type: 'text', value: match[0] });
+          const href = safeChatHref(match[3]);
+          if (href && (isMarkdownImage || isLikelyGifHref(href))) {
+            segments.push({ type: 'gif', value: match[2] || 'GIF', href });
+          } else {
+            segments.push(href ? { type: 'link', value: match[2], href } : { type: 'text', value: match[0] });
+          }
         }
       } else {
-        const rawHandle = match[4];
+        const rawHandle = match[5];
         const cleanLower = rawHandle.slice(1).toLowerCase();
         const userHit = teamLookup.byUsernameLower[cleanLower];
         if (userHit) {
@@ -1471,6 +1571,99 @@
       ? channelMessages.filter((m: any) => m.pinned)
       : channelMessages
   );
+
+  let displayMessageGroups = $derived.by(() => {
+    const groups: Array<{
+      key: string;
+      userId: string | null;
+      deleted: boolean;
+      showUnreadDivider: boolean;
+      bannerVisual: ReturnType<typeof resolveEquippedCommentBannerVisual>;
+      items: Array<{
+        msg: any;
+        isGrouped: boolean;
+        authorUsername: string | null;
+        authorDisplay: string;
+        authorProfile: ReturnType<typeof resolveMessageAuthorProfile>;
+        authorCommentBanner: ReturnType<typeof resolveEquippedCommentBannerVisual>;
+        authorColor: ReturnType<typeof getNameColorInfo>;
+        groupedReactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
+      }>;
+    }> = [];
+
+    for (let idx = 0; idx < displayedMessages.length; idx++) {
+      const msg = displayedMessages[idx];
+      const prevMsg = idx > 0 ? displayedMessages[idx - 1] : null;
+      const isGrouped = Boolean(
+        prevMsg &&
+        !prevMsg.deleted_at &&
+        !msg.deleted_at &&
+        !msg.reply_to_id &&
+        msg.id !== firstUnreadMsgId &&
+        prevMsg.user_id === msg.user_id &&
+        Math.abs(new Date(msg.created_at).getTime() - new Date(prevMsg.created_at).getTime()) < 5 * 60 * 1000
+      );
+
+      if (msg.deleted_at) {
+        groups.push({
+          key: String(msg.id),
+          userId: msg.user_id ? String(msg.user_id) : null,
+          deleted: true,
+          showUnreadDivider: msg.id === firstUnreadMsgId,
+          bannerVisual: null,
+          items: [
+            {
+              msg,
+              isGrouped: false,
+              authorUsername: null,
+              authorDisplay: 'Membro',
+              authorProfile: resolveMessageAuthorProfile(msg),
+              authorCommentBanner: null,
+              authorColor: getNameColorInfo(null),
+              groupedReactions: []
+            }
+          ]
+        });
+        continue;
+      }
+
+      const authorProfile = resolveMessageAuthorProfile(msg);
+      const authorCommentBanner = resolveEquippedCommentBannerVisual(authorProfile);
+      const item = {
+        msg,
+        isGrouped,
+        authorUsername: resolveMessageAuthorUsername(msg),
+        authorDisplay: msg.user?.display_name || msg.user?.username || 'Membro',
+        authorProfile,
+        authorCommentBanner,
+        authorColor: getNameColorInfo(authorProfile.name_color),
+        groupedReactions: getGroupedReactions(msg.reactions || [])
+      };
+
+      const currentGroup = groups[groups.length - 1];
+      if (
+        isGrouped &&
+        currentGroup &&
+        !currentGroup.deleted &&
+        currentGroup.userId === (msg.user_id ? String(msg.user_id) : null)
+      ) {
+        currentGroup.items.push(item);
+        if (!currentGroup.bannerVisual && authorCommentBanner) {
+          currentGroup.bannerVisual = authorCommentBanner;
+        }
+      } else {
+        groups.push({
+          key: String(msg.id),
+          userId: msg.user_id ? String(msg.user_id) : null,
+          deleted: false,
+          showUnreadDivider: msg.id === firstUnreadMsgId,
+          bannerVisual: authorCommentBanner,
+          items: [item]
+        });
+      }
+    }
+    return groups;
+  });
 
   // Dynamic Discord Categories & Channels grouping
   let orderedChatCategories = $derived.by(() => {
@@ -1931,19 +2124,8 @@
         </div>
       {:else}
         <div class="messages-list">
-          {#each displayedMessages as msg, idx (msg.id)}
-            {@const grouped = getGroupedReactions(msg.reactions || [])}
-            {@const prevMsg = idx > 0 ? displayedMessages[idx - 1] : null}
-            {@const isGrouped = Boolean(
-              prevMsg &&
-              !prevMsg.deleted_at &&
-              !msg.deleted_at &&
-              !msg.reply_to_id &&
-              msg.id !== firstUnreadMsgId &&
-              prevMsg.user_id === msg.user_id &&
-              Math.abs(new Date(msg.created_at).getTime() - new Date(prevMsg.created_at).getTime()) < 5 * 60 * 1000
-            )}
-            {#if msg.id === firstUnreadMsgId}
+          {#each displayMessageGroups as group (group.key)}
+            {#if group.showUnreadDivider}
               <div class="unread-divider-line">
                 <div class="divider-rule"></div>
                 <span class="divider-pill">Novas mensagens</span>
@@ -1951,7 +2133,8 @@
               </div>
             {/if}
 
-            {#if msg.deleted_at}
+            {#if group.deleted}
+              {@const msg = group.items[0].msg}
               <div class="message-card deleted-msg-card" id="msg-{msg.id}">
                 <div class="deleted-msg-inner">
                   <span class="deleted-msg-icon"><Trash2 size={13} /></span>
@@ -1960,36 +2143,49 @@
                 </div>
               </div>
             {:else}
-              {@const authorUsername = resolveMessageAuthorUsername(msg)}
-              {@const authorDisplay = msg.user?.display_name || msg.user?.username || 'Membro'}
-              {@const authorProfile = resolveMessageAuthorProfile(msg)}
-              {@const authorCommentBanner = resolveEquippedCommentBannerVisual(authorProfile)}
-              {@const authorColor = getNameColorInfo(authorProfile.name_color)}
               <div
-                class="message-card"
-                id="msg-{msg.id}"
-                class:pinned={msg.pinned}
-                class:is-grouped={isGrouped}
-                class:has-comment-banner={!!authorCommentBanner}
-                oncontextmenu={(e) => openDesktopContextMenu(e, msg)}
+                class="chat-message-group"
+                class:has-comment-banner={!!group.bannerVisual}
+                class:is-multi-grouped={group.items.length > 1}
               >
-                {#if authorCommentBanner}
-                  <div class="chat-banner-backdrop-wrap" aria-hidden="true">
-                    {#if authorCommentBanner.assetUrl}
-                      <div class="chat-comment-banner-bg">
+                {#if group.bannerVisual}
+                  <div class="chat-banner-backdrop-wrap cosmetic-banner-backdrop-wrap" aria-hidden="true">
+                    {#if group.bannerVisual.assetUrl}
+                      <div class="chat-comment-banner-bg cosmetic-banner-bg">
                         <img
-                          src={authorCommentBanner.assetUrl}
+                          src={group.bannerVisual.assetUrl}
                           alt=""
-                          class="chat-comment-banner-img"
-                          style={getCosmeticImageStyle(authorCommentBanner.framing, 'cover')}
+                          class="chat-comment-banner-img cosmetic-banner-img"
+                          style={getCosmeticImageStyle(group.bannerVisual.framing, 'cover')}
                         />
                       </div>
-                    {:else if authorCommentBanner.background}
-                      <div class="chat-comment-banner-bg" style="background: {authorCommentBanner.background};"></div>
+                    {:else if group.bannerVisual.background}
+                      <div
+                        class="chat-comment-banner-bg cosmetic-banner-bg"
+                        style="background: {group.bannerVisual.background};"
+                      ></div>
                     {/if}
-                    <div class="chat-comment-banner-mask"></div>
+                    <div class="chat-comment-banner-mask cosmetic-banner-mask"></div>
                   </div>
                 {/if}
+
+                {#each group.items as item (item.msg.id)}
+                  {@const msg = item.msg}
+                  {@const isGrouped = item.isGrouped}
+                  {@const grouped = item.groupedReactions}
+                  {@const authorUsername = item.authorUsername}
+                  {@const authorDisplay = item.authorDisplay}
+                  {@const authorProfile = item.authorProfile}
+                  {@const authorCommentBanner = item.authorCommentBanner || group.bannerVisual}
+                  {@const authorColor = item.authorColor}
+                  <div
+                    class="message-card"
+                    id="msg-{msg.id}"
+                    class:pinned={msg.pinned}
+                    class:is-grouped={isGrouped}
+                    class:has-comment-banner={!!authorCommentBanner}
+                    oncontextmenu={(e) => openDesktopContextMenu(e, msg)}
+                  >
                 {#if msg.reply_to_id}
                   <button
                     type="button"
@@ -2167,6 +2363,37 @@
                               <span>Baixar</span>
                             </a>
                           </div>
+                        {:else if segment.type === 'gif' && segment.href}
+                          {#if !brokenChatGifUrls[segment.href]}
+                            <div class="chat-gif-attachment-card" data-testid="chat-gif-preview">
+                              <button
+                                type="button"
+                                class="chat-img-thumb-btn"
+                                title="Ampliar {segment.value}"
+                                aria-label="Ampliar GIF {segment.value}"
+                                onclick={() =>
+                                  (lightboxAttachment = {
+                                    kind: 'image',
+                                    id: segment.href!,
+                                    filename: segment.value || 'GIF',
+                                    previewUrl: segment.href!,
+                                    downloadUrl: segment.href!
+                                  })}
+                              >
+                                <img
+                                  src={segment.href}
+                                  alt={segment.value || 'GIF'}
+                                  loading="lazy"
+                                  class="chat-gif-img"
+                                  onerror={() => {
+                                    brokenChatGifUrls = { ...brokenChatGifUrls, [segment.href!]: true };
+                                  }}
+                                />
+                              </button>
+                            </div>
+                          {:else}
+                            <a href={segment.href} target="_blank" rel="noopener noreferrer" class="chat-file-link">{segment.value || 'GIF'}</a>
+                          {/if}
                         {:else if segment.type === 'link' && segment.href}
                           <a href={segment.href} target="_blank" rel="noopener noreferrer" class="chat-file-link">{segment.value}</a>
                         {:else if segment.type === 'mention_user' && segment.username}
@@ -2309,11 +2536,11 @@
                   </div>
                 </div>
 
-                <!-- Emoji Picker Popover -->
+                <!-- Emoji Picker Popover (Quick Reactions + Full EmojiPicker) -->
                 {#if activeEmojiPickerMsgId === msg.id}
                   <div class="emoji-picker-popover">
-                    <div class="emoji-picker-grid">
-                      {#each ['👍', '❤️', '🎉', '😂', '🔥', '🚀', '👀', '✨', '👏', '🙏', '💯', '🤔'] as em (em)}
+                    <div class="quick-reactions-bar" aria-label="Reações rápidas">
+                      {#each QUICK_REACTION_EMOJIS as em (em)}
                         <button
                           type="button"
                           class="emoji-picker-btn"
@@ -2323,10 +2550,18 @@
                         </button>
                       {/each}
                     </div>
+                    <EmojiPicker
+                      mode="reaction"
+                      align="right"
+                      onselect={(em) => toggleReaction(msg.id, em)}
+                      onclose={() => (activeEmojiPickerMsgId = null)}
+                    />
                   </div>
                 {/if}
               </div>
             </div>
+                {/each}
+              </div>
             {/if}
           {/each}
         </div>
@@ -2403,11 +2638,41 @@
           </div>
         {/if}
 
+        {#if showComposerEmojiPicker}
+          <div class="composer-picker-anchor" data-testid="chat-composer-emoji-picker">
+            <EmojiPicker
+              mode="insert"
+              align="left"
+              onselect={(em) => {
+                void insertEmojiAtCursor(em);
+              }}
+              onclose={() => (showComposerEmojiPicker = false)}
+            />
+          </div>
+        {/if}
+
+        {#if showComposerGifPicker}
+          <div class="composer-picker-anchor" data-testid="chat-composer-gif-picker">
+            <GifPicker
+              onselect={(gif) => {
+                void insertGifIntoComposer(gif);
+              }}
+              onclose={() => (showComposerGifPicker = false)}
+              onuploadclick={() => {
+                showComposerGifPicker = false;
+                chatFileInputEl?.click();
+              }}
+            />
+          </div>
+        {/if}
+
         <form
           method="POST"
           action="?/postMessage&id={currentScanId}&tab=chat"
           use:enhance={() => {
             isSubmitting = true;
+            showComposerEmojiPicker = false;
+            showComposerGifPicker = false;
             return async ({ result }) => {
               isSubmitting = false;
               if (result.type === 'success') {
@@ -2443,6 +2708,7 @@
                   <Paperclip size={14} />
                   <span class="tool-label">{isUploadingChatFile ? 'Enviando...' : 'Anexar'}</span>
                   <input
+                    bind:this={chatFileInputEl}
                     type="file"
                     class="hidden-file-input"
                     onchange={handleChatFileUpload}
@@ -2457,6 +2723,8 @@
                   onclick={() => {
                     messageInput += (messageInput.endsWith(' ') || messageInput === '' ? '' : ' ') + '@';
                     showMentionMenu = true;
+                    showComposerEmojiPicker = false;
+                    showComposerGifPicker = false;
                     mentionQuery = '';
                     mentionIndex = 0;
                     if (textareaEl) textareaEl.focus();
@@ -2464,6 +2732,45 @@
                 >
                   <AtSign size={14} />
                   <span class="tool-label">Mencionar</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="btn-composer-tool btn-composer-emoji"
+                  class:active={showComposerEmojiPicker}
+                  title="Inserir emoji"
+                  aria-label="Inserir emoji"
+                  aria-expanded={showComposerEmojiPicker}
+                  onclick={() => {
+                    const next = !showComposerEmojiPicker;
+                    showComposerEmojiPicker = next;
+                    if (next) {
+                      showComposerGifPicker = false;
+                      showMentionMenu = false;
+                    }
+                  }}
+                >
+                  <Smile size={14} />
+                  <span class="tool-label">Emoji</span>
+                </button>
+
+                <button
+                  type="button"
+                  class="btn-composer-tool btn-composer-gif"
+                  class:active={showComposerGifPicker}
+                  title="Inserir GIF"
+                  aria-label="Inserir GIF"
+                  aria-expanded={showComposerGifPicker}
+                  onclick={() => {
+                    const next = !showComposerGifPicker;
+                    showComposerGifPicker = next;
+                    if (next) {
+                      showComposerEmojiPicker = false;
+                      showMentionMenu = false;
+                    }
+                  }}
+                >
+                  <span class="gif-tool-badge">GIF</span>
                 </button>
               </div>
 
@@ -2945,6 +3252,8 @@
     {@const threadAuthorUsername = resolveMessageAuthorUsername(activeThreadMessage)}
     {@const threadAuthorDisplay = activeThreadMessage.user?.display_name || activeThreadMessage.user?.username || 'Membro'}
     {@const threadAuthorProfile = resolveMessageAuthorProfile(activeThreadMessage)}
+    {@const threadAuthorBanner = resolveEquippedCommentBannerVisual(threadAuthorProfile)}
+    {@const threadAuthorColor = getNameColorInfo(threadAuthorProfile.name_color)}
     <aside class="chat-thread-drawer">
       <div class="thread-header">
         <div class="thread-header-title">
@@ -2961,7 +3270,27 @@
         </button>
       </div>
 
-      <div class="thread-parent-card">
+      <div class="thread-parent-card" class:has-comment-banner={!!threadAuthorBanner}>
+        {#if threadAuthorBanner}
+          <div class="chat-banner-backdrop-wrap cosmetic-banner-backdrop-wrap" aria-hidden="true">
+            {#if threadAuthorBanner.assetUrl}
+              <div class="chat-comment-banner-bg cosmetic-banner-bg">
+                <img
+                  src={threadAuthorBanner.assetUrl}
+                  alt=""
+                  class="chat-comment-banner-img cosmetic-banner-img"
+                  style={getCosmeticImageStyle(threadAuthorBanner.framing, 'cover')}
+                />
+              </div>
+            {:else if threadAuthorBanner.background}
+              <div
+                class="chat-comment-banner-bg cosmetic-banner-bg"
+                style="background: {threadAuthorBanner.background};"
+              ></div>
+            {/if}
+            <div class="chat-comment-banner-mask cosmetic-banner-mask"></div>
+          </div>
+        {/if}
         {#if threadAuthorUsername}
           <a href="/u/{threadAuthorUsername}" class="chat-author-avatar-link">
             <UserAvatar
@@ -2974,7 +3303,7 @@
             />
           </a>
           <div class="thread-parent-body">
-            <a href="/u/{threadAuthorUsername}" class="thread-author author-name-link">{threadAuthorDisplay}</a>
+            <a href="/u/{threadAuthorUsername}" class="thread-author author-name-link {threadAuthorColor.className}" style={threadAuthorColor.style}>{threadAuthorDisplay}</a>
             <p class="thread-parent-text">{activeThreadMessage.content}</p>
           </div>
         {:else}
@@ -2987,7 +3316,7 @@
             size={30}
           />
           <div class="thread-parent-body">
-            <span class="thread-author">{threadAuthorDisplay}</span>
+            <span class="thread-author {threadAuthorColor.className}" style={threadAuthorColor.style}>{threadAuthorDisplay}</span>
             <p class="thread-parent-text">{activeThreadMessage.content}</p>
           </div>
         {/if}
@@ -3752,7 +4081,25 @@
     border: 1px solid rgba(239, 68, 68, 0.35);
   }
 
-  /* Message Card */
+  /* Message Group & Card */
+  .chat-message-group {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .chat-message-group.has-comment-banner {
+    border: 1px solid rgba(139, 92, 246, 0.32);
+    border-radius: 10px;
+    margin: 4px 0;
+    padding: 0.25rem 0.15rem;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 14px rgba(139, 92, 246, 0.12);
+  }
+
+  .chat-message-group.has-comment-banner:hover {
+    border-color: rgba(168, 85, 247, 0.48);
+  }
+
   .message-card {
     position: relative;
     display: flex;
@@ -3763,6 +4110,7 @@
     user-select: text;
     -webkit-user-select: text;
     border: 1px solid transparent;
+    z-index: 1;
   }
 
   .message-card:not(.is-grouped) {
@@ -3771,9 +4119,9 @@
   }
 
   .message-card.has-comment-banner {
-    border-color: rgba(139, 92, 246, 0.24);
-    margin: 2px 0;
-    padding: 0.65rem 0.85rem;
+    border-color: transparent;
+    margin: 0;
+    padding: 0.5rem 0.75rem;
   }
 
   .chat-banner-backdrop-wrap {
@@ -3790,7 +4138,8 @@
     inset: 0;
     background-size: cover;
     background-position: center;
-    opacity: 0.22;
+    background-repeat: no-repeat;
+    opacity: 1;
     overflow: hidden;
     pointer-events: none;
   }
@@ -3799,13 +4148,19 @@
     width: 100%;
     height: 100%;
     display: block;
+    object-fit: cover;
     pointer-events: none;
   }
 
   .chat-comment-banner-mask {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(12, 14, 24, 0.36) 0%, rgba(12, 14, 24, 0.9) 100%);
+    background: linear-gradient(
+      90deg,
+      rgba(10, 12, 22, 0.54) 0%,
+      rgba(10, 12, 22, 0.30) 58%,
+      rgba(10, 12, 22, 0.20) 100%
+    );
     pointer-events: none;
   }
 
@@ -3815,9 +4170,7 @@
   }
 
   .message-card.is-grouped.has-comment-banner {
-    padding: 0.48rem 0.85rem;
-    margin-top: 2px;
-    margin-bottom: 2px;
+    padding: 0.3rem 0.75rem;
   }
 
   .message-card:hover {
@@ -3825,7 +4178,15 @@
   }
 
   .message-card.has-comment-banner:hover {
-    border-color: rgba(168, 85, 247, 0.42);
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .chat-message-group.has-comment-banner .message-content-text,
+  .chat-message-group.has-comment-banner .author-name,
+  .chat-message-group.has-comment-banner .msg-timestamp,
+  .chat-message-group.has-comment-banner .grouped-hover-time,
+  .chat-message-group.has-comment-banner .reply-quote-row {
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
   }
 
   .message-card.pinned {
@@ -4199,37 +4560,71 @@
     position: absolute;
     top: 24px;
     right: 8px;
-    background: #18181b;
-    border: 1px solid #27272a;
-    border-radius: 8px;
-    padding: 6px;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-    z-index: 25;
+    background: transparent;
+    border: none;
+    padding: 0;
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
   }
 
-  .emoji-picker-grid {
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    gap: 4px;
+  .quick-reactions-bar {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 6px;
+    background: rgba(16, 17, 26, 0.98);
+    border: 1px solid rgba(168, 85, 247, 0.3);
+    border-radius: 10px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
   }
 
   .emoji-picker-btn {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
     border: none;
     background: transparent;
-    border-radius: 4px;
-    font-size: 1.1rem;
+    border-radius: 6px;
+    font-size: 1.05rem;
     cursor: pointer;
-    transition: transform 0.1s ease;
+    transition: transform 0.1s ease, background 0.12s ease;
   }
 
   .emoji-picker-btn:hover {
-    background: #27272a;
+    background: rgba(168, 85, 247, 0.22);
     transform: scale(1.15);
+  }
+
+  .composer-picker-anchor {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 1.25rem;
+    z-index: 50;
+    max-width: calc(100% - 2.5rem);
+  }
+
+  .chat-gif-attachment-card {
+    margin-top: 0.4rem;
+    display: inline-flex;
+    flex-direction: column;
+    max-width: min(320px, 100%);
+    border-radius: 10px;
+    overflow: hidden;
+    background: #141418;
+    border: 1px solid #27272a;
+  }
+
+  .chat-gif-img {
+    display: block;
+    width: auto;
+    max-width: min(320px, 100%);
+    max-height: 260px;
+    object-fit: contain;
   }
 
   /* Composer Area */
@@ -4363,9 +4758,23 @@
     cursor: pointer;
   }
 
-  .btn-composer-tool:hover {
+  .btn-composer-tool:hover,
+  .btn-composer-tool.active {
     background: #1f1f23;
     color: #e4e4e7;
+  }
+
+  .gif-tool-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid currentColor;
+    font-size: 0.65rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.25;
   }
 
   .hidden-file-input {
@@ -4514,11 +4923,28 @@
   }
 
   .thread-parent-card {
+    position: relative;
     display: flex;
     gap: 0.65rem;
     padding: 0.875rem;
     background: #18181b;
     border-bottom: 1px solid #1f1f23;
+    overflow: hidden;
+  }
+
+  .thread-parent-card.has-comment-banner {
+    border-bottom-color: rgba(139, 92, 246, 0.35);
+  }
+
+  .thread-parent-card > :not(.chat-banner-backdrop-wrap) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .thread-parent-card.has-comment-banner .thread-author,
+  .thread-parent-card.has-comment-banner .thread-parent-text {
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+    color: #f4f4f5;
   }
 
   .thread-author {

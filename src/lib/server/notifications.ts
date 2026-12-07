@@ -10,6 +10,7 @@ import { generateEmailHtml } from './email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
 import { resolveRecipientContact } from './recipient-identity';
 import { executePostgresSql } from './postgres';
+import { stripSpoilers } from '$lib/comments';
 
 export { canDispatchOutboxImmediately, scheduleImmediateOutboxTask };
 
@@ -1182,4 +1183,65 @@ export async function notifyStaffForReport(params: {
     results.push(res);
   }
   return results;
+}
+
+export const DELETED_COMMENT_NOTIFICATION_PLACEHOLDER = '[Comentário removido]';
+
+function formatCommentNotificationSnippet(rawBody: string): string {
+  const safeText = stripSpoilers(String(rawBody || '')).trim();
+  if (!safeText) return '';
+  return safeText.length > 200 ? `${safeText.slice(0, 200)}...` : safeText;
+}
+
+/**
+ * Sincroniza o preview de notificações existentes (COMMENT / MENTION / REPLY_COMMENT)
+ * quando um comentário é editado, preservando id, read_at e created_at, sem duplicar nem enviar e-mails.
+ */
+export async function syncCommentEditNotifications(params: {
+  commentId: string;
+  body: string;
+  platformEnv?: any;
+}): Promise<number> {
+  const commentId = String(params.commentId || '').trim();
+  if (!commentId) return 0;
+  const snippet = formatCommentNotificationSnippet(params.body);
+  if (!snippet) return 0;
+
+  const res = await executePostgresSql(
+    `UPDATE public.notifications
+     SET body = $1
+     WHERE entity_type = 'COMMENT'
+       AND entity_id = $2
+       AND type IN ('COMMENT', 'MENTION', 'REPLY_COMMENT')
+       AND body IS DISTINCT FROM $1;`,
+    [snippet, commentId],
+    params.platformEnv
+  );
+  return res.rowCount ?? 0;
+}
+
+/**
+ * Redige o snippet de notificações vinculadas a comentários removidos
+ * para que trechos excluídos não permaneçam visíveis na central de notificações.
+ */
+export async function redactDeletedCommentNotifications(params: {
+  commentIds: string[];
+  platformEnv?: any;
+}): Promise<number> {
+  const ids = Array.from(
+    new Set((params.commentIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (ids.length === 0) return 0;
+
+  const res = await executePostgresSql(
+    `UPDATE public.notifications
+     SET body = $1
+     WHERE entity_type = 'COMMENT'
+       AND entity_id = ANY($2::text[])
+       AND type IN ('COMMENT', 'MENTION', 'REPLY_COMMENT')
+       AND body IS DISTINCT FROM $1;`,
+    [DELETED_COMMENT_NOTIFICATION_PLACEHOLDER, ids],
+    params.platformEnv
+  );
+  return res.rowCount ?? 0;
 }

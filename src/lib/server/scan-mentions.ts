@@ -1,5 +1,5 @@
 import { executePostgresSql } from '$lib/server/postgres';
-import { createScanNotification } from './scan-notifications';
+import { createScanNotification, syncScanMessageNotificationPreviews } from './scan-notifications';
 import { isScanLeaderRole, resolveEffectiveChannelPermissions } from './scan-chat-admin';
 
 export interface StructuredScanMention {
@@ -25,6 +25,8 @@ export interface DispatchScanMentionsParams {
   mentionsData?: StructuredScanMention[] | null;
   excludeUserIds?: string[];
   dedupeId?: string;
+  isEdit?: boolean;
+  skipEmail?: boolean;
   platform?: any;
 }
 
@@ -207,6 +209,14 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     }
   }
 
+  if (params.messageId && params.isEdit) {
+    await executePostgresSql(
+      'DELETE FROM public.scan_message_mentions_ysql WHERE message_id = $1',
+      [params.messageId],
+      platformEnv
+    ).catch(() => {});
+  }
+
   if (params.messageId && persisted.length) {
     await executePostgresSql(
       `INSERT INTO public.scan_message_mentions_ysql(message_id, mention_type, target_user_id, target_role_id, mention_text)
@@ -217,10 +227,29 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     );
     const mentions = Array.from(targets.entries()).map(([userId, target]) => ({ type: target.mentionType, user_id: userId, role_id: target.roleId || null, label: `@${target.username}` }));
     await executePostgresSql('UPDATE public.scan_messages SET mentions=$2::jsonb, updated_at=now() WHERE id=$1 AND scan_id=$3', [params.messageId, JSON.stringify(mentions), params.scanId], platformEnv);
+  } else if (params.messageId && params.isEdit) {
+    await executePostgresSql(
+      "UPDATE public.scan_messages SET mentions='[]'::jsonb, updated_at=now() WHERE id=$1 AND scan_id=$2",
+      [params.messageId, params.scanId],
+      platformEnv
+    ).catch(() => {});
   }
 
   const excluded = new Set(params.excludeUserIds || []);
   const snippet = params.text.length > 200 ? `${params.text.slice(0, 200)}...` : params.text;
+
+  if (params.isEdit && params.messageId) {
+    await syncScanMessageNotificationPreviews({
+      scanId: params.scanId,
+      messageId: params.messageId,
+      channelId: params.channelId,
+      body: snippet,
+      platform: params.platform
+    }).catch((err) => {
+      console.error('Error syncing edited chat notification previews:', err);
+    });
+  }
+
   const chatContext = [resolvedScanName || 'Scan', resolvedChannelName ? `#${resolvedChannelName}` : null].filter(Boolean).join(' • ');
   const notifiedUserIds: string[] = [];
   for (const [userId, target] of targets) {
@@ -233,8 +262,10 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     const title = target.mentionType === 'ROLE'
       ? `Você foi mencionado pelo cargo @${target.username}`
       : (params.title || `${authorName} mencionou você no ${isInternalMural ? 'Mural da Scan' : params.contextType === 'CHAPTER_CHAT' ? 'chat do capítulo' : params.contextType === 'COMMENT' ? 'comentário' : 'Chat'}`);
-    // E-mail habilitado para menções (@usuário ou @cargo) nos chats INTERNOS e mural INTERNO da Scan.
+    // E-mail habilitado para menções (@usuário ou @cargo) nos chats INTERNOS e mural INTERNO da Scan (nunca em edições).
     const shouldSendEmail =
+      !params.isEdit &&
+      !params.skipEmail &&
       (isInternalChat || isInternalMural) &&
       (target.mentionType === 'USER' || target.mentionType === 'ROLE');
     const result = await createScanNotification({

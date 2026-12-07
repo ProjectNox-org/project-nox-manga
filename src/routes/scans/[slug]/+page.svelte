@@ -28,6 +28,7 @@
   import DiscordIcon from "$lib/components/icons/DiscordIcon.svelte";
   import { relativeTime } from "$lib/types";
   import { getScanBannerImageStyle } from "$lib/scan-banner-crop";
+  import { modalScrollLock } from "$lib/actions/modal-scroll-lock";
   import { onMount } from "svelte";
 
   let { data, form }: { data: any; form: any } = $props();
@@ -1055,6 +1056,7 @@
 {#if applyingOpening}
   <div
     class="modal-backdrop-layer"
+    use:modalScrollLock={{ onClose: closeApplyModal }}
     onclick={closeApplyModal}
     onkeydown={(e) => e.key === "Escape" && closeApplyModal()}
     role="dialog"
@@ -1223,6 +1225,7 @@
 {#if reportingComment}
   <div
     class="modal-backdrop-layer"
+    use:modalScrollLock={{ onClose: () => (reportingComment = null) }}
     onclick={() => (reportingComment = null)}
     onkeydown={(e) => e.key === "Escape" && (reportingComment = null)}
     role="dialog"
@@ -2686,6 +2689,7 @@
     align-items: center;
     justify-content: center;
     padding: 1.5rem;
+    overscroll-behavior: contain;
   }
 
   .modal-dialog-box {
@@ -2694,8 +2698,9 @@
     border-radius: 22px;
     width: 100%;
     max-width: 620px;
-    max-height: 90vh;
+    max-height: min(92dvh, 780px);
     overflow-y: auto;
+    overscroll-behavior: contain;
     box-shadow: 0 30px 60px rgba(0, 0, 0, 0.8);
     padding: 2rem;
   }

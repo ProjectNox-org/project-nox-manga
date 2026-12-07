@@ -3,6 +3,7 @@
   import { ShieldAlert, Eye, EyeOff, Check } from '@lucide/svelte';
   import { setAgeStatus, setBlurNsfw, type AgeStatus } from '$lib/preferences';
   import { action } from '$lib/actions';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
   import { invalidateAll } from '$app/navigation';
 
   let {
@@ -73,7 +74,7 @@
 </script>
 
 {#if visible}
-  <div class="age-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="age-gate-title">
+  <div class="age-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="age-gate-title" use:modalScrollLock>
     <div class="age-gate-card">
       {#if step === 1}
         <div class="step-icon-wrap">
@@ -189,7 +190,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 20px;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
     animation: fadeIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
@@ -208,6 +210,9 @@
     border-radius: 20px;
     max-width: 480px;
     width: 100%;
+    max-height: min(92dvh, 720px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 32px 28px;
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8), 0 0 32px rgba(181, 154, 245, 0.1);
     display: flex;

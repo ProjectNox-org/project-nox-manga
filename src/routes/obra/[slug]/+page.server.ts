@@ -6,6 +6,8 @@ import { getWorkRating } from '$lib/server/ratings';
 import { getObraAuxCache, setObraAuxCache, getOrFetchObraAux } from '$lib/server/obra-cache';
 import { sanitizeComments } from '$lib/comments';
 import { isSiteStaffRole } from '$lib/role-labels';
+import { adminWorkHref } from '$lib/admin-urls';
+import { canModerateCommunity } from '$lib/server/admin-rbac';
 
 const isUuid = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
@@ -276,13 +278,70 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     ? Promise.resolve(ratingRes)
     : getWorkRating(work.id, visitorId, locals.user?.id, platform?.env);
 
+  const staffToolsPromise = isStaff
+    ? (async () => {
+        const canModerate = canModerateCommunity(locals.role);
+        const buildCountSql = (withDeletedAt: boolean) => `
+          SELECT
+            COUNT(*) FILTER (WHERE r.target_type NOT IN ('COMMENT', 'USER'))::int AS technical_count,
+            COUNT(*) FILTER (WHERE r.target_type IN ('COMMENT', 'USER'))::int AS moderation_count
+          FROM public.reports r
+          LEFT JOIN public.chapters ch ON ch.id = r.chapter_id
+          LEFT JOIN public.comments c ON c.id = r.comment_id
+          LEFT JOIN public.chapters cch ON cch.id = c.chapter_id
+          WHERE ${withDeletedAt ? 'r.deleted_at IS NULL AND ' : ''}r.status NOT IN ('RESOLVIDO', 'REJEITADO')
+            AND COALESCE(r.work_id, ch.work_id, c.work_id, cch.work_id) = $1::uuid
+            AND ($2::boolean OR r.target_type NOT IN ('COMMENT', 'USER'));
+        `;
+        let technicalCount = 0;
+        let moderationCount = 0;
+        try {
+          const ticketRes = await executePostgresSql<{ technical_count: number; moderation_count: number }>(
+            buildCountSql(true),
+            [work.id, canModerate],
+            platform?.env
+          );
+          technicalCount = Number(ticketRes.rows[0]?.technical_count || 0);
+          moderationCount = canModerate ? Number(ticketRes.rows[0]?.moderation_count || 0) : 0;
+        } catch (err: any) {
+          if (err?.code === '42703') {
+            try {
+              const fallbackRes = await executePostgresSql<{ technical_count: number; moderation_count: number }>(
+                buildCountSql(false),
+                [work.id, canModerate],
+                platform?.env
+              );
+              technicalCount = Number(fallbackRes.rows[0]?.technical_count || 0);
+              moderationCount = canModerate ? Number(fallbackRes.rows[0]?.moderation_count || 0) : 0;
+            } catch {
+              // Degrade safely to zero counts when reports schema is unavailable.
+            }
+          }
+        }
+        const openTicketCount = canModerate ? technicalCount + moderationCount : technicalCount;
+        const workSearch = work.title ? `&q=${encodeURIComponent(String(work.title))}` : '';
+        const ticketsHref =
+          canModerate && moderationCount > 0 && technicalCount === 0
+            ? '/admin/tickets?tab=moderacao&status=ALL'
+            : `/admin/tickets?tab=relatorios&status=ALL${workSearch}`;
+        return {
+          editHref: adminWorkHref(work),
+          ticketsHref,
+          openTicketCount,
+          technicalTicketCount: technicalCount,
+          moderationTicketCount: moderationCount
+        };
+      })()
+    : Promise.resolve(null);
+
   // Concurrently resolve remaining data
-  const [resolvedChapters, resolvedTags, publicAux, personalData, resolvedRating] = await Promise.all([
+  const [resolvedChapters, resolvedTags, publicAux, personalData, resolvedRating, staffTools] = await Promise.all([
     chaptersPromise,
     tagsPromise,
     publicAuxPromise,
     personalPromise,
-    ratingPromise
+    ratingPromise,
+    staffToolsPromise
   ]);
 
   const comments = publicAux.comments || [];
@@ -316,6 +375,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     progress,
     metrics,
     rating: resolvedRating,
+    staffTools,
     canonical: `https://projectnox.org/obra/${work.slug}`,
     coverUrl,
     metaImage,

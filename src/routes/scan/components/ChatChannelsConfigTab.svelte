@@ -941,7 +941,7 @@
               bind:value={formName}
               maxlength="48"
               required
-              placeholder="ex: avisos-typers"
+              placeholder="ex: avisos-typer"
             />
           </div>
 

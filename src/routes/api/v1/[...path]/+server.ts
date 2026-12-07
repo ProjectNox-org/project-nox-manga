@@ -98,30 +98,38 @@ export const GET = async ({ locals, params, url, platform }: any) => {
     });
   } else if (parts[0] === 'history') {
     if (!locals.user) error(401, 'Autenticação necessária');
-    const [histRes, countRes] = await Promise.all([
-      executePostgresSql(
-        `SELECT r.page, r.max_page, r.completed_at, r.updated_at,
-                json_build_object(
-                  'id', c.id, 'number', c.number, 'display_number', c.display_number,
-                  'canonical_chapter_key', c.canonical_chapter_key, 'chapter_order_key', c.chapter_order_key,
-                  'chapter_kind', c.chapter_kind, 'edition', c.edition, 'language', c.language,
-                  'title', c.title, 'work_id', c.work_id,
-                  'works', row_to_json(w.*)
-                ) AS chapters
-         FROM public.reading r
-         JOIN public.chapters c ON c.id = r.chapter_id
-         JOIN public.works w ON w.id = c.work_id
-         WHERE r.user_id = $1
-         ORDER BY r.updated_at DESC
-         LIMIT $2 OFFSET $3;`,
-        [locals.user.id, limit, (page - 1) * limit],
-        platformEnv
-      ),
-      executePostgresSql(`SELECT count(*)::int AS total FROM public.reading WHERE user_id = $1;`, [locals.user.id], platformEnv)
-    ]);
-    return json({ data: histRes.rows || [], page, per_page: limit, total: countRes.rows[0]?.total || 0 }, {
-      headers: { 'Access-Control-Allow-Origin': '*' }
-    });
+    try {
+      const [histRes, countRes] = await Promise.all([
+        executePostgresSql(
+          `SELECT r.page, r.max_page, r.completed_at, r.updated_at,
+                  json_build_object(
+                    'id', c.id, 'number', c.number, 'display_number', c.display_number,
+                    'canonical_chapter_key', c.canonical_chapter_key, 'chapter_order_key', c.chapter_order_key,
+                    'chapter_kind', c.chapter_kind, 'edition', c.edition, 'language', c.language,
+                    'title', c.title, 'work_id', c.work_id,
+                    'works', row_to_json(w.*)
+                  ) AS chapters
+           FROM public.reading r
+           JOIN public.chapters c ON c.id = r.chapter_id
+           JOIN public.works w ON w.id = c.work_id
+           WHERE r.user_id = $1
+           ORDER BY r.updated_at DESC
+           LIMIT $2 OFFSET $3;`,
+          [locals.user.id, limit, (page - 1) * limit],
+          platformEnv
+        ),
+        executePostgresSql(`SELECT count(*)::int AS total FROM public.reading WHERE user_id = $1;`, [locals.user.id], platformEnv)
+      ]);
+      return json({ data: histRes.rows || [], page, per_page: limit, total: countRes.rows[0]?.total || 0 }, {
+        headers: { 'Access-Control-Allow-Origin': '*' }
+      });
+    } catch (err) {
+      console.error('[API_V1_HISTORY_ERROR]', { userId: locals.user.id, page, err });
+      return json(
+        { data: [], page, per_page: limit, total: 0, degraded: true },
+        { headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, no-store' } }
+      );
+    }
   } else if ((parts[0] === 'works' || parts[0] === 'catalog') && parts.length === 1) {
     const q = (url.searchParams.get('q') || '').slice(0, 100).replace(/[%_\\]/g, '');
     const kind = url.searchParams.get('kind');
@@ -219,23 +227,54 @@ export const POST = async ({ locals, params, request, platform }: any) => {
 
     const userId = locals.user?.id || null;
     const platformEnv = platform?.env;
+    const rawPage = Number(body.page);
+    const hasExplicitPage = Number.isFinite(rawPage) && rawPage >= 1;
+    const pageNum = hasExplicitPage ? Math.floor(rawPage) : 1;
+    const rawTotal = Number(body.total ?? body.totalPages ?? body.total_pages);
+    const clientTotal = Number.isFinite(rawTotal) && rawTotal >= 1 ? Math.floor(rawTotal) : null;
+    const isCompleted = Boolean(body.completed);
 
+    let savedRow: any = null;
     if (userId) {
-      await executePostgresSql(
-        `INSERT INTO public.reading (user_id, chapter_id, page, max_page, completed_at, updated_at)
-         VALUES ($1, $2, 1, 1, CASE WHEN $3 THEN now() ELSE NULL END, now())
+      const res = await executePostgresSql(
+        `WITH ch_pages AS (
+           SELECT GREATEST(1, COALESCE(NULLIF(COUNT(p.id)::int, 0), $4::int, $3::int)) AS total_pages
+           FROM public.chapters c
+           LEFT JOIN public.pages p ON p.chapter_id = c.id
+           WHERE c.id = $2::uuid
+         ),
+         clamped AS (
+           SELECT LEAST($3::int, total_pages) AS clamped_page, total_pages
+           FROM ch_pages
+         )
+         INSERT INTO public.reading (user_id, chapter_id, page, max_page, completed_at, updated_at)
+         SELECT $1::uuid, $2::uuid, clamped.clamped_page, clamped.clamped_page,
+                CASE
+                  WHEN $5::boolean AND (clamped.clamped_page >= clamped.total_pages OR NOT $6::boolean) THEN now()
+                  ELSE NULL
+                END,
+                now()
+         FROM clamped
          ON CONFLICT (user_id, chapter_id) DO UPDATE
-         SET completed_at = COALESCE(reading.completed_at, EXCLUDED.completed_at),
-             updated_at = now();`,
-        [userId, chapterId, Boolean(body.completed)],
+         SET page = GREATEST(reading.page, EXCLUDED.page),
+             max_page = GREATEST(reading.max_page, EXCLUDED.max_page),
+             completed_at = COALESCE(reading.completed_at, EXCLUDED.completed_at),
+             updated_at = now()
+         RETURNING page, max_page, completed_at;`,
+        [userId, chapterId, pageNum, clientTotal, isCompleted, hasExplicitPage],
         platformEnv
-      ).catch(() => {});
+      ).catch(() => ({ rows: [] as any[] }));
+      savedRow = res?.rows?.[0] || null;
     }
 
     // Views are counted (deduplicated) by /api/chapters/[id]/view; an unauthenticated raw increment here let anyone inflate trending.
 
     return json({
       ok: true,
+      page: savedRow?.page ?? pageNum,
+      max_page: savedRow?.max_page ?? pageNum,
+      total: clientTotal,
+      completed: Boolean(savedRow?.completed_at ?? (isCompleted && (!hasExplicitPage || !clientTotal || pageNum >= clientTotal))),
       view: { counted: false },
       xp: null
     }, { headers: { 'Access-Control-Allow-Origin': '*' } });

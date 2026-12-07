@@ -1,10 +1,15 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { goto } from '$app/navigation';
-  import { chapterReaderHref } from '$lib/chapter-identity';
+  import { chapterDisplayNumber, chapterReaderHref } from '$lib/chapter-identity';
+  import { resolveCoverUrl } from '$lib/covers';
+  import { isAdultWork } from '$lib/adult-classification';
+  import { action } from '$lib/actions';
   import { page } from '$app/state';
   import { enhance } from '$app/forms';
   import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
   import type { SubmitFunction } from '@sveltejs/kit';
   import {
     Sparkles,
@@ -47,7 +52,9 @@
     X,
     ExternalLink,
     ChevronDown,
-    ChevronUp
+    ChevronUp,
+    CheckCheck,
+    EyeOff
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import CosmeticsInventory from '$lib/components/CosmeticsInventory.svelte';
@@ -56,6 +63,7 @@
   import WorkCard from '$lib/components/WorkCard.svelte';
   import { relativeTime, date } from '$lib/types';
   import { normalizeAvatarCrop } from '$lib/avatar';
+  import { gifPerf } from '$lib/actions/gif-perf';
   import {
     getOfflineChapters,
     removeOfflineChapter,
@@ -220,6 +228,128 @@
     await loadOfflineList();
   }
 
+  // History tab reactive state (immediate sync without F5)
+  // eslint-disable-next-line svelte/prefer-writable-derived
+  let historyList = $state<any[]>(untrack(() => data.history || []));
+  $effect(() => {
+    historyList = data.history || [];
+  });
+  let selectedHistoryIds = new SvelteSet<string>();
+  let historyBusy = $state(false);
+  let historyNotice = $state('');
+
+  function toggleHistorySelect(chapterId: string) {
+    if (selectedHistoryIds.has(chapterId)) {
+      selectedHistoryIds.delete(chapterId);
+    } else {
+      selectedHistoryIds.add(chapterId);
+    }
+  }
+
+  function toggleSelectAllHistory() {
+    if (!historyList.length) return;
+    const allSelected = historyList.every((item: any) => selectedHistoryIds.has(item.chapter_id));
+    if (allSelected) {
+      selectedHistoryIds.clear();
+    } else {
+      for (const item of historyList) {
+        if (item?.chapter_id) selectedHistoryIds.add(item.chapter_id);
+      }
+    }
+  }
+
+  async function markHistoryChaptersRead(chapterIds: string[], markAsRead: boolean) {
+    const uniqueIds = Array.from(new Set(chapterIds.filter(Boolean)));
+    if (!uniqueIds.length || historyBusy) return;
+    const prevSnapshot = [...historyList];
+    const idSet = new Set(uniqueIds);
+    const nowIso = new Date().toISOString();
+
+    historyList = historyList.map((item: any) => {
+      if (!idSet.has(item.chapter_id)) return item;
+      return markAsRead
+        ? {
+            ...item,
+            completed_at: item.completed_at || nowIso,
+            page: Math.max(1, Number(item.max_page || item.page || 1)),
+            updated_at: nowIso
+          }
+        : {
+            ...item,
+            completed_at: null,
+            page: 1,
+            max_page: 1,
+            updated_at: nowIso
+          };
+    });
+
+    historyBusy = true;
+    historyNotice = '';
+    try {
+      await action('member', markAsRead ? 'mark_chapters_read' : 'unmark_chapters_read', {
+        chapterIds: uniqueIds,
+        preserveHistory: true
+      });
+      historyNotice =
+        uniqueIds.length === 1
+          ? markAsRead
+            ? 'Capítulo marcado como lido.'
+            : 'Capítulo marcado como não lido.'
+          : markAsRead
+            ? `${uniqueIds.length} capítulos marcados como lidos.`
+            : `${uniqueIds.length} capítulos marcados como não lidos.`;
+    } catch (err: any) {
+      historyList = prevSnapshot;
+      historyNotice = err?.message || 'Não foi possível atualizar o histórico.';
+    } finally {
+      historyBusy = false;
+    }
+  }
+
+  async function removeHistoryItems(chapterIds: string[]) {
+    const uniqueIds = Array.from(new Set(chapterIds.filter(Boolean)));
+    if (!uniqueIds.length || historyBusy) return;
+    const prevSnapshot = [...historyList];
+    const idSet = new Set(uniqueIds);
+
+    historyList = historyList.filter((item: any) => !idSet.has(item.chapter_id));
+    for (const id of uniqueIds) selectedHistoryIds.delete(id);
+
+    historyBusy = true;
+    historyNotice = '';
+    try {
+      await action('member', 'delete_history_items', { chapterIds: uniqueIds });
+      historyNotice =
+        uniqueIds.length === 1
+          ? 'Item removido do histórico.'
+          : `${uniqueIds.length} itens removidos do histórico.`;
+    } catch (err: any) {
+      historyList = prevSnapshot;
+      historyNotice = err?.message || 'Não foi possível remover itens do histórico.';
+    } finally {
+      historyBusy = false;
+    }
+  }
+
+  async function clearAllHistory() {
+    if (historyBusy || !historyList.length) return;
+    if (!window.confirm('Tem certeza que deseja limpar todo o seu histórico de leitura?')) return;
+    const prevSnapshot = [...historyList];
+    historyList = [];
+    selectedHistoryIds.clear();
+    historyBusy = true;
+    historyNotice = '';
+    try {
+      await action('member', 'clear_history', {});
+      historyNotice = 'Histórico de leitura limpo com sucesso.';
+    } catch (err: any) {
+      historyList = prevSnapshot;
+      historyNotice = err?.message || 'Não foi possível limpar o histórico.';
+    } finally {
+      historyBusy = false;
+    }
+  }
+
   onMount(() => {
     loadOfflineList();
   });
@@ -327,6 +457,12 @@
   let editBio = $state(data.member.bio || '');
   let profileSaving = $state(false);
   let uploadNotice = $state('');
+  let profileError = $state('');
+  let savedMemberOverride = $state<Record<string, any> | null>(null);
+  let effectiveMember = $derived(
+    savedMemberOverride ? { ...data.member, ...savedMemberOverride } : data.member
+  );
+  const pendingBlobRevokes = new SvelteSet<string>();
 
   // Crop & Reposition States
   let showCropModal = $state(false);
@@ -343,31 +479,53 @@
   let memberRevision = $state('');
 
   const canonicalMediaUrl = (type: 'avatar' | 'banner') => {
-    const mediaId = type === 'avatar' ? data.member.avatar_id : data.member.banner_id;
+    const mediaId = type === 'avatar' ? effectiveMember.avatar_id : effectiveMember.banner_id;
     return mediaId ? `/media/${mediaId}` : '';
   };
 
   const currentDraft = (type: 'avatar' | 'banner') => (type === 'avatar' ? draftAvatar : draftBanner);
 
-  function setDraft(type: 'avatar' | 'banner', next: MediaDraft | null) {
+  function deferRevokeBlobUrl(blobUrl: string | undefined | null, canonicalMediaId?: string | null) {
+    if (!blobUrl || !blobUrl.startsWith('blob:')) return;
+    if (!canonicalMediaId || typeof Image === 'undefined') {
+      URL.revokeObjectURL(blobUrl);
+      return;
+    }
+    pendingBlobRevokes.add(blobUrl);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pendingBlobRevokes.delete(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+    };
+    const img = new Image();
+    img.onload = finish;
+    img.onerror = finish;
+    img.src = `/media/${canonicalMediaId}`;
+    setTimeout(finish, 10_000);
+  }
+
+  function setDraft(type: 'avatar' | 'banner', next: MediaDraft | null, revokePrevious = true) {
     const previous = currentDraft(type);
-    if (previous?.previewUrl.startsWith('blob:') && previous.previewUrl !== next?.previewUrl) {
+    if (revokePrevious && previous?.previewUrl.startsWith('blob:') && previous.previewUrl !== next?.previewUrl) {
       URL.revokeObjectURL(previous.previewUrl);
     }
     if (type === 'avatar') draftAvatar = next;
     else draftBanner = next;
   }
 
-  function discardMediaDrafts() {
-    setDraft('avatar', null);
-    setDraft('banner', null);
+  function discardMediaDrafts(revokeImmediately = true) {
+    setDraft('avatar', null, revokeImmediately);
+    setDraft('banner', null, revokeImmediately);
   }
 
   function cancelProfileChanges() {
-    closeCropModal();
+    closeCropModal(false);
     discardMediaDrafts();
-    editDisplayName = data.member.display_name || '';
-    editBio = data.member.bio || '';
+    editDisplayName = effectiveMember.display_name || '';
+    editBio = effectiveMember.bio || '';
+    profileError = '';
     uploadNotice = 'Alterações descartadas. Seu perfil oficial não foi modificado.';
   }
 
@@ -383,6 +541,7 @@
     });
     if (revision === memberRevision) return;
     memberRevision = revision;
+    savedMemberOverride = null;
     discardMediaDrafts();
     editDisplayName = data.member.display_name || '';
     editBio = data.member.bio || '';
@@ -392,6 +551,10 @@
     if (cropPreviewOwnedByModal && cropPreviewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(cropPreviewUrl);
     }
+    for (const url of pendingBlobRevokes) {
+      URL.revokeObjectURL(url);
+    }
+    pendingBlobRevokes.clear();
     discardMediaDrafts();
   });
 
@@ -476,6 +639,7 @@
 
   const submitProfile: SubmitFunction = ({ formData }) => {
     uploadNotice = '';
+    profileError = '';
     if (draftAvatar?.file) formData.set('avatar_file', draftAvatar.file, draftAvatar.file.name);
     if (draftBanner?.file) formData.set('banner_file', draftBanner.file, draftBanner.file.name);
     if (draftAvatar) formData.set('avatar_crop', JSON.stringify(draftAvatar.crop));
@@ -486,16 +650,27 @@
       profileSaving = false;
       if (result.type === 'success') {
         const canonicalMember = (result.data as any)?.member;
+        const avatarBlob = draftAvatar?.previewUrl;
+        const bannerBlob = draftBanner?.previewUrl;
         if (canonicalMember) {
+          savedMemberOverride = canonicalMember;
           window.dispatchEvent(new CustomEvent('nox:profile-updated', { detail: canonicalMember }));
         }
+        deferRevokeBlobUrl(avatarBlob, canonicalMember?.avatar_id);
+        deferRevokeBlobUrl(bannerBlob, canonicalMember?.banner_id);
+        discardMediaDrafts(false);
         await update({ reset: false, invalidateAll: true });
-        discardMediaDrafts();
         uploadNotice = 'Perfil salvo. Sua mídia oficial foi atualizada.';
       } else if (result.type === 'failure') {
-        uploadNotice = (result.data as any)?.message || 'Não foi possível salvar as alterações.';
+        profileError =
+          (result.data as any)?.message ||
+          (result.data as any)?.error ||
+          'Não foi possível salvar as alterações.';
+        await update({ reset: false, invalidateAll: false });
       } else {
-        uploadNotice = 'Não foi possível salvar as alterações.';
+        profileError =
+          (result.type === 'error' ? (result.error as any)?.message : '') ||
+          'Não foi possível salvar as alterações. Verifique o tamanho dos arquivos e tente novamente.';
       }
     };
   };
@@ -513,11 +688,12 @@
     <header class="me-header-strip">
       <div class="header-avatar-col">
         <UserAvatar
-          user={data.member}
-          avatarId={data.member.avatar_id}
-          frameId={data.member.avatar_frame_id}
-          crop={data.member.avatar_crop}
-          displayName={data.member.display_name || data.member.username}
+          user={effectiveMember}
+          avatarId={draftAvatar ? null : effectiveMember.avatar_id}
+          avatarUrl={draftAvatar?.previewUrl || undefined}
+          frameId={effectiveMember.frame_id ?? effectiveMember.avatar_frame_id}
+          crop={draftAvatar?.crop || effectiveMember.avatar_crop}
+          displayName={effectiveMember.display_name || effectiveMember.username}
           size={72}
         />
       </div>
@@ -528,7 +704,7 @@
             class="me-display-name {meColorInfo.className}"
             style={meColorInfo.style}
           >
-            {data.member.display_name || data.member.username}
+            {effectiveMember.display_name || effectiveMember.username}
           </h1>
           <span class="level-pill">
             <Crown size={13} />
@@ -625,56 +801,48 @@
       </nav>
 
       <div class="me-nav-compact">
-        <button
-          type="button"
-          class="mobile-section-trigger"
-          aria-label="Seção do Meu Espaço"
-          aria-expanded={mobileMenuOpen}
-          aria-controls="me-mobile-sections-panel"
-          onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
-        >
-          <span class="trigger-meta">
-            <span class="trigger-kicker">{tabMetaMap[activeTab].group}</span>
-            <strong class="trigger-title">{tabMetaMap[activeTab].label}</strong>
-          </span>
-          <span class="trigger-action">
-            <span>Seções</span>
+        <div class="me-compact-bar">
+          <ScrollableTabsRow activeKey={activeTab} variant="pills">
+            <nav class="mobile-quick-pills" aria-label="Atalhos das seções do Meu Espaço">
+              <button type="button" class="quick-pill" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>Perfil</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>Biblioteca ({data.library.length})</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>Histórico</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>Favoritos ({favorites.length})</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
+                Notificações{#if unreadNotifsCount > 0}<span class="pill-badge">{unreadNotifsCount}</span>{/if}
+              </button>
+              {#if !['edit', 'library', 'history', 'favorites', 'notifications'].includes(activeTab)}
+                <button type="button" class="quick-pill active" onclick={() => (mobileMenuOpen = !mobileMenuOpen)}>
+                  {tabMetaMap[activeTab].label}
+                </button>
+              {/if}
+            </nav>
+          </ScrollableTabsRow>
+
+          <button
+            type="button"
+            class="mobile-more-trigger"
+            class:is-open={mobileMenuOpen}
+            aria-label="Mais seções do Meu Espaço"
+            aria-expanded={mobileMenuOpen}
+            aria-controls="me-mobile-sections-panel"
+            onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
+          >
+            <span>Mais</span>
             <span class="trigger-chevron" aria-hidden="true">
               {#if mobileMenuOpen}
-                <ChevronUp size={18} />
+                <ChevronUp size={16} />
               {:else}
-                <ChevronDown size={18} />
+                <ChevronDown size={16} />
               {/if}
             </span>
-          </span>
-        </button>
-
-        {#if !mobileMenuOpen}
-        <ScrollableTabsRow activeKey={activeTab} variant="pills">
-        <nav class="mobile-quick-pills" aria-label="Atalhos das seções do Meu Espaço">
-          <button type="button" class="quick-pill" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>Editar Perfil</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>Configurações</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'privacy'} onclick={() => switchTab('privacy')}>Privacidade</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
-            Notificações{#if unreadNotifsCount > 0}<span class="pill-badge">{unreadNotifsCount}</span>{/if}
           </button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>Biblioteca ({data.library.length})</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>Favoritos ({favorites.length})</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>Conquistas</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>Cosméticos</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>Downloads</button>
-          <button type="button" class="quick-pill" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>Histórico</button>
-        </nav>
-        </ScrollableTabsRow>
-        {/if}
+        </div>
 
         {#if mobileMenuOpen}
-          <div id="me-mobile-sections-panel" class="mobile-sections-drawer" role="region" aria-label="Seções do Meu Espaço">
+          <div id="me-mobile-sections-panel" class="mobile-sections-drawer" role="region" aria-label="Outras seções do Meu Espaço">
             <div class="drawer-group">
-              <p class="drawer-group-label">Perfil e conta</p>
-              <button type="button" class="drawer-item" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>
-                <Edit3 size={17} /><span>Editar Perfil</span>
-              </button>
+              <p class="drawer-group-label">Conta e Preferências</p>
               <button type="button" class="drawer-item" class:active={activeTab === 'privacy'} onclick={() => switchTab('privacy')}>
                 <Shield size={17} /><span>Privacidade</span>
               </button>
@@ -684,33 +852,16 @@
             </div>
 
             <div class="drawer-group">
-              <p class="drawer-group-label">Biblioteca e atividade</p>
-              <button type="button" class="drawer-item" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>
-                <BookOpen size={17} /><span>Biblioteca</span><span class="count-badge">{data.library.length}</span>
-              </button>
-              <button type="button" class="drawer-item" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>
-                <Bookmark size={17} /><span>Favoritos</span><span class="count-badge">{favorites.length}</span>
-              </button>
-              <button type="button" class="drawer-item" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>
-                <Clock size={17} /><span>Histórico</span>
-              </button>
+              <p class="drawer-group-label">Coleções e Recursos</p>
               <button type="button" class="drawer-item" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>
                 <Trophy size={17} /><span>Conquistas</span>
               </button>
-            </div>
-
-            <div class="drawer-group">
-              <p class="drawer-group-label">Recursos</p>
               <button type="button" class="drawer-item" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>
                 <ShoppingBag size={17} /><span>Cosméticos</span>
               </button>
               <button type="button" class="drawer-item" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>
                 <Download size={17} /><span>Downloads</span>
                 {#if offlineList.length > 0}<span class="count-badge highlight">{offlineList.length}</span>{/if}
-              </button>
-              <button type="button" class="drawer-item" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
-                <Bell size={17} /><span>Notificações</span>
-                {#if unreadNotifsCount > 0}<span class="count-badge">{unreadNotifsCount}</span>{/if}
               </button>
             </div>
           </div>
@@ -738,11 +889,11 @@
                 <span class="upload-label">Foto de Perfil (Suporta GIFs)</span>
                 <div class="avatar-preview-wrap">
                   <UserAvatar
-                    avatarId={draftAvatar ? null : data.member.avatar_id}
+                    avatarId={draftAvatar ? null : effectiveMember.avatar_id}
                     avatarUrl={draftAvatar?.previewUrl || undefined}
-                    frameId={data.member.frame_id}
-                    crop={draftAvatar?.crop || data.member.avatar_crop}
-                    displayName={data.member.display_name || data.member.username}
+                    frameId={effectiveMember.frame_id ?? effectiveMember.avatar_frame_id}
+                    crop={draftAvatar?.crop || effectiveMember.avatar_crop}
+                    displayName={effectiveMember.display_name || effectiveMember.username}
                      size={96}
                   />
                 </div>
@@ -758,7 +909,7 @@
                       hidden
                     />
                   </label>
-                  {#if data.member.avatar_id || draftAvatar}
+                  {#if effectiveMember.avatar_id || draftAvatar}
                     <button
                       type="button"
                       class="btn-reposition"
@@ -776,14 +927,15 @@
                 <span class="upload-label">Banner de Perfil (Suporta GIFs)</span>
                 <div
                   class="banner-preview-box"
-                  class:is-empty={!draftBanner?.previewUrl && !data.member.banner_id}
+                  class:is-empty={!draftBanner?.previewUrl && !effectiveMember.banner_id}
                 >
-                  {#if draftBanner?.previewUrl || data.member.banner_id}
+                  {#if draftBanner?.previewUrl || effectiveMember.banner_id}
                     <img
-                      src={draftBanner?.previewUrl || `/media/${data.member.banner_id}`}
+                      src={draftBanner?.previewUrl || `/media/${effectiveMember.banner_id}`}
                       alt="Preview do banner"
                       class="banner-preview-img"
-                      style={(draftBanner?.crop || data.member.banner_crop) ? `object-position: ${(draftBanner?.crop || data.member.banner_crop as any).x ?? 50}% ${(draftBanner?.crop || data.member.banner_crop as any).y ?? 50}%; transform: scale(${(draftBanner?.crop || data.member.banner_crop as any).zoom ?? 1});` : ''}
+                      use:gifPerf
+                      style={(draftBanner?.crop || effectiveMember.banner_crop) ? `object-position: ${(draftBanner?.crop || effectiveMember.banner_crop as any).x ?? 50}% ${(draftBanner?.crop || effectiveMember.banner_crop as any).y ?? 50}%; transform: scale(${(draftBanner?.crop || effectiveMember.banner_crop as any).zoom ?? 1});` : ''}
                     />
                   {:else}
                     <div class="banner-preview-placeholder">Nenhum banner</div>
@@ -801,7 +953,7 @@
                   </label>
                 </div>
                 <div class="uploader-actions-row">
-                  {#if data.member.banner_id || draftBanner}
+                  {#if effectiveMember.banner_id || draftBanner}
                     <button
                       type="button"
                       class="btn-reposition"
@@ -823,10 +975,10 @@
                   <span>Informações do perfil salvas com sucesso!</span>
                 </div>
               {/if}
-              {#if (form as any)?.message && (form as any)?.action === 'profile'}
-                <div class="error-banner">
+              {#if profileError || ((form as any)?.message && (form as any)?.action === 'profile')}
+                <div class="error-banner" role="alert">
                   <AlertCircle size={16} />
-                  <span>{(form as any).message}</span>
+                  <span>{profileError || (form as any).message}</span>
                 </div>
               {/if}
 
@@ -943,28 +1095,140 @@
         {:else if activeTab === 'history'}
           <!-- 4. History -->
           <div class="pane-section">
-            <h2 class="pane-title">Histórico de Leitura ({data.history.length})</h2>
-            {#if data.history.length > 0}
+            <div class="history-header-bar">
+              <h2 class="pane-title">Histórico de Leitura ({historyList.length})</h2>
+              {#if historyList.length > 0}
+                <div class="history-toolbar-actions">
+                  <button
+                    type="button"
+                    class="btn-hist-tool"
+                    onclick={toggleSelectAllHistory}
+                    disabled={historyBusy}
+                  >
+                    {historyList.every((item: any) => selectedHistoryIds.has(item.chapter_id))
+                      ? 'Limpar seleção'
+                      : 'Selecionar todos'}
+                  </button>
+                  {#if selectedHistoryIds.size > 0}
+                    <button
+                      type="button"
+                      class="btn-hist-tool is-read"
+                      disabled={historyBusy}
+                      onclick={() => void markHistoryChaptersRead(Array.from(selectedHistoryIds), true)}
+                    >
+                      Marcar lidos ({selectedHistoryIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-hist-tool"
+                      disabled={historyBusy}
+                      onclick={() => void markHistoryChaptersRead(Array.from(selectedHistoryIds), false)}
+                    >
+                      Não lidos ({selectedHistoryIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-hist-tool is-danger"
+                      disabled={historyBusy}
+                      onclick={() => void removeHistoryItems(Array.from(selectedHistoryIds))}
+                    >
+                      Remover ({selectedHistoryIds.size})
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="btn-hist-tool is-danger"
+                    disabled={historyBusy}
+                    onclick={clearAllHistory}
+                  >
+                    Limpar histórico
+                  </button>
+                </div>
+              {/if}
+            </div>
+
+            {#if historyNotice}
+              <p class="history-feedback" role="status" aria-live="polite">{historyNotice}</p>
+            {/if}
+
+            {#if historyList.length > 0}
               <div class="history-table">
-                {#each data.history as item (item.chapter_id)}
-                  {@const histHref = chapterReaderHref(item?.chapter_id)}
+                {#each historyList as item (item.chapter_id)}
+                  {@const histHref = chapterReaderHref(item.chapters)}
+                  {@const chDisplay = item.chapters ? chapterDisplayNumber(item.chapters) : ''}
+                  {@const work = item.chapters?.works}
+                  {@const coverSrc = resolveCoverUrl(work?.cover_id, { size: 'thumb' })}
+                  {@const blurCover = isAdultWork(work) && (data.member?.blur_nsfw ?? true)}
+                  {@const isRead = Boolean(item.completed_at)}
+                  {@const isChecked = selectedHistoryIds.has(item.chapter_id)}
                   {#if histHref}
-                    <a href={histHref} class="history-item-row">
-                      {#if item.chapters?.works?.cover_id}
-                        <img
-                          src="/media/{item.chapters.works.cover_id}?size=thumb&v=4"
-                          alt={item.chapters.works.title}
-                          loading="lazy"
-                          decoding="async"
-                          class="h-mini-cover"
+                    <div class="history-item-row" class:is-selected={isChecked}>
+                      <label class="history-check-wrap" aria-label="Selecionar capítulo {chDisplay}">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onchange={() => toggleHistorySelect(item.chapter_id)}
+                          class="history-check-input"
                         />
-                      {/if}
-                      <div class="h-meta">
-                        <span class="h-work">{item.chapters?.works?.title}</span>
-                        <span class="h-ch">Capítulo {item.chapters?.number} {item.completed_at ? '✓ Concluído' : `· Pág. ${item.page}`}</span>
+                      </label>
+
+                      <a href={histHref} class="history-item-link">
+                        <div class="h-cover-wrap">
+                          <img
+                            src={coverSrc}
+                            alt={work?.title || 'Obra'}
+                            loading="lazy"
+                            decoding="async"
+                            class="h-mini-cover"
+                            class:is-adult-blurred={blurCover}
+                            onerror={(e) => {
+                              const img = e.currentTarget as HTMLImageElement;
+                              if (!img.src.includes('/brand/nox-symbol.webp')) {
+                                img.src = '/brand/nox-symbol.webp?v=3';
+                              }
+                            }}
+                          />
+                          {#if isAdultWork(work)}
+                            <span class="h-adult-pill">+18</span>
+                          {/if}
+                        </div>
+                        <div class="h-meta">
+                          <span class="h-work">{work?.title || 'Obra indisponível'}</span>
+                          <span class="h-ch">
+                            Capítulo {chDisplay} {isRead ? '✓ Concluído' : `· Pág. ${item.page || 1}`}
+                          </span>
+                        </div>
+                        <span class="h-time">{relativeTime(item.updated_at)}</span>
+                      </a>
+
+                      <div class="h-row-actions">
+                        <button
+                          type="button"
+                          class="btn-h-action"
+                          class:is-read={isRead}
+                          disabled={historyBusy}
+                          title={isRead ? 'Marcar como não lido' : 'Marcar como lido'}
+                          aria-label={isRead ? 'Marcar como não lido' : 'Marcar como lido'}
+                          onclick={() => void markHistoryChaptersRead([item.chapter_id], !isRead)}
+                        >
+                          {#if isRead}
+                            <EyeOff size={15} />
+                          {:else}
+                            <CheckCheck size={15} />
+                          {/if}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-h-action is-danger"
+                          disabled={historyBusy}
+                          title="Remover do histórico"
+                          aria-label="Remover do histórico"
+                          onclick={() => void removeHistoryItems([item.chapter_id])}
+                        >
+                          <Trash2 size={15} />
+                        </button>
                       </div>
-                      <span class="h-time">{relativeTime(item.updated_at)}</span>
-                    </a>
+                    </div>
                   {/if}
                 {/each}
               </div>
@@ -1456,105 +1720,118 @@
 </div>
 
 {#if showCropModal}
-  <div class="crop-modal-backdrop" role="dialog" aria-modal="true">
+  <div
+    id="crop-modal"
+    class="crop-modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="crop-modal-title"
+    use:modalScrollLock={{ onClose: () => closeCropModal(false) }}
+    onclick={(e) => {
+      if (e.target === e.currentTarget) closeCropModal(false);
+    }}
+  >
     <div class="crop-modal-content">
       <div class="crop-modal-header">
         <div class="header-titles">
-          <h3>{cropType === 'avatar' ? 'Ajustar Foto de Perfil' : 'Ajustar Banner de Perfil'}</h3>
+          <h3 id="crop-modal-title">{cropType === 'avatar' ? 'Ajustar Foto de Perfil' : 'Ajustar Banner de Perfil'}</h3>
           <p>Ajuste o zoom e posição. GIFs animados permanecem com todos os frames.</p>
         </div>
-        <button type="button" class="btn-close-modal" onclick={closeCropModal} aria-label="Fechar">
+        <button type="button" class="btn-close-modal" onclick={() => closeCropModal(false)} aria-label="Fechar">
           <X size={18} />
         </button>
       </div>
 
-      {#if modalNotice}
-        <div class="crop-modal-notice">
-          {modalNotice}
-        </div>
-      {/if}
-
-      <div class="crop-viewport-wrap">
-        <div class="crop-viewport {cropType === 'avatar' ? 'viewport-circle' : 'viewport-banner'}">
-          <img
-            src={cropPreviewUrl}
-            alt="Preview de enquadramento"
-            class="crop-img-preview"
-            style="object-position: {cropX}% {cropY}%; transform: scale({cropZoom});"
-          />
-        </div>
-      </div>
-
-      <div class="crop-controls">
-        {#if cropType === 'avatar'}
-          <div class="crop-presets-strip">
-            <span class="crop-preset-label">Atalhos de Enquadramento:</span>
-            <button
-              type="button"
-              class="crop-preset-btn"
-              onclick={() => { cropX = 50; cropY = 50; cropZoom = 1; }}
-            >
-              Centralizar (50%)
-            </button>
-            <button
-              type="button"
-              class="crop-preset-btn highlight"
-              onclick={() => { cropX = 50; cropY = 12; cropZoom = 1.05; }}
-            >
-              🎯 Foco no Rosto (Topo)
-            </button>
-            <button
-              type="button"
-              class="crop-preset-btn"
-              onclick={() => { cropX = 50; cropY = 15; cropZoom = 1.35; }}
-            >
-              🔍 Zoom Face (1.35x)
-            </button>
+      <div class="crop-modal-body">
+        {#if modalNotice}
+          <div class="crop-modal-notice">
+            {modalNotice}
           </div>
         {/if}
 
-        <div class="control-row">
-          <label for="crop-zoom"><ZoomIn size={14} /> Zoom ({cropZoom.toFixed(2)}x)</label>
-          <input
-            id="crop-zoom"
-            type="range"
-            min="1"
-            max="3"
-            step="0.05"
-            bind:value={cropZoom}
-            class="range-slider"
-          />
+        <div class="crop-viewport-wrap">
+          <div class="crop-viewport {cropType === 'avatar' ? 'viewport-circle' : 'viewport-banner'}">
+            <img
+              src={cropPreviewUrl}
+              alt="Preview de enquadramento"
+              class="crop-img-preview"
+              use:gifPerf
+              style="object-position: {cropX}% {cropY}%; transform: scale({cropZoom});"
+            />
+          </div>
         </div>
 
-        <div class="control-row">
-          <label for="crop-x"><Move size={14} /> Posição Horizontal ({cropX}%)</label>
-          <input
-            id="crop-x"
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            bind:value={cropX}
-            class="range-slider"
-          />
-        </div>
+        <div class="crop-controls">
+          {#if cropType === 'avatar'}
+            <div class="crop-presets-strip">
+              <span class="crop-preset-label">Atalhos de Enquadramento:</span>
+              <button
+                type="button"
+                class="crop-preset-btn"
+                onclick={() => { cropX = 50; cropY = 50; cropZoom = 1; }}
+              >
+                Centralizar (50%)
+              </button>
+              <button
+                type="button"
+                class="crop-preset-btn highlight"
+                onclick={() => { cropX = 50; cropY = 12; cropZoom = 1.05; }}
+              >
+                🎯 Foco no Rosto (Topo)
+              </button>
+              <button
+                type="button"
+                class="crop-preset-btn"
+                onclick={() => { cropX = 50; cropY = 15; cropZoom = 1.35; }}
+              >
+                🔍 Zoom Face (1.35x)
+              </button>
+            </div>
+          {/if}
 
-        <div class="control-row">
-          <label for="crop-y"><Move size={14} /> Posição Vertical ({cropY}%)</label>
-          <input
-            id="crop-y"
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            bind:value={cropY}
-            class="range-slider"
-          />
+          <div class="control-row">
+            <label for="crop-zoom"><ZoomIn size={14} /> Zoom ({cropZoom.toFixed(2)}x)</label>
+            <input
+              id="crop-zoom"
+              type="range"
+              min="1"
+              max="3"
+              step="0.05"
+              bind:value={cropZoom}
+              class="range-slider"
+            />
+          </div>
+
+          <div class="control-row">
+            <label for="crop-x"><Move size={14} /> Posição Horizontal ({cropX}%)</label>
+            <input
+              id="crop-x"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              bind:value={cropX}
+              class="range-slider"
+            />
+          </div>
+
+          <div class="control-row">
+            <label for="crop-y"><Move size={14} /> Posição Vertical ({cropY}%)</label>
+            <input
+              id="crop-y"
+              type="range"
+              min="0"
+              max="100"
+              step="1"
+              bind:value={cropY}
+              class="range-slider"
+            />
+          </div>
         </div>
       </div>
 
       <div class="crop-modal-footer">
-        <button type="button" class="btn-cancel" onclick={closeCropModal}>
+        <button type="button" class="btn-cancel" onclick={() => closeCropModal(false)}>
           Cancelar
         </button>
         <button
@@ -1585,7 +1862,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1.5rem;
+    padding: max(0.75rem, env(safe-area-inset-top)) 0.75rem max(0.75rem, env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
     animation: fadeIn 0.15s ease-out;
   }
   .crop-modal-content {
@@ -1594,6 +1872,7 @@
     border-radius: 16px;
     width: 100%;
     max-width: 540px;
+    max-height: min(94dvh, 760px);
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7), 0 0 30px rgba(139, 92, 246, 0.15);
     display: flex;
     flex-direction: column;
@@ -1603,8 +1882,15 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    padding: 1.25rem 1.5rem;
+    flex-shrink: 0;
+    padding: 1.15rem 1.35rem;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .crop-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
   .crop-modal-header h3 {
     margin: 0 0 0.25rem;
@@ -1748,9 +2034,44 @@
     align-items: center;
     justify-content: flex-end;
     gap: 0.75rem;
-    padding: 1rem 1.5rem;
+    flex-shrink: 0;
+    padding: 0.95rem 1.35rem;
     border-top: 1px solid rgba(255, 255, 255, 0.08);
     background: #0b0e18;
+  }
+  @media (max-width: 640px) {
+    .crop-modal-backdrop {
+      align-items: flex-end;
+      padding: max(0.5rem, env(safe-area-inset-top)) 0.5rem max(0.5rem, env(safe-area-inset-bottom));
+    }
+    .crop-modal-content {
+      max-height: 100%;
+      max-height: min(100dvh - 1rem, 100%);
+      border-radius: 16px;
+    }
+    .crop-modal-header {
+      padding: 0.9rem 1rem;
+    }
+    .crop-viewport-wrap {
+      padding: 0.9rem;
+    }
+    .viewport-circle {
+      width: 156px;
+      height: 156px;
+    }
+    .crop-controls {
+      padding: 0.9rem 1rem;
+      gap: 0.7rem;
+    }
+    .crop-modal-footer {
+      padding: 0.85rem 1rem;
+    }
+    .crop-modal-footer .btn-cancel,
+    .crop-modal-footer .btn-save-crop {
+      flex: 1 1 0;
+      min-height: 44px;
+      justify-content: center;
+    }
   }
   .btn-cancel {
     padding: 0.5rem 1rem;
@@ -1953,66 +2274,41 @@
     min-width: 0;
   }
 
-  .mobile-section-trigger {
-    width: 100%;
-    min-height: 52px;
-    display: flex;
+  .me-compact-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.65rem 1rem;
-    border: 1px solid rgba(181, 154, 245, 0.3);
-    border-radius: 14px;
-    background: linear-gradient(135deg, rgba(31, 29, 60, 0.96) 0%, rgba(19, 24, 43, 0.98) 100%);
-    color: #f8fafc;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    box-shadow: 0 8px 20px rgba(4, 7, 17, 0.32);
+    gap: 0.5rem;
+    min-width: 0;
   }
 
-  .mobile-section-trigger:focus-visible,
+  .mobile-more-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-height: 44px;
+    padding: 0.45rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid rgba(167, 139, 250, 0.36);
+    background: rgba(139, 92, 246, 0.22);
+    color: #ede9fe;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .mobile-more-trigger.is-open {
+    background: rgba(139, 92, 246, 0.38);
+    border-color: rgba(196, 181, 253, 0.65);
+  }
+
+  .mobile-more-trigger:focus-visible,
   .quick-pill:focus-visible,
   .drawer-item:focus-visible {
     outline: 2px solid var(--purple, #8b5cf6);
     outline-offset: 2px;
-  }
-
-  .trigger-meta {
-    display: grid;
-    gap: 0.1rem;
-    min-width: 0;
-  }
-
-  .trigger-kicker {
-    font-size: 0.68rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #c4b5fd;
-  }
-
-  .trigger-title {
-    font-size: 0.98rem;
-    font-weight: 700;
-    color: #ffffff;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .trigger-action {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    flex-shrink: 0;
-    padding: 0.35rem 0.65rem;
-    border-radius: 999px;
-    background: rgba(139, 92, 246, 0.22);
-    border: 1px solid rgba(167, 139, 250, 0.36);
-    color: #ede9fe;
-    font-size: 0.78rem;
-    font-weight: 700;
   }
 
   .trigger-chevron {
@@ -2245,16 +2541,65 @@
   }
 
   /* History list */
+  .history-header-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .history-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .btn-hist-tool {
+    padding: 6px 10px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.04);
+    color: #e2e8f0;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+
+  .btn-hist-tool:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .btn-hist-tool.is-read {
+    border-color: rgba(52, 211, 153, 0.35);
+    background: rgba(52, 211, 153, 0.12);
+    color: #a7f3d0;
+  }
+
+  .btn-hist-tool.is-danger {
+    border-color: rgba(248, 113, 113, 0.35);
+    background: rgba(239, 68, 68, 0.12);
+    color: #fecaca;
+  }
+
+  .history-feedback {
+    margin: 0 0 10px;
+    font-size: 0.84rem;
+    color: #c4b5fd;
+  }
+
   .history-item-row {
     display: flex;
     align-items: center;
-    gap: 1rem;
-    padding: 0.75rem 1rem;
+    gap: 0.85rem;
+    padding: 0.7rem 0.9rem;
     background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 10px;
-    text-decoration: none;
     color: inherit;
-    transition: background 0.2s ease;
+    transition: background 0.2s ease, border-color 0.2s ease;
     margin-bottom: 0.5rem;
   }
 
@@ -2262,22 +2607,83 @@
     background: rgba(255, 255, 255, 0.06);
   }
 
+  .history-item-row.is-selected {
+    border-color: rgba(181, 154, 245, 0.5);
+    background: rgba(181, 154, 245, 0.08);
+  }
+
+  .history-check-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+
+  .history-check-input {
+    width: 16px;
+    height: 16px;
+    accent-color: #b59af5;
+    cursor: pointer;
+  }
+
+  .history-item-link {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    flex: 1;
+    min-width: 0;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .h-cover-wrap {
+    position: relative;
+    width: 38px;
+    height: 52px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
   .h-mini-cover {
     width: 38px;
     height: 52px;
     object-fit: cover;
     border-radius: 6px;
+    display: block;
+  }
+
+  .h-mini-cover.is-adult-blurred {
+    filter: blur(10px) brightness(0.75);
+    transform: scale(1.1);
+  }
+
+  .h-adult-pill {
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(220, 38, 38, 0.9);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 800;
+    line-height: 1.1;
   }
 
   .h-meta {
     display: flex;
     flex-direction: column;
     flex: 1;
+    min-width: 0;
   }
 
   .h-work {
     font-weight: 700;
     color: #ffffff;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .h-ch {
@@ -2288,6 +2694,45 @@
   .h-time {
     font-size: 0.78rem;
     color: #64748b;
+    flex-shrink: 0;
+  }
+
+  .h-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .btn-h-action {
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-h-action:hover:not(:disabled) {
+    background: rgba(181, 154, 245, 0.16);
+    color: #fff;
+  }
+
+  .btn-h-action.is-read {
+    color: #34d399;
+    border-color: rgba(52, 211, 153, 0.35);
+    background: rgba(52, 211, 153, 0.1);
+  }
+
+  .btn-h-action.is-danger:hover:not(:disabled) {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.4);
+    background: rgba(239, 68, 68, 0.14);
   }
 
   /* Achievements Pane & Catalog */

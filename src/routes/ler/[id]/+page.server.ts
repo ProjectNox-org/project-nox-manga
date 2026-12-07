@@ -17,6 +17,11 @@ import {
   resolveChapterRequestId
 } from '$lib/chapter-identity';
 import { isSiteStaffRole } from '$lib/role-labels';
+import {
+  DEFAULT_READER_SETTINGS,
+  READER_PREFS_COOKIE,
+  parseReaderSettingsCookie
+} from '$lib/reader-settings';
 
 function firstPagePreloadHeader(pages: Array<{ media_id?: string | null }>, mediaBaseUrl = ''): string | undefined {
   const prefix = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
@@ -61,6 +66,8 @@ export async function _loadReaderByChapterId(
 
   const rawAgeCookie = cookies?.get?.('nox-age-status') ?? null;
   const userAgeStatus = locals.sessionCache?.profile?.age_status || rawAgeCookie;
+  const rawReaderPrefsCookie = cookies?.get?.(READER_PREFS_COOKIE) ?? null;
+  const readerSettings = parseReaderSettingsCookie(rawReaderPrefsCookie) ?? { ...DEFAULT_READER_SETTINGS };
 
   // Instant in-memory reader cache for published chapters (served to all readers, including staff, unless explicit preview requested)
   if (!isPreviewRequested && readerCache.has(chapterId)) {
@@ -106,10 +113,10 @@ export async function _loadReaderByChapterId(
 
       if (!locals.user) {
         setHeaders({
-          'cache-control': isAdultCached
+          'cache-control': isAdultCached || rawReaderPrefsCookie
             ? 'private, no-cache, no-store, must-revalidate'
             : 'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
-          ...(isAdultCached ? { 'vary': 'Cookie, Authorization' } : {}),
+          ...(isAdultCached || rawReaderPrefsCookie ? { 'vary': 'Cookie, Authorization' } : {}),
           ...(link ? { link } : {})
         });
       } else {
@@ -134,7 +141,8 @@ export async function _loadReaderByChapterId(
         preview: false,
         user: locals.user ? { id: locals.user.id } : null,
         profile: locals.sessionCache?.profile || null,
-        mediaBaseUrl
+        mediaBaseUrl,
+        readerSettings
       };
     }
   }
@@ -385,10 +393,10 @@ export async function _loadReaderByChapterId(
   const link = !isAdultChapter || isAdultAuthorized ? firstPagePreloadHeader(pagesData, mediaBaseUrl) : undefined;
   if (!locals.user && !preview) {
     setHeaders({
-      'cache-control': isAdultChapter
+      'cache-control': isAdultChapter || rawReaderPrefsCookie
         ? 'private, no-cache, no-store, must-revalidate'
         : 'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
-      ...(isAdultChapter ? { 'vary': 'Cookie, Authorization' } : {}),
+      ...(isAdultChapter || rawReaderPrefsCookie ? { 'vary': 'Cookie, Authorization' } : {}),
       ...(link ? { link } : {})
     });
   } else {
@@ -411,6 +419,7 @@ export async function _loadReaderByChapterId(
     preview,
     user: locals.user ? { id: locals.user.id } : null,
     profile: locals.sessionCache?.profile || null,
-    mediaBaseUrl
+    mediaBaseUrl,
+    readerSettings
   };
 };

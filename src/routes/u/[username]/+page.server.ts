@@ -260,10 +260,15 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
   const favorites = (favoritesRes.rows || []).map((r: any) => r.works).filter(Boolean);
 
   const rawReading = readingRes.rows || [];
-  const enrichedReadings =
-    Array.isArray(rawReading) && rawReading.length > 0
-      ? await enrichReadingRowsWithCatalog(rawReading, null, platform?.env)
-      : [];
+  let enrichedReadings: any[] = [];
+  if (Array.isArray(rawReading) && rawReading.length > 0) {
+    try {
+      enrichedReadings = await enrichReadingRowsWithCatalog(rawReading as any[], null, platform?.env);
+    } catch (err) {
+      console.warn('[PROFILE_READING_ENRICH_WARN]', err);
+      enrichedReadings = [];
+    }
+  }
 
   const readingMap = new Map<string, any>();
   for (const r of enrichedReadings as any[]) {

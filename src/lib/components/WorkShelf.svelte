@@ -8,10 +8,11 @@
     Loader2
   } from '@lucide/svelte';
   import type { Work } from '$lib/types';
-  import { kindLabels } from '$lib/types';
+  import { kindLabels, statusLabels } from '$lib/types';
   import { isAdultWork, type HomeMode } from '$lib/adult-classification';
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
+  import { deferImage } from '$lib/actions/defer-image';
   import { decodeHtmlEntities } from '$lib/html-entities';
 
   type Props = {
@@ -246,7 +247,8 @@
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
-      if (node.src.includes('size=thumb') || node.src.includes('size=hero')) {
+      if (node.dataset.deferred === 'true') return;
+      if (node.src.includes('size=thumb') || node.src.includes('size=hero') || /[?&]w=\d+/.test(node.src)) {
         node.src = resolveOriginalCoverUrl(node.src);
         return;
       }
@@ -373,23 +375,19 @@
         {#each currentWorks as work, i (work.id)}
           {@const isAdult = mode === 'ADULT' || isAdultWork(work)}
           {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
-          {@const shelfCover = resolveCoverUrl(work.cover_id || (work as any).coverId, work.slug, work.id, { size: 'thumb' })}
+          {@const shelfCover = resolveCoverUrl(work.cover_id || (work as any).coverId, work.slug, work.id, { size: 'card' })}
           {@const scanInfo = getScanInfo(work)}
-          {@const isEager = shelfIndex === 0 && i < 8}
-          {@const priority = shelfIndex === 0 && i < 2 ? 'high' : 'auto'}
+          {@const isEager = shelfIndex === 0 && i < 4}
+          {@const priority = shelfIndex === 0 && i < 4 ? 'high' : 'auto'}
           {@const titleText = decodeHtmlEntities(work.title)}
           {@const metric = periodMetric(work)}
           <a href="/obra/{work.slug}" class="shelf-card">
             <div class="card-cover-box">
               <img
                 use:fallbackCover
-                src={shelfCover}
+                use:deferImage={{ src: isEager ? null : shelfCover, rootMargin: '800px 300px' }}
+                src={isEager ? shelfCover : undefined}
                 alt=""
-                onerror={(event) => {
-                  const img = event.currentTarget as HTMLImageElement;
-                  img.onerror = null;
-                  img.src = '/brand/nox-symbol.webp?v=3';
-                }}
                 class="card-img"
                 class:blurred-cover={effectiveBlur}
                 width="210"
@@ -400,14 +398,15 @@
               />
               <div class="card-glow"></div>
 
-              <!-- Top-Left Views Badge -->
-              <div class="card-views-badge" title={metric.title}>
-                <Eye size={10} />
-                <span>{metric.text}</span>
-              </div>
+              <!-- Top-Left Views + Top-Right Kind Badges (flex-wrapping prevents overlap on narrow cards) -->
+              <div class="card-top-badges">
+                <div class="card-views-badge" title={metric.title}>
+                  <Eye size={10} />
+                  <span>{metric.text}</span>
+                </div>
 
-              <!-- Top-Right Kind Badge -->
-              <span class="card-kind-badge">{kindLabels[work.kind] || work.kind || 'Mangá'}</span>
+                <span class="card-kind-badge">{kindLabels[work.kind] || work.kind || 'Mangá'}</span>
+              </div>
 
               <!-- Bottom-Left Adult Badge (+18) -->
               {#if isAdult}
@@ -418,7 +417,7 @@
               {#if scanInfo}
                 <div class="card-scan-badge" title="Traduzido por {scanInfo.name}{scanInfo.extraCount > 0 ? ` (+${scanInfo.extraCount} scans)` : ''}">
                   {#if scanInfo.logoId}
-                    <img src="/media/{scanInfo.logoId}" alt="" class="scan-badge-logo" loading="lazy" decoding="async" />
+                    <img src="/media/{scanInfo.logoId}?w=325&v=4" alt="" class="scan-badge-logo" loading="lazy" decoding="async" />
                   {:else if scanInfo.isOfficial}
                     <ShieldCheck size={10} />
                   {/if}
@@ -432,11 +431,23 @@
               {/if}
             </div>
 
-            <!-- Title Only (Author removed for cleaner, artwork-focused home) -->
             <div class="card-info">
               <strong class="card-work-title" title={titleText}>
                 {titleText}
               </strong>
+              {#if work.status || work.year}
+                <div class="card-sub">
+                  {#if work.status}
+                    <span class="card-status">{statusLabels[work.status] || work.status}</span>
+                  {/if}
+                  {#if work.status && work.year}
+                    <span class="meta-dot">·</span>
+                  {/if}
+                  {#if work.year}
+                    <span class="card-year">{work.year}</span>
+                  {/if}
+                </div>
+              {/if}
             </div>
           </a>
         {/each}
@@ -680,28 +691,29 @@
     width: 100%;
     max-width: 100%;
     height: auto;
-    aspect-ratio: 200 / 285;
+    aspect-ratio: 5 / 7;
   }
 
-  /* Card Anatomy */
+  /* Card Anatomy (aligned with WorkCard tokens) */
   .shelf-card {
     display: flex;
     flex-direction: column;
     width: 205px;
+    min-width: 0;
     scroll-snap-align: start;
     text-decoration: none;
     transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .shelf-card:hover {
-    transform: translateY(-6px);
+    transform: translateY(-5px);
   }
 
   .card-cover-box {
     position: relative;
     width: 205px;
-    height: 295px;
-    aspect-ratio: 210 / 300;
+    height: auto;
+    aspect-ratio: 5 / 7;
     border-radius: 14px;
     overflow: hidden;
     background: #0f111c;
@@ -711,10 +723,10 @@
   }
 
   .shelf-card:hover .card-cover-box {
-    border-color: rgba(223, 194, 141, 0.45);
+    border-color: rgba(181, 154, 245, 0.38);
     box-shadow:
       0 12px 30px -4px rgba(0, 0, 0, 0.85),
-      0 0 24px -2px rgba(223, 194, 141, 0.25);
+      0 0 20px -2px rgba(181, 154, 245, 0.16);
   }
 
   .card-img {
@@ -736,71 +748,77 @@
     pointer-events: none;
   }
 
-  /* Badges on Covers */
-  .card-views-badge {
+  /* Badges on Covers (aligned with WorkCard tokens) */
+  .card-top-badges {
     position: absolute;
-    top: 10px;
-    left: 10px;
+    top: 9px;
+    left: 9px;
+    right: 9px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px;
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .card-views-badge {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 0.22rem 0.52rem;
+    padding: 3px 7px;
     border-radius: 6px;
-    background: rgba(6, 7, 12, 0.85);
-    backdrop-filter: blur(8px);
-    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(8, 10, 18, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     color: #e2e8f0;
-    font-size: 0.7rem;
-    font-weight: 750;
-    z-index: 4;
+    font-size: 10px;
+    font-weight: 700;
+    flex-shrink: 0;
   }
 
   .card-kind-badge {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    padding: 0.22rem 0.55rem;
+    margin-left: auto;
+    padding: 3px 7px;
     border-radius: 6px;
-    background: rgba(6, 7, 12, 0.85);
-    backdrop-filter: blur(8px);
-    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(8, 10, 18, 0.92);
+    border: 1px solid rgba(223, 194, 141, 0.32);
     color: #dfc28d;
-    font-size: 0.68rem;
+    font-size: 10px;
     font-weight: 750;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
-    z-index: 4;
+    white-space: nowrap;
   }
 
   .adult-badge-bottom-left {
     position: absolute;
-    bottom: 10px;
-    left: 10px;
-    padding: 0.22rem 0.5rem;
+    bottom: 9px;
+    left: 9px;
+    padding: 2px 7px;
     border-radius: 5px;
     background: #dc2626;
     color: #ffffff;
-    font-size: 0.7rem;
-    font-weight: 850;
+    font-size: 10px;
+    font-weight: 800;
     letter-spacing: 0.04em;
-    box-shadow: 0 2px 8px rgba(220, 38, 38, 0.6);
+    box-shadow: 0 2px 8px rgba(220, 38, 38, 0.55);
     z-index: 4;
   }
 
   .card-scan-badge {
     position: absolute;
-    bottom: 10px;
-    right: 10px;
+    bottom: 9px;
+    right: 9px;
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    padding: 0.22rem 0.55rem;
+    padding: 2px 7px;
     border-radius: 6px;
-    background: rgba(6, 7, 12, 0.9);
-    backdrop-filter: blur(8px);
-    border: 1px solid rgba(139, 92, 246, 0.35);
+    background: rgba(8, 10, 18, 0.92);
+    border: 1px solid rgba(139, 92, 246, 0.34);
     color: #c4b5fd;
-    font-size: 0.68rem;
+    font-size: 10px;
     font-weight: 650;
     max-width: 125px;
     z-index: 4;
@@ -831,9 +849,9 @@
   .card-info {
     display: flex;
     flex-direction: column;
-    gap: 0.35rem;
-    margin-top: 0.75rem;
-    min-height: 2.7rem;
+    gap: 4px;
+    margin-top: 9px;
+    min-height: 2.7em;
     min-width: 0;
     max-width: 100%;
     width: 100%;
@@ -841,10 +859,10 @@
 
   .card-work-title {
     color: #f1f5f9;
-    font-size: 0.94rem;
+    font-size: 14px;
     font-weight: 750;
     line-height: 1.35;
-    min-height: 2.6rem;
+    min-height: 2.7em;
     min-width: 0;
     max-width: 100%;
     display: -webkit-box;
@@ -854,11 +872,35 @@
     overflow: hidden;
     text-overflow: ellipsis;
     word-break: break-word;
+    overflow-wrap: anywhere;
     transition: color 0.2s ease;
   }
 
   .shelf-card:hover .card-work-title {
-    color: #c084fc;
+    color: #b59af5;
+  }
+
+  .card-sub {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 3px 6px;
+    font-size: 12px;
+    color: #8c899a;
+    min-width: 0;
+  }
+
+  .card-status {
+    color: #dfc28d;
+    font-weight: 600;
+  }
+
+  .meta-dot {
+    color: #4b4859;
+  }
+
+  .card-year {
+    color: #94a3b8;
   }
 
 
@@ -1002,57 +1044,63 @@
     }
 
     .shelf-card {
-      width: 140px;
+      width: 144px;
     }
 
     .card-cover-box {
-      width: 140px;
-      height: 200px;
-      aspect-ratio: 140 / 200;
+      width: 144px;
+      height: auto;
+      aspect-ratio: 5 / 7;
       border-radius: 10px;
     }
 
-    .card-views-badge {
+    .card-top-badges {
       top: 6px;
       left: 6px;
-      padding: 0.18rem 0.42rem;
-      font-size: 0.64rem;
+      right: 6px;
+    }
+
+    .card-views-badge {
+      padding: 2px 6px;
+      font-size: 9.5px;
       border-radius: 5px;
     }
 
     .card-kind-badge {
-      top: 6px;
-      right: 6px;
-      padding: 0.18rem 0.45rem;
-      font-size: 0.62rem;
+      padding: 2px 6px;
+      font-size: 9.5px;
       border-radius: 5px;
     }
 
     .adult-badge-bottom-left {
       bottom: 6px;
       left: 6px;
-      padding: 0.16rem 0.42rem;
-      font-size: 0.62rem;
+      padding: 2px 6px;
+      font-size: 9.5px;
     }
 
     .card-scan-badge {
       bottom: 6px;
       right: 6px;
-      padding: 0.16rem 0.45rem;
-      font-size: 0.62rem;
-      max-width: 85px;
+      padding: 2px 6px;
+      font-size: 9.5px;
+      max-width: 82px;
     }
 
     .card-info {
-      margin-top: 0.5rem;
-      min-height: 2.6rem;
-      gap: 0.2rem;
+      margin-top: 7px;
+      min-height: 2.6em;
+      gap: 4px;
     }
 
     .card-work-title {
-      font-size: 0.86rem;
+      font-size: 13.5px;
       line-height: 1.3;
-      min-height: 2.25rem;
+      min-height: 2.6em;
+    }
+
+    .card-sub {
+      font-size: 11.5px;
     }
 
     .shelf-track.is-expanded {
@@ -1067,22 +1115,23 @@
     .shelf-track.is-expanded .card-cover-box {
       width: 100%;
       height: auto;
-      aspect-ratio: 140 / 200;
+      aspect-ratio: 5 / 7;
     }
   }
 
   @media (max-width: 380px) {
     .shelf-card {
-      width: 130px;
+      width: 134px;
     }
 
     .card-cover-box {
-      width: 130px;
-      height: 185px;
+      width: 134px;
+      height: auto;
+      aspect-ratio: 5 / 7;
     }
 
     .card-work-title {
-      font-size: 0.82rem;
+      font-size: 13px;
     }
   }
 

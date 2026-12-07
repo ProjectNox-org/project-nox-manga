@@ -14,6 +14,7 @@ import { sendTransactionalEmail } from '$lib/server/email-service';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName, invalidateRecipientContactCache } from '$lib/server/recipient-identity';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 import * as authAbuse from '$lib/server/auth-abuse-limit';
 import { validateUsername } from '$lib/usernames';
 import QRCode from 'qrcode';
@@ -66,15 +67,15 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
 
   try {
     const [
-      mRes,
-      libRes,
-      readRes,
-      notifRes,
-      achRes,
-      mAchRes,
-      invRes,
-      metricsRes
-    ] = await Promise.all([
+      mSettled,
+      libSettled,
+      readSettled,
+      notifSettled,
+      achSettled,
+      mAchSettled,
+      invSettled,
+      metricsSettled
+    ] = await Promise.allSettled([
       executePostgresSql(`SELECT * FROM public.members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
       executePostgresSql(
         `SELECT l.*, row_to_json(w.*) AS works
@@ -92,7 +93,8 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
                 c.work_id AS chapter_work_id, c.published_at AS chapter_published_at,
                 w.id AS work_catalog_id, w.slug AS work_slug, w.title AS work_title, w.cover_id AS work_cover_id,
                 w.kind AS work_kind, w.status AS work_status, w.published AS work_published,
-                w.content_rating AS work_content_rating
+                w.content_rating AS work_content_rating, w.age_rating AS work_age_rating,
+                (${workIsAdultSql('w')}) AS work_is_adult
          FROM public.reading r
          JOIN public.chapters c ON c.id = r.chapter_id
          JOIN public.works w ON w.id = c.work_id AND (w.published = true OR w.published IS NULL)
@@ -135,16 +137,46 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
       ).catch(() => ({ rows: [{ metrics: {}, baseline: null }] }))
     ]);
 
-    if (mRes.rows && mRes.rows[0]) {
-      memberData = mRes.rows[0];
-      libraryData = libRes.rows || [];
-      historyData = readRes.rows || [];
-      notificationsData = notifRes.rows || [];
-      allAchievementsData = achRes.rows || [];
-      memberAchievementsData = mAchRes.rows || [];
-      inventoryData = invRes.rows || [];
-      achievementMetrics = metricsRes.rows?.[0]?.metrics || {};
-      resetBaseline = metricsRes.rows?.[0]?.baseline || null;
+    if (mSettled.status === 'fulfilled') {
+      memberData = mSettled.value.rows?.[0] || null;
+    } else {
+      console.warn('ME_LOAD_MEMBER_ERROR', mSettled.reason);
+    }
+    if (libSettled.status === 'fulfilled') {
+      libraryData = libSettled.value.rows || [];
+    } else {
+      console.warn('ME_LOAD_LIBRARY_ERROR', libSettled.reason);
+    }
+    if (readSettled.status === 'fulfilled') {
+      historyData = readSettled.value.rows || [];
+    } else {
+      console.warn('ME_LOAD_HISTORY_ERROR', readSettled.reason);
+    }
+    if (notifSettled.status === 'fulfilled') {
+      notificationsData = notifSettled.value.rows || [];
+    } else {
+      console.warn('ME_LOAD_NOTIFICATIONS_ERROR', notifSettled.reason);
+    }
+    if (achSettled.status === 'fulfilled') {
+      allAchievementsData = achSettled.value.rows || [];
+    } else {
+      console.warn('ME_LOAD_ACHIEVEMENTS_ERROR', achSettled.reason);
+    }
+    if (mAchSettled.status === 'fulfilled') {
+      memberAchievementsData = mAchSettled.value.rows || [];
+    } else {
+      console.warn('ME_LOAD_MEMBER_ACHIEVEMENTS_ERROR', mAchSettled.reason);
+    }
+    if (invSettled.status === 'fulfilled') {
+      inventoryData = invSettled.value.rows || [];
+    } else {
+      console.warn('ME_LOAD_INVENTORY_ERROR', invSettled.reason);
+    }
+    if (metricsSettled.status === 'fulfilled') {
+      achievementMetrics = metricsSettled.value.rows?.[0]?.metrics || {};
+      resetBaseline = metricsSettled.value.rows?.[0]?.baseline || null;
+    } else {
+      console.warn('ME_LOAD_METRICS_ERROR', metricsSettled.reason);
     }
   } catch (ybErr) {
     console.warn('ME_LOAD_POSTGRES_ERROR', ybErr);
@@ -270,15 +302,32 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     };
   });
 
-  const titleCtx = await loadUnifiedCosmeticsAndTitles(
-    member,
-    {
-      isSelf: true,
-      viewerIsAdmin: locals.role === 'ADMIN',
-      preloadedInventoryRows: inventoryData || []
-    },
-    platform?.env
-  );
+  let titleCtx: {
+    items: any[];
+    equippedTitleName: string | null;
+    activeTitles: any[];
+    staffRole: string | null;
+    scanMemberships: any[];
+  } = {
+    items: [],
+    equippedTitleName: null,
+    activeTitles: [],
+    staffRole: null,
+    scanMemberships: []
+  };
+  try {
+    titleCtx = await loadUnifiedCosmeticsAndTitles(
+      member,
+      {
+        isSelf: true,
+        viewerIsAdmin: locals.role === 'ADMIN',
+        preloadedInventoryRows: inventoryData || []
+      },
+      platform?.env
+    );
+  } catch (cosErr) {
+    console.warn('ME_COSMETICS_TITLES_ERROR', cosErr);
+  }
   const inventory = titleCtx.items;
   const equipped_title_name = titleCtx.equippedTitleName;
   const activeTitles = titleCtx.activeTitles;
@@ -294,10 +343,15 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
     return item;
   });
 
-  const enrichedHistory =
-    Array.isArray(historyData) && historyData.length > 0
-      ? await enrichReadingRowsWithCatalog(historyData, null, platform?.env)
-      : [];
+  let enrichedHistory: any[] = [];
+  if (Array.isArray(historyData) && historyData.length > 0) {
+    try {
+      enrichedHistory = await enrichReadingRowsWithCatalog(historyData, null, platform?.env);
+    } catch (histErr) {
+      console.warn('ME_HISTORY_ENRICH_ERROR', histErr);
+      enrichedHistory = [];
+    }
+  }
 
   return {
     member,
@@ -846,23 +900,31 @@ export const actions: Actions = {
     return { success: true, action: 'notif_prefs', notificationPreferences: prefs, message: 'Preferências de notificação salvas.' };
   },
   updateProfile: async ({ request, locals, platform }: { request: Request; locals: App.Locals; platform?: any }) => {
-    if (!locals.user) return fail(401, { message: 'Não autenticado' });
-    const formData = await request.formData();
+    if (!locals.user) return fail(401, { action: 'profile', message: 'Não autenticado' });
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return fail(413, {
+        action: 'profile',
+        message: 'Arquivo muito grande ou envio interrompido. Tente uma imagem ou GIF menor.'
+      });
+    }
     const displayName = (formData.get('display_name') as string)?.trim();
     const bio = (formData.get('bio') as string)?.trim() ?? '';
 
     if (!displayName || displayName.length < 2 || displayName.length > 50) {
-      return fail(400, { message: 'O nome de exibição deve ter entre 2 e 50 caracteres.' });
+      return fail(400, { action: 'profile', message: 'O nome de exibição deve ter entre 2 e 50 caracteres.' });
     }
 
     if (bio.length > 500) {
-      return fail(400, { message: 'A biografia não pode exceder 500 caracteres.' });
+      return fail(400, { action: 'profile', message: 'A biografia não pode exceder 500 caracteres.' });
     }
 
     // Media selected in the editor is intentionally not activated by the crop
     // modal. Store every pending asset first, then commit the complete profile
-    // in one member update. A failed second upload therefore leaves the
-    // canonical avatar/banner and profile fields untouched.
+    // in one member update. A failed upload therefore leaves the canonical
+    // avatar/banner and profile fields untouched.
     const avatarFile = formData.get('avatar_file');
     const bannerFile = formData.get('banner_file');
     const isPendingImage = (value: FormDataEntryValue | null): value is File =>
@@ -874,36 +936,81 @@ export const actions: Actions = {
 
     let avatarImage: { id: string } | null = null;
     let bannerImage: { id: string } | null = null;
-    try {
-      if (isPendingImage(avatarFile)) {
-        const upload = new FormData();
-        upload.append('file', avatarFile, (avatarFile as File).name || 'avatar');
-        avatarImage = await storeImage(upload, locals.user.id, 'avatar');
-      }
-      if (isPendingImage(bannerFile)) {
-        const upload = new FormData();
-        upload.append('file', bannerFile, (bannerFile as File).name || 'banner');
-        bannerImage = await storeImage(upload, locals.user.id, 'banner');
-      }
-    } catch (cause) {
-      if (cause instanceof RateLimitError) {
-        return fail(429, {
-          message: `Canal em espera. Tente novamente em ${cause.retryAfter}s.`,
-          retryAfter: cause.retryAfter
-        });
-      }
-      console.error('ME_PROFILE_MEDIA_STAGE_ERROR:', cause);
-      return fail(502, { message: 'Não foi possível preparar a mídia. Nenhuma alteração foi aplicada.' });
+    const pendingUploads: Array<{
+      kind: 'avatar' | 'banner';
+      label: string;
+      promise: Promise<{ id: string }>;
+    }> = [];
+
+    if (isPendingImage(avatarFile)) {
+      const upload = new FormData();
+      upload.append('file', avatarFile, (avatarFile as File).name || 'avatar');
+      pendingUploads.push({
+        kind: 'avatar',
+        label: 'Avatar',
+        promise: storeImage(upload, locals.user.id, 'avatar')
+      });
+    }
+    if (isPendingImage(bannerFile)) {
+      const upload = new FormData();
+      upload.append('file', bannerFile, (bannerFile as File).name || 'banner');
+      pendingUploads.push({
+        kind: 'banner',
+        label: 'Banner',
+        promise: storeImage(upload, locals.user.id, 'banner')
+      });
     }
 
-    const update: Record<string, unknown> = {
-      display_name: displayName,
-      bio
-    };
-    if (avatarImage) update.avatar_id = avatarImage.id;
-    if (bannerImage) update.banner_id = bannerImage.id;
-    if (avatarCrop) update.avatar_crop = avatarCrop;
-    if (bannerCrop) update.banner_crop = bannerCrop;
+    if (pendingUploads.length > 0) {
+      const settled = await Promise.allSettled(pendingUploads.map((item) => item.promise));
+      const failureDetails: Array<{ status: number; message: string; retryAfter?: number }> = [];
+
+      for (let index = 0; index < settled.length; index++) {
+        const result = settled[index];
+        const entry = pendingUploads[index];
+        if (result.status === 'fulfilled') {
+          if (entry.kind === 'avatar') avatarImage = result.value;
+          else bannerImage = result.value;
+          continue;
+        }
+        const cause: any = result.reason;
+        if (cause instanceof RateLimitError) {
+          failureDetails.push({
+            status: 429,
+            message: `Canal em espera (${entry.label}). Tente novamente em ${cause.retryAfter}s.`,
+            retryAfter: cause.retryAfter
+          });
+          continue;
+        }
+        const rawStatus = Number(cause?.status);
+        const status = rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 502;
+        const detail =
+          (cause?.body && typeof cause.body === 'object' && typeof cause.body.message === 'string' && cause.body.message) ||
+          (typeof cause?.message === 'string' && cause.message) ||
+          'Não foi possível armazenar a mídia.';
+        console.error('ME_PROFILE_MEDIA_STAGE_ERROR:', entry.kind, cause);
+        failureDetails.push({
+          status,
+          message: `${entry.label}: ${detail}`
+        });
+      }
+
+      if (failureDetails.length > 0) {
+        const rateLimited = failureDetails.find((f) => f.status === 429);
+        if (rateLimited) {
+          return fail(429, {
+            action: 'profile',
+            message: rateLimited.message,
+            retryAfter: rateLimited.retryAfter
+          });
+        }
+        const primaryStatus = failureDetails[0].status;
+        return fail(primaryStatus as any, {
+          action: 'profile',
+          message: `${failureDetails.map((f) => f.message).join(' · ')} Nenhuma alteração foi aplicada.`
+        });
+      }
+    }
 
     let updatedMember: any = null;
     try {
@@ -916,7 +1023,7 @@ export const actions: Actions = {
              avatar_crop = COALESCE($5, avatar_crop),
              banner_crop = COALESCE($6, banner_crop)
          WHERE id = $7
-         RETURNING id, username, display_name, bio, avatar_id, banner_id, avatar_frame_id, avatar_crop, banner_crop, name_color;`,
+         RETURNING id, username, display_name, bio, avatar_id, banner_id, avatar_frame_id, avatar_frame_id AS frame_id, avatar_crop, banner_crop, name_color;`,
         [
           displayName || null,
           bio !== undefined ? bio : null,
@@ -936,7 +1043,10 @@ export const actions: Actions = {
     }
 
     if (!updatedMember) {
-      return fail(500, { message: 'Não foi possível salvar seu perfil. Nenhuma mídia nova foi ativada.' });
+      return fail(500, {
+        action: 'profile',
+        message: 'Não foi possível salvar seu perfil. Nenhuma mídia nova foi ativada.'
+      });
     }
 
     // The root layout uses this cache for the header avatar. Evict it before

@@ -26,6 +26,7 @@
   import { registerDynamicBanner, clearDynamicBanners } from '$lib/cosmetic-banners';
   import { page, updated } from '$app/state';
   import { beforeNavigate, invalidateAll } from '$app/navigation';
+  import { syncOfflineEvents } from '$lib/offline-storage';
 
   let { data, children } = $props();
 
@@ -246,6 +247,12 @@
     window.addEventListener('vite:preloadError', handleVitePreloadError);
     window.addEventListener('unhandledrejection', handleChunkRejection);
 
+    const handleOnlineSync = () => {
+      void syncOfflineEvents().catch(() => {});
+    };
+    window.addEventListener('online', handleOnlineSync);
+    void syncOfflineEvents().catch(() => {});
+
     handleScroll();
     return () => {
       window.removeEventListener('scroll', handleScroll);
@@ -259,6 +266,7 @@
       window.removeEventListener('nox:notifications-updated', handleNotificationsUpdate);
       window.removeEventListener('vite:preloadError', handleVitePreloadError);
       window.removeEventListener('unhandledrejection', handleChunkRejection);
+      window.removeEventListener('online', handleOnlineSync);
       notifsBc?.close();
     };
   });
@@ -321,7 +329,7 @@
 {/if}
 
 {#if !reader}
-  <header class="site-header" class:scrolled class:admin-header={currentPath.startsWith('/admin')} class:scan-header={currentPath.startsWith('/scan')}>
+  <header class="site-header" class:scrolled class:admin-header={currentPath.startsWith('/admin')} class:scan-header={currentPath === '/scan' || currentPath.startsWith('/scan/')}>
     <div class="header-inner">
       <a href="/" class="brand" aria-label="Project Nox, início">
         <div class="brand-symbol-wrap">
@@ -594,7 +602,7 @@
   </footer>
 {/if}
 
-{#if !reader && !currentPath.startsWith('/admin') && !currentPath.startsWith('/scan') && !['/entrar', '/cadastrar', '/recuperar', '/redefinir'].includes(currentPath)}
+{#if !reader && !currentPath.startsWith('/admin') && !(currentPath === '/scan' || currentPath.startsWith('/scan/')) && !['/entrar', '/cadastrar', '/recuperar', '/redefinir'].includes(currentPath)}
   <nav class="mobile-bottom" aria-label="Navegação Principal" data-sveltekit-preload-data="tap">
     <a href="/" class:active={currentPath === '/'}>
       <BookOpen size={19} />
@@ -639,7 +647,7 @@
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
-    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .site-header.scrolled {
@@ -759,11 +767,9 @@
     gap: 4px;
     padding: 6px 8px;
     border-radius: 999px;
-    background: rgba(14, 18, 28, 0.65);
+    background: rgba(14, 18, 28, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.45), inset 0 1px 1px rgba(255, 255, 255, 0.06);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
   }
 
   .desktop-nav a {
@@ -780,7 +786,7 @@
     border-radius: 999px;
     white-space: nowrap;
     position: relative;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: color 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .desktop-nav a:hover {
@@ -822,9 +828,7 @@
     font-size: 13px;
     font-weight: 700;
     text-decoration: none;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     cursor: pointer;
   }
 
@@ -927,7 +931,7 @@
     background: rgba(14, 18, 28, 0.65);
     border: 1px solid rgba(255, 255, 255, 0.09);
     color: #b5b1c7;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     cursor: pointer;
     text-decoration: none;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
@@ -987,7 +991,7 @@
     font-size: 14px;
     font-weight: 700;
     box-shadow: 0 2px 14px rgba(181, 154, 245, 0.18), inset 0 1px 1px rgba(255, 255, 255, 0.2);
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     text-decoration: none;
   }
 
@@ -1162,7 +1166,7 @@
     padding: 8px 10px;
     border-radius: 10px;
     text-decoration: none;
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     min-height: 44px;
   }
 
@@ -1323,7 +1327,7 @@
     font-size: 13px;
     font-weight: 500;
     text-decoration: none;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease;
   }
 
   .community-dropdown-item :global(.ext-badge-icon) {
@@ -1382,10 +1386,14 @@
 
   /* Footer */
   .site-footer {
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    max-width: none;
     border-top: 1px solid rgba(255, 255, 255, 0.06);
     background: rgba(6, 7, 12, 0.95);
-    padding: 48px 0 32px;
-    margin-top: 64px;
+    padding: 28px 0 20px;
+    margin-top: 32px;
   }
 
   .footer-inner {
@@ -1394,8 +1402,8 @@
     padding: 0 36px;
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 32px;
+    align-items: center;
+    gap: 20px;
     flex-wrap: wrap;
   }
   @media (min-width: 1600px) {
@@ -1412,15 +1420,15 @@
   .footer-brand {
     display: inline-flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     text-decoration: none;
-    margin-bottom: 12px;
+    margin-bottom: 6px;
     user-select: none;
   }
 
   .footer-symbol {
-    width: 32px;
-    height: 32px;
+    width: 28px;
+    height: 28px;
     object-fit: contain;
     filter: drop-shadow(0 0 8px rgba(181, 154, 245, 0.3));
   }
@@ -1445,25 +1453,25 @@
   }
 
   .footer-tagline {
-    font-size: 13px;
-    color: #7b788a;
+    font-size: 12.5px;
+    color: #9d99ab;
     margin: 0;
-    line-height: 1.6;
+    line-height: 1.45;
   }
 
   .footer-links {
     display: flex;
     align-items: center;
-    gap: 24px;
+    gap: 20px;
     flex-wrap: wrap;
   }
 
   .footer-links a {
     min-width: 0;
     overflow-wrap: anywhere;
-    font-size: 14px;
+    font-size: 13.5px;
     padding-block: 3px; /* alvo de toque >= 24px (WCAG 2.5.8) */
-    color: #9d99ab;
+    color: #c7c3d8;
     text-decoration: none;
     transition: color 0.2s ease;
   }
@@ -1474,18 +1482,18 @@
 
   .footer-bottom {
     max-width: 1440px;
-    margin: 32px auto 0;
-    padding: 24px 36px 0;
+    margin: 18px auto 0;
+    padding: 14px 36px 0;
     border-top: 1px solid rgba(255, 255, 255, 0.04);
     display: flex;
     justify-content: space-between;
     font-size: 12px;
-    color: #5c596b;
+    color: #8b879e;
   }
   @media (min-width: 1600px) {
     .footer-bottom {
       max-width: 1520px;
-      padding: 24px 48px 0;
+      padding: 14px 48px 0;
     }
   }
 
@@ -1703,15 +1711,15 @@
 
   @media (max-width: 768px) {
     .site-footer {
-      padding: 40px 0 calc(96px + env(safe-area-inset-bottom));
-      margin-top: 48px;
+      padding: 20px 0 calc(76px + env(safe-area-inset-bottom));
+      margin-top: 20px;
     }
 
     .footer-inner {
       flex-direction: column;
       align-items: stretch;
-      padding: 0 20px;
-      gap: 24px;
+      padding: 0 16px;
+      gap: 14px;
     }
 
     .footer-brand-col {
@@ -1719,31 +1727,31 @@
       display: flex;
       flex-direction: column;
       align-items: flex-start;
-      gap: 6px;
+      gap: 4px;
     }
 
     .footer-brand {
-      margin-bottom: 2px;
+      margin-bottom: 0;
     }
 
     .footer-tagline {
-      font-size: 13.5px;
-      line-height: 1.5;
+      font-size: 12.5px;
+      line-height: 1.45;
       color: #9d99ab;
     }
 
     .footer-links {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
-      gap: 14px 20px;
-      padding: 16px 0;
+      gap: 8px 16px;
+      padding: 10px 0;
       border-top: 1px solid rgba(255, 255, 255, 0.06);
       border-bottom: 1px solid rgba(255, 255, 255, 0.06);
       width: 100%;
     }
 
     .footer-links a {
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 500;
       color: #c2bed4;
       display: inline-flex;
@@ -1752,11 +1760,11 @@
     }
 
     .footer-bottom {
-      padding: 20px 20px 0;
+      padding: 12px 16px 0;
       flex-direction: column;
       align-items: flex-start;
-      gap: 6px;
-      border-top: 1px solid rgba(255, 255, 255, 0.04);
+      gap: 4px;
+      border-top: none;
       margin: 0;
     }
   }

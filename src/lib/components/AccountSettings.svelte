@@ -1,5 +1,6 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
   import type { SubmitFunction } from '@sveltejs/kit';
 
   type Member = {
@@ -53,6 +54,23 @@
   } = $props();
 
   let pendingAction = $state<string | null>(null);
+  let blurNsfw = $state(Boolean(member.blur_nsfw));
+  let privacyShowAchievements = $state(member.privacy_show_achievements ?? true);
+  let privacyShowCosmetics = $state(member.privacy_show_cosmetics ?? true);
+  let privacyShowFavorites = $state(member.privacy_show_favorites ?? true);
+  let privacyShowReadingHistory = $state(member.privacy_show_reading_history ?? true);
+  let privacyShowScans = $state(member.privacy_show_scans ?? true);
+  let privacyScanMode = $state(member.privacy_scan_mode ?? 'PRIMARY');
+
+  $effect(() => {
+    blurNsfw = Boolean(member.blur_nsfw);
+    privacyShowAchievements = member.privacy_show_achievements ?? true;
+    privacyShowCosmetics = member.privacy_show_cosmetics ?? true;
+    privacyShowFavorites = member.privacy_show_favorites ?? true;
+    privacyShowReadingHistory = member.privacy_show_reading_history ?? true;
+    privacyShowScans = member.privacy_show_scans ?? true;
+    privacyScanMode = member.privacy_scan_mode ?? 'PRIMARY';
+  });
   let openUsername = $state(false);
   let openEmail = $state(false);
   let openPassword = $state(false);
@@ -216,7 +234,7 @@
           formSuccess = data.message || (data.action === 'username'
             ? `@${data.username} salvo.`
             : 'Alterações salvas com sucesso.');
-          await update({ reset: true, invalidateAll: true });
+          await update({ reset: name !== 'settings', invalidateAll: true });
         } else {
           errorAction = name;
           formError = data.error || data.message || 'Não foi possível concluir esta ação.';
@@ -485,14 +503,14 @@
   <section class="settings-card">
     <div class="card-head"><h3>Preferências de privacidade</h3><p>Escolha o que aparece no seu perfil público.</p><p class="hint">Perfil público: <a href={`/u/${member.username}`}>/u/{member.username}</a></p></div>
     <form method="POST" action="?/updateSettings" use:enhance={submit('settings')} class="settings-form privacy-form">
-      <label class="toggle-row"><span><strong>Ocultar capas adultas (+18)</strong><small>Aplica desfoque nas capas de obras adultas em listas e catálogo.</small></span><input type="checkbox" name="blur_nsfw" checked={member.blur_nsfw} /></label>
-      <label class="toggle-row"><span><strong>Exibir conquistas no Perfil Público</strong><small>Mostra suas conquistas desbloqueadas no perfil público.</small></span><input type="checkbox" name="privacy_show_achievements" checked={member.privacy_show_achievements ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir cosméticos no Perfil Público</strong><small>Mostra sua vitrine de cosméticos no perfil público.</small></span><input type="checkbox" name="privacy_show_cosmetics" checked={member.privacy_show_cosmetics ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir favoritos no Perfil Público</strong><small>Mostra suas obras favoritas no perfil público.</small></span><input type="checkbox" name="privacy_show_favorites" checked={member.privacy_show_favorites ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir últimas leituras no Perfil Público</strong><small>Mostra seu histórico recente de capítulos lidos.</small></span><input type="checkbox" name="privacy_show_reading_history" checked={member.privacy_show_reading_history ?? true} /></label>
-      <label class="toggle-row"><span><strong>Exibir Vínculos e Títulos de Scans no Perfil</strong><small>Mostra no perfil público o seu título de Scan equipado e seus vínculos com equipes (não apaga seu título nem sua elegibilidade).</small></span><input type="checkbox" name="privacy_show_scans" checked={member.privacy_show_scans ?? true} /></label>
+      <label class="toggle-row"><span><strong>Ocultar capas adultas (+18)</strong><small>Aplica desfoque nas capas de obras adultas em listas e catálogo.</small></span><input type="checkbox" name="blur_nsfw" bind:checked={blurNsfw} /></label>
+      <label class="toggle-row"><span><strong>Exibir conquistas no Perfil Público</strong><small>Mostra suas conquistas desbloqueadas no perfil público.</small></span><input type="checkbox" name="privacy_show_achievements" bind:checked={privacyShowAchievements} /></label>
+      <label class="toggle-row"><span><strong>Exibir cosméticos no Perfil Público</strong><small>Mostra sua vitrine de cosméticos no perfil público.</small></span><input type="checkbox" name="privacy_show_cosmetics" bind:checked={privacyShowCosmetics} /></label>
+      <label class="toggle-row"><span><strong>Exibir favoritos no Perfil Público</strong><small>Mostra suas obras favoritas no perfil público.</small></span><input type="checkbox" name="privacy_show_favorites" bind:checked={privacyShowFavorites} /></label>
+      <label class="toggle-row"><span><strong>Exibir últimas leituras no Perfil Público</strong><small>Mostra seu histórico recente de capítulos lidos.</small></span><input type="checkbox" name="privacy_show_reading_history" bind:checked={privacyShowReadingHistory} /></label>
+      <label class="toggle-row"><span><strong>Exibir Vínculos e Títulos de Scans no Perfil</strong><small>Mostra no perfil público o seu título de Scan equipado e seus vínculos com equipes (não apaga seu título nem sua elegibilidade).</small></span><input type="checkbox" name="privacy_show_scans" bind:checked={privacyShowScans} /></label>
       <label for="scan-mode">Lista de Equipes no Perfil Público</label>
-      <select id="scan-mode" name="privacy_scan_mode"><option value="PRIMARY" selected={(member.privacy_scan_mode ?? 'PRIMARY') === 'PRIMARY'}>Somente Equipe Principal</option><option value="ALL" selected={member.privacy_scan_mode === 'ALL'}>Todas as Equipes</option></select>
+      <select id="scan-mode" name="privacy_scan_mode" bind:value={privacyScanMode}><option value="PRIMARY">Somente Equipe Principal</option><option value="ALL">Todas as Equipes</option></select>
       <button class="button" type="submit" disabled={pendingAction === 'settings'}>{pendingAction === 'settings' ? 'Salvando…' : 'Salvar configurações'}</button>
     </form>
   </section>
@@ -500,7 +518,13 @@
 </div>
 
 {#if recoveryCodes.length}
-  <div class="recovery-modal" role="dialog" aria-modal="true" aria-labelledby="recovery-title">
+  <div
+    class="recovery-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="recovery-title"
+    use:modalScrollLock={{ onClose: () => (recoveryCodes = []), syncViewport: false }}
+  >
     <h3 id="recovery-title">Guarde seus códigos de recuperação</h3>
     <p>Estes códigos não serão mostrados novamente. Guarde-os em um local seguro.</p>
     <pre>{recoveryCodes.join('\n')}</pre>
@@ -1059,6 +1083,9 @@
     inset: 50% auto auto 50%;
     transform: translate(-50%, -50%);
     width: min(32rem, calc(100vw - 2rem));
+    max-height: min(92dvh, 640px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: grid;
     gap: 1rem;
     padding: 1.35rem;
@@ -1079,6 +1106,9 @@
   }
   dialog {
     max-width: min(30rem, calc(100vw - 2rem));
+    max-height: min(92dvh, 680px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     color: #f8fafc;
     background: #13182b;
     border: 1px solid rgba(181, 154, 245, 0.32);

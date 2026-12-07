@@ -244,10 +244,11 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   const hasAuth = Boolean(auth) || Boolean(extractFullAuthCookie(cookies.getAll()));
   const ctx = platform?.context || platform?.ctx;
   const waitUntil = typeof ctx?.waitUntil === 'function' ? ctx.waitUntil.bind(ctx) : undefined;
-  if (cache && !internalCoverWarm && !hasAuth) {
+  if (cache && !internalCoverWarm) {
     try {
       const cached = await cache.match(cacheKey);
-      if (cached && cached.status === 200) {
+      const cachedCC = cached?.headers.get('cache-control') || '';
+      if (cached && cached.status === 200 && !cachedCC.includes('private') && !cachedCC.includes('no-store')) {
         const isRevoked = await isMediaRevoked(params.id, platform?.env?.COVER_THUMBNAILS, { failClosed: true });
         if (isRevoked) {
           const purgeOptions = {
@@ -262,18 +263,20 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
           } else {
             await purgeMediaVariants(params.id, purgeOptions);
           }
-          return new Response(request.method === 'HEAD' ? null : JSON.stringify({ error: 'Acesso não autorizado' }), {
-            status: 404,
-            headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
-              'CDN-Cache-Control': 'no-store',
-              'Cloudflare-CDN-Cache-Control': 'no-store',
-              'Pragma': 'no-cache',
-              'Expires': '0'
-            }
-          });
-        }
+          if (!hasAuth) {
+            return new Response(request.method === 'HEAD' ? null : JSON.stringify({ error: 'Acesso não autorizado' }), {
+              status: 404,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+                'CDN-Cache-Control': 'no-store',
+                'Cloudflare-CDN-Cache-Control': 'no-store',
+                'Pragma': 'no-cache',
+                'Expires': '0'
+              }
+            });
+          }
+        } else {
         const etag = cached.headers.get('ETag');
         if (etag && matchesETag(request.headers.get('if-none-match'), etag)) {
           const res = new Response(null, { status: 304, headers: cached.headers });
@@ -351,6 +354,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
         const res = new Response(cached.body, cached);
         res.headers.set('X-Media-Cache', 'HIT');
         return res;
+        }
       }
     } catch {
       // Fall through to standard retrieval on cache check failure
@@ -830,10 +834,10 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   // Yugabyte metadata to ensure that if public.media.status was changed to DELETED or if access_class
   // was changed to PRIVATE/RESTRICTED while download was in-flight but remote PoP KV is lagging/outdated,
   // the media is NEVER returned with public headers (neither 200 nor 206) and NEVER cached at edge.
-  let isRevoked = await isMediaRevoked(params.id, platform?.env?.COVER_THUMBNAILS, { checkTombstone: true });
+  let isRevoked = await isMediaRevoked(params.id, platform?.env?.COVER_THUMBNAILS, { checkTombstone: true, allowActivePrivate: hasAuth });
   let authDeniedInfo: { status: number; message: string; isAdultRestricted: boolean } | null = null;
 
-  if (!isRevoked) {
+  if (!isRevoked && media.provider !== 'local_lab') {
     try {
       const freshMeta: any = await fetchMediaMetadataFromPostgres(params.id, platform?.env, { forceFresh: true, authoritative: true });
       if (!freshMeta || freshMeta.storage_ready !== true || freshMeta.status !== 'ACTIVE') {

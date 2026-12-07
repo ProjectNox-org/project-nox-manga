@@ -9,7 +9,6 @@
     MessageSquare,
     Flag,
     X,
-    Heart,
     CornerDownRight,
     Edit3,
     Trash2,
@@ -27,14 +26,33 @@
     Check,
     Minus,
     Plus,
-    Maximize2
+    Maximize2,
+    Smile,
+    Film,
+    RotateCcw
   } from '@lucide/svelte';
   import ReportModal from '$lib/components/ReportModal.svelte';
   import MentionAutocomplete from '$lib/components/MentionAutocomplete.svelte';
+  import EmojiPicker from '$lib/components/EmojiPicker.svelte';
+  import GifPicker, { type SelectedGif } from '$lib/components/GifPicker.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
   import { getNameColorInfo } from '$lib/name-colors';
   import { resolveBannerVisual } from '$lib/cosmetic-banners';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
+
+  export type ReactionCountEntry = {
+    emoji: string;
+    count: number;
+    viewerReacted: boolean;
+    reactors?: Array<{ username: string; displayName: string }>;
+  };
+
+  export type CommentReactionsSummary = {
+    counts: ReactionCountEntry[];
+    viewerReactions: string[];
+    totalCount: number;
+  };
 
   export type Comment = {
     id: string;
@@ -57,6 +75,7 @@
       equipped_title_id?: string | null;
     } | null;
     comment_likes: { user_id: string }[];
+    comment_reactions?: CommentReactionsSummary;
   };
 
   export type CommentNode = {
@@ -90,7 +109,15 @@
     displayNumber?: string | null;
     workSlug?: string | null;
     workTitle?: string | null;
-    profile?: { id: string; role?: string } | null;
+    profile?: {
+      id: string;
+      role?: string;
+      username?: string | null;
+      display_name?: string | null;
+      avatar_id?: string | null;
+      avatar_crop?: unknown;
+      avatar_frame_id?: string | null;
+    } | null;
     role?: string | null;
   } = $props();
 
@@ -109,10 +136,7 @@
   // STATE MANAGEMENT
   // =========================================================================
 
-  // Top-Level Main Composer
-  let mainBody = $state('');
-  let showMainPreview = $state(false);
-  let mainMedia = $state<{
+  type ComposerMedia = {
     url: string;
     previewUrl: string;
     isSpoiler: boolean;
@@ -120,7 +144,13 @@
     alt?: string;
     uploading?: boolean;
     error?: string;
-  } | null>(null);
+    file?: File;
+  };
+
+  // Top-Level Main Composer
+  let mainBody = $state('');
+  let showMainPreview = $state(false);
+  let mainMedia = $state<ComposerMedia | null>(null);
   let mainFileInputRef: HTMLInputElement | undefined = $state();
   let mainComposerEl = $state<HTMLTextAreaElement>();
   let mainMentionAutocompleteRef = $state<any>();
@@ -128,18 +158,18 @@
   // Reddit-Style Inline Reply Composer (Directly under target comment)
   let activeReplyId = $state<string | null>(null);
   let replyBody = $state('');
-  let replyMedia = $state<{
-    url: string;
-    previewUrl: string;
-    isSpoiler: boolean;
-    isGif: boolean;
-    alt?: string;
-    uploading?: boolean;
-    error?: string;
-  } | null>(null);
+  let replyMedia = $state<ComposerMedia | null>(null);
   let replyFileInputRef: HTMLInputElement | undefined = $state();
   let inlineReplyComposerEl = $state<HTMLTextAreaElement>();
   let replyMentionRef = $state<any>();
+
+  // Shared Emoji & GIF Pickers
+  const QUICK_REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '😡', '🔥'] as const;
+  let activeComposerPicker = $state<'main-emoji' | 'main-gif' | 'reply-emoji' | 'reply-gif' | null>(null);
+  let openReactionPickerFor = $state<string | null>(null);
+  const reactionsByComment = new SvelteMap<string, CommentReactionsSummary>();
+  const reactionSeqMap = new SvelteMap<string, number>();
+  let reactionHydrateSeq = 0;
 
   // In-Place Inline Edit
   let editingCommentId = $state<string | null>(null);
@@ -263,7 +293,7 @@
     }
 
     if (sortBy === 'likes') {
-      roots.sort((a, b) => (b.comment.comment_likes?.length || 0) - (a.comment.comment_likes?.length || 0));
+      roots.sort((a, b) => getTotalReactionCount(b.comment) - getTotalReactionCount(a.comment));
     } else {
       roots.sort((a, b) => b.comment.created_at.localeCompare(a.comment.created_at));
     }
@@ -300,13 +330,14 @@
     }
 
     const objectUrl = URL.createObjectURL(file);
-    const mediaObj = {
+    const mediaObj: ComposerMedia = {
       url: '',
       previewUrl: objectUrl,
       isSpoiler: false,
       isGif,
       alt: file.name.replace(/\.[^/.]+$/, ''),
-      uploading: true
+      uploading: true,
+      file
     };
 
     if (isInline) replyMedia = mediaObj;
@@ -332,6 +363,7 @@
       const current = isInline ? replyMedia : mainMedia;
       if (current && current.previewUrl === objectUrl) {
         current.url = data.url;
+        current.error = undefined;
         current.isGif = Boolean(data.isAnimated || isGif);
         current.uploading = false;
       }
@@ -343,6 +375,34 @@
       }
       notice = e.message || 'Erro ao carregar mídia.';
     }
+  }
+
+  function retryMediaUpload(isInline: boolean) {
+    const current = isInline ? replyMedia : mainMedia;
+    if (!current?.file || current.uploading) return;
+    notice = '';
+    void handleFileUpload(current.file, isInline);
+  }
+
+  function attachGifFromPicker(gif: SelectedGif, isInline: boolean) {
+    const mediaObj: ComposerMedia = {
+      url: gif.gifUrl,
+      previewUrl: gif.previewUrl || gif.gifUrl,
+      isSpoiler: false,
+      isGif: true,
+      alt: gif.title || 'GIF',
+      uploading: false
+    };
+    if (isInline) {
+      replyMedia = mediaObj;
+    } else {
+      mainMedia = mediaObj;
+    }
+    activeComposerPicker = null;
+  }
+
+  function insertEmojiAtCursor(emoji: string, isInline: boolean) {
+    insertTextAtCursor(emoji, isInline);
   }
 
   function handleFileInputChange(e: Event, isInline: boolean) {
@@ -670,7 +730,19 @@
     const text = isInline ? replyBody.trim() : mainBody.trim();
     const media = isInline ? replyMedia : mainMedia;
 
-    if (busy || (!text && !media?.url) || media?.uploading) return;
+    if (busy) return;
+    if (media?.uploading) {
+      notice = 'Aguarde o envio da mídia terminar antes de publicar.';
+      return;
+    }
+    if (media && !media.url && media.error) {
+      notice = 'A mídia anexada falhou ao enviar. Clique em "Tentar novamente" ou remova o anexo.';
+      return;
+    }
+    if (!text && !media?.url) {
+      notice = 'Escreva um comentário ou anexe uma imagem/GIF antes de publicar.';
+      return;
+    }
     busy = true;
     notice = '';
 
@@ -742,37 +814,160 @@
     }
   }
 
-  async function mutateLike(id: string) {
-    if (busy || !profile) return;
-    busy = true;
-    notice = '';
+  function getCommentReactions(comment: Comment): CommentReactionsSummary {
+    const hydrated = reactionsByComment.get(comment.id);
+    if (hydrated) return hydrated;
+    if (comment.comment_reactions) return comment.comment_reactions;
+
+    const likes = comment.comment_likes || [];
+    const viewerLiked = Boolean(profile && likes.some((l) => l.user_id === profile.id));
+    if (likes.length === 0) {
+      return { counts: [], viewerReactions: [], totalCount: 0 };
+    }
+    return {
+      counts: [{ emoji: '❤️', count: likes.length, viewerReacted: viewerLiked }],
+      viewerReactions: viewerLiked ? ['❤️'] : [],
+      totalCount: likes.length
+    };
+  }
+
+  function getTotalReactionCount(comment: Comment): number {
+    return getCommentReactions(comment).totalCount;
+  }
+
+  function computeOptimisticReactions(
+    current: CommentReactionsSummary,
+    emoji: string
+  ): CommentReactionsSummary {
+    const alreadyReacted = current.viewerReactions.includes(emoji);
+    const nextViewerReactions = alreadyReacted
+      ? current.viewerReactions.filter((e) => e !== emoji)
+      : [...current.viewerReactions, emoji];
+
+    const nextCounts: ReactionCountEntry[] = [];
+    let found = false;
+    for (const entry of current.counts) {
+      if (entry.emoji === emoji) {
+        found = true;
+        const nextCount = Math.max(0, entry.count + (alreadyReacted ? -1 : 1));
+        if (nextCount > 0) {
+          nextCounts.push({
+            ...entry,
+            count: nextCount,
+            viewerReacted: !alreadyReacted
+          });
+        }
+      } else {
+        nextCounts.push(entry);
+      }
+    }
+
+    if (!found && !alreadyReacted) {
+      nextCounts.push({
+        emoji,
+        count: 1,
+        viewerReacted: true,
+        reactors: []
+      });
+    }
+
+    const totalCount = nextCounts.reduce((acc, item) => acc + item.count, 0);
+    return { counts: nextCounts, viewerReactions: nextViewerReactions, totalCount };
+  }
+
+  function formatReactionTooltip(entry: ReactionCountEntry | undefined, emoji: string): string {
+    if (!entry || entry.count === 0) return `Reagir com ${emoji}`;
+    const names = (entry.reactors || []).map((r) => r.displayName || `@${r.username}`).filter(Boolean);
+    if (names.length === 0) {
+      return `${entry.count} ${entry.count === 1 ? 'reação' : 'reações'} com ${emoji}`;
+    }
+    const extra = entry.count - names.length;
+    return extra > 0 ? `${names.join(', ')} e +${extra}` : names.join(', ');
+  }
+
+  async function hydrateReactions(targetIds: string[]) {
+    if (typeof window === 'undefined' || targetIds.length === 0) return;
+    const seq = ++reactionHydrateSeq;
     try {
-      const res = (await action('member', 'comment_like', {
-        id,
-        comment_id: id,
-        work_id: workId,
-        chapter_id: chapterId
-      })) as any;
-      if (res?.xp_award?.awarded && typeof window !== 'undefined') {
-        window.dispatchEvent(
-          new CustomEvent('nox-xp-awarded', {
-            detail: {
-              amount: res.xp_award.amount,
-              total_xp: res.xp_award.total_xp ?? res.xp_award.xp,
-              title: 'Curtida registrada',
-              kind: 'COMMENT_LIKE'
-            }
-          })
-        );
+      const res = await fetch(`/api/comments/reactions?ids=${encodeURIComponent(targetIds.join(','))}`);
+      if (!res.ok) return;
+      const data: any = await res.json().catch(() => null);
+      if (seq !== reactionHydrateSeq || !data?.reactionsByComment) return;
+      for (const [cid, summary] of Object.entries(data.reactionsByComment)) {
+        // Do not clobber a comment that already has an in-flight/optimistic user mutation
+        const hasPending = Array.from(reactionSeqMap.keys()).some((k) => k.startsWith(`${cid}:`));
+        if (!hasPending && summary && typeof summary === 'object') {
+          reactionsByComment.set(cid, summary as CommentReactionsSummary);
+        }
       }
-      await invalidateAll();
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('nox:achievement-check'));
+    } catch {
+      // Non-fatal: SSR comment_likes fallback remains active
+    }
+  }
+
+  $effect(() => {
+    const ids = (comments || [])
+      .filter((c) => !deletedCommentIds.has(c.id) && !c.removed && !c.deleted && !c.is_tombstone)
+      .map((c) => c.id)
+      .slice(0, 200);
+    if (ids.length > 0) {
+      void hydrateReactions(ids);
+    }
+  });
+
+  async function toggleReaction(comment: Comment, emoji: string) {
+    if (!profile) {
+      notice = 'Entre na sua conta para reagir aos comentários.';
+      return;
+    }
+
+    notice = '';
+    openReactionPickerFor = null;
+
+    const seqKey = `${comment.id}:${emoji}`;
+    const nextSeq = (reactionSeqMap.get(seqKey) ?? 0) + 1;
+    reactionSeqMap.set(seqKey, nextSeq);
+
+    const prevSnapshot = getCommentReactions(comment);
+    const optimistic = computeOptimisticReactions(prevSnapshot, emoji);
+    reactionsByComment.set(comment.id, optimistic);
+
+    try {
+      const res = await fetch('/api/comments/reactions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commentId: comment.id,
+          emoji,
+          mode: 'toggle'
+        })
+      });
+
+      const data: any = await res.json().catch(() => null);
+      if (reactionSeqMap.get(seqKey) !== nextSeq) {
+        return;
       }
+
+      if (!res.ok || !data?.ok) {
+        reactionsByComment.set(comment.id, prevSnapshot);
+        notice = data?.message || data?.error || 'Não foi possível registrar sua reação.';
+        return;
+      }
+
+      reactionsByComment.set(comment.id, {
+        counts: Array.isArray(data.counts) ? data.counts : optimistic.counts,
+        viewerReactions: Array.isArray(data.viewerReactions) ? data.viewerReactions : optimistic.viewerReactions,
+        totalCount: typeof data.totalCount === 'number' ? data.totalCount : optimistic.totalCount
+      });
     } catch (e: any) {
-      notice = e?.message || 'Erro ao curtir.';
+      if (reactionSeqMap.get(seqKey) === nextSeq) {
+        reactionsByComment.set(comment.id, prevSnapshot);
+        notice = e?.message || 'Erro ao registrar reação.';
+      }
     } finally {
-      busy = false;
+      if (reactionSeqMap.get(seqKey) === nextSeq) {
+        reactionSeqMap.delete(seqKey);
+      }
     }
   }
 
@@ -886,6 +1081,8 @@
   function handleGlobalKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       if (lightboxMedia) closeLightbox();
+      else if (openReactionPickerFor) openReactionPickerFor = null;
+      else if (activeComposerPicker) activeComposerPicker = null;
       else if (commentToDelete) commentToDelete = null;
       else if (activeReplyId) cancelInlineReply();
       else if (editingCommentId) cancelInlineEdit();
@@ -1055,6 +1252,8 @@
                   alt={mainMedia.alt || 'Prévia'}
                   class="pre-upload-img"
                   class:is-spoiler-blurred={mainMedia.isSpoiler}
+                  data-gif={mainMedia.isGif ? 'true' : undefined}
+                  use:gifPerf={{ enabled: Boolean(mainMedia.isGif) }}
                 />
                 <div class="pre-upload-hover-lens">
                   <Maximize2 size={15} />
@@ -1087,6 +1286,17 @@
               </div>
 
               <div class="pre-upload-actions">
+                {#if mainMedia.error && mainMedia.file}
+                  <button
+                    type="button"
+                    class="btn-retry-pre-upload"
+                    onclick={() => retryMediaUpload(false)}
+                    title="Tentar enviar novamente"
+                  >
+                    <RotateCcw size={12} />
+                    <span>Tentar novamente</span>
+                  </button>
+                {/if}
                 <label class="spoiler-check-toggle" class:is-active={mainMedia.isSpoiler} title="Ocultar como spoiler">
                   <input
                     type="checkbox"
@@ -1171,7 +1381,13 @@
                             onclick={() => toggleSpoiler('preview:media:' + idx)}
                             title="Spoiler: Toque para ver"
                           >
-                            <img src={chunk.mediaUrl} alt={chunk.mediaAlt || 'Mídia'} class="comment-rendered-img" />
+                            <img
+                              src={chunk.mediaUrl}
+                              alt={chunk.mediaAlt || 'Mídia'}
+                              class="comment-rendered-img"
+                              data-gif={chunk.isGif || mainMedia?.isGif ? 'true' : undefined}
+                              use:gifPerf={{ enabled: Boolean(chunk.isGif || mainMedia?.isGif) }}
+                            />
                             <div class="media-spoiler-overlay">
                               <EyeOff size={16} />
                               <span>SPOILER — TOQUE PARA VER</span>
@@ -1185,7 +1401,13 @@
                               onclick={() => openLightbox(chunk.mediaUrl, chunk.mediaAlt)}
                               title="Clique para ampliar em tela cheia"
                             >
-                              <img src={chunk.mediaUrl} alt={chunk.mediaAlt || 'Mídia'} class="comment-rendered-img" />
+                              <img
+                                src={chunk.mediaUrl}
+                                alt={chunk.mediaAlt || 'Mídia'}
+                                class="comment-rendered-img"
+                                data-gif={chunk.isGif || mainMedia?.isGif ? 'true' : undefined}
+                                use:gifPerf={{ enabled: Boolean(chunk.isGif || mainMedia?.isGif) }}
+                              />
                               {#if chunk.isGif || mainMedia?.isGif}
                                 <span class="media-type-badge">GIF</span>
                               {/if}
@@ -1265,6 +1487,28 @@
           <button
             type="button"
             class="helper-btn"
+            class:is-active={activeComposerPicker === 'main-gif'}
+            onclick={() =>
+              (activeComposerPicker = activeComposerPicker === 'main-gif' ? null : 'main-gif')}
+            title="Buscar e anexar GIF"
+          >
+            <Film size={13} />
+            <span>GIF</span>
+          </button>
+          <button
+            type="button"
+            class="helper-btn"
+            class:is-active={activeComposerPicker === 'main-emoji'}
+            onclick={() =>
+              (activeComposerPicker = activeComposerPicker === 'main-emoji' ? null : 'main-emoji')}
+            title="Inserir emoji"
+          >
+            <Smile size={13} />
+            <span>Emoji</span>
+          </button>
+          <button
+            type="button"
+            class="helper-btn"
             onclick={() => insertMentionTag(false)}
             title="Mencionar outro leitor (@)"
           >
@@ -1284,6 +1528,24 @@
           </button>
         </div>
       </div>
+
+      {#if activeComposerPicker === 'main-emoji'}
+        <div class="composer-picker-anchor">
+          <EmojiPicker
+            mode="insert"
+            onselect={(emoji) => insertEmojiAtCursor(emoji, false)}
+            onclose={() => (activeComposerPicker = null)}
+          />
+        </div>
+      {:else if activeComposerPicker === 'main-gif'}
+        <div class="composer-picker-anchor">
+          <GifPicker
+            onselect={(gif) => attachGifFromPicker(gif, false)}
+            onclose={() => (activeComposerPicker = null)}
+            onuploadclick={() => mainFileInputRef?.click()}
+          />
+        </div>
+      {/if}
     </form>
   {:else}
     <div class="guest-auth-card">
@@ -1306,7 +1568,10 @@
     {@const authorColor = getNameColorInfo(comment.members?.name_color)}
     {@const bannerKey = comment.members?.equipped_comment_banner_id || comment.members?.equipped_banner_id}
     {@const commentBanner = resolveBannerVisual(bannerKey)}
-    {@const hasLiked = profile && comment.comment_likes?.some((l) => l.user_id === profile.id)}
+    {@const commentReactions = getCommentReactions(comment)}
+    {@const extraReactionCounts = commentReactions.counts.filter(
+      (entry) => !QUICK_REACTION_EMOJIS.includes(entry.emoji as any) && entry.count > 0
+    )}
     {@const isAuthor = profile && profile.id === comment.user_id}
     {@const isEditing = editingCommentId === comment.id}
     {@const descCount = countDescendants(node)}
@@ -1361,6 +1626,7 @@
                   alt=""
                   class="comment-banner-img"
                   style={getCosmeticImageStyle(commentBanner.framing, 'cover')}
+                  use:gifPerf={{ enabled: Boolean(isGifUrl(commentBanner.assetUrl)) }}
                 />
               </div>
             {:else if commentBanner.background}
@@ -1513,8 +1779,10 @@
                             src={chunk.mediaUrl}
                             alt={chunk.mediaAlt || 'Mídia com spoiler'}
                             class="comment-rendered-img"
+                            data-gif={chunk.isGif ? 'true' : undefined}
                             loading="lazy"
                             referrerpolicy="no-referrer"
+                            use:gifPerf={{ enabled: Boolean(chunk.isGif) }}
                             onerror={(e) => {
                               (e.currentTarget as HTMLElement).style.display = 'none';
                             }}
@@ -1536,8 +1804,10 @@
                               src={chunk.mediaUrl}
                               alt={chunk.mediaAlt || 'Mídia do comentário'}
                               class="comment-rendered-img"
+                              data-gif={chunk.isGif ? 'true' : undefined}
                               loading="lazy"
                               referrerpolicy="no-referrer"
+                              use:gifPerf={{ enabled: Boolean(chunk.isGif) }}
                               onerror={(e) => {
                                 (e.currentTarget as HTMLElement).style.display = 'none';
                               }}
@@ -1573,20 +1843,74 @@
                 {/each}
               </div>
 
-              <!-- Footer Action Row (V13: Ergonômico, Curtir e Responder alinhados à esquerda) -->
+              <!-- Footer Action Row (Multi-Emoji Reactions + Responder alinhados à esquerda) -->
               <div class="comment-footer-actions">
                 <div class="footer-primary-actions">
-                  <button
-                    type="button"
-                    class="btn-footer-like"
-                    class:liked={hasLiked}
-                    onclick={() => mutateLike(comment.id)}
-                    disabled={!profile || busy}
-                    title={hasLiked ? 'Descurtir comentário' : 'Curtir comentário'}
-                  >
-                    <Heart size={15} class={hasLiked ? 'fill-rose-500 text-rose-500' : ''} />
-                    <span class="like-counter">{comment.comment_likes?.length || 0}</span>
-                  </button>
+                  <div class="comment-reactions-bar" role="group" aria-label="Reações ao comentário">
+                    {#each QUICK_REACTION_EMOJIS as emoji (emoji)}
+                      {@const entry = commentReactions.counts.find((c) => c.emoji === emoji)}
+                      {@const count = entry?.count || 0}
+                      {@const reacted = Boolean(entry?.viewerReacted)}
+                      <button
+                        type="button"
+                        class="reaction-pill"
+                        class:reacted={reacted}
+                        class:has-count={count > 0}
+                        onclick={() => toggleReaction(comment, emoji)}
+                        aria-pressed={reacted}
+                        title={formatReactionTooltip(entry, emoji)}
+                      >
+                        <span class="reaction-emoji">{emoji}</span>
+                        {#if count > 0}
+                          <span class="reaction-count">{count}</span>
+                        {/if}
+                      </button>
+                    {/each}
+
+                    {#each extraReactionCounts as extra (extra.emoji)}
+                      <button
+                        type="button"
+                        class="reaction-pill is-custom"
+                        class:reacted={extra.viewerReacted}
+                        class:has-count={extra.count > 0}
+                        onclick={() => toggleReaction(comment, extra.emoji)}
+                        aria-pressed={extra.viewerReacted}
+                        title={formatReactionTooltip(extra, extra.emoji)}
+                      >
+                        <span class="reaction-emoji">{extra.emoji}</span>
+                        <span class="reaction-count">{extra.count}</span>
+                      </button>
+                    {/each}
+
+                    {#if profile}
+                      <div class="reaction-picker-wrap">
+                        <button
+                          type="button"
+                          class="btn-add-reaction"
+                          class:is-active={openReactionPickerFor === comment.id}
+                          onclick={() =>
+                            (openReactionPickerFor =
+                              openReactionPickerFor === comment.id ? null : comment.id)}
+                          title="Adicionar outra reação"
+                          aria-label="Adicionar reação com emoji"
+                          aria-expanded={openReactionPickerFor === comment.id}
+                        >
+                          <Smile size={14} />
+                          <Plus size={10} />
+                        </button>
+
+                        {#if openReactionPickerFor === comment.id}
+                          <div class="reaction-picker-popover">
+                            <EmojiPicker
+                              mode="reaction"
+                              onselect={(emoji) => void toggleReaction(comment, emoji)}
+                              onclose={() => (openReactionPickerFor = null)}
+                            />
+                          </div>
+                        {/if}
+                      </div>
+                    {/if}
+                  </div>
 
                   {#if profile}
                     <button
@@ -1740,6 +2064,8 @@
                         alt={replyMedia.alt || 'Prévia'}
                         class="pre-upload-img"
                         class:is-spoiler-blurred={replyMedia.isSpoiler}
+                        data-gif={replyMedia.isGif ? 'true' : undefined}
+                        use:gifPerf={{ enabled: Boolean(replyMedia.isGif) }}
                       />
                       <div class="pre-upload-hover-lens">
                         <Maximize2 size={14} />
@@ -1772,6 +2098,17 @@
                     </div>
 
                     <div class="pre-upload-actions">
+                      {#if replyMedia.error && replyMedia.file}
+                        <button
+                          type="button"
+                          class="btn-retry-pre-upload"
+                          onclick={() => retryMediaUpload(true)}
+                          title="Tentar enviar novamente"
+                        >
+                          <RotateCcw size={12} />
+                          <span>Tentar novamente</span>
+                        </button>
+                      {/if}
                       <label class="spoiler-check-toggle" class:is-active={replyMedia.isSpoiler}>
                         <input type="checkbox" bind:checked={replyMedia.isSpoiler} class="spoiler-checkbox" />
                         <EyeOff size={12} />
@@ -1808,6 +2145,28 @@
                   <button
                     type="button"
                     class="helper-btn-sm"
+                    class:is-active={activeComposerPicker === 'reply-gif'}
+                    onclick={() =>
+                      (activeComposerPicker = activeComposerPicker === 'reply-gif' ? null : 'reply-gif')}
+                    title="Buscar e anexar GIF"
+                  >
+                    <Film size={12} />
+                    <span>GIF</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="helper-btn-sm"
+                    class:is-active={activeComposerPicker === 'reply-emoji'}
+                    onclick={() =>
+                      (activeComposerPicker = activeComposerPicker === 'reply-emoji' ? null : 'reply-emoji')}
+                    title="Inserir emoji"
+                  >
+                    <Smile size={12} />
+                    <span>Emoji</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="helper-btn-sm"
                     onclick={() => insertMentionTag(true)}
                     title="Mencionar (@)"
                   >
@@ -1836,6 +2195,24 @@
                   </button>
                 </div>
               </div>
+
+              {#if activeComposerPicker === 'reply-emoji'}
+                <div class="composer-picker-anchor">
+                  <EmojiPicker
+                    mode="insert"
+                    onselect={(emoji) => insertEmojiAtCursor(emoji, true)}
+                    onclose={() => (activeComposerPicker = null)}
+                  />
+                </div>
+              {:else if activeComposerPicker === 'reply-gif'}
+                <div class="composer-picker-anchor">
+                  <GifPicker
+                    onselect={(gif) => attachGifFromPicker(gif, true)}
+                    onclose={() => (activeComposerPicker = null)}
+                    onuploadclick={() => replyFileInputRef?.click()}
+                  />
+                </div>
+              {/if}
             </div>
           </div>
         {/if}
@@ -2333,28 +2710,65 @@
   .toolbar-helpers {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .helper-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
+    min-height: 36px;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 6px;
-    padding: 4px 9px;
+    border-radius: 7px;
+    padding: 6px 10px;
     color: #94a3b8;
-    font-size: 11px;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
+    box-sizing: border-box;
+    touch-action: manipulation;
     transition: all 0.2s ease;
   }
 
-  .helper-btn:hover {
-    background: rgba(168, 85, 247, 0.15);
-    color: #d8b4fe;
-    border-color: rgba(168, 85, 247, 0.3);
+  .helper-btn:hover,
+  .helper-btn.is-active {
+    background: rgba(168, 85, 247, 0.16);
+    color: #e9d5ff;
+    border-color: rgba(168, 85, 247, 0.38);
+  }
+
+  .composer-picker-anchor {
+    margin-top: 10px;
+    width: 100%;
+    max-width: 100%;
+    position: relative;
+    z-index: 40;
+  }
+
+  .btn-retry-pre-upload {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(251, 191, 36, 0.45);
+    background: rgba(251, 191, 36, 0.14);
+    color: #fde68a;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .btn-retry-pre-upload:hover {
+    background: rgba(251, 191, 36, 0.25);
   }
 
   .char-counter {
@@ -2710,12 +3124,25 @@
     box-shadow: 0 0 14px rgba(168, 85, 247, 0.25);
   }
 
+  .comment-card-modern.has-comment-banner,
+  .comment-card-modern.is-root-card.has-comment-banner,
+  .comment-card-modern.is-nested-card.has-comment-banner {
+    position: relative;
+    overflow: hidden;
+    border-radius: 14px;
+    padding: 14px 16px;
+    border: 1px solid rgba(168, 85, 247, 0.34);
+    background: #0d101c;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35), 0 0 18px rgba(168, 85, 247, 0.15);
+  }
+
   .comment-banner-bg {
     position: absolute;
     inset: 0;
     background-size: cover;
     background-position: center;
-    opacity: 0.16;
+    background-repeat: no-repeat;
+    opacity: 1;
     overflow: hidden;
     z-index: 0;
     pointer-events: none;
@@ -2731,9 +3158,42 @@
   .comment-banner-mask {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(12, 14, 24, 0.4) 0%, rgba(12, 14, 24, 0.95) 100%);
+    background: linear-gradient(180deg, rgba(10, 14, 26, 0.34) 0%, rgba(10, 14, 26, 0.54) 100%);
     z-index: 0;
     pointer-events: none;
+  }
+
+  .comment-card-modern.has-comment-banner .comment-content-wrap {
+    color: #f8fafc;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+  }
+
+  .comment-card-modern.has-comment-banner .comment-text-body {
+    color: #f8fafc;
+  }
+
+  .comment-card-modern.has-comment-banner .author-tag,
+  .comment-card-modern.has-comment-banner .comment-time {
+    color: #e2e8f0;
+  }
+
+  :global([data-theme='light']) .comment-card-modern.has-comment-banner,
+  :global(.theme-light) .comment-card-modern.has-comment-banner,
+  :global(.theme-sepia) .comment-card-modern.has-comment-banner {
+    background: #141829;
+    border-color: rgba(139, 92, 246, 0.4);
+  }
+
+  :global([data-theme='light']) .comment-card-modern.has-comment-banner .comment-banner-mask,
+  :global(.theme-light) .comment-card-modern.has-comment-banner .comment-banner-mask,
+  :global(.theme-sepia) .comment-card-modern.has-comment-banner .comment-banner-mask {
+    background: linear-gradient(180deg, rgba(10, 14, 26, 0.38) 0%, rgba(10, 14, 26, 0.58) 100%);
+  }
+
+  :global([data-theme='light']) .comment-card-modern.has-comment-banner .comment-text-body,
+  :global(.theme-light) .comment-card-modern.has-comment-banner .comment-text-body,
+  :global(.theme-sepia) .comment-card-modern.has-comment-banner .comment-text-body {
+    color: #ffffff;
   }
 
   .comment-content-wrap {
@@ -2949,40 +3409,98 @@
   .footer-primary-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
 
-  .btn-footer-like {
+  .comment-reactions-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .reaction-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 34px;
-    padding: 0 13px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    justify-content: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 0 9px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 9999px;
-    color: #94a3b8;
+    color: #cbd5e1;
     font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: all 0.15s ease;
     user-select: none;
+    touch-action: manipulation;
   }
 
-  .btn-footer-like:hover:not(:disabled) {
-    background: rgba(244, 63, 94, 0.12);
-    border-color: rgba(244, 63, 94, 0.35);
-    color: #f43f5e;
+  .reaction-pill:hover {
+    background: rgba(168, 85, 247, 0.15);
+    border-color: rgba(168, 85, 247, 0.35);
+    transform: translateY(-1px);
   }
 
-  .btn-footer-like.liked {
-    background: rgba(244, 63, 94, 0.18);
-    border-color: rgba(244, 63, 94, 0.45);
-    color: #f43f5e;
+  .reaction-pill.reacted {
+    background: rgba(168, 85, 247, 0.24);
+    border-color: rgba(168, 85, 247, 0.55);
+    color: #f3e8ff;
+    box-shadow: 0 0 10px rgba(168, 85, 247, 0.22);
   }
 
-  .like-counter {
+  .reaction-emoji {
+    font-size: 14px;
+    line-height: 1;
+  }
+
+  .reaction-count {
+    font-size: 11.5px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .reaction-picker-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .btn-add-reaction {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 34px;
+    min-height: 32px;
+    padding: 0 7px;
+    border-radius: 9999px;
+    border: 1px dashed rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.03);
+    color: #94a3b8;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    touch-action: manipulation;
+  }
+
+  .btn-add-reaction:hover,
+  .btn-add-reaction.is-active {
+    background: rgba(168, 85, 247, 0.18);
+    border-color: rgba(168, 85, 247, 0.45);
+    color: #e9d5ff;
+  }
+
+  .reaction-picker-popover {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 6px);
+    z-index: 65;
   }
 
   .btn-footer-reply {
@@ -3196,28 +3714,37 @@
   .inline-helpers {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .helper-btn-sm {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    justify-content: center;
+    gap: 5px;
+    min-height: 36px;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 5px;
-    padding: 3px 7px;
+    border-radius: 6px;
+    padding: 5px 9px;
     color: #94a3b8;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
+    box-sizing: border-box;
+    touch-action: manipulation;
     transition: all 0.15s ease;
   }
 
-  .helper-btn-sm:hover {
-    background: rgba(168, 85, 247, 0.15);
-    color: #d8b4fe;
-    border-color: rgba(168, 85, 247, 0.3);
+  .helper-btn-sm:hover,
+  .helper-btn-sm.is-active {
+    background: rgba(168, 85, 247, 0.16);
+    color: #e9d5ff;
+    border-color: rgba(168, 85, 247, 0.38);
   }
 
   .inline-submit-group {
@@ -4082,6 +4609,8 @@
       padding: 12px 10px;
       margin-bottom: 18px;
       border-radius: 10px;
+      max-width: 100%;
+      overflow-x: clip;
     }
 
     .composer-action-bar {
@@ -4091,7 +4620,46 @@
     }
 
     .toolbar-helpers {
-      justify-content: space-between;
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      width: 100%;
+      gap: 6px;
+    }
+
+    .inline-composer-card {
+      max-width: 100%;
+      overflow-x: clip;
+    }
+
+    .inline-composer-footer {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .inline-helpers {
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      width: 100%;
+      gap: 6px;
+    }
+
+    .helper-btn,
+    .helper-btn-sm {
+      min-height: 40px;
+      padding: 7px 11px;
+      font-size: 11.5px;
+    }
+
+    .inline-submit-group {
+      width: 100%;
+      justify-content: flex-end;
+      margin-left: 0;
+    }
+
+    .btn-inline-cancel,
+    .btn-inline-submit {
+      min-height: 38px;
     }
 
     .toolbar-submit-group {
@@ -4100,7 +4668,30 @@
 
     .btn-submit-premium {
       width: 100%;
+      min-height: 40px;
       justify-content: center;
+    }
+
+    .comment-card-modern.has-comment-banner,
+    .comment-card-modern.is-root-card.has-comment-banner,
+    .comment-card-modern.is-nested-card.has-comment-banner {
+      padding: 12px;
+      border-radius: 12px;
+    }
+
+    .reaction-pill,
+    .btn-add-reaction {
+      min-height: 36px;
+      padding: 0 10px;
+    }
+
+    .reaction-picker-popover {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      top: auto;
+      bottom: 12px;
+      z-index: 80;
     }
 
     .comment-content-wrap {
@@ -4181,7 +4772,6 @@
     }
 
     /* Mobile Touch Comfort for Actions (38-40px Target) */
-    .btn-footer-like,
     .btn-footer-reply {
       min-height: 38px;
       padding: 0 14px;

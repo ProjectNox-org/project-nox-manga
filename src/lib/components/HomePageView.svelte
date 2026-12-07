@@ -366,14 +366,14 @@
     display: flex;
     flex-direction: column;
     width: 100%;
-    min-height: 100vh;
+    min-height: auto;
     overflow-x: hidden;
   }
 
   .home-content {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 1.5rem 2rem 4rem;
+    padding: 1.5rem 2rem 2rem;
     width: 100%;
   }
 

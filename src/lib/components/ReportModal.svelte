@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Flag, X, AlertTriangle, CheckCircle2 } from '@lucide/svelte';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
 
   let {
     open = $bindable(true),
@@ -134,7 +135,7 @@
 </script>
 
 {#if open}
-  <div class="modal-backdrop" onclick={handleClose} onkeydown={(e) => { if (e.key === 'Escape') handleClose(); }} role="presentation">
+  <div class="modal-backdrop" use:modalScrollLock={{ onClose: handleClose }} onclick={handleClose} onkeydown={(e) => { if (e.key === 'Escape') handleClose(); }} role="presentation">
     <div class="modal-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()} role="dialog" aria-modal="true" tabindex="-1">
       <header class="modal-header">
         <div class="header-title-cluster">
@@ -191,7 +192,7 @@
             <div class="media-selector-group">
               <span class="form-label">Selecione qual mídia denunciar:</span>
               <div class="media-selector-strip">
-                {#each mediaUrls as mUrl}
+                {#each mediaUrls as mUrl (mUrl)}
                   <button
                     type="button"
                     class="media-selector-btn"
@@ -208,7 +209,7 @@
           <div class="form-group">
             <span class="form-label">Qual o motivo do reporte?</span>
             <div class="reason-options">
-              {#each reasons as r}
+              {#each reasons as r (r)}
                 <label class="reason-option-label" class:selected={selectedReason === r}>
                   <input
                     type="radio"
@@ -275,6 +276,7 @@
     align-items: center;
     justify-content: center;
     padding: 16px;
+    overscroll-behavior: contain;
   }
 
   .modal-container {
@@ -283,8 +285,10 @@
     border-radius: 14px;
     width: 100%;
     max-width: 480px;
+    max-height: min(92dvh, 740px);
     box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
-    overflow: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
   }
@@ -595,8 +599,10 @@
     .modal-container {
       max-width: 100%;
       border-radius: 20px 20px 0 0;
-      max-height: 90vh;
+      max-height: 92dvh;
       overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-bottom: env(safe-area-inset-bottom);
       border-bottom: none;
       animation: sheetSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     }

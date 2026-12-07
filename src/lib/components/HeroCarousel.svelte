@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { fade } from 'svelte/transition';
   import { SvelteSet } from 'svelte/reactivity';
   import {
     BookOpen,
@@ -37,8 +38,9 @@
       lastScopeKey = scopeKey;
       currentIndex = 0;
       progressRatio = 0;
-      if (progressFillEl) progressFillEl.style.width = '0%';
+      if (progressFillEl) progressFillEl.style.transform = 'scaleX(0)';
     }
+    syncAnimationLoop();
   });
   let isPaused = $state(false);
   let touchStartX = $state(0);
@@ -75,6 +77,15 @@
     return coverVariantUrl(work?.cover_id || work?.coverId, width);
   }
 
+  function resolveHeroCoverVariant(work: Work | null | undefined, width: 325 | 650 = 650): string {
+    if (!work) return '';
+    const rawCoverId = work.cover_id || (work as any).coverId;
+    return (
+      coverVariantUrl(rawCoverId, width) ??
+      resolveCoverUrl(rawCoverId, work.slug, work.id, { size: 'hero' })
+    );
+  }
+
   let heroCover = $derived(
     currentWork
       ? resolveCoverUrl(currentWork.cover_id || (currentWork as any).coverId, currentWork.slug, currentWork.id, {
@@ -83,21 +94,9 @@
       : ''
   );
 
-  let prevCover = $derived(
-    prevWork
-      ? resolveCoverUrl(prevWork.cover_id || (prevWork as any).coverId, prevWork.slug, prevWork.id, {
-          size: 'hero'
-        })
-      : ''
-  );
+  let prevCover = $derived(resolveHeroCoverVariant(prevWork, 650));
 
-  let nextCover = $derived(
-    nextWork
-      ? resolveCoverUrl(nextWork.cover_id || (nextWork as any).coverId, nextWork.slug, nextWork.id, {
-          size: 'hero'
-        })
-      : ''
-  );
+  let nextCover = $derived(resolveHeroCoverVariant(nextWork, 650));
 
   let isAdult = $derived(Boolean(currentWork && (mode === 'ADULT' || isAdultWork(currentWork))));
   let effectiveBlur = $derived(isAdult && (page.data?.blurNsfw ?? true));
@@ -146,7 +145,7 @@
 
   function preloadCover(work: Work | null | undefined) {
     if (!work || typeof window === 'undefined') return;
-    const url = resolveCoverUrl(work.cover_id || (work as any).coverId, work.slug, work.id, { size: 'hero' });
+    const url = resolveHeroCoverVariant(work, 650);
     if (url && !preloadedCovers.has(url) && typeof Image !== 'undefined') {
       preloadedCovers.add(url);
       const img = new Image();
@@ -226,37 +225,72 @@
     resetCardTilt();
   }
 
+  function shouldAnimate(): boolean {
+    return (
+      !isPaused &&
+      isIntersecting &&
+      !prefersReducedMotion &&
+      works.length > 1 &&
+      typeof document !== 'undefined' &&
+      !document.hidden
+    );
+  }
+
+  function stopAnimationLoop() {
+    if (animFrameId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(animFrameId);
+      animFrameId = null;
+    }
+  }
+
+  function syncAnimationLoop() {
+    if (!shouldAnimate()) {
+      stopAnimationLoop();
+      return;
+    }
+    if (animFrameId === null && typeof requestAnimationFrame !== 'undefined') {
+      lastTimestamp = typeof performance !== 'undefined' ? performance.now() : 0;
+      animFrameId = requestAnimationFrame(animationLoop);
+    }
+  }
+
   function pauseAutoplay() {
     isPaused = true;
+    stopAnimationLoop();
   }
 
   function resumeAutoplay() {
     isPaused = false;
-    if (typeof performance !== 'undefined') {
-      lastTimestamp = performance.now();
-    }
+    syncAnimationLoop();
   }
 
   function animationLoop(timestamp: number) {
+    if (!shouldAnimate()) {
+      animFrameId = null;
+      return;
+    }
+
     if (!lastTimestamp) lastTimestamp = timestamp;
     const delta = timestamp - lastTimestamp;
     lastTimestamp = timestamp;
 
-    if (!isPaused && isIntersecting && !prefersReducedMotion && works.length > 1 && typeof document !== 'undefined' && !document.hidden) {
-      progressRatio = Math.min(1, progressRatio + delta / SLIDE_DURATION_MS);
+    progressRatio = Math.min(1, progressRatio + delta / SLIDE_DURATION_MS);
+    if (progressFillEl) {
+      progressFillEl.style.transform = `scaleX(${progressRatio})`;
+    }
+    if (progressRatio >= 1) {
+      progressRatio = 0;
       if (progressFillEl) {
-        progressFillEl.style.transform = `scaleX(${progressRatio})`;
+        progressFillEl.style.transform = 'scaleX(0)';
       }
-      if (progressRatio >= 1) {
-        progressRatio = 0;
-        if (progressFillEl) {
-          progressFillEl.style.transform = 'scaleX(0)';
-        }
-        nextSlide(false);
-      }
+      nextSlide(false);
     }
 
-    animFrameId = requestAnimationFrame(animationLoop);
+    if (shouldAnimate()) {
+      animFrameId = requestAnimationFrame(animationLoop);
+    } else {
+      animFrameId = null;
+    }
   }
 
   function handleTouchStart(e: TouchEvent) {
@@ -279,33 +313,46 @@
 
   function handleVisibilityChange() {
     if (document.hidden) {
-      isPaused = true;
+      stopAnimationLoop();
     } else {
-      resumeAutoplay();
+      syncAnimationLoop();
     }
   }
 
   let carouselObserver: IntersectionObserver | null = null;
+  let motionMediaQuery: MediaQueryList | null = null;
+  let handleMotionChange: ((ev: MediaQueryListEvent) => void) | null = null;
 
   onMount(() => {
     preloadWindow(currentIndex);
-    prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      motionMediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      prefersReducedMotion = motionMediaQuery.matches;
+      handleMotionChange = (ev: MediaQueryListEvent) => {
+        prefersReducedMotion = ev.matches;
+        if (ev.matches) {
+          resetCardTilt();
+          stopAnimationLoop();
+        } else {
+          syncAnimationLoop();
+        }
+      };
+      motionMediaQuery.addEventListener('change', handleMotionChange);
+    }
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     if (typeof IntersectionObserver !== 'undefined' && carouselSection) {
       carouselObserver = new IntersectionObserver(
         (entries) => {
           isIntersecting = entries[0].isIntersecting;
+          syncAnimationLoop();
         },
         { threshold: 0.05 }
       );
       carouselObserver.observe(carouselSection);
     }
 
-    if (!prefersReducedMotion && works.length > 1) {
-      lastTimestamp = performance.now();
-      animFrameId = requestAnimationFrame(animationLoop);
-    }
+    syncAnimationLoop();
   });
 
   onDestroy(() => {
@@ -313,9 +360,11 @@
       carouselObserver.disconnect();
       carouselObserver = null;
     }
-    if (animFrameId !== null && typeof cancelAnimationFrame !== 'undefined') {
-      cancelAnimationFrame(animFrameId);
-      animFrameId = null;
+    stopAnimationLoop();
+    if (motionMediaQuery && handleMotionChange) {
+      motionMediaQuery.removeEventListener('change', handleMotionChange);
+      motionMediaQuery = null;
+      handleMotionChange = null;
     }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -370,7 +419,7 @@
             <button
               type="button"
               class="deck-card deck-prev"
-              onclick={prevSlide}
+              onclick={() => prevSlide(true)}
               aria-label={`Ver obra anterior: ${decodeHtmlEntities(prevWork.title)}`}
             >
               <img
@@ -387,74 +436,78 @@
           {/if}
 
           <!-- ACTIVE FEATURED COVER (Foreground Center) -->
-          {#key currentWork.id}
-            <div
-              class="deck-card deck-active hero-active-card"
-              onmousemove={handleCardMouseMove}
-              onmouseleave={handleCardMouseLeave}
-              style="--tilt-x: {cardTiltX}deg; --tilt-y: {cardTiltY}deg;"
-            >
-              <a
-                href="/obra/{currentWork.slug}"
-                class="active-card-inner"
-                data-sveltekit-preload-data="tap"
-                tabindex="-1"
-                aria-label={`Ler obra em destaque: ${decodeHtmlEntities(currentWork.title)}`}
+          <div class="hero-active-slot">
+            {#key currentWork.id}
+              <div
+                class="deck-card deck-active hero-active-card"
+                in:fade={{ duration: prefersReducedMotion ? 0 : 260 }}
+                out:fade={{ duration: prefersReducedMotion ? 0 : 200 }}
+                onmousemove={handleCardMouseMove}
+                onmouseleave={handleCardMouseLeave}
+                style="--tilt-x: {cardTiltX}deg; --tilt-y: {cardTiltY}deg;"
               >
-                <img
-                  src={heroVariant(650) ?? heroCover}
-                  srcset={`${heroVariant(325) ?? heroCover} 325w, ${heroVariant(650) ?? heroCover} 650w`}
-                  sizes="(max-width: 640px) 260px, 325px"
-                  alt={decodeHtmlEntities(currentWork.title)}
-                  class="cover-img"
-                  class:blurred-cover={effectiveBlur}
-                  width="325"
-                  height="465"
-                  loading="eager"
-                  fetchpriority="high"
-                  decoding="sync"
-                  use:fallbackCover
-                />
+                <a
+                  href="/obra/{currentWork.slug}"
+                  class="active-card-inner"
+                  data-sveltekit-preload-data="tap"
+                  tabindex="-1"
+                  aria-label={`Ler obra em destaque: ${decodeHtmlEntities(currentWork.title)}`}
+                >
+                  <img
+                    src={heroVariant(650) ?? heroCover}
+                    srcset={`${heroVariant(325) ?? heroCover} 325w, ${heroVariant(650) ?? heroCover} 650w`}
+                    sizes="(max-width: 640px) 260px, 325px"
+                    alt={decodeHtmlEntities(currentWork.title)}
+                    class="cover-img"
+                    class:blurred-cover={effectiveBlur}
+                    width="325"
+                    height="465"
+                    loading="eager"
+                    fetchpriority="high"
+                    decoding="sync"
+                    use:fallbackCover
+                  />
 
-                <!-- Glare Overlay -->
-                <div
-                  class="cover-glare"
-                  style="--glare-x: {glareX}%; --glare-y: {glareY}%; --glare-opacity: {glareOpacity};"
-                ></div>
+                  <!-- Glare Overlay -->
+                  <div
+                    class="cover-glare"
+                    style="--glare-x: {glareX}%; --glare-y: {glareY}%; --glare-opacity: {glareOpacity};"
+                  ></div>
 
-                <!-- Badges on Cover -->
-                {#if isAdult}
-                  <span class="adult-badge-hero">+18</span>
-                {/if}
+                  <!-- Badges on Cover -->
+                  {#if isAdult}
+                    <span class="adult-badge-hero">+18</span>
+                  {/if}
 
-                {#if effectiveBlur}
-                  <div class="nsfw-overlay-hero">
-                    <div class="nsfw-tag-hero">
-                      <AlertTriangle size={15} />
-                      <span>CONTEÚDO +18</span>
+                  {#if effectiveBlur}
+                    <div class="nsfw-overlay-hero">
+                      <div class="nsfw-tag-hero">
+                        <AlertTriangle size={15} />
+                        <span>CONTEÚDO +18</span>
+                      </div>
                     </div>
-                  </div>
-                {/if}
+                  {/if}
 
-                {#if currentWork.views_total}
-                  <div class="cover-views-badge" title="{currentWork.views_total} visualizações">
-                    <Eye size={12} />
-                    <span>{formatViews(currentWork.views_total)}</span>
-                  </div>
-                {/if}
+                  {#if currentWork.views_total}
+                    <div class="cover-views-badge" title="{currentWork.views_total} visualizações">
+                      <Eye size={12} />
+                      <span>{formatViews(currentWork.views_total)}</span>
+                    </div>
+                  {/if}
 
-                <div class="cover-edge-accent"></div>
-                <div class="cover-gloss"></div>
-              </a>
-            </div>
-          {/key}
+                  <div class="cover-edge-accent"></div>
+                  <div class="cover-gloss"></div>
+                </a>
+              </div>
+            {/key}
+          </div>
 
           {#if nextWork && works.length > 1}
             <!-- NEXT COVER (Background Right) -->
             <button
               type="button"
               class="deck-card deck-next"
-              onclick={nextSlide}
+              onclick={() => nextSlide(true)}
               aria-label={`Ver próxima obra: ${decodeHtmlEntities(nextWork.title)}`}
             >
               <img
@@ -471,79 +524,85 @@
           {/if}
         </div>
 
-        <!-- RIGHT: Editorial Info, Badges, Title, Synopsis, and CTAs (Atomically Keyed to Work) -->
-        {#key currentWork.id}
-          <div class="hero-info-col">
-            <!-- Badges Cluster -->
-            <div class="badges-row">
-              <span class="badge-destaque">
-                <Sparkles size={13} class="sparkle-anim" />
-                <span>EM DESTAQUE</span>
-              </span>
+        <!-- RIGHT: Editorial Info, Badges, Title, Synopsis, and CTAs (Synchronized Crossfade) -->
+        <div class="hero-info-slot">
+          {#key currentWork.id}
+            <div
+              class="hero-info-col"
+              in:fade={{ duration: prefersReducedMotion ? 0 : 260 }}
+              out:fade={{ duration: prefersReducedMotion ? 0 : 200 }}
+            >
+              <!-- Badges Cluster -->
+              <div class="badges-row">
+                <span class="badge-destaque">
+                  <Sparkles size={13} class="sparkle-anim" />
+                  <span>EM DESTAQUE</span>
+                </span>
 
-              <span class="badge-kind">
-                {kindLabels[currentWork.kind] || currentWork.kind || 'Mangá'}
-              </span>
+                <span class="badge-kind">
+                  {kindLabels[currentWork.kind] || currentWork.kind || 'Mangá'}
+                </span>
 
-              <span class="badge-status">
-                <span class="status-dot"></span>
-                {currentWork.status === 'ONGOING' ? 'Em andamento' : 'Completo'}{#if currentWork.chapter_count} · {currentWork.chapter_count === 1 ? '1 capítulo' : `${currentWork.chapter_count} capítulos`}{/if}
-              </span>
+                <span class="badge-status">
+                  <span class="status-dot"></span>
+                  {currentWork.status === 'ONGOING' ? 'Em andamento' : 'Completo'}{#if currentWork.chapter_count} · {currentWork.chapter_count === 1 ? '1 capítulo' : `${currentWork.chapter_count} capítulos`}{/if}
+                </span>
 
-              {#if currentWork.year}
-                <span class="badge-year">{currentWork.year}</span>
-              {/if}
+                {#if currentWork.year}
+                  <span class="badge-year">{currentWork.year}</span>
+                {/if}
 
-              {#if isAdult}
-                <span class="badge-age" aria-label="Classificação 18 anos" title="Conteúdo adulto (+18)">+18</span>
-              {/if}
-            </div>
+                {#if isAdult}
+                  <span class="badge-age" aria-label="Classificação 18 anos" title="Conteúdo adulto (+18)">+18</span>
+                {/if}
+              </div>
 
-            <!-- Hero Title -->
-            <h1 class="hero-title">
-              <a href="/obra/{currentWork.slug}" title={decodeHtmlEntities(currentWork.title)}>
-                {decodeHtmlEntities(currentWork.title)}
-              </a>
-            </h1>
-
-            <!-- Synopsis (Directly below title, authors removed) -->
-            {#if currentWork.synopsis}
-              <p class="hero-synopsis">
-                {decodeHtmlEntities(currentWork.synopsis)}
-              </p>
-            {/if}
-
-            {#if currentWork.tags && currentWork.tags.length > 0}
-              <ul class="hero-tags" aria-label="Gêneros">
-                {#each currentWork.tags.slice(0, 3) as tag, idx (typeof tag === 'string' ? `${idx}:${tag}` : (tag.slug || tag.name || idx))}
-                  <li title={typeof tag === 'string' ? tag : tag.name}>
-                    {typeof tag === 'string' ? tag : tag.name}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-
-            <!-- Action CTAs -->
-            <div class="hero-actions">
-              {#if progressItem}
-                <a href={progressItem.destinationUrl} class="btn-primary-hero">
-                  <BookOpen size={18} />
-                  <span>Continuar Leitura</span>
+              <!-- Hero Title -->
+              <h1 class="hero-title">
+                <a href="/obra/{currentWork.slug}" title={decodeHtmlEntities(currentWork.title)}>
+                  {decodeHtmlEntities(currentWork.title)}
                 </a>
-              {:else}
-                <a href="/obra/{currentWork.slug}" class="btn-primary-hero">
-                  <BookOpen size={18} />
-                  <span>Começar a Ler</span>
-                </a>
+              </h1>
+
+              <!-- Synopsis (Directly below title, authors removed) -->
+              {#if currentWork.synopsis}
+                <p class="hero-synopsis">
+                  {decodeHtmlEntities(currentWork.synopsis)}
+                </p>
               {/if}
 
-              <a href="/obra/{currentWork.slug}" class="btn-secondary-hero">
-                <Info size={17} />
-                <span>Ver Detalhes</span>
-              </a>
+              {#if currentWork.tags && currentWork.tags.length > 0}
+                <ul class="hero-tags" aria-label="Gêneros">
+                  {#each currentWork.tags.slice(0, 3) as tag, idx (typeof tag === 'string' ? `${idx}:${tag}` : (tag.slug || tag.name || idx))}
+                    <li title={typeof tag === 'string' ? tag : tag.name}>
+                      {typeof tag === 'string' ? tag : tag.name}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+
+              <!-- Action CTAs -->
+              <div class="hero-actions">
+                {#if progressItem}
+                  <a href={progressItem.destinationUrl} class="btn-primary-hero">
+                    <BookOpen size={18} />
+                    <span>Continuar Leitura</span>
+                  </a>
+                {:else}
+                  <a href="/obra/{currentWork.slug}" class="btn-primary-hero">
+                    <BookOpen size={18} />
+                    <span>Começar a Ler</span>
+                  </a>
+                {/if}
+
+                <a href="/obra/{currentWork.slug}" class="btn-secondary-hero">
+                  <Info size={17} />
+                  <span>Ver Detalhes</span>
+                </a>
+              </div>
             </div>
-          </div>
-        {/key}
+          {/key}
+        </div>
       </div>
 
       <!-- Cinematic Minimalist Progress & Navigation Controls -->
@@ -751,9 +810,20 @@
   }
 
   /* ACTIVE CARD (Center Foreground) */
-  .deck-active {
+  .hero-active-slot {
+    position: relative;
     width: 325px;
     height: 465px;
+    z-index: 10;
+    display: grid;
+    transform-style: preserve-3d;
+  }
+
+  .deck-active {
+    grid-area: 1 / 1;
+    position: relative;
+    width: 100%;
+    height: 100%;
     z-index: 10;
     transform: translateZ(40px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
     transition: transform 0.15s ease-out, box-shadow 0.3s ease;
@@ -882,23 +952,19 @@
   }
 
   /* Right Editorial Column */
+  .hero-info-slot {
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+  }
+
   .hero-info-col {
+    grid-area: 1 / 1;
     display: flex;
     flex-direction: column;
     gap: 1.35rem;
     max-width: 880px;
-    animation: heroSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
-
-  @keyframes heroSlideIn {
-    from {
-      opacity: 0.4;
-      transform: translateY(8px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
   }
 
   .badges-row {
@@ -1002,18 +1068,7 @@
   }
 
   .hero-active-card {
-    animation: activeCoverIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
-
-  @keyframes activeCoverIn {
-    from {
-      opacity: 0.75;
-      transform: translateZ(30px) scale(0.98);
-    }
-    to {
-      opacity: 1;
-      transform: translateZ(40px) scale(1);
-    }
+    will-change: transform, opacity;
   }
 
   /* Synopsis */
@@ -1122,6 +1177,7 @@
     inset: 0;
     width: 100%;
     height: 100%;
+    transform: scaleX(0);
     transform-origin: 0% 50%;
     background: linear-gradient(90deg, #6366f1, #a855f7, #c084fc);
     box-shadow: 0 0 10px rgba(168, 85, 247, 0.6);
@@ -1177,9 +1233,14 @@
       perspective: 1000px;
     }
 
-    .deck-active {
+    .hero-active-slot {
       width: 260px;
       height: 380px;
+    }
+
+    .deck-active {
+      width: 100%;
+      height: 100%;
     }
 
     .deck-prev {
@@ -1246,12 +1307,18 @@
       display: none; /* Removes compressed side peeks on narrow mobile screens */
     }
 
-    .deck-active {
-      position: relative;
+    .hero-active-slot {
       width: 215px;
       height: 310px;
-      transform: none !important;
       margin: 0 auto;
+    }
+
+    .deck-active {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform: none !important;
+      margin: 0;
       border-radius: 14px;
       box-shadow:
         0 14px 34px -4px rgba(0, 0, 0, 0.85),
@@ -1270,21 +1337,6 @@
       justify-content: center;
       gap: 0.4rem;
       flex-wrap: wrap;
-    }
-
-    .hero-active-card {
-      animation: activeCoverInMobile 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    }
-
-    @keyframes activeCoverInMobile {
-      from {
-        opacity: 0.8;
-        transform: scale(0.97);
-      }
-      to {
-        opacity: 1;
-        transform: scale(1);
-      }
     }
 
     .hero-title {
@@ -1398,5 +1450,33 @@
     font-size: 0.7rem;
     font-weight: 600;
     line-height: 1.25;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sparkle-anim {
+      animation: none;
+    }
+
+    .deck-card,
+    .deck-active,
+    .backdrop-img,
+    .btn-primary-hero,
+    .btn-secondary-hero,
+    .nav-arrow-btn,
+    .progress-fill {
+      transition: none;
+    }
+
+    .deck-active {
+      transform: translateZ(40px);
+    }
+
+    .deck-prev:hover {
+      transform: translateX(-40px) translateZ(-160px) rotateY(30deg);
+    }
+
+    .deck-next:hover {
+      transform: translateX(40px) translateZ(-160px) rotateY(-30deg);
+    }
   }
 </style>

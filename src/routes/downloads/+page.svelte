@@ -1,6 +1,14 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { chapterReaderHref } from '$lib/chapter-identity';
+  import { SvelteSet } from 'svelte/reactivity';
+  import { chapterDisplayNumber, chapterReaderHref } from '$lib/chapter-identity';
+  import {
+    DEFAULT_READER_SETTINGS,
+    loadReaderSettings,
+    saveReaderSettings,
+    subscribeReaderSettings,
+    type ReaderSettings
+  } from '$lib/reader-settings';
   import {
     Download,
     BookOpen,
@@ -18,18 +26,25 @@
     Maximize2,
     Minimize2,
     X,
-    Eye
+    Eye,
+    CheckSquare,
+    Square
   } from '@lucide/svelte';
   import {
     getOfflineChapters,
     removeOfflineChapter,
+    removeOfflineChapters,
     removeOfflineWork,
     groupOfflineChaptersByWork,
     formatStorageBytes,
     estimateChapterStorageBytes,
+    getOfflineStorageEstimate,
+    revokeOfflineChapterUrls,
+    syncOfflineEvents,
     subscribeOfflineChanges,
     type OfflineChapter,
-    type DownloadedWorkGroup
+    type DownloadedWorkGroup,
+    type StorageQuotaEstimate
   } from '$lib/offline-storage';
   import { resolveCoverUrl } from '$lib/covers';
 
@@ -40,11 +55,19 @@
   let selectedWorkId = $state<string | null>(null);
   let sortOrder = $state<'asc' | 'desc'>('asc');
   let isOnline = $state(true);
+  let selectedChapterIds = new SvelteSet<string>();
+  let storageEstimate = $state<StorageQuotaEstimate>({
+    usage: 0,
+    quota: 0,
+    available: 0,
+    supported: false
+  });
 
   // Modal confirmation state
   let confirmModal = $state<{
-    type: 'chapter' | 'work';
+    type: 'chapter' | 'work' | 'bulk_chapters';
     id: string;
+    chapterIds?: string[];
     workId: string;
     title: string;
     message: string;
@@ -67,9 +90,16 @@
   // Built-in Offline Reader Viewer state
   let offlineReaderChapter = $state<OfflineChapter | null>(null);
   let offlineReaderWork = $state<DownloadedWorkGroup | null>(null);
+  let readerSettings = $state<ReaderSettings>({ ...DEFAULT_READER_SETTINGS });
   let readerMode = $state<'webtoon' | 'paginated'>('webtoon');
   let readerCurrentPage = $state(1);
   let readerFullscreen = $state(false);
+
+  function setReaderMode(mode: 'webtoon' | 'paginated') {
+    readerMode = mode;
+    readerSettings = { ...readerSettings, mode };
+    saveReaderSettings(readerSettings);
+  }
 
   // Derived metrics
   let totalChaptersCount = $derived(allChapters.length);
@@ -99,9 +129,23 @@
   async function loadDownloadsData() {
     try {
       loading = true;
-      const chapters = await getOfflineChapters();
+      const previous = allChapters;
+      const [chapters, estimate] = await Promise.all([
+        getOfflineChapters(),
+        getOfflineStorageEstimate()
+      ]);
+      if (previous.length > 0) {
+        revokeOfflineChapterUrls(previous);
+      }
       allChapters = chapters;
       groupedWorks = groupOfflineChaptersByWork(chapters);
+      storageEstimate = estimate;
+
+      // Drop stale selection IDs no longer present
+      const liveIds = new Set(chapters.map((c) => c.chapterId));
+      for (const id of [...selectedChapterIds]) {
+        if (!liveIds.has(id)) selectedChapterIds.delete(id);
+      }
 
       // Check URL query param for obra
       if (typeof window !== 'undefined') {
@@ -126,6 +170,7 @@
   }
 
   function handleSelectWork(workId: string | null) {
+    selectedChapterIds.clear();
     selectedWorkId = workId;
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -167,17 +212,61 @@
     };
   }
 
+  function toggleChapterSelection(chapterId: string) {
+    if (selectedChapterIds.has(chapterId)) {
+      selectedChapterIds.delete(chapterId);
+    } else {
+      selectedChapterIds.add(chapterId);
+    }
+  }
+
+  function toggleSelectAllInWork() {
+    if (!selectedWork) return;
+    const allSelected = selectedWork.chapters.every((c) => selectedChapterIds.has(c.chapterId));
+    if (allSelected) {
+      selectedChapterIds.clear();
+    } else {
+      for (const ch of selectedWork.chapters) {
+        selectedChapterIds.add(ch.chapterId);
+      }
+    }
+  }
+
+  function handlePromptDeleteSelectedChapters() {
+    if (!selectedWork || selectedChapterIds.size === 0) return;
+    const ids = Array.from(selectedChapterIds);
+    const chosen = selectedWork.chapters.filter((c) => selectedChapterIds.has(c.chapterId));
+    const totalBytes = chosen.reduce((acc, c) => acc + estimateChapterStorageBytes(c), 0);
+    const size = formatStorageBytes(totalBytes);
+    confirmModal = {
+      type: 'bulk_chapters',
+      id: ids[0],
+      chapterIds: ids,
+      workId: selectedWork.workId,
+      title: `Remover ${ids.length} ${ids.length === 1 ? 'capítulo selecionado' : 'capítulos selecionados'}?`,
+      message: `Tem certeza que deseja excluir ${ids.length} ${ids.length === 1 ? 'capítulo baixado' : 'capítulos baixados'} de "${selectedWork.workTitle}"?`,
+      submessage: `Isso liberará aproximadamente ${size} de armazenamento local. Seu histórico de leitura não será afetado.`,
+      sizeFormatted: size
+    };
+  }
+
   async function handleConfirmDelete() {
     if (!confirmModal) return;
-    const { type, id, workId } = confirmModal;
+    const { type, id, workId, chapterIds } = confirmModal;
     confirmModal = null;
 
     try {
       if (type === 'chapter') {
         await removeOfflineChapter(id);
+        selectedChapterIds.delete(id);
         showToast('Capítulo removido do armazenamento local.', 'info');
+      } else if (type === 'bulk_chapters' && chapterIds?.length) {
+        const deletedCount = await removeOfflineChapters(chapterIds);
+        selectedChapterIds.clear();
+        showToast(`${deletedCount} capítulos removidos do armazenamento local.`, 'info');
       } else if (type === 'work') {
         const deletedCount = await removeOfflineWork(workId);
+        selectedChapterIds.clear();
         showToast(`${deletedCount} capítulos removidos com sucesso.`, 'info');
         if (selectedWorkId === workId) {
           handleSelectWork(null);
@@ -266,6 +355,9 @@
 
   function handleOnlineStatus() {
     isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    if (isOnline) {
+      void syncOfflineEvents();
+    }
   }
 
   function fallbackCover(node: HTMLImageElement) {
@@ -296,17 +388,28 @@
   }
 
   let unsubscribeOfflineSync: (() => void) | null = null;
+  let unsubscribeReaderSettingsSync: (() => void) | null = null;
 
   onMount(() => {
     isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+    readerSettings = loadReaderSettings();
+    readerMode = readerSettings.mode;
+
     window.addEventListener('online', handleOnlineStatus);
     window.addEventListener('offline', handleOnlineStatus);
     window.addEventListener('popstate', handlePopState);
 
     loadDownloadsData();
+    if (isOnline) {
+      void syncOfflineEvents();
+    }
 
     unsubscribeOfflineSync = subscribeOfflineChanges(() => {
       loadDownloadsData();
+    });
+    unsubscribeReaderSettingsSync = subscribeReaderSettings((next) => {
+      readerSettings = next;
+      readerMode = next.mode;
     });
   });
 
@@ -315,6 +418,11 @@
       unsubscribeOfflineSync();
       unsubscribeOfflineSync = null;
     }
+    if (unsubscribeReaderSettingsSync) {
+      unsubscribeReaderSettingsSync();
+      unsubscribeReaderSettingsSync = null;
+    }
+    revokeOfflineChapterUrls(allChapters);
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', handleOnlineStatus);
       window.removeEventListener('offline', handleOnlineStatus);
@@ -397,6 +505,9 @@
           <HardDrive size={14} class="metric-icon gold" />
           <span>
             <strong>{formatStorageBytes(totalStorageBytes)}</strong> usados
+            {#if storageEstimate.supported && storageEstimate.quota > 0}
+              · {formatStorageBytes(storageEstimate.available)} livres
+            {/if}
           </span>
         </div>
 
@@ -587,23 +698,72 @@
             <span class="chapters-list-badge">({sortedChaptersForSelectedWork.length})</span>
           </div>
 
-          <button
-            type="button"
-            class="btn-sort-toggle"
-            onclick={() => (sortOrder = sortOrder === 'asc' ? 'desc' : 'asc')}
-            title="Inverter ordem de ordenação"
-          >
-            <ArrowUpDown size={14} />
-            <span>{sortOrder === 'asc' ? 'Ordem Crescente (1 → 100)' : 'Ordem Decrescente (100 → 1)'}</span>
-          </button>
+          <div class="chapters-toolbar-actions">
+            {#if sortedChaptersForSelectedWork.length > 0}
+              <button
+                type="button"
+                class="btn-sort-toggle"
+                onclick={toggleSelectAllInWork}
+              >
+                {#if sortedChaptersForSelectedWork.every((c) => selectedChapterIds.has(c.chapterId))}
+                  <CheckSquare size={14} />
+                  <span>Limpar seleção</span>
+                {:else}
+                  <Square size={14} />
+                  <span>Selecionar todos</span>
+                {/if}
+              </button>
+            {/if}
+
+            {#if selectedChapterIds.size > 0}
+              <button
+                type="button"
+                class="btn-danger-outline"
+                onclick={handlePromptDeleteSelectedChapters}
+              >
+                <Trash2 size={14} />
+                <span>Excluir ({selectedChapterIds.size})</span>
+              </button>
+            {/if}
+
+            <button
+              type="button"
+              class="btn-sort-toggle"
+              onclick={() => (sortOrder = sortOrder === 'asc' ? 'desc' : 'asc')}
+              title="Inverter ordem de ordenação"
+            >
+              <ArrowUpDown size={14} />
+              <span>{sortOrder === 'asc' ? 'Ordem Crescente (1 → 100)' : 'Ordem Decrescente (100 → 1)'}</span>
+            </button>
+          </div>
         </div>
 
         <!-- Chapters Table/Cards List -->
         <div class="chapters-list">
           {#each sortedChaptersForSelectedWork as chapter (chapter.chapterId)}
             {@const isComplete = chapter.pages && chapter.pages.length > 0 && chapter.pages.every((p) => !!p.blobUrl)}
-            <div class="chapter-row-card">
+            {@const isChecked = selectedChapterIds.has(chapter.chapterId)}
+            {@const chDisplay = chapterDisplayNumber({ number: chapter.number, title: chapter.title })}
+            {@const chReaderHref = chapterReaderHref(
+              chapter?.chapterId
+                ? {
+                    id: chapter.chapterId,
+                    number: chapter.number,
+                    title: chapter.title,
+                    work_slug: selectedWork?.workSlug
+                  }
+                : undefined
+            )}
+            <div class="chapter-row-card" class:is-selected={isChecked}>
               <div class="chapter-main-info">
+                <label class="chapter-checkbox-wrap" aria-label="Selecionar capítulo {chDisplay}">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onchange={() => toggleChapterSelection(chapter.chapterId)}
+                    class="chapter-checkbox-input"
+                  />
+                </label>
                 <div class="chapter-status-indicator" class:complete={isComplete} class:incomplete={!isComplete}>
                   {#if isComplete}
                     <CheckCircle2 size={17} class="status-check" />
@@ -615,7 +775,7 @@
                 <div class="chapter-text-block">
                   <div class="chapter-title-line">
                     <span class="chapter-number-label">
-                      Capítulo {chapter.number}
+                      Capítulo {chDisplay}
                     </span>
                     {#if chapter.title}
                       <span class="chapter-sub-title">— {chapter.title}</span>
@@ -646,9 +806,9 @@
                 </button>
 
                 <!-- Canonical Reader Link (if online) -->
-                {#if isOnline && chapterReaderHref(chapter?.chapterId)}
+                {#if isOnline && chReaderHref}
                   <a
-                    href={chapterReaderHref(chapter?.chapterId)!}
+                    href={chReaderHref}
                     class="btn-read-online"
                     title="Abrir no leitor completo com comentários e reações"
                   >
@@ -661,8 +821,8 @@
                 <button
                   type="button"
                   class="btn-icon-trash-chapter"
-                  title="Remover Capítulo {chapter.number}"
-                  aria-label="Remover Capítulo {chapter.number}"
+                  title="Remover Capítulo {chDisplay}"
+                  aria-label="Remover Capítulo {chDisplay}"
                   onclick={(e) => handlePromptDeleteChapter(e, chapter, selectedWork!.workTitle)}
                 >
                   <Trash2 size={16} />
@@ -752,7 +912,7 @@
               type="button"
               class="btn-mode"
               class:active={readerMode === 'webtoon'}
-              onclick={() => (readerMode = 'webtoon')}
+              onclick={() => setReaderMode('webtoon')}
             >
               Webtoon
             </button>
@@ -760,7 +920,7 @@
               type="button"
               class="btn-mode"
               class:active={readerMode === 'paginated'}
-              onclick={() => (readerMode = 'paginated')}
+              onclick={() => setReaderMode('paginated')}
             >
               Paginado
             </button>
@@ -895,7 +1055,7 @@
      BASE & LAYOUT
   ---------------------------------------------------- */
   :global(body.in-offline-reader .site-header),
-  :global(body.in-offline-reader .bottom-nav) {
+  :global(body.in-offline-reader .mobile-bottom) {
     display: none !important;
   }
 
@@ -1632,10 +1792,39 @@
   ---------------------------------------------------- */
   .chapters-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
     margin-top: 12px;
     padding: 4px 0;
+  }
+
+  .chapters-toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .chapter-row-card.is-selected {
+    border-color: rgba(181, 154, 245, 0.55);
+    background: rgba(181, 154, 245, 0.08);
+  }
+
+  .chapter-checkbox-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .chapter-checkbox-input {
+    width: 17px;
+    height: 17px;
+    accent-color: #b59af5;
+    cursor: pointer;
   }
 
   .chapters-count-info {

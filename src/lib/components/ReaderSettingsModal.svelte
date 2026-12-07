@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import {
     X,
     Sliders,
@@ -7,22 +8,22 @@
     Layers,
     AlignJustify,
     ArrowLeftRight,
-    Palette,
     Check,
-    Smartphone,
     Eye,
     ShieldCheck
   } from '@lucide/svelte';
-  import type { ReaderSettings, ProgressPosition, PreloadMode, ReaderTheme, PageFitMode, PagedDirection } from '$lib/reader-settings';
+  import type {
+    ReaderSettings,
+    ProgressPosition,
+    ReaderTheme,
+    PageFitMode
+  } from '$lib/reader-settings';
   import { DEFAULT_READER_SETTINGS } from '$lib/reader-settings';
 
   let {
     settings,
-    totalPages = 1,
-    currentPage = 1,
     onClose = () => {},
-    onUpdate = (s: ReaderSettings) => {},
-    onJumpPage = (p: number) => {}
+    onUpdate = (_s: ReaderSettings) => {}
   }: {
     settings: ReaderSettings;
     totalPages?: number;
@@ -32,8 +33,21 @@
     onJumpPage?: (page: number) => void;
   } = $props();
 
-  let local = $state<ReaderSettings>({ ...settings });
+  let local = $derived<ReaderSettings>({ ...settings });
   let viewSection = $state<'quick' | 'advanced'>('quick');
+
+  onMount(() => {
+    if (typeof document === 'undefined') return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+    };
+  });
 
   function update(partial: Partial<ReaderSettings>) {
     local = { ...local, ...partial };
@@ -43,6 +57,14 @@
   function handleReset() {
     local = { ...DEFAULT_READER_SETTINGS };
     onUpdate({ ...local });
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
   }
 
   const WIDTH_PRESETS = [
@@ -59,25 +81,38 @@
   ];
 
   const PROGRESS_OPTIONS: { id: ProgressPosition; label: string }[] = [
-    { id: 'off', label: 'Desativada (Padrão)' },
+    { id: 'off', label: 'Desativada' },
+    { id: 'top', label: 'Superior' },
     { id: 'bottom', label: 'Inferior' },
     { id: 'left', label: 'Esquerda' },
     { id: 'right', label: 'Direita' }
   ];
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <!-- Backdrop overlay -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
   class="settings-backdrop"
-  onclick={onClose}
+  onclick={(e) => {
+    e.stopPropagation();
+    onClose();
+  }}
   role="button"
   tabindex="0"
   aria-label="Fechar ajustes de leitura"
 ></div>
 
 <!-- Settings Sliding Sheet / Modal -->
-<aside class="settings-sheet" role="dialog" aria-modal="true" aria-label="Ajustes de Leitura do Project Nox">
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<aside
+  class="settings-sheet"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Ajustes de Leitura do Project Nox"
+  onclick={(e) => e.stopPropagation()}
+>
   <!-- Sheet Header -->
   <header class="sheet-header">
     <div class="sheet-title-group">
@@ -170,7 +205,7 @@
             <span class="value-chip">{local.fit === 'full' ? '100% da Tela' : `${local.width}px`}</span>
           </div>
           <div class="presets-row">
-            {#each WIDTH_PRESETS as preset}
+            {#each WIDTH_PRESETS as preset (preset.label)}
               <button
                 type="button"
                 class="preset-pill"
@@ -187,7 +222,7 @@
         <div class="setting-row">
           <label class="setting-label">Tema Visual</label>
           <div class="themes-grid">
-            {#each THEMES as theme}
+            {#each THEMES as theme (theme.id)}
               <button
                 type="button"
                 class="theme-chip-btn"
@@ -213,7 +248,7 @@
             {/if}
           </div>
           <div class="progress-grid">
-            {#each PROGRESS_OPTIONS as opt}
+            {#each PROGRESS_OPTIONS as opt (opt.id)}
               <button
                 type="button"
                 class="progress-pill-btn"
@@ -372,7 +407,15 @@
                 class:active={local.progressDisplay === 'pages'}
                 onclick={() => update({ progressDisplay: 'pages' })}
               >
-                <span>Página Atual (X/Y)</span>
+                <span>Página (X/Y)</span>
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={local.progressDisplay === 'both'}
+                onclick={() => update({ progressDisplay: 'both' })}
+              >
+                <span>% + Pág</span>
               </button>
               <button
                 type="button"
@@ -417,21 +460,21 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.72);
-    backdrop-filter: blur(4px);
-    -webkit-backdrop-filter: blur(4px);
-    z-index: 90;
+    z-index: 115;
   }
 
   .settings-sheet {
     position: fixed;
     top: 0;
     right: 0;
-    bottom: 0;
     width: min(100vw, 420px);
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
     background: #090a12;
     border-left: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: -8px 0 32px rgba(0, 0, 0, 0.85);
-    z-index: 95;
+    z-index: 120;
     display: flex;
     flex-direction: column;
     color: #f1f5f9;
@@ -441,9 +484,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
     padding: 16px 20px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    background: rgba(18, 14, 28, 0.6);
+    background: rgba(18, 14, 28, 0.85);
   }
 
   .sheet-title-group {
@@ -519,6 +563,7 @@
   /* 2-Way View Switcher */
   .settings-view-switcher {
     display: flex;
+    flex-shrink: 0;
     padding: 10px 16px;
     gap: 8px;
     background: rgba(0, 0, 0, 0.35);
@@ -557,8 +602,10 @@
   /* Scrollable Body */
   .sheet-scroll-body {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: 16px 20px;
+    overscroll-behavior: contain;
+    padding: 16px 20px calc(20px + env(safe-area-inset-bottom, 0px)) 20px;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -612,22 +659,23 @@
   /* Segmented Controls */
   .grid-2-segmented {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
 
   .grid-3-segmented {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
 
   .seg-btn {
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
-    padding: 10px 12px;
+    gap: 6px;
+    padding: 10px 10px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 8px;
@@ -635,6 +683,7 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
+    text-align: center;
     transition: all 0.2s ease;
   }
 
@@ -653,11 +702,12 @@
   /* Presets row */
   .presets-row {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
 
   .preset-pill {
+    min-width: 0;
     padding: 8px 6px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -685,15 +735,16 @@
   /* Themes */
   .themes-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
 
   .theme-chip-btn {
+    min-width: 0;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 10px 10px;
+    gap: 6px;
+    padding: 10px 8px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 8px;
@@ -702,6 +753,12 @@
     font-weight: 600;
     cursor: pointer;
     transition: all 0.2s ease;
+  }
+
+  .theme-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .theme-chip-btn:hover {
@@ -730,11 +787,12 @@
   /* Progress grid */
   .progress-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
 
   .progress-pill-btn {
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -914,11 +972,12 @@
     }
 
     .sheet-scroll-body {
-      padding: 14px 16px 32px 16px;
+      padding: 14px 16px calc(24px + env(safe-area-inset-bottom, 0px)) 16px;
     }
 
-    .grid-2-segmented .seg-btn {
-      min-height: 46px;
+    .grid-2-segmented .seg-btn,
+    .grid-3-segmented .seg-btn {
+      min-height: 44px;
     }
 
     .progress-pill-btn {
@@ -927,6 +986,13 @@
 
     .preset-pill {
       min-height: 42px;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .presets-row,
+    .themes-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

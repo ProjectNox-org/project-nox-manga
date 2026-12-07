@@ -3,19 +3,42 @@
  * Resolves covers strictly from database media IDs.
  * No hardcoded fixtures, mocks, or synthetic maps.
  */
+export type CoverSize = 'thumb' | 'card' | 'hero' | 'detail' | 'raw' | 'full';
+export type ResolveCoverOptions = { size?: CoverSize } | CoverSize;
+
 export function resolveCoverUrl(
-  coverId?: string | null,
-  _slug?: string | null,
+  coverIdOrUrl?: string | null,
+  slugOrOptions?: string | null | ResolveCoverOptions,
   _workId?: string | null,
-  options?: { size?: 'thumb' | 'hero' | 'full' } | 'thumb' | 'hero' | 'full'
+  options?: ResolveCoverOptions
 ): string {
-  if (coverId && typeof coverId === 'string' && coverId.trim()) {
-    const trimmed = coverId.trim();
+  if (coverIdOrUrl && typeof coverIdOrUrl === 'string' && coverIdOrUrl.trim()) {
+    const trimmed = coverIdOrUrl.trim();
     if (trimmed.startsWith('/') || trimmed.startsWith('http')) return trimmed;
-    // CACHE_KEY_UNICO: o endpoint de midia devolve o mesmo objeto para
-    // thumb/hero/full; um unico URL por midia evita baixar a mesma capa duas
-    // vezes (hero + thumb) e aproveita o cache imutavel do navegador.
-    return `/media/${trimmed}?v=3`;
+
+    const resolvedOpts =
+      options !== undefined
+        ? options
+        : typeof slugOrOptions === 'object' && slugOrOptions !== null
+          ? slugOrOptions
+          : typeof slugOrOptions === 'string' &&
+              _workId === undefined &&
+              ['thumb', 'card', 'hero', 'detail', 'raw', 'full'].includes(slugOrOptions)
+            ? (slugOrOptions as CoverSize)
+            : undefined;
+
+    const size: CoverSize =
+      typeof resolvedOpts === 'string'
+        ? resolvedOpts
+        : resolvedOpts?.size ?? 'card';
+
+    if (size === 'raw' || size === 'full') {
+      return `/media/${trimmed}?v=4`;
+    }
+    if (size === 'hero' || size === 'detail') {
+      return coverVariantUrl(trimmed, 650, 4) ?? `/media/${trimmed}?v=4&w=650`;
+    }
+    return coverVariantUrl(trimmed, 325, 4) ?? `/media/${trimmed}?v=4&w=325`;
   }
   return '/brand/nox-symbol.webp?v=3';
 }
@@ -31,11 +54,11 @@ export function resolveOriginalCoverUrl(src: string): string {
       ? `${url.pathname}${url.search}`
       : url.toString();
   } catch {
-    return src.replace(/[?&]size=(?:thumb|hero)/, '').replace(/[?&]v=\d+/, '').replace(/[?&]w=\d+/, '');
+    return src.replace(/[?&]size=(?:thumb|card|hero|detail|raw|full)/g, '').replace(/[?&]v=\d+/g, '').replace(/[?&]w=\d+/g, '').replace(/\?&/, '?').replace(/[?&]$/, '');
   }
 }
 
-/** Wider webp variant of the canonical cover, served by the media gateway (?w=). */
+/** Width-limited webp variant of the canonical cover, served by the media gateway (?w=). */
 export function coverVariantUrl(coverId?: string | null, width = 650, version = 3): string | null {
   if (!coverId || typeof coverId !== 'string') return null;
   const trimmed = coverId.trim();

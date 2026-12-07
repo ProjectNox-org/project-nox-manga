@@ -3,6 +3,11 @@ type DeferredImageOptions = {
   rootMargin?: string;
 };
 
+// Valid 1x1 transparent SVG placeholder so off-screen deferred <img> elements
+// never report naturalWidth === 0 while waiting for IntersectionObserver.
+const DEFERRED_PLACEHOLDER_SRC =
+  'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/%3E';
+
 // A page can contain dozens of covers with the same visibility threshold.
 // Share an observer for each margin instead of allocating one per image.
 type ObserverGroup = {
@@ -44,17 +49,29 @@ function observeCover(node: HTMLImageElement, margin: string, onVisible: () => v
 export function deferImage(node: HTMLImageElement, initial: DeferredImageOptions) {
   let unobserve: (() => void) | null = null;
   let options = initial;
-  let loaded = Boolean(node.getAttribute('src'));
+  const initialSrcAttr = node.getAttribute('src');
+  let loaded = Boolean(initialSrcAttr && initialSrcAttr !== DEFERRED_PLACEHOLDER_SRC);
 
   const stop = () => {
     unobserve?.();
     unobserve = null;
   };
 
+  const applyPlaceholder = () => {
+    const currentAttr = node.getAttribute('src');
+    if (!currentAttr || currentAttr === DEFERRED_PLACEHOLDER_SRC) {
+      node.dataset.deferred = 'true';
+      if (currentAttr !== DEFERRED_PLACEHOLDER_SRC) {
+        node.src = DEFERRED_PLACEHOLDER_SRC;
+      }
+    }
+  };
+
   const load = () => {
     if (loaded || !options.src) return;
     loaded = true;
     stop();
+    delete node.dataset.deferred;
     node.src = options.src;
   };
 
@@ -65,7 +82,8 @@ export function deferImage(node: HTMLImageElement, initial: DeferredImageOptions
       load();
       return;
     }
-    unobserve = observeCover(node, options.rootMargin || '500px 0px', load);
+    applyPlaceholder();
+    unobserve = observeCover(node, options.rootMargin || '800px 0px', load);
   };
 
   observe();
@@ -74,10 +92,16 @@ export function deferImage(node: HTMLImageElement, initial: DeferredImageOptions
       const previousSrc = options.src;
       options = next;
       if (!loaded) {
-        observe();
+        if (!next.src) {
+          stop();
+          delete node.dataset.deferred;
+        } else {
+          observe();
+        }
       } else if (next.src && next.src !== previousSrc) {
         // A keyed card can receive an updated cover after it was displayed.
         // Keep the already-visible card current without observing it again.
+        delete node.dataset.deferred;
         node.src = next.src;
       }
     },

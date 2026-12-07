@@ -18,7 +18,8 @@
     Clock,
     Inbox,
     Compass,
-    Layers
+    Layers,
+    X
   } from '@lucide/svelte';
   import type { PageData } from './$types';
 
@@ -95,10 +96,70 @@
 
   function showToast(msg: string) {
     if (toastTimer) clearTimeout(toastTimer);
+    notifSwipeX = 0;
+    notifSwipeY = 0;
+    notifDragging = false;
+    notifPointerId = null;
     toastMessage = msg;
     toastTimer = setTimeout(() => {
       toastMessage = null;
     }, 3500);
+  }
+
+  let notifSwipeX = $state(0);
+  let notifSwipeY = $state(0);
+  let notifDragging = $state(false);
+  let notifStartX = 0;
+  let notifStartY = 0;
+  let notifPointerId: number | null = null;
+
+  function dismissNotifToast() {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    notifSwipeX = 0;
+    notifSwipeY = 0;
+    notifDragging = false;
+    notifPointerId = null;
+    toastMessage = null;
+  }
+
+  function handleNotifToastPointerDown(e: PointerEvent) {
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    notifPointerId = e.pointerId;
+    notifStartX = e.clientX;
+    notifStartY = e.clientY;
+    notifSwipeX = 0;
+    notifSwipeY = 0;
+    notifDragging = true;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  }
+
+  function handleNotifToastPointerMove(e: PointerEvent) {
+    if (!notifDragging || e.pointerId !== notifPointerId) return;
+    notifSwipeX = e.clientX - notifStartX;
+    notifSwipeY = Math.min(0, e.clientY - notifStartY);
+  }
+
+  function handleNotifToastPointerEnd(e: PointerEvent) {
+    if (!notifDragging || e.pointerId !== notifPointerId) return;
+    const dx = notifSwipeX;
+    const dy = notifSwipeY;
+    notifDragging = false;
+    notifPointerId = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    if (e.type === 'pointerup' && (dy <= -32 || Math.abs(dx) >= 56)) {
+      dismissNotifToast();
+    } else {
+      notifSwipeX = 0;
+      notifSwipeY = 0;
+    }
   }
 
   // Derived counts
@@ -473,9 +534,29 @@
 <div class="notifications-page-wrap">
   <!-- Top Toast Notification -->
   {#if toastMessage}
-    <div class="notif-toast" role="status" aria-live="polite">
+    <div
+      class="notif-toast"
+      class:dragging={notifDragging}
+      role="status"
+      aria-live="polite"
+      onpointerdown={handleNotifToastPointerDown}
+      onpointermove={handleNotifToastPointerMove}
+      onpointerup={handleNotifToastPointerEnd}
+      onpointercancel={handleNotifToastPointerEnd}
+      style={notifSwipeX || notifSwipeY
+        ? `transform: translate3d(${notifSwipeX}px, ${notifSwipeY}px, 0); opacity: ${Math.max(0.2, 1 - Math.max(Math.abs(notifSwipeX) / 140, Math.abs(notifSwipeY) / 72))};`
+        : undefined}
+    >
       <CheckCheck size={16} />
       <span>{toastMessage}</span>
+      <button
+        type="button"
+        class="notif-toast-close"
+        onclick={dismissNotifToast}
+        aria-label="Fechar aviso"
+      >
+        <X size={14} />
+      </button>
     </div>
   {/if}
 
@@ -755,11 +836,42 @@
     color: #ffffff;
     font-size: 0.88rem;
     font-weight: 600;
-    padding: 0.75rem 1.25rem;
+    padding: 0.7rem 0.9rem 0.7rem 1.15rem;
     border-radius: 12px;
     box-shadow: 0 10px 25px rgba(16, 185, 129, 0.4);
     backdrop-filter: blur(12px);
     animation: toastSlideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    pointer-events: auto;
+    touch-action: none;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+    max-width: calc(100vw - 32px);
+  }
+
+  .notif-toast.dragging {
+    transition: none;
+  }
+
+  .notif-toast-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    margin-left: 0.15rem;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.18);
+    color: #ffffff;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease;
+  }
+
+  .notif-toast-close:hover,
+  .notif-toast-close:focus-visible {
+    background: rgba(0, 0, 0, 0.35);
+    outline: none;
   }
 
   @keyframes toastSlideIn {

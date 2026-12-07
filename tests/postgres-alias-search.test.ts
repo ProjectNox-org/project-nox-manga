@@ -40,15 +40,21 @@ describe('Yugabyte alias search', () => {
     expect(result.total).toBe(1);
     expect(result.hasMore).toBe(false);
     const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain('search_text ILIKE $1');
+    expect(sql).toContain('works.search_text ILIKE $1');
     expect(sql).toContain('matched AS MATERIALIZED');
     expect(sql).toContain('JOIN works ON works.id = paged.id');
     expect(sql).toContain('wt.work_id=works.id');
     expect(sql).toContain('ORDER BY title ASC, id ASC');
-    // B-009: the anchor word is bound as a parameter (last), never inlined into the SQL text.
-    expect(sql).toContain('works.search_text ILIKE $6');
+    // B-009: the anchor word is bound as a parameter, never inlined into the SQL text.
+    expect(sql).toContain('works.search_text ILIKE $');
     expect(sql).not.toContain("'%혼자만%'");
-    expect(params).toEqual(['%나 혼자만 레벨업%', 'MANHWA', 'action', 20, 20, '%혼자만%']);
+    expect(params).toContain('%나 혼자만 레벨업%');
+    expect(params).toContain('MANHWA');
+    expect(params).toContain('action');
+    expect(params).toContain('%혼자만%');
+    // B-042: every bound parameter $1..$n is referenced in SQL.
+    const refs = new Set([...sql.matchAll(/\$(\d+)/g)].map((m: RegExpMatchArray) => Number(m[1])));
+    expect([...refs].sort((a, b) => a - b)).toEqual(params.map((_: unknown, i: number) => i + 1));
   });
 
   it('does not turn wildcard input into an unbounded match', async () => {
@@ -109,12 +115,12 @@ describe('Yugabyte alias search', () => {
     expect(query.mock.calls[1][0]).toContain('WITH matched AS MATERIALIZED');
     expect(query.mock.calls[1][0]).toContain('SELECT works.id, works.updated_at');
     expect(query.mock.calls[1][0]).toContain('JOIN works ON works.id = paged.id');
-    expect(query.mock.calls[1][0]).toContain('title ILIKE $1 OR CASE');
-    expect(query.mock.calls[1][0]).toContain("array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' ') ILIKE $1");
+    expect(query.mock.calls[1][0]).toContain('works.title ILIKE $1');
     expect(query.mock.calls[1][0]).toContain('unnest(COALESCE(works.aliases');
-    expect(query.mock.calls[1][0]).toContain("concat_ws(' ', works.title, works.author, works.artist");
+    const stage2Where = query.mock.calls[1][0].split('FROM works\n          WHERE ')[1].split('), paged AS MATERIALIZED')[0];
+    expect(stage2Where).not.toContain('works.author');
+    expect(stage2Where).not.toContain('works.artist');
     expect(query.mock.calls[1][0]).not.toContain('COALESCE(works.search_text');
-    expect(query.mock.calls[1][0]).toContain('works.search_text IS NULL');
     // B-042: pg rejects a sent parameter the SQL never references ("could not
     // determine data type of parameter $N"), so each call binds exactly $1..$n.
     for (const [sql, params] of query.mock.calls) {

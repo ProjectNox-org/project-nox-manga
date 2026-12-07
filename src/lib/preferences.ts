@@ -1,4 +1,5 @@
 export function readPreference(key: string): string | null {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return null;
   try {
     return localStorage.getItem(key);
   } catch {
@@ -7,6 +8,7 @@ export function readPreference(key: string): string | null {
 }
 
 export function savePreference(key: string, value: string): boolean {
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return false;
   try {
     localStorage.setItem(key, value);
     return true;
@@ -26,7 +28,8 @@ export function getCookie(name: string): string | null {
 export function setCookie(name: string, value: string, days = 365): void {
   if (typeof document === 'undefined') return;
   const expires = new Date(Date.now() + days * 864e5).toUTCString();
-  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/; SameSite=Lax`;
+  const secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = `${name}=${encodeURIComponent(value)}; expires=${expires}; path=/; SameSite=Lax${secure}`;
 }
 
 export type AgeStatus = 'UNKNOWN' | 'MINOR' | 'ADULT';

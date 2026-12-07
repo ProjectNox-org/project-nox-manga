@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Work } from '$lib/types';
   import { kindLabels, statusLabels } from '$lib/types';
+  import { isAdultWork } from '$lib/adult-classification';
   import { BookOpen, Sparkles, Eye, ShieldCheck } from '@lucide/svelte';
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
@@ -14,14 +15,22 @@
     eager = false,
     priority = 'auto'
   }: {
-    work: Work & { work_scans?: any[]; primary_scan?: any };
+    work: Work & {
+      work_scans?: any[];
+      primary_scan?: any;
+      contentRating?: string | null;
+      coverId?: string | null;
+      is_adult?: boolean | null;
+      isAdult?: boolean | null;
+      tags?: any[];
+    };
     index?: number;
     blurNsfw?: boolean;
     eager?: boolean;
     priority?: 'high' | 'auto' | 'low';
   } = $props();
 
-  let isAdult = $derived(((work.content_rating || work.contentRating) === 'ADULT_18'));
+  let isAdult = $derived(isAdultWork(work));
   let effectiveBlur = $derived(
     isAdult && (blurNsfw !== undefined ? blurNsfw : (page.data?.blurNsfw ?? true))
   );
@@ -86,78 +95,80 @@
   data-sveltekit-preload-data="tap"
   style="--stagger:{index * 40}ms"
 >
-  <div class="card-media">
-    {#if hasCover}
-      <img
-        use:fallbackCover
-        use:deferImage={{ src: eager ? null : coverSrc }}
-        src={eager ? coverSrc : undefined}
-        alt="Capa de {decodeHtmlEntities(work.title)}"
-        loading={eager ? 'eager' : 'lazy'}
-        fetchpriority={priority}
-        decoding="async"
-        width="300"
-        height="400"
-        class="card-img"
-        class:blurred-cover={effectiveBlur}
-      />
-    {:else}
-      <div class="cover-placeholder" aria-hidden="true">{placeholderLetter}</div>
-    {/if}
-
-    <!-- 1 + 2. Top row: views left, type/featured right; wraps instead of overlapping -->
-    <div class="card-top-badges">
-      <div class="card-views-top-left" title="{work.views_total || 0} visualizações">
-        <Eye size={11} />
-        <span>{formatViews(work.views_total)}</span>
-      </div>
-
-      <div class="card-badges-top-right">
-        {#if work.featured}
-          <span class="featured-chip"><Sparkles size={11} /> Destaque</span>
-        {/if}
-        <span class="kind-chip">{kindLabels[work.kind] || 'Mangá'}</span>
-      </div>
-    </div>
-
-    <!-- 3. +18: Inferior Esquerdo (Bottom-Left) - Único indicador de +18 -->
-    {#if isAdult}
-      <span class="adult-badge-bottom-left">+18</span>
-    {/if}
-
-    <!-- 4. Scan: Inferior Direito (Bottom-Right - sem fallback de Project Nox, múltiplos compactos) -->
-    {#if scanInfo}
-      <div class="card-scan-bottom-right" title="Traduzido por {scanInfo.name}{scanInfo.extraCount > 0 ? ` (+${scanInfo.extraCount} scans)` : ''}">
-        {#if scanInfo.logo_id}
-          <img src="/media/{scanInfo.logo_id}" alt="" class="scan-chip-logo" />
-        {:else if scanInfo.is_official}
-          <ShieldCheck size={11} class="scan-official-icon" />
-        {/if}
-        <span class="scan-chip-name">
-          {scanInfo.name}
-          {#if scanInfo.extraCount > 0}
-            <span class="scan-extra-tag">× +{scanInfo.extraCount}</span>
-          {/if}
-        </span>
-      </div>
-    {/if}
-
-    <div class="card-gradient"></div>
-
-    <div class="card-hover-action">
-      <span class="action-pill"><BookOpen size={14} /> Ler Obra</span>
-    </div>
-  </div>
-
-  <div class="card-meta">
-    <h3 class="card-title" title={decodeHtmlEntities(work.title)}>{decodeHtmlEntities(work.title)}</h3>
-    <span class="kind-chip mobile-kind-chip">{kindLabels[work.kind] || 'Mangá'}</span>
-    <div class="card-sub">
-      <span class="card-status">{statusLabels[work.status] || work.status}</span>
-      {#if work.year}
-        <span class="meta-dot">·</span>
-        <span class="card-year">{work.year}</span>
+  <div class="card-inner">
+    <div class="card-media">
+      {#if hasCover}
+        <img
+          use:fallbackCover
+          use:deferImage={{ src: eager ? null : coverSrc }}
+          src={eager ? coverSrc : undefined}
+          alt="Capa de {decodeHtmlEntities(work.title)}"
+          loading={eager ? 'eager' : 'lazy'}
+          fetchpriority={priority}
+          decoding="async"
+          width="300"
+          height="420"
+          class="card-img"
+          class:blurred-cover={effectiveBlur}
+        />
+      {:else}
+        <div class="cover-placeholder" aria-hidden="true">{placeholderLetter}</div>
       {/if}
+
+      <!-- 1 + 2. Top row: views left, type/featured right; wraps instead of overlapping -->
+      <div class="card-top-badges">
+        <div class="card-views-top-left" title="{work.views_total || 0} visualizações">
+          <Eye size={11} />
+          <span>{formatViews(work.views_total)}</span>
+        </div>
+
+        <div class="card-badges-top-right">
+          {#if work.featured}
+            <span class="featured-chip"><Sparkles size={11} /> Destaque</span>
+          {/if}
+          <span class="kind-chip">{kindLabels[work.kind] || work.kind || 'Mangá'}</span>
+        </div>
+      </div>
+
+      <!-- 3. +18: Inferior Esquerdo (Bottom-Left) - Único indicador de +18 -->
+      {#if isAdult}
+        <span class="adult-badge-bottom-left">+18</span>
+      {/if}
+
+      <!-- 4. Scan: Inferior Direito (Bottom-Right - sem fallback de Project Nox, múltiplos compactos) -->
+      {#if scanInfo}
+        <div class="card-scan-bottom-right" title="Traduzido por {scanInfo.name}{scanInfo.extraCount > 0 ? ` (+${scanInfo.extraCount} scans)` : ''}">
+          {#if scanInfo.logo_id}
+            <img src="/media/{scanInfo.logo_id}" alt="" class="scan-chip-logo" />
+          {:else if scanInfo.is_official}
+            <ShieldCheck size={11} class="scan-official-icon" />
+          {/if}
+          <span class="scan-chip-name">
+            {scanInfo.name}
+            {#if scanInfo.extraCount > 0}
+              <span class="scan-extra-tag">× +{scanInfo.extraCount}</span>
+            {/if}
+          </span>
+        </div>
+      {/if}
+
+      <div class="card-gradient"></div>
+
+      <div class="card-hover-action">
+        <span class="action-pill"><BookOpen size={14} /> Ler Obra</span>
+      </div>
+    </div>
+
+    <div class="card-meta">
+      <h3 class="card-title" title={decodeHtmlEntities(work.title)}>{decodeHtmlEntities(work.title)}</h3>
+      <span class="kind-chip mobile-kind-chip">{kindLabels[work.kind] || work.kind || 'Mangá'}</span>
+      <div class="card-sub">
+        <span class="card-status">{statusLabels[work.status] || work.status}</span>
+        {#if work.year}
+          <span class="meta-dot">·</span>
+          <span class="card-year">{work.year}</span>
+        {/if}
+      </div>
     </div>
   </div>
 </a>
@@ -167,13 +178,25 @@
     display: flex;
     flex-direction: column;
     position: relative;
-    border-radius: 16px;
+    width: 100%;
+    min-width: 0;
+    container-type: inline-size;
+    border-radius: 14px;
     background: #0d101a;
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     overflow: hidden;
-    transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+    text-decoration: none;
+    transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s cubic-bezier(0.16, 1, 0.3, 1);
     animation: cardFadeIn 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
     animation-delay: var(--stagger, 0ms);
+  }
+
+  .card-inner {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    width: 100%;
   }
 
   @keyframes cardFadeIn {
@@ -188,18 +211,17 @@
   }
 
   .editorial-card:hover {
-    transform: translateY(-6px);
-    border-color: rgba(181, 154, 245, 0.35);
+    transform: translateY(-5px);
+    border-color: rgba(181, 154, 245, 0.38);
     box-shadow: 0 16px 36px -8px rgba(109, 40, 217, 0.28), 0 0 20px rgba(181, 154, 245, 0.12);
   }
 
   .card-media {
     position: relative;
     width: 100%;
-    aspect-ratio: 3 / 4;
+    aspect-ratio: 5 / 7;
     overflow: hidden;
-    background: linear-gradient(135deg, #0f1220, #191c32);
-    max-height: 240px;
+    background: linear-gradient(135deg, #0f111c, #191c32);
   }
 
   .card-img {
@@ -273,10 +295,9 @@
     gap: 4px;
     padding: 3px 7px;
     border-radius: 6px;
-    background: rgba(10, 12, 20, 0.78);
-    backdrop-filter: blur(8px);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: #cbd5e1;
+    background: rgba(8, 10, 18, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
     font-size: 10px;
     font-weight: 700;
     pointer-events: none;
@@ -307,12 +328,11 @@
     gap: 4px;
     padding: 2px 7px;
     border-radius: 6px;
-    background: rgba(10, 12, 20, 0.85);
-    backdrop-filter: blur(8px);
-    border: 1px solid rgba(139, 92, 246, 0.3);
+    background: rgba(8, 10, 18, 0.92);
+    border: 1px solid rgba(139, 92, 246, 0.34);
     color: #c4b5fd;
     font-size: 10px;
-    font-weight: 600;
+    font-weight: 650;
     max-width: 140px;
     z-index: 5;
     pointer-events: none;
@@ -353,14 +373,16 @@
 
   .kind-chip {
     font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
+    font-weight: 750;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: #e5c58a;
-    background: #080a12;
-    padding: 3px 8px;
+    color: #dfc28d;
+    background: rgba(8, 10, 18, 0.92);
+    padding: 3px 7px;
     border-radius: 6px;
-    border: 1px solid rgba(201, 170, 115, 0.3);
+    border: 1px solid rgba(223, 194, 141, 0.32);
+    white-space: nowrap;
+    max-width: 100%;
   }
 
   .mobile-kind-chip {
@@ -399,9 +421,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(7, 8, 15, 0.5);
+    background: rgba(7, 8, 15, 0.68);
     opacity: 0;
-    backdrop-filter: blur(4px);
     transition: opacity 0.3s ease;
     z-index: 3;
   }
@@ -430,16 +451,17 @@
   }
 
   .card-meta {
-    padding: 12px 14px 14px;
+    padding: 10px 12px 12px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
+    min-width: 0;
   }
 
   .card-title {
     font-size: 14px;
     font-weight: 750;
-    color: #f2f0f7;
+    color: #f1f5f9;
     margin: 0;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -448,7 +470,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     line-height: 1.35;
-    min-height: 2.7rem;
+    min-height: 2.7em;
+    min-width: 0;
+    word-break: break-word;
+    overflow-wrap: anywhere;
     transition: color 0.2s ease;
   }
 
@@ -459,14 +484,16 @@
   .card-sub {
     display: flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 3px 6px;
     font-size: 12px;
     color: #8c899a;
+    min-width: 0;
   }
 
   .card-status {
-    color: #c9aa73;
-    font-weight: 500;
+    color: #dfc28d;
+    font-weight: 600;
   }
 
   .meta-dot {
@@ -474,7 +501,7 @@
   }
 
   .card-year {
-    color: #7b788a;
+    color: #94a3b8;
   }
 
   .blurred-cover {
@@ -483,33 +510,31 @@
   }
 
   @media (max-width: 639px) {
-    .editorial-card {
-      display: grid;
-      grid-template-columns: 96px minmax(0, 1fr);
-      gap: 12px;
-      align-items: start;
-      padding: 10px;
-      min-height: 0;
-    }
-
+    /* Default for 2-column mobile grids (/scans, /u, /biblioteca): vertical card avoids 60px text crushes */
     .card-media {
-      width: 96px;
+      width: 100%;
       height: auto;
       max-height: none;
-      aspect-ratio: 3 / 4;
-      border-radius: 8px;
+      aspect-ratio: 5 / 7;
     }
 
-    .card-meta {
-      min-width: 0;
-      padding: 0;
-      gap: 7px;
+    .card-top-badges {
+      top: 6px;
+      left: 6px;
+      right: 6px;
     }
 
-    .card-title {
-      min-height: 0;
-      font-size: 14px;
-      line-height: 1.35;
+    .card-views-top-left {
+      padding: 2px 6px;
+      font-size: 9.5px;
+      border-radius: 5px;
+    }
+
+    .adult-badge-bottom-left {
+      bottom: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      font-size: 9.5px;
     }
 
     .card-badges-top-right,
@@ -520,6 +545,56 @@
 
     .mobile-kind-chip {
       display: inline-flex;
+      font-size: 9.5px;
+      padding: 2px 6px;
+    }
+
+    .card-meta {
+      min-width: 0;
+      padding: 9px 10px 11px;
+      gap: 5px;
+    }
+
+    .card-title {
+      min-height: 2.6em;
+      font-size: 13.5px;
+      line-height: 1.3;
+    }
+
+    .card-sub {
+      font-size: 11.5px;
+    }
+
+    /* 1-column mobile grids (/catalogo, /me): horizontal card with generous text width */
+    @container (min-width: 260px) {
+      .card-inner {
+        display: grid;
+        grid-template-columns: 92px minmax(0, 1fr);
+        gap: 12px;
+        align-items: start;
+        padding: 10px;
+        box-sizing: border-box;
+      }
+
+      .card-media {
+        width: 92px;
+        border-radius: 9px;
+      }
+
+      .card-meta {
+        padding: 2px 0;
+        gap: 6px;
+      }
+
+      .card-title {
+        min-height: 0;
+        font-size: 14px;
+        line-height: 1.35;
+      }
+
+      .card-sub {
+        font-size: 12px;
+      }
     }
   }
 
@@ -550,13 +625,12 @@
     gap: 5px;
     padding: 5px 10px;
     border-radius: 999px;
-    background: rgba(15, 18, 29, 0.85);
+    background: rgba(15, 18, 29, 0.94);
     border: 1px solid rgba(239, 68, 68, 0.5);
     color: #fca5a5;
     font-size: 11px;
     font-weight: 800;
     letter-spacing: 0.08em;
-    backdrop-filter: blur(8px);
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
   }
 </style>
