@@ -2,7 +2,7 @@ import { error, fail } from '@sveltejs/kit';
 import { formatScanRoleTitle, formatScanBadgeText, getScanPreposition } from '$lib/scans';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 
 const MEMBER_COLUMNS = `id, username, display_name, bio, xp, season_xp, avatar_id, banner_id,
               equipped_banner_id, avatar_frame_id, name_color,
@@ -13,11 +13,11 @@ const MEMBER_COLUMNS = `id, username, display_name, bio, xp, season_xp, avatar_i
               avatar_crop, banner_crop, created_at`;
 
 export const load = async ({ locals, params, platform, setHeaders }: any) => {
-  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+  return withPostgresReadSession(platform?.env, async (sessionEnv) => {
     platform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
 
   const loadMember = (where: string, value: string) =>
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT ${MEMBER_COLUMNS} FROM public.members WHERE ${where} LIMIT 1;`,
       [value],
       platform?.env
@@ -28,13 +28,13 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
   try {
     member = await loadMember('LOWER(username) = LOWER($1)', params.username);
   } catch (err) {
-    console.warn('u_member_yugabyte_warning', err);
+    console.warn('u_member_postgres_warning', err);
   }
 
   if (!member) {
     // The old handle is resolved by identity in this same request: no redirect
     // to a mutable handle, and no cached target that can be reassigned.
-    const history = await executeYugabyteSql(
+    const history = await executePostgresSql(
       `SELECT user_id FROM public.member_username_history
         WHERE old_username = LOWER($1) AND superseded_at IS NULL LIMIT 1`,
       [params.username],
@@ -77,7 +77,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     scansRes,
     cosmeticBannerRes
   ] = await Promise.all([
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT 
         (SELECT COUNT(*) FROM public.user_follows WHERE following_id = $1) AS followers_count,
         (SELECT COUNT(*) FROM public.user_follows WHERE follower_id = $1) AS following_count,
@@ -86,7 +86,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
       platform?.env
     ).catch(() => ({ rows: [] })),
 
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT reading_stats.chapters_read, reading_stats.total_works, reading_stats.completed_works,
         (SELECT COUNT(*) FROM public.library WHERE user_id = $1 AND favorite = true) AS favorites,
         (SELECT COUNT(*) FROM public.achievements WHERE retired_at IS NULL) AS achievements_total,
@@ -104,7 +104,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     ).catch(() => ({ rows: [] })),
 
     canViewFavorites
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT to_jsonb(w.*) AS works
            FROM public.library l
            JOIN public.works w ON w.id = l.work_id
@@ -117,7 +117,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
       : Promise.resolve({ rows: [] }),
 
     canViewReadingHistory
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT r.chapter_id, c.work_id, r.page, r.max_page, r.completed_at, r.updated_at,
                   c.id AS chapter_catalog_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
                   c.canonical_chapter_key, c.chapter_order_key, c.title AS chapter_title,
@@ -137,7 +137,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
       : Promise.resolve({ rows: [] }),
 
     canViewAchievements
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT ma.unlocked_at, to_jsonb(a.*) AS achievements
            FROM public.member_achievements ma
            JOIN public.achievements a ON a.id = ma.achievement_id
@@ -149,7 +149,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
       : Promise.resolve({ rows: [] }),
 
     canViewCosmetics
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT mi.item_id, mi.origin, mi.acquired_at, to_jsonb(si.*) AS shop_items
            FROM public.member_inventory mi
            LEFT JOIN public.shop_items si ON si.id = mi.item_id
@@ -160,7 +160,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
         ).catch(() => ({ rows: [] }))
       : Promise.resolve({ rows: [] }),
 
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT 
         (SELECT coalesce(json_agg(json_build_object(
            'role', sm.role,
@@ -191,7 +191,7 @@ export const load = async ({ locals, params, platform, setHeaders }: any) => {
     ).catch(() => ({ rows: [] })),
 
     member.equipped_banner_id
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT asset_url, style_data FROM public.shop_items WHERE id = $1 LIMIT 1;`,
           [member.equipped_banner_id],
           platform?.env
@@ -386,7 +386,7 @@ export const actions = {
     const mode = (formData.get('mode') as string) || 'PRIMARY';
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.members SET privacy_show_scans = $1, privacy_scan_mode = $2 WHERE id = $3;`,
         [showScans, mode, locals.user.id],
         platform?.env
@@ -407,7 +407,7 @@ export const actions = {
     const hideBadges = formData.get('hide_badges') === 'true';
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.members SET admin_hide_scan_badges = $1 WHERE id = $2;`,
         [hideBadges, targetUserId],
         platform?.env

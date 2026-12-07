@@ -191,8 +191,8 @@ describe('Onda 5C: Multi-Shard Intra-Request 429 Failover', () => {
       };
     });
 
-    vi.doMock('$lib/server/yugabyte', () => ({
-      executeYugabyteSql: vi.fn(async (sql: string, params: any[] = []) => {
+    vi.doMock('$lib/server/postgres', () => ({
+      executePostgresSql: vi.fn(async (sql: string, params: any[] = []) => {
         if (sql.includes('select_optimal_storage_shard')) {
           return {
             rows: [
@@ -303,8 +303,8 @@ describe('Onda 5C: Multi-Shard Intra-Request 429 Failover', () => {
       };
     });
 
-    vi.doMock('$lib/server/yugabyte', () => ({
-      executeYugabyteSql: vi.fn(async (sql: string, params: any[] = []) => {
+    vi.doMock('$lib/server/postgres', () => ({
+      executePostgresSql: vi.fn(async (sql: string, params: any[] = []) => {
         executedSql.push({ sql, params });
         if (sql.includes('select_optimal_storage_shard')) {
           return {

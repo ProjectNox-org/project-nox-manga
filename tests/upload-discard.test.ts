@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ execute: vi.fn(), del: vi.fn() }));
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: mocks.execute }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: mocks.execute }));
 vi.mock('$lib/server/storage-router', () => ({ deleteTelegramObject: mocks.del }));
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 

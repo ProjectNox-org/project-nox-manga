@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { notifyAdminsForModeration, notifyStaffForReport } from '$lib/server/notifications';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request, locals, platform }: any) => {
@@ -27,7 +27,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
 
   // Rate limit / cooldown: max 6 reports in 10 minutes per user
   const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  const countRes = await executeYugabyteSql<{ count: number }>(`
+  const countRes = await executePostgresSql<{ count: number }>(`
     SELECT COUNT(*)::int as count
     FROM reports
     WHERE reporter_id = $1 AND created_at >= $2;
@@ -43,12 +43,12 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
   let resolvedChapterId = chapterId || null;
 
   if (targetType === 'CHAPTER' && resolvedChapterId && !resolvedWorkId) {
-    const chRes = await executeYugabyteSql<{ work_id: string }>(`
+    const chRes = await executePostgresSql<{ work_id: string }>(`
       SELECT work_id FROM chapters WHERE id = $1 LIMIT 1;
     `, [resolvedChapterId], platform?.env).catch(() => ({ rows: [] }));
     if (chRes.rows[0]?.work_id) resolvedWorkId = chRes.rows[0].work_id;
   } else if (targetType === 'COMMENT' && commentId) {
-    const commRes = await executeYugabyteSql<{ work_id: string; chapter_id: string }>(`
+    const commRes = await executePostgresSql<{ work_id: string; chapter_id: string }>(`
       SELECT work_id, chapter_id FROM comments WHERE id = $1 LIMIT 1;
     `, [commentId], platform?.env).catch(() => ({ rows: [] }));
     if (commRes.rows[0]) {
@@ -62,7 +62,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
   const targetKey = [targetType, workId || '', chapterId || '', commentId || '', targetUserId || ''].join(':');
   let outcome: { duplicate: true } | { id: string };
   try {
-    outcome = await withYugabyteTransaction(platform?.env, async (db) => {
+    outcome = await withPostgresTransaction(platform?.env, async (db) => {
       await db.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`report:${locals.user.id}:${targetKey}`]);
       const existing = await db.query(
         `SELECT id FROM reports
@@ -96,7 +96,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
 
   // Real-time notification dispatch
   try {
-    const reporterRes = await executeYugabyteSql<{ username: string | null; display_name: string | null }>(
+    const reporterRes = await executePostgresSql<{ username: string | null; display_name: string | null }>(
       `SELECT username, display_name FROM public.members WHERE id = $1 LIMIT 1;`,
       [locals.user.id],
       platform?.env
@@ -114,7 +114,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
       let contextLabel: string | undefined = undefined;
 
       if (commentId) {
-        const commInfo = await executeYugabyteSql<{ body: string; author_name: string | null; work_title: string | null; chapter_number: any }>(
+        const commInfo = await executePostgresSql<{ body: string; author_name: string | null; work_title: string | null; chapter_number: any }>(
           `SELECT c.body, m.username AS author_name, w.title AS work_title, ch.number AS chapter_number
              FROM comments c
              LEFT JOIN members m ON m.id = c.user_id
@@ -133,7 +133,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
             : info.work_title;
         }
       } else if (targetUserId) {
-        const userInfo = await executeYugabyteSql<{ username: string | null; display_name: string | null }>(
+        const userInfo = await executePostgresSql<{ username: string | null; display_name: string | null }>(
           `SELECT username, display_name FROM public.members WHERE id = $1 LIMIT 1;`,
           [targetUserId],
           platform?.env
@@ -158,7 +158,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
       let workTitle = 'Obra';
       let chapterDisplay: string | null = null;
       if (targetType === 'CHAPTER' && chapterId) {
-        const chapTitleRes = await executeYugabyteSql<{ number: any; display_number: string | null; title: string | null; work_title: string | null }>(
+        const chapTitleRes = await executePostgresSql<{ number: any; display_number: string | null; title: string | null; work_title: string | null }>(
           `SELECT c.number, c.display_number, c.title, w.title AS work_title
            FROM chapters c
            LEFT JOIN works w ON w.id = c.work_id
@@ -172,7 +172,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
         chapterDisplay = num ? `Cap. ${num}${chap?.title ? ` — ${chap.title}` : ''}` : chap?.title || null;
         targetTitle = num ? `${workTitle} — Cap. ${num}` : workTitle;
       } else if (targetType === 'WORK' && workId) {
-        const wkTitleRes = await executeYugabyteSql<{ title: string }>(
+        const wkTitleRes = await executePostgresSql<{ title: string }>(
           `SELECT title FROM works WHERE id = $1 LIMIT 1;`,
           [workId],
           platform?.env

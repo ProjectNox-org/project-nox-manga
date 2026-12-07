@@ -8,12 +8,12 @@ import { encode as encodePng } from 'fast-png';
 import jpeg from 'jpeg-js';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 }))
+  executePostgresSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 }))
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
 }));
 
 import { extractArchiveImages, validateStageDeliverable } from '../src/lib/server/archive-inspector';
@@ -272,8 +272,8 @@ describe('Wave 1 Backend Core: Archive Inspector & WebP Publisher & Private Vaul
 
   beforeEach(() => {
     process.env.NOX_PRIVATE_STORAGE_DIR = vaultTempRoot;
-    mocks.executeYugabyteSql.mockReset();
-    mocks.executeYugabyteSql.mockResolvedValue({ rows: [], rowCount: 0 });
+    mocks.executePostgresSql.mockReset();
+    mocks.executePostgresSql.mockResolvedValue({ rows: [], rowCount: 0 });
   });
 
   afterAll(() => {
@@ -453,7 +453,7 @@ describe('Wave 1 Backend Core: Archive Inspector & WebP Publisher & Private Vaul
     const memberId = '33333333-3333-3333-3333-333333333333';
     const outsiderId = '44444444-4444-4444-4444-444444444444';
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       if (sql.includes('FROM public.scan_production_chapters')) {
         return {
           rows: [{

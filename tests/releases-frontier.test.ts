@@ -14,9 +14,9 @@ vi.mock('pg', () => {
   }
   return { Client: MockClient, Pool: MockPool };
 });
-import {fetchRecentReleasesFromYugabyte} from '../src/lib/server/yugabyte';
+import {fetchRecentReleasesFromPostgres} from '../src/lib/server/postgres';
 it('uses indexed work frontier with stable cursor and bounded per-work chapter reads',async()=>{
-  await fetchRecentReleasesFromYugabyte(24,4,'2026-09-28T00:00:00Z','11111111-1111-4111-8111-111111111111',{HYPERDRIVE:{connectionString:'test'}},'manga');
+  await fetchRecentReleasesFromPostgres(24,4,'2026-09-28T00:00:00Z','11111111-1111-4111-8111-111111111111',{HYPERDRIVE:{connectionString:'test'}},'manga');
   const [sql,params]=query.mock.calls[0];
   expect(sql).toContain('WITH latest_works AS MATERIALIZED');
   // A CTE is followed directly by SELECT. A trailing comma makes the

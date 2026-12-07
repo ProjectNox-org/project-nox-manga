@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
+  executePostgresSql: vi.fn(),
   storeImage: vi.fn(),
   invalidate: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: state.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: state.executePostgresSql
 }));
 
 vi.mock('$lib/server/media', () => ({
@@ -38,7 +38,7 @@ async function submit(values: Record<string, string | Blob>) {
 
 describe('profile editor canonical commit', () => {
   it('stages both uploads before a single member activation and clears the header cache', async () => {
-    state.executeYugabyteSql.mockReset().mockResolvedValueOnce({
+    state.executePostgresSql.mockReset().mockResolvedValueOnce({
       rows: [{ id: 'member-1', avatar_id: 'avatar-new', banner_id: 'banner-new' }]
     });
     state.storeImage.mockReset()
@@ -55,7 +55,7 @@ describe('profile editor canonical commit', () => {
 
     expect(state.storeImage).toHaveBeenNthCalledWith(1, expect.any(FormData), 'member-1', 'avatar');
     expect(state.storeImage).toHaveBeenNthCalledWith(2, expect.any(FormData), 'member-1', 'banner');
-    expect(state.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(state.executePostgresSql).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE public.members'),
       expect.arrayContaining(['avatar-new', 'banner-new']),
       undefined
@@ -65,7 +65,7 @@ describe('profile editor canonical commit', () => {
   });
 
   it('does not activate either asset or clear the cache when staging another asset fails', async () => {
-    state.executeYugabyteSql.mockReset();
+    state.executePostgresSql.mockReset();
     state.storeImage.mockReset()
       .mockResolvedValueOnce({ id: 'avatar-new' })
       .mockRejectedValueOnce(new Error('storage unavailable'));
@@ -76,7 +76,7 @@ describe('profile editor canonical commit', () => {
       banner_file: new Blob(['banner'], { type: 'image/gif' })
     });
 
-    expect(state.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(state.executePostgresSql).not.toHaveBeenCalled();
     expect(state.invalidate).not.toHaveBeenCalled();
     expect(result).toMatchObject({ status: 502 });
   });

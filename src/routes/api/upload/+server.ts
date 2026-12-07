@@ -1,7 +1,7 @@
 import { json, error as kitError } from '@sveltejs/kit';
 import { editor } from '$lib/server/db';
 import { storeImage, RateLimitError } from '$lib/server/media';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteAdminRole } from '$lib/role-labels';
 
 export const POST = async ({ request, locals, url, platform }: any) => {
@@ -27,7 +27,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
     if (['scan_logo', 'scan_banner', 'scan_media'].includes(rawPurpose || '')) {
       // Check if caller is OWNER, ADMIN, MANAGER or platform ADMIN/MODERATOR
       if (!isSiteAdminRole(locals.role)) {
-        const memRes = await executeYugabyteSql(
+        const memRes = await executePostgresSql(
           `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1;`,
           [scanId, locals.user.id],
           platformEnv
@@ -46,7 +46,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
       }
 
       // Check per-work upload authorization using the database function
-      const authRes = await executeYugabyteSql(
+      const authRes = await executePostgresSql(
         `SELECT public.can_upload_to_scan_work($1, $2, $3) AS authorized;`,
         [scanId, workId, locals.user.id],
         platformEnv
@@ -75,7 +75,7 @@ export const POST = async ({ request, locals, url, platform }: any) => {
     // If tracked by an upload session, touch session updated_at
     if (sessionId && /^[0-9a-f-]{36}$/.test(sessionId)) {
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.upload_sessions SET updated_at = now() WHERE id = $1;`,
           [sessionId],
           platformEnv

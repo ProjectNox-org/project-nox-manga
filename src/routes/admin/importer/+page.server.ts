@@ -1,6 +1,6 @@
 import { invalidateImporterSnapshotCache, loadSnapshot } from "$lib/server/importer-snapshot";
 import { fail, error } from '@sveltejs/kit';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import type { Actions, PageServerLoad } from './$types';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { ERROR_TASK_SQL, PATTERN_SQL, RATE_LIMIT_SQL, UNSAFE_REASON_SQL, retryBlocker } from '$lib/importer-errors';
@@ -15,7 +15,7 @@ const RETRY_BATCH = 100;
 async function refreshReadyWorks(workKeys: string[], env: any) {
   const unique = [...new Set(workKeys.filter(Boolean))];
   if (unique.length === 0) return;
-  await executeYugabyteSql(
+  await executePostgresSql(
     `SELECT public.importer_lite_refresh_ready_work(wk) FROM unnest($1::text[]) AS wk`,
     [unique],
     env
@@ -56,7 +56,7 @@ const importerActions = {
     const env = platform?.env;
     if (!UUID_RE.test(workId)) return fail(400, { error: 'Selecione uma obra do catálogo para priorizar.' });
 
-    const { rows: [work] } = await executeYugabyteSql(
+    const { rows: [work] } = await executePostgresSql(
       `SELECT w.id, w.title,
               EXISTS (SELECT 1 FROM public.importer_lite_tasks t WHERE t.work_id = w.id) AS tracked
        FROM public.works w WHERE w.id = $1::uuid`,
@@ -72,7 +72,7 @@ const importerActions = {
 
     // One transaction under an advisory lock: two staff confirming at the same instant are serialized, so the check
     // below always sees the other's request (there is never more than one active, and a repeat is a no-op).
-    const outcome = await withYugabyteTransaction(env, async (db) => {
+    const outcome = await withPostgresTransaction(env, async (db) => {
       await db.query(`SELECT pg_advisory_xact_lock(hashtext('importer_staff_requests'))`);
       const { rows: [current] } = await db.query(
         `SELECT r.id, r.work_id, r.created_at, w.title, m.username
@@ -145,7 +145,7 @@ const importerActions = {
     const done = form.get('mode')?.toString() === 'completed';
     if (!UUID_RE.test(requestId)) return fail(400, { error: 'Pedido inválido.' });
     const reason = done ? 'Encerrada pela Staff: sem capítulos pendentes' : 'Cancelada pela Staff';
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `WITH c AS (
          UPDATE public.importer_staff_requests
             SET status = $3, cancelled_by = $1, cancelled_at = now(), cancel_reason = $4, updated_at = now()
@@ -180,7 +180,7 @@ const importerActions = {
       return fail(400, { error: 'Parâmetros inválidos para reativação.' });
     }
 
-    const retried = await executeYugabyteSql(
+    const retried = await executePostgresSql(
       `WITH cleaned AS (
          DELETE FROM public.importer_lite_uploads u
          USING public.importer_lite_tasks t
@@ -211,7 +211,7 @@ const importerActions = {
       platformEnv
     );
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.importer_staff_requests SET status = 'QUEUED', updated_at = now() WHERE id = $1::uuid AND status IN ('BLOCKED', 'RETRYING', 'QUEUED');`,
       [requestId],
       platformEnv
@@ -222,7 +222,7 @@ const importerActions = {
       return fail(409, { error: 'Nenhuma tarefa bloqueada elegível para reenvio automático (erros inseguros ou limite da fonte exigem atenção manual).' });
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.importer_staff_audit (actor_id, action, target_type, target_id, old_state, new_state, reason, metadata)
        VALUES ($1::uuid, 'PRIORITY_RETRY_BLOCKED', 'WORK', $2::text, 'BLOCKED', 'QUEUED', 'Reativação segura de tarefas bloqueadas', jsonb_build_object('requestId', $3::text, 'retriedCount', $4::int))`,
       [locals.user.id, workId, requestId, workKeys.length],
@@ -242,7 +242,7 @@ const importerActions = {
       return fail(400, { error: 'ID de obra inválido.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_work_mappings SET sync_status = 'PENDING', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
@@ -260,7 +260,7 @@ const importerActions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE id = $1;`,
       [jobId],
       platform?.env
@@ -278,13 +278,13 @@ const importerActions = {
     let res: { rowCount: number };
 
     if (source && source !== 'ALL') {
-      res = await executeYugabyteSql(
+      res = await executePostgresSql(
         `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE status = 'RETRY' AND source = $1;`,
         [source],
         platformEnv
       );
     } else {
-      res = await executeYugabyteSql(
+      res = await executePostgresSql(
         `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE status = 'RETRY';`,
         [],
         platformEnv
@@ -303,7 +303,7 @@ const importerActions = {
     const id = form.get('task_id')?.toString() || '';
     if (!UUID_RE.test(id)) return fail(400, { error: 'Tarefa inválida.' });
     const env = platform?.env;
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `SELECT t.state, t.reason, t.next_run_at, t.updated_at::text AS updated_at_exact, t.work_key,
               greatest(s.cooldown_until, h.cooldown_until) AS source_waiting_until
        FROM public.importer_lite_tasks t
@@ -318,7 +318,7 @@ const importerActions = {
     const blocker = retryBlocker(task, task.source_waiting_until);
     if (blocker) return fail(409, { error: blocker });
     // updated_at guard: if the Importer touched the task meanwhile (or this is a second click), nothing is changed
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `WITH cleaned AS (
          DELETE FROM public.importer_lite_uploads u
          WHERE u.task_id = $1::uuid
@@ -383,7 +383,7 @@ const importerActions = {
     const from = `FROM public.importer_lite_tasks t
          LEFT JOIN public.importer_sources s ON s.id = ${TASK_SRC_SQL}
          LEFT JOIN public.importer_lite_source_health h ON h.source = s.id`;
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `WITH matched AS (
          SELECT count(*)::int AS n, count(*) FILTER (WHERE TRUE ${eligible})::int AS ok ${from} WHERE ${filters}
        ), picked AS (
@@ -447,7 +447,7 @@ const importerActions = {
     const form = await request.formData();
     const source = form.get('source')?.toString() || '';
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(source)) return fail(400, { error: 'Fonte inválida.' });
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `WITH src AS (
          SELECT id, cooldown_until FROM public.importer_sources WHERE id = $1 AND enabled = true FOR UPDATE
        ), s AS (
@@ -485,7 +485,7 @@ const importerActions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_queue SET status = 'PAUSED', last_error = $1, updated_at = now() WHERE id = $2;`,
       [reason, jobId],
       platform?.env
@@ -503,7 +503,7 @@ const importerActions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_queue SET status = 'QUEUED', next_run_at = now(), updated_at = now() WHERE id = $1;`,
       [jobId],
       platform?.env
@@ -522,7 +522,7 @@ const importerActions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_queue SET next_run_at = now() + ($1 || ' hours')::interval, updated_at = now() WHERE id = $2;`,
       [String(hours), jobId],
       platform?.env
@@ -541,7 +541,7 @@ const importerActions = {
       return fail(400, { error: 'ID de job ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_queue SET status = 'CANCELLED', last_error = $1, updated_at = now() WHERE id = $2;`,
       [reason, jobId],
       platform?.env
@@ -559,7 +559,7 @@ const importerActions = {
       return fail(400, { error: 'ID de obra ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_work_health SET health_status = 'FROZEN', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env
@@ -577,7 +577,7 @@ const importerActions = {
       return fail(400, { error: 'ID de obra ausente.' });
     }
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.importer_work_health SET health_status = 'HEALTHY', updated_at = now() WHERE work_id = $1;`,
       [workId],
       platform?.env

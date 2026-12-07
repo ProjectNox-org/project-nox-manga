@@ -1,5 +1,5 @@
 import { json, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const POST = async ({ request, locals, platform }: any) => {
   if (!locals.user?.id) {
@@ -20,7 +20,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   try {
     if (unblock) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `DELETE FROM public.user_blocks WHERE user_id = $1 AND blocked_id = $2;`,
         [currentUserId, targetUserId],
         platform?.env
@@ -28,7 +28,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       return json({ blocked: false });
     } else {
       // Unfollow in both directions when blocking
-      await executeYugabyteSql(
+      await executePostgresSql(
         `DELETE FROM public.user_follows 
          WHERE (follower_id = $1 AND following_id = $2)
             OR (follower_id = $2 AND following_id = $1);`,
@@ -36,7 +36,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         platform?.env
       );
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.user_blocks (user_id, blocked_id)
          VALUES ($1, $2)
          ON CONFLICT (user_id, blocked_id) DO NOTHING;`,

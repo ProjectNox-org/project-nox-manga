@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 
 export const REPORT_PRIORITIES = ['BAIXA', 'NORMAL', 'ALTA', 'URGENTE'] as const;
@@ -40,7 +40,7 @@ export function canEditReportMessage(
 
 /** Audit is part of the contract for every ticket mutation; a failed insert is logged, never silent. */
 export async function auditReport(env: any, actorId: string, action: string, targetId: string, metadata: Record<string, unknown> = {}) {
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb);`,
     [actorId, action, targetId, JSON.stringify(metadata)],
     env
@@ -52,7 +52,7 @@ const MEMBER = (a: string) =>
 
 /** Staff view of one report. Conversation/attachments degrade to unavailable when the M20 migration is absent. */
 export async function loadReportDetail(env: any, id: string, includeModeration = false) {
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     `SELECT r.id, r.target_type, r.reason, r.details, r.status, COALESCE(to_jsonb(r)->>'priority', 'NORMAL') AS priority,
             r.resolution_notes, r.assigned_at, r.resolved_at, r.created_at, r.updated_at,
             ${MEMBER('rep')} AS reporter, ${MEMBER('ass')} AS assigned, ${MEMBER('res')} AS resolver,
@@ -78,7 +78,7 @@ export async function loadReportDetail(env: any, id: string, includeModeration =
     return { rows: [] as any[] };
   };
   const [messages, attachments, history] = await Promise.all([
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT m.id, m.visibility, CASE WHEN m.deleted_at IS NULL THEN m.body END AS body, m.created_at, m.edited_at,
               m.deleted_at, m.author_id, ${MEMBER('a')} AS author
          FROM public.report_messages m LEFT JOIN public.members a ON a.id = m.author_id
@@ -86,14 +86,14 @@ export async function loadReportDetail(env: any, id: string, includeModeration =
       [id],
       env
     ).catch(unavailable),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT t.id, t.original_filename, t.mime_type, t.size, t.checksum, t.created_at, ${MEMBER('u')} AS uploader
          FROM public.report_attachments t LEFT JOIN public.members u ON u.id = t.uploaded_by
         WHERE t.report_id = $1 AND t.deleted_at IS NULL ORDER BY t.created_at`,
       [id],
       env
     ).catch(unavailable),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT l.action, l.created_at, l.metadata - 'previous_body' AS metadata, ${MEMBER('a')} AS actor
          FROM public.audit_log l LEFT JOIN public.members a ON a.id = l.actor_id
         WHERE l.target_id = $1 OR (l.action = 'ticket_claim' AND l.metadata->'ids' ? $1::text)
@@ -133,7 +133,7 @@ export function reportFilterSql(params: any[], status: string, type: string, q: 
 
 /** Members who can receive a report assignment: site staff roles, not suspended. */
 export async function listAssignableStaff(env: any) {
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     `SELECT m.id, m.username, m.display_name, ar.role
        FROM public.access_roles ar JOIN public.members m ON m.id = ar.user_id
       WHERE ar.role = ANY($1::text[]) AND NOT COALESCE(ar.suspended, false)

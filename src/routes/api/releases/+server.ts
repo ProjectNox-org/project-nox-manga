@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { parseOptionalHomeMode } from '$lib/adult-classification';
 import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
-import { fetchRecentReleaseTimelineFromYugabyte } from '$lib/server/yugabyte';
+import { fetchRecentReleaseTimelineFromPostgres } from '$lib/server/postgres';
 
 const RELEASES_CACHE_TTL_MS = 5_000;
 const MAX_RELEASES_CACHE_SIZE = 100;
@@ -81,8 +81,8 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
     cacheKey,
     () =>
       mode
-        ? fetchRecentReleaseTimelineFromYugabyte(limit, cursorTime, cursorId, platform?.env, kind, mode)
-        : fetchRecentReleaseTimelineFromYugabyte(limit, cursorTime, cursorId, platform?.env, kind),
+        ? fetchRecentReleaseTimelineFromPostgres(limit, cursorTime, cursorId, platform?.env, kind, mode)
+        : fetchRecentReleaseTimelineFromPostgres(limit, cursorTime, cursorId, platform?.env, kind),
     isProbe ? probeTtlMs : RELEASES_CACHE_TTL_MS
   )) as any[];
 

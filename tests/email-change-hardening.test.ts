@@ -11,16 +11,16 @@ vi.mock('$lib/server/session-cache', () => ({ invalidateUserSession }));
 vi.mock('$lib/server/notifications', () => ({ createNotification: vi.fn(async () => ({ notificationId: 'n1', emailQueued: false })) }));
 
 const sendBrevoEmail = vi.fn(async () => ({ success: true, status: 201 }));
-const executeYugabyteSql = vi.fn(async () => ({ rows: [] }));
+const executePostgresSql = vi.fn(async () => ({ rows: [] }));
 const checkEmailChangeAbuse = vi.fn(async () => 'allowed');
 
 vi.mock('$lib/server/brevo', async (importOriginal) => {
   const actual = await importOriginal<any>();
   return { ...actual, sendBrevoEmail };
 });
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
+vi.mock('$lib/server/postgres', async (importOriginal) => {
   const actual = await importOriginal<any>();
-  return { ...actual, executeYugabyteSql };
+  return { ...actual, executePostgresSql };
 });
 vi.mock('$lib/server/auth-abuse-limit', () => ({ checkEmailChangeAbuse }));
 
@@ -34,7 +34,7 @@ const USER = '11111111-1111-4111-8111-111111111111';
 
 beforeAll(async () => {
   ({ signEmailChangeToken } = await import('../src/lib/server/account-security'));
-  ({ signSessionJwt } = await import('../src/lib/server/yugabyte-auth'));
+  ({ signSessionJwt } = await import('../src/lib/server/postgres-auth'));
   ({ GET, POST } = await import('../src/routes/auth/confirm-email/+server'));
   ({ actions } = await import('../src/routes/me/+page.server'));
 });
@@ -249,13 +249,13 @@ describe('requestEmailChange rate limiting', () => {
     });
 
   it('rejects with 429 once the persistent limiter is exhausted, before touching the database', async () => {
-    executeYugabyteSql.mockClear();
+    executePostgresSql.mockClear();
     sendBrevoEmail.mockClear();
     checkEmailChangeAbuse.mockResolvedValueOnce('limited');
     const result = await call({});
     expect(result.status).toBe(429);
     expect(result.data.error).toMatch(/Muitas tentativas/);
-    expect(executeYugabyteSql).not.toHaveBeenCalled();
+    expect(executePostgresSql).not.toHaveBeenCalled();
     expect(sendBrevoEmail).not.toHaveBeenCalled();
   });
 
@@ -268,7 +268,7 @@ describe('requestEmailChange rate limiting', () => {
 
   it('still allows a normal request and sends exactly one message', async () => {
     checkEmailChangeAbuse.mockResolvedValueOnce('allowed');
-    executeYugabyteSql.mockResolvedValueOnce({
+    executePostgresSql.mockResolvedValueOnce({
       rows: [{ current_email: 'antigo@example.invalid', fingerprint: 'fp-1', exists: false, password_ok: true }]
     });
     const result = await call({});

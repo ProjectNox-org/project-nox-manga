@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 import { createNotification } from './notifications';
 import { stripSpoilers } from '$lib/comments';
 
@@ -90,7 +90,7 @@ export async function dispatchMentions({
   // Obter nome do autor para mensagens personalizadas
   let authorName = 'Alguém';
   try {
-    const authorRes = await executeYugabyteSql(
+    const authorRes = await executePostgresSql(
       `SELECT display_name, username FROM public.members WHERE id = $1 LIMIT 1;`,
       [authorId],
       platform?.env
@@ -130,7 +130,7 @@ export async function dispatchMentions({
         const roleId = item.target_role_id || item.id;
         if (roleId && scanId) {
           // Buscar todos os membros que possuem essa posição na Scan
-          const roleRes = await executeYugabyteSql(
+          const roleRes = await executePostgresSql(
             `SELECT user_id FROM public.scan_member_positions WHERE position_id = $1;`,
             [roleId],
             platform?.env
@@ -164,7 +164,7 @@ export async function dispatchMentions({
         }
       } else if (normalizedType === 'ALL') {
         if (scanId) {
-          const allRes = await executeYugabyteSql(
+          const allRes = await executePostgresSql(
             `SELECT user_id FROM public.scan_members WHERE scan_id = $1;`,
             [scanId],
             platform?.env
@@ -203,7 +203,7 @@ export async function dispatchMentions({
   if (scanId && rawTags.length > 0) {
     let isPrivateChannel = false;
     if (channelId) {
-      const chRes = await executeYugabyteSql(
+      const chRes = await executePostgresSql(
         `SELECT is_private, name FROM public.scan_channels WHERE id = $1 LIMIT 1;`,
         [channelId],
         platform?.env
@@ -215,7 +215,7 @@ export async function dispatchMentions({
     }
 
     try {
-      const resolvedRes = await executeYugabyteSql(
+      const resolvedRes = await executePostgresSql(
         `SELECT * FROM public.resolve_scan_mentions($1, $2);`,
         [scanId, text],
         platform?.env
@@ -256,7 +256,7 @@ export async function dispatchMentions({
 
     if (isPrivateChannel && targetUserMap.size > 0) {
       const uids = Array.from(targetUserMap.keys());
-      const membersRes = await executeYugabyteSql(
+      const membersRes = await executePostgresSql(
         `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND user_id = ANY($2::uuid[]);`,
         [scanId, uids],
         platform?.env
@@ -270,7 +270,7 @@ export async function dispatchMentions({
     }
   } else if (!scanId && rawTags.length > 0) {
     // Public Platform Context (Work or Chapter Comments)
-    const membersRes = await executeYugabyteSql(
+    const membersRes = await executePostgresSql(
       `SELECT id, username FROM public.members WHERE LOWER(username) = ANY($1::text[]);`,
       [rawTags],
       platform?.env
@@ -295,7 +295,7 @@ export async function dispatchMentions({
   if (messageId && structuredMentionsToPersist.length > 0) {
     try {
       for (const sm of structuredMentionsToPersist) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.scan_message_mentions (message_id, mention_type, target_user_id, target_role_id, mention_text)
            VALUES ($1, $2, $3, $4, $5);`,
           [sm.message_id, sm.mention_type, sm.target_user_id, sm.target_role_id, sm.mention_text],
@@ -308,7 +308,7 @@ export async function dispatchMentions({
         role_id: t.roleId || null,
         label: '@' + t.username
       }));
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_messages SET mentions = $1::jsonb WHERE id = $2;`,
         [JSON.stringify(mentionsJson), messageId],
         platform?.env
@@ -322,19 +322,19 @@ export async function dispatchMentions({
     try {
       const targetIds = Array.from(targetUserMap.keys()).filter((uid) => uid !== authorId);
       if (targetIds.length === 0) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `DELETE FROM public.comment_mentions WHERE comment_id = $1::uuid;`,
           [commentId],
           platform?.env
         );
       } else {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `DELETE FROM public.comment_mentions
            WHERE comment_id = $1::uuid AND NOT (mentioned_user_id = ANY($2::uuid[]));`,
           [commentId, targetIds],
           platform?.env
         );
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.comment_mentions (comment_id, mentioned_user_id)
            SELECT $1::uuid, unnest($2::uuid[])
            ON CONFLICT (comment_id, mentioned_user_id) DO NOTHING;`,

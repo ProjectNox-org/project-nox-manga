@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Importing hooks.server pulls the request-scoped session wrapper; stub it so the
 // error handler runs without a database.
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
-  return { ...actual, withYugabyteReadSession: async (_env: any, cb: (env: any) => any) => cb(_env) };
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
+  return { ...actual, withPostgresReadSession: async (_env: any, cb: (env: any) => any) => cb(_env) };
 });
 
 import { handleError } from '../src/hooks.server';

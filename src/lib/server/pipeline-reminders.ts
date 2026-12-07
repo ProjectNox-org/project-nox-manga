@@ -1,5 +1,5 @@
 import { createNotification } from './notifications';
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export interface StaleStageInfo {
   id: string;
@@ -78,7 +78,7 @@ export async function dispatchStaleTaskReminders(options: {
   // 1. Fetch claimed in-progress stages older than threshold
   let stagesData: any[];
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT 
         scs.id, scs.scan_id, scs.production_chapter_id, scs.stage_id, scs.status,
         scs.assigned_to, scs.claimed_at, scs.last_activity_at,
@@ -123,7 +123,7 @@ export async function dispatchStaleTaskReminders(options: {
     }
 
     // 2. Verify assignee is still an active, non-hidden member of this scan
-    const memberRes = await executeYugabyteSql(
+    const memberRes = await executePostgresSql(
       `SELECT user_id, hidden_by_admin FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1;`,
       [scanId, userId],
       platformEnv
@@ -132,7 +132,7 @@ export async function dispatchStaleTaskReminders(options: {
 
     if (!memberRecord || memberRecord.hidden_by_admin) {
       console.warn(`[STALE_REMINDER] Membro ${userId} não pertence mais à scan ${scanId}. Liberando etapa ${stageId}.`);
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_chapter_stages
          SET assigned_to = NULL,
              status = 'AVAILABLE',
@@ -210,7 +210,7 @@ export async function dispatchUnclaimedStageReminders(options: {
 
   let stages: any[];
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT 
         scs.id, scs.scan_id, scs.production_chapter_id, scs.stage_id, scs.status,
         scs.created_at, scs.updated_at,
@@ -245,7 +245,7 @@ export async function dispatchUnclaimedStageReminders(options: {
     const stageName = s.stage_name || 'Etapa';
 
     // Find scan leadership (OWNER, ADMIN, MANAGER) to alert about stale unclaimed stage
-    const leadersRes = await executeYugabyteSql(
+    const leadersRes = await executePostgresSql(
       `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false;`,
       [s.scan_id],
       platformEnv
@@ -299,7 +299,7 @@ export async function dispatchDeadlineWarnings(options: {
 
   let rows: any[];
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT
         scs.id, scs.scan_id, scs.production_chapter_id, scs.stage_id, scs.status,
         scs.assigned_to, scs.due_at, scs.claimed_at, scs.updated_at,

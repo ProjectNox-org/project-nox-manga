@@ -56,7 +56,7 @@ vi.mock('pg', () => ({
   }
 }));
 
-import { executeYugabyteSql } from '../src/lib/server/yugabyte';
+import { executePostgresSql } from '../src/lib/server/postgres';
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' } };
 
@@ -76,7 +76,7 @@ describe('Node shared pool abort handling', () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 50);
 
-    await expect(executeYugabyteSql('SELECT 1', [], env, controller.signal)).rejects.toThrow('YUGABYTE_QUERY_ABORTED');
+    await expect(executePostgresSql('SELECT 1', [], env, controller.signal)).rejects.toThrow('POSTGRES_QUERY_ABORTED');
     expect(state.queryCalls).toBe(0);
 
     // The late pooled connection is returned, never used.
@@ -85,12 +85,12 @@ describe('Node shared pool abort handling', () => {
 
   it('cancels an in-flight pooled query and discards the connection', async () => {
     const controller = new AbortController();
-    const pending = executeYugabyteSql('SELECT pg_sleep(10)', [], env, controller.signal);
+    const pending = executePostgresSql('SELECT pg_sleep(10)', [], env, controller.signal);
 
     await vi.waitFor(() => expect(state.queryCalls).toBe(1));
     controller.abort();
 
-    await expect(pending).rejects.toThrow('YUGABYTE_QUERY_ABORTED');
+    await expect(pending).rejects.toThrow('POSTGRES_QUERY_ABORTED');
     expect(state.destroyed).toBe(1);
     expect(state.releases).toEqual([true]);
   });
@@ -98,7 +98,7 @@ describe('Node shared pool abort handling', () => {
   it('returns the pooled connection healthy exactly once after a successful query', async () => {
     state.resolveWith = { rows: [{ ok: 1 }], rowCount: 1 };
 
-    const res = await executeYugabyteSql('SELECT 1', [], env);
+    const res = await executePostgresSql('SELECT 1', [], env);
 
     expect(res.rows).toEqual([{ ok: 1 }]);
     expect(state.releases).toEqual([false]);
@@ -107,7 +107,7 @@ describe('Node shared pool abort handling', () => {
   it('does not accumulate error listeners on a reused pooled client', async () => {
     state.resolveWith = { rows: [], rowCount: 0 };
 
-    for (let i = 0; i < 3; i++) await executeYugabyteSql('SELECT 1', [], env);
+    for (let i = 0; i < 3; i++) await executePostgresSql('SELECT 1', [], env);
 
     expect(state.queryCalls).toBe(3);
     expect(state.errorListeners).toBeLessThanOrEqual(1);

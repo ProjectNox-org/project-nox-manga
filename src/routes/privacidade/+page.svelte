@@ -19,7 +19,7 @@
   </p>
   <h2>Serviços envolvidos</h2>
   <p>
-    O banco de dados YugabyteDB Aeon processa contas e dados. Cloudflare hospeda a aplicação quando publicada. As páginas das obras
+    O banco de dados PostgreSQL 18 processa contas e dados. Cloudflare hospeda a aplicação e o tráfego de borda. As páginas das obras
     são entregues pelo servidor, usando o provedor de armazenamento configurado pela equipe. A tipografia é
     carregada do Google Fonts.
   </p>

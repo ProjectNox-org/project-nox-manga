@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { isAutomatedTestRuntime, isEmailSinkEnabled, isTestOrSyntheticPayload } from '$lib/server/email-guard';
 import { resolveEmailRoute } from '$lib/server/email-router';
 import { generateEmailHtml } from '$lib/server/email-templates';
@@ -99,7 +99,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
   ] as string[]).includes(params.type)
     ? params.type
     : 'SYSTEM';
-  const result = await executeYugabyteSql<{ result: any }>(
+  const result = await executePostgresSql<{ result: any }>(
     `SELECT public.create_scan_notification_ysql($1,$2,$3,$4,$5,$6,$7,$8) AS result`,
     [
       params.scanId,
@@ -127,7 +127,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
   let globalNotificationId: string | null = null;
   try {
     const globalDedupeKey = `scan:${params.scanId}:${params.dedupeKey}`;
-    const globalRes = await executeYugabyteSql<{ id: string }>(
+    const globalRes = await executePostgresSql<{ id: string }>(
       `INSERT INTO public.notifications
          (user_id, actor_user_id, kind, type, title, body, href, dedupe_key, priority, scan_id, context, entity_type, entity_id, email_state)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'SCAN',$12,'NONE')
@@ -175,7 +175,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
   let rateLimited = false;
   if (!params.skipEmail && isChatEmail && routeDecision.sendEmail) {
     try {
-      const burst = await executeYugabyteSql<{ cnt: number }>(
+      const burst = await executePostgresSql<{ cnt: number }>(
         `SELECT count(*)::int AS cnt
          FROM public.scan_email_outbox_ysql
          WHERE scan_id = $1
@@ -251,7 +251,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
       const serializedMetadata = params.metadata ? JSON.stringify(params.metadata) : null;
       let queued: { rows: Array<{ id: string }> };
       try {
-        queued = await executeYugabyteSql<{ id: string }>(
+        queued = await executePostgresSql<{ id: string }>(
           `INSERT INTO public.scan_email_outbox_ysql
             (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key,
              event_type, provider, entity_type, entity_id, expires_at, metadata)
@@ -279,7 +279,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
       } catch (colErr: any) {
         if (colErr?.code === '42703') {
           try {
-            queued = await executeYugabyteSql<{ id: string }>(
+            queued = await executePostgresSql<{ id: string }>(
               `INSERT INTO public.scan_email_outbox_ysql
                 (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
@@ -302,7 +302,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
           } catch (midColErr: any) {
             if (midColErr?.code === '42703') {
               try {
-                queued = await executeYugabyteSql<{ id: string }>(
+                queued = await executePostgresSql<{ id: string }>(
                   `INSERT INTO public.scan_email_outbox_ysql
                     (scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key)
                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -313,7 +313,7 @@ export async function createScanNotification(params: ScanNotificationParams) {
                 );
               } catch (legacyColErr: any) {
                 if (legacyColErr?.code === '42703') {
-                  queued = await executeYugabyteSql<{ id: string }>(
+                  queued = await executePostgresSql<{ id: string }>(
                     `INSERT INTO public.scan_email_outbox_ysql
                       (scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key)
                      VALUES ($1,$2,$3,$4,$5,$6,$7)

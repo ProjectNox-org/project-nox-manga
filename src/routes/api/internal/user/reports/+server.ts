@@ -1,12 +1,12 @@
 import { json, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const GET = async ({ locals, platform }: any) => {
   if (!locals.user) {
     throw error(401, 'Autenticação necessária.');
   }
 
-  const res = await executeYugabyteSql(`
+  const res = await executePostgresSql(`
     SELECT r.id, r.target_type, r.reason, r.details, r.status, r.created_at, r.updated_at,
            CASE WHEN w.id IS NOT NULL THEN json_build_object('id', w.id, 'title', w.title, 'slug', w.slug) ELSE NULL END AS work,
            CASE WHEN ch.id IS NOT NULL THEN json_build_object('id', ch.id, 'number', ch.number, 'display_number', ch.display_number, 'title', ch.title, 'works', json_build_object('id', ch_w.id, 'title', ch_w.title, 'slug', ch_w.slug)) ELSE NULL END AS chapter,

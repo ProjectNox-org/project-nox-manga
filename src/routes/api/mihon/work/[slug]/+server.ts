@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth, matchesETag } from '$lib/server/mihon';
-import { fetchFullWorkPageFromYugabyte } from '$lib/server/yugabyte';
+import { fetchFullWorkPageFromPostgres } from '$lib/server/postgres';
 
 type MihonWorkBundle = {
   work: any;
@@ -15,7 +15,7 @@ const mihonWorkCache = new Map<string, { timestamp: number; data: MihonWorkBundl
 const mihonWorkInFlight = new Map<string, Promise<MihonWorkBundle | null>>();
 
 async function fetchMihonWorkData(slug: string, platformEnv?: any): Promise<MihonWorkBundle | null> {
-  const bundle = await fetchFullWorkPageFromYugabyte(slug, undefined, undefined, false, platformEnv);
+  const bundle = await fetchFullWorkPageFromPostgres(slug, undefined, undefined, false, platformEnv);
   if (!bundle || !bundle.work || !bundle.work.published) return null;
 
   const { work, chapters, tags } = bundle;

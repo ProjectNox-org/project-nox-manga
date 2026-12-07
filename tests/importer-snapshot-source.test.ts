@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const { executeYugabyteSql } = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn()
+const { executePostgresSql } = vi.hoisted(() => ({
+  executePostgresSql: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql }));
 
 import { loadCanonicalPublicationSnapshot } from '../src/lib/server/importer-snapshot';
 
 describe('canonical publication snapshot source', () => {
   it('keeps real publications when the auxiliary pipeline bucket is unavailable', async () => {
-    executeYugabyteSql
+    executePostgresSql
       .mockResolvedValueOnce({
         rows: [{
           bucket_minute: '2026-10-05T01:59:00.000Z',

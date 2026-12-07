@@ -1,5 +1,5 @@
 import { env } from '$env/dynamic/private';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { telegramStorage, TelegramStorageError, type TelegramUploadReceipt } from '$lib/server/telegram';
 import { inspectImage } from '$lib/media-validation';
 import { RateLimitError } from '$lib/server/media';
@@ -447,7 +447,7 @@ export async function flushPendingShardStats(): Promise<void> {
   const batch = Array.from(pendingShardDeltas.entries());
   pendingShardDeltas.clear();
   try {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.storage_shards s
        SET write_status = 'HEALTHY',
            cooldown_until = NULL,
@@ -497,7 +497,7 @@ async function getCachedHealthyPoolShards(poolKey: StoragePoolKey): Promise<Cach
   if (cached && now - cached.at < POOL_SHARDS_TTL_MS && cached.shards.length > 0) {
     return cached.shards;
   }
-  const res = await executeYugabyteSql<CachedShardRow>(
+  const res = await executePostgresSql<CachedShardRow>(
     `SELECT
        s.id AS shard_id,
        s.pool_id,
@@ -572,7 +572,7 @@ async function selectFailoverShard(
   attemptedShardIds: string[],
   rateLimitedBotRefs: string[]
 ) {
-  const res = await executeYugabyteSql<{
+  const res = await executePostgresSql<{
     shard_id: string;
     pool_id: string;
     backend: string;
@@ -677,7 +677,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       }
       if (!shard) {
         if (attempt === 1) {
-          const shardQueryRes = await executeYugabyteSql<CachedShardRow>(
+          const shardQueryRes = await executePostgresSql<CachedShardRow>(
             `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
             [effectivePoolKey, chapterId || null, scanId || null]
           );
@@ -685,7 +685,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
 
           // Production guard: SCAN_MEDIA shards may exist in DB without TELEGRAM_BOT_SCAN_MEDIA configured.
           if (shard && !hasConfiguredBotToken(shard.bot_reference || 'primary') && effectivePoolKey === 'SCAN_MEDIA') {
-            const fallbackRes = await executeYugabyteSql<NonNullable<typeof shard>>(
+            const fallbackRes = await executePostgresSql<NonNullable<typeof shard>>(
               `SELECT * FROM public.select_optimal_storage_shard('PROFILE_MEDIA', $1, $2);`,
               [chapterId || null, scanId || null]
             );
@@ -713,12 +713,12 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       const isOverflow = Boolean(shard.is_overflow);
 
       // 6. Reserve media record (zero artificial hourly limit, clean in-flight debounce)
-      await executeYugabyteSql(
+      await executePostgresSql(
         `SELECT public.reserve_media($1, $2, 'telegram', $3, $4, $5, $6, $7, $8);`,
         [mediaId, userId, info.mime, info.width, info.height, bytes.byteLength, hash, purpose]
       );
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.media
          SET storage_pool_id = $1,
              storage_shard_id = $2,
@@ -732,7 +732,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
 
       // 7. Track upload start in control plane (batched in memory when cached)
       if (!acquiredViaCache) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `SELECT public.record_shard_upload_start($1);`,
           [shardId]
         );
@@ -743,7 +743,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
 
       // Sync database shard channel_id only if shard had no channel configured
       if (!channelId && botClient.chat && !shard.owner_scan_id) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.storage_shards SET channel_id = $1 WHERE id = $2;`,
           [botClient.chat, shardId]
         );
@@ -770,13 +770,13 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
         }
 
         // Report failure to circuit breaker (marks COOLDOWN if 429)
-        await executeYugabyteSql(
+        await executePostgresSql(
           `SELECT public.record_shard_upload_result($1, false, $2, 0, $3, $4);`,
           [shardId, elapsedMs, statusCode || null, retryAfter || null]
         );
 
         // Cleanup reservation so next shard attempt can reserve same mediaId cleanly
-        await executeYugabyteSql(
+        await executePostgresSql(
           `DELETE FROM public.media WHERE id = $1;`,
           [mediaId]
         );
@@ -812,7 +812,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       if (acquiredViaCache) {
         queueShardSuccessMetric(shardId, bytes.byteLength, elapsedMs);
       } else {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `SELECT public.record_shard_upload_result($1, true, $2, $3, null, null);`,
           [shardId, elapsedMs, bytes.byteLength]
         );
@@ -820,7 +820,7 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
 
       // 10. Commit media record & location entry (p_message_id: receipt.messageId)
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `SELECT public.commit_media_record($1, $2, $3, $4, $5);`,
           [mediaId, shardId, receipt.fileId, receipt.messageId || null, receipt.uniqueFileId || null]
         );
@@ -834,9 +834,9 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
             error: String((cleanupError as Error)?.message || 'unknown').slice(0, 160)
           });
         }
-        await executeYugabyteSql(`DELETE FROM public.media_locations WHERE media_id = $1;`, [mediaId]);
-        await executeYugabyteSql(`DELETE FROM public.media_records WHERE id = $1;`, [mediaId]);
-        await executeYugabyteSql(`DELETE FROM public.media WHERE id = $1;`, [mediaId]);
+        await executePostgresSql(`DELETE FROM public.media_locations WHERE media_id = $1;`, [mediaId]);
+        await executePostgresSql(`DELETE FROM public.media_records WHERE id = $1;`, [mediaId]);
+        await executePostgresSql(`DELETE FROM public.media WHERE id = $1;`, [mediaId]);
         throw new Error('Falha ao registrar o arquivo no catálogo de mídia.', { cause: commitErr });
       }
 
@@ -918,7 +918,7 @@ export async function uploadBatchPageToTelegram(
 
     if (!shard) {
       if (attempt === 1) {
-        const res = await executeYugabyteSql<CachedShardRow>(
+        const res = await executePostgresSql<CachedShardRow>(
           `SELECT * FROM public.select_optimal_storage_shard($1, $2, $3);`,
           [poolKey, chapterId || null, scanId || null]
         );
@@ -987,7 +987,7 @@ export async function uploadBatchPageToTelegram(
         if (retryAfter && retryAfter > 0) lastRetryAfter = retryAfter;
       }
 
-      void executeYugabyteSql(
+      void executePostgresSql(
         `SELECT public.record_shard_upload_result($1, false, $2, 0, $3, $4);`,
         [shardId, elapsedMs, statusCode || null, retryAfter || null]
       ).catch(() => {});
@@ -1159,7 +1159,7 @@ export async function uploadPipelineFileToStorage(
     // Pipeline metadata is authoritative in Yugabyte/YSQL. Selection is
     // deliberately bounded and deterministic; it does not depend on the
     // retired Supabase RPC control plane.
-    const shardRows = await executeYugabyteSql<{
+    const shardRows = await executePostgresSql<{
       shard_id: string;
       pool_id: string;
       bot_reference: string;
@@ -1186,7 +1186,7 @@ export async function uploadPipelineFileToStorage(
     const botRef = shard.bot_reference || 'PRODUCTION_STORAGE';
     const channelId = shard.channel_id;
 
-    await executeYugabyteSql(`
+    await executePostgresSql(`
       UPDATE public.storage_shards
       SET active_uploads = active_uploads + 1,
           queue_depth = queue_depth + 1,
@@ -1246,7 +1246,7 @@ export async function uploadPipelineFileToStorage(
       const statusCode = isTg ? uploadErr.status : undefined;
       const retryAfter = isTg ? uploadErr.retryAfter : undefined;
 
-      await executeYugabyteSql(`
+      await executePostgresSql(`
         UPDATE public.storage_shards
         SET active_uploads = GREATEST(active_uploads - 1, 0),
             queue_depth = GREATEST(queue_depth - 1, 0),
@@ -1266,7 +1266,7 @@ export async function uploadPipelineFileToStorage(
     }
 
     const elapsedMs = Date.now() - startTime;
-    await executeYugabyteSql(`
+    await executePostgresSql(`
       UPDATE public.storage_shards
       SET active_uploads = GREATEST(active_uploads - 1, 0),
           queue_depth = GREATEST(queue_depth - 1, 0),

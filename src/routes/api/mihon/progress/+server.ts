@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 
@@ -55,7 +55,7 @@ export const GET = async ({ request, url, platform }: any) => {
   const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 100;
 
   const [res, timeRes] = await Promise.all([
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT r.chapter_id, c.work_id, w.slug AS work_slug, c.number AS chapter_number,
               r.page, r.max_page, r.completed_at, r.updated_at
        FROM public.reading r
@@ -68,7 +68,7 @@ export const GET = async ({ request, url, platform }: any) => {
       [auth.user.id, sinceIso, limit],
       platform?.env
     ),
-    executeYugabyteSql<{ server_time: string }>(
+    executePostgresSql<{ server_time: string }>(
       `SELECT now()::text AS server_time;`,
       [],
       platform?.env
@@ -90,7 +90,7 @@ async function processSingleEvent(
   ev: z.infer<typeof singleEventSchema>,
   platformEnv: any
 ) {
-  const chRes = await executeYugabyteSql<{
+  const chRes = await executePostgresSql<{
     id: string;
     work_id: string;
     total_pages: number;
@@ -125,7 +125,7 @@ async function processSingleEvent(
     ev.client_event_id || `${ev.chapter_id}:${clampedPage}:${effectiveCompleted ? 1 : 0}`;
 
   // Atomic single-statement dedupe + reading upsert (prevents diverged sync_events if reading write fails)
-  const syncRes = await executeYugabyteSql<{
+  const syncRes = await executePostgresSql<{
     dedupe_id: number | null;
     page: number | null;
     max_page: number | null;
@@ -171,7 +171,7 @@ async function processSingleEvent(
 
   let xpGained = 0;
   if (isCompletedNow) {
-    const xpRes = await executeYugabyteSql<{ amount: number }>(
+    const xpRes = await executePostgresSql<{ amount: number }>(
       `WITH lock_user AS (
          SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
        ),
@@ -243,7 +243,7 @@ export const POST = async ({ request, platform }: any) => {
     return json({ error: 'Limite de sincronização atingido. Aguarde instantes.' }, { status: 429 });
   }
 
-  const beforeTsRes = await executeYugabyteSql<{ ts: string }>(`SELECT now()::text AS ts;`, [], platform?.env);
+  const beforeTsRes = await executePostgresSql<{ ts: string }>(`SELECT now()::text AS ts;`, [], platform?.env);
   const startedAtTs = beforeTsRes.rows?.[0]?.ts || new Date().toISOString();
 
   const results = [];
@@ -256,12 +256,12 @@ export const POST = async ({ request, platform }: any) => {
   }
 
   const [memRes, unlockedRes] = await Promise.all([
-    executeYugabyteSql<{ xp: number }>(
+    executePostgresSql<{ xp: number }>(
       `SELECT COALESCE(xp, 0)::int AS xp FROM public.members WHERE id = $1 LIMIT 1;`,
       [userId],
       platform?.env
     ),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT e.id, e.achievement_id, a.title, e.xp, e.created_at
        FROM public.achievement_unlock_events e
        JOIN public.achievements a ON a.id = e.achievement_id

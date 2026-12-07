@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(async (_sql?: string, _params?: any[], _env?: any): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
+  executePostgresSql: vi.fn(async (_sql?: string, _params?: any[], _env?: any): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
   readerChapter: vi.fn(async () => ({ data: null as any })),
   readerContent: vi.fn(async (): Promise<{ data: { pages: any[]; siblings: any[] } }> => ({ data: { pages: [], siblings: [] } })),
   readerPreviewTarget: vi.fn(async () => ({ data: null as any })),
@@ -10,9 +10,9 @@ const mocks = vi.hoisted(() => ({
   createNotification: vi.fn(async (_payload?: any) => {})
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
 }));
 
 vi.mock('$lib/server/reader-editorial', () => ({
@@ -119,7 +119,7 @@ describe('/ler/[id] server load invalid and edge cases', () => {
       ).rejects.toMatchObject({ status: 404 });
 
       expect(mocks.readerChapter).not.toHaveBeenCalled();
-      expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+      expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     }
   );
 
@@ -164,7 +164,7 @@ describe('/ler/[id] server load invalid and edge cases', () => {
 
   it('returns HTTP 404 (never 500) for a valid nonexistent UUID', async () => {
     mocks.readerChapter.mockResolvedValueOnce({ data: null });
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [], rowCount: 0 });
 
     await expect(
       loadReader({
@@ -180,7 +180,7 @@ describe('/ler/[id] server load invalid and edge cases', () => {
 
   it('prevents self-redirect loops when chapter_redirects points to the same UUID', async () => {
     mocks.readerChapter.mockResolvedValueOnce({ data: null });
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [{ new_id: MISSING_CH_ID }], rowCount: 1 });
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [{ new_id: MISSING_CH_ID }], rowCount: 1 });
 
     await expect(
       loadReader({
@@ -206,7 +206,7 @@ describe('/ler/[id] server load invalid and edge cases', () => {
       works: work
     };
     mocks.readerChapter.mockResolvedValueOnce({ data: ch });
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [{ mode: 'DELETED_ADMIN' }], rowCount: 1 });
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [{ mode: 'DELETED_ADMIN' }], rowCount: 1 });
 
     await expect(
       loadReader({
@@ -284,11 +284,11 @@ describe('chapter API endpoints and comment notifications reject literal "null" 
     } as any);
 
     expect(res.status).toBe(400);
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
   });
 
   it('POST /api/action comment reply never emits /ler/null when chapter_id is "null"', async () => {
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('INSERT INTO comments')) {
         return {
           rows: [{ id: '55555555-5555-4555-8555-555555555555', user_id: VALID_WORK_ID, work_id: VALID_WORK_ID, chapter_id: null, parent_id: '66666666-6666-4666-8666-666666666666', body: 'oi', removed: false, created_at: new Date().toISOString() }],

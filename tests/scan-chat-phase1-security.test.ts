@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
+  executePostgresSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
   statVaultObject: vi.fn(async () => ({ exists: true, size: 128 })),
   buildVaultFileResponse: vi.fn(() => new Response('ok', { status: 200 })),
   writeVaultBuffer: vi.fn(async () => ({ byteSize: 128, sha256: 'abc' })),
@@ -12,11 +12,11 @@ const mocks = vi.hoisted(() => ({
   resolveScanSlugById: vi.fn(async () => ({ id: 'scan-1', slug: 'project-nox' }))
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteLkg: async (_k: string, fn: () => Promise<any>) => fn(),
-  withYugabyteReadSession: async (_env: any, fn: (e: any) => Promise<any>) => fn(_env),
-  invalidateYugabyteLkgPrefix: vi.fn()
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresLkg: async (_k: string, fn: () => Promise<any>) => fn(),
+  withPostgresReadSession: async (_env: any, fn: (e: any) => Promise<any>) => fn(_env),
+  invalidatePostgresLkgPrefix: vi.fn()
 }));
 
 vi.mock('$lib/server/private-vault', () => ({
@@ -67,12 +67,12 @@ const USER_ID = '44444444-2222-4333-8444-555555555555';
 
 describe('Phase 1 security: private channel attachment isolation + reactMessage/editMessage', () => {
   beforeEach(() => {
-    mocks.executeYugabyteSql.mockReset();
+    mocks.executePostgresSql.mockReset();
     mocks.dispatchScanMentions.mockClear();
   });
 
   it('denies GET /api/scan/attachments/[id] (403) when SCAN_CHAT attachment belongs to a private channel the Scan member cannot view', async () => {
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [
           {
@@ -119,7 +119,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
   });
 
   it('denies POST /api/scan/attachments/upload (403) into a read-only or blocked private SCAN_CHAT channel', async () => {
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({ rows: [{ role: 'MEMBER' }], rowCount: 1 })
       .mockResolvedValueOnce({
         rows: [
@@ -154,7 +154,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
 
   it('blocks reactMessage (403) for revoked members or members without access to private channel', async () => {
     // Non-member / revoked hidden_by_admin=true -> JOIN scan_members yields 0 rows
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [], rowCount: 0 });
     const fd1 = new FormData();
     fd1.set('messageId', MSG_ID);
     fd1.set('emoji', '🔥');
@@ -166,7 +166,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
     expect(r1.status).toBe(403);
 
     // Member of Scan, but denied access to private channel
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [
           {
@@ -199,7 +199,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
 
   it('blocks editMessage (403) in READ_ONLY channel and emits slug deepLink when author has write access', async () => {
     // Blocked because channel became READ_ONLY for this author
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [
           {
@@ -232,7 +232,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
     expect(rBlocked.status).toBe(403);
 
     // Allowed edit -> uses /scan/<slug> deepLink
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [
           {
@@ -275,7 +275,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
   });
 
   it('returns 403 (not 404) in postMessage when active channel exists but user is not a Scan member', async () => {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [
         {
           scan_id: SCAN_ID,
@@ -303,7 +303,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
 
   it('migrates legacy category_id IS NULL channels when updateCategory runs with old_category', async () => {
     const LEGACY_CAT_ID = '55555555-2222-4333-8444-555555555555';
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({ rows: [{ role: 'OWNER' }], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [{ id: LEGACY_CAT_ID, name: 'Produção', display_order: 10 }], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 })
@@ -323,7 +323,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
     } as any);
 
     expect(res.success).toBe(true);
-    const lastCall = mocks.executeYugabyteSql.mock.calls.at(-1) as unknown as [string, any[]];
+    const lastCall = mocks.executePostgresSql.mock.calls.at(-1) as unknown as [string, any[]];
     expect(lastCall[0]).toContain('category_id IS NULL');
     expect(lastCall[1]).toEqual([SCAN_ID, LEGACY_CAT_ID, 'Produção Editada', 'Produção']);
   });

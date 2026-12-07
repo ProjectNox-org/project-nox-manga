@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { areSeasonsInstalled, executeSeasonReset } from '$lib/server/seasons-admin';
 
 function safeTokenCompare(provided: string, expected: string): boolean {
@@ -44,7 +44,7 @@ export const POST: RequestHandler = async ({ request, locals, platform, url }) =
   }
 
   if (dryRun) {
-    const activeRes = await executeYugabyteSql<{
+    const activeRes = await executePostgresSql<{
       id: string;
       name: string;
       number: number;

@@ -2,14 +2,14 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 
 const db = new PGlite();
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string, params: unknown[] = []) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string, params: unknown[] = []) => {
     const r = await db.query(sql, params as any[]);
     return { rows: r.rows, rowCount: r.affectedRows ?? r.rows.length };
   },
-  withYugabyteLkg: async (_k: string, fn: () => Promise<any>) => fn(),
-  withYugabyteReadSession: async (env: any, fn: (e: any) => Promise<any>) => fn(env),
-  invalidateYugabyteLkgPrefix: vi.fn()
+  withPostgresLkg: async (_k: string, fn: () => Promise<any>) => fn(),
+  withPostgresReadSession: async (env: any, fn: (e: any) => Promise<any>) => fn(env),
+  invalidatePostgresLkgPrefix: vi.fn()
 }));
 
 import { actions } from '../src/routes/scan/+page.server';

@@ -1,14 +1,14 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
-  withYugabyteReadSession: vi.fn(async (_env: any, fn: any) => fn(_env)),
+  executePostgresSql: vi.fn(),
+  withPostgresReadSession: vi.fn(async (_env: any, fn: any) => fn(_env)),
   loadYsqlImporterHeartbeat: vi.fn().mockResolvedValue(null)
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteReadSession: mocks.withYugabyteReadSession
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresReadSession: mocks.withPostgresReadSession
 }));
 
 vi.mock('$lib/server/importer-snapshot', () => ({
@@ -29,7 +29,7 @@ describe('admin dashboard evidence and request coalescing', () => {
 
   it('coalesces simultaneous loads and caches a successful snapshot for the same user', async () => {
     vi.resetModules();
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('public.works')) return { rows: [{ cnt: 7 }] };
       return { rows: [] };
     });
@@ -39,10 +39,10 @@ describe('admin dashboard evidence and request coalescing', () => {
     const [a, b] = await Promise.all([load(ctx as any), load(ctx as any)]);
     expect(a).toEqual(b);
     expect(a.works).toBe(7);
-    const firstCallCount = mocks.executeYugabyteSql.mock.calls.length;
+    const firstCallCount = mocks.executePostgresSql.mock.calls.length;
     await load(ctx as any);
     // Cached, no extra SQL calls
-    expect(mocks.executeYugabyteSql.mock.calls.length).toBe(firstCallCount);
+    expect(mocks.executePostgresSql.mock.calls.length).toBe(firstCallCount);
   });
 
   it('does not expose a cached staff snapshot to an unauthorized user', async () => {
@@ -55,7 +55,7 @@ describe('admin dashboard evidence and request coalescing', () => {
 
   it('shows exact published and draft counts, never the pg_class estimate or the capped draft list (02-001, 02-003)', async () => {
     vi.resetModules();
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('FILTER (WHERE published_at IS NOT NULL)')) return { rows: [{ published: 379748, drafts: 15 }] };
       if (sql.includes('pg_class')) return { rows: [{ est: 395095 }] };
       return { rows: [] };
@@ -68,7 +68,7 @@ describe('admin dashboard evidence and request coalescing', () => {
 
   it('shows unavailable metrics as null and does not cache a failed snapshot (02-023)', async () => {
     vi.resetModules();
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM public.tags')) throw new Error('canceling statement due to statement timeout');
       if (/^SELECT COUNT\(\*\)::int AS cnt, .* FROM public\.works$/.test(sql.trim())) return { rows: [{ cnt: 671, published: 600 }] };
       return { rows: [] };
@@ -80,17 +80,17 @@ describe('admin dashboard evidence and request coalescing', () => {
     expect(first.tagsCount).toBeNull();
     expect(first.works).toBe(671);
     expect(first.worksPublished).toBe(600);
-    const calls = mocks.executeYugabyteSql.mock.calls.length;
+    const calls = mocks.executePostgresSql.mock.calls.length;
     await load(ctx as any);
-    expect(mocks.executeYugabyteSql.mock.calls.length).toBeGreaterThan(calls);
+    expect(mocks.executePostgresSql.mock.calls.length).toBeGreaterThan(calls);
   });
 
   it('does not return fields that would override the layout sidebar badges', async () => {
     vi.resetModules();
-    mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+    mocks.executePostgresSql.mockResolvedValue({ rows: [] });
     const { load } = await import('../src/routes/admin/+page.server');
     const data: any = await load(context('keys') as any);
     expect(data).not.toHaveProperty('pendingReportsCount');
-    expect(mocks.executeYugabyteSql.mock.calls.some(([sql]: any[]) => String(sql).includes('public.reports'))).toBe(false);
+    expect(mocks.executePostgresSql.mock.calls.some(([sql]: any[]) => String(sql).includes('public.reports'))).toBe(false);
   });
 });

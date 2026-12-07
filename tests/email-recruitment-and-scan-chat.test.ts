@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
+  executePostgresSql: vi.fn(),
   sendBrevoEmail: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  yugabyteQuery: mocks.executeYugabyteSql,
-  withYugabyteReadSession: vi.fn((_env: any, fn: any) => fn(_env))
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  yugabyteQuery: mocks.executePostgresSql,
+  withPostgresReadSession: vi.fn((_env: any, fn: any) => fn(_env))
 }));
 
 vi.mock('$lib/server/brevo', () => ({
@@ -53,7 +53,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     const outbox: any[] = [];
     const seenDedupe = new Set<string>();
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('apply_for_scan_opening_ysql')) {
         return {
@@ -135,7 +135,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     const outbox: any[] = [];
     const seenDedupe = new Set<string>();
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('review_scan_application_ysql')) {
         const action = params[3];
@@ -224,7 +224,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     const scanNotifs: any[] = [];
     const seenDedupe = new Set<string>();
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('FROM public.scan_channels channel')) {
         return {
@@ -354,7 +354,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
 
     // Case C: Burst cap stops >3 chat emails in 5 minutes while preserving in-app notification & never throttling pipeline STAGE_READY
     outbox.length = 0;
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('SELECT count(*)::int AS cnt') && q.includes('scan_email_outbox_ysql')) {
         return { rows: [{ cnt: 3 }] };
@@ -426,7 +426,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     const scanNotifs: any[] = [];
 
     // 1. MEMBER blocked from posting in private channel allowed only for OWNER/ADMIN
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       const q = String(sql);
       if (q.includes('FROM public.scan_channels channel')) {
         return {
@@ -456,7 +456,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     expect(denyRes?.status).toBe(403);
 
     // 2. ADMIN replies to a parent message authored by MEMBER (no longer allowed in private channel) and mentions both MEMBER and ADMIN -> only ADMIN notified/emailed
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('FROM public.scan_channels channel')) {
         return {
@@ -548,7 +548,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     // 3. GET /api/scan/chat hides private channels & their messages from MEMBER, exposes to OWNER
     const publicChId = '10101010-1010-4101-8101-101010101010';
     const privateChId = '20202020-2020-4202-8202-202020202020';
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('SELECT role FROM public.scan_members')) {
         return { rows: [{ role: params[1] === LEADER_ID ? 'OWNER' : 'MEMBER' }] };
@@ -597,7 +597,7 @@ describe('Recruitment & internal scan chat emails + visual standardization', () 
     const seenQueries: string[] = [];
     const outboxKeys: string[] = [];
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       seenQueries.push(q);
       if (q.includes('SELECT count(*)::int AS cnt')) return { rows: [{ cnt: 0 }] };

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import {
@@ -30,7 +30,7 @@ let backgroundRefresh: Promise<void> | null = null;
 // B-098: open every page of the work's published chapters the way the reader does (/media/{id}, same session) and
 // report the ones that do not answer with image bytes
 async function checkImages(fetch: typeof globalThis.fetch, workId: string, from: number, env: any) {
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     `SELECT c.id AS chapter_id, c.display_number, p.position, p.media_id
        FROM public.chapters c JOIN public.pages p ON p.chapter_id = c.id
       WHERE c.work_id = $1::uuid AND c.published_at IS NOT NULL
@@ -62,9 +62,9 @@ async function checkImages(fetch: typeof globalThis.fetch, workId: string, from:
   return { total: rows.length, desde: from, verificadas: batch.length, proximo: done < rows.length ? done : null, quebradas };
 }
 
-const YUGABYTE_BASE_ENV_SYMBOL = Symbol.for('nox.yugabyte.baseEnv');
+const POSTGRES_BASE_ENV_SYMBOL = Symbol.for('nox.postgres.baseEnv');
 function detachEnv(env: any): any {
-  return env?.[YUGABYTE_BASE_ENV_SYMBOL] ?? env;
+  return env?.[POSTGRES_BASE_ENV_SYMBOL] ?? env;
 }
 
 function triggerBackgroundRefresh(env: any) {
@@ -73,7 +73,7 @@ function triggerBackgroundRefresh(env: any) {
   const detached = detachEnv(env);
   backgroundRefresh = (async () => {
     try {
-      await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], detached, undefined, { queryTimeoutMs: 40_000 });
+      await executePostgresSql(GAPS_SUMMARY_REFRESH_SQL, [], detached, undefined, { queryTimeoutMs: 40_000 });
       store.delete('gaps');
     } catch (err: any) {
       console.warn('[IMPORTER_GAPS_BG_REFRESH_FAIL]', err?.message || err);
@@ -91,7 +91,7 @@ async function summary(env: any, fresh: boolean) {
       lastExplicitFreshAt = Date.now();
       lastRefreshAttemptAt = lastExplicitFreshAt;
       try {
-        await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
+        await executePostgresSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
       } catch (err: any) {
         if (!/does not exist|42P01/i.test(String(err?.message || ''))) throw err;
       }
@@ -101,14 +101,14 @@ async function summary(env: any, fresh: boolean) {
   return withSingleFlightCache(store, flights, 'gaps', 60_000, async () => {
     try {
       const [{ rows: metaRows }, { rows }] = await Promise.all([
-        executeYugabyteSql(GAPS_SUMMARY_META_SQL, [], env),
-        executeYugabyteSql(GAPS_SUMMARY_TABLE_SQL, [], env),
+        executePostgresSql(GAPS_SUMMARY_META_SQL, [], env),
+        executePostgresSql(GAPS_SUMMARY_TABLE_SQL, [], env),
       ]);
       const meta = metaRows[0];
       if (!meta && rows.length === 0) {
         lastRefreshAttemptAt = Date.now();
-        const refreshed = await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
-        const { rows: populated } = await executeYugabyteSql(GAPS_SUMMARY_TABLE_SQL, [], env);
+        const refreshed = await executePostgresSql(GAPS_SUMMARY_REFRESH_SQL, [], env, undefined, { queryTimeoutMs: 40_000 });
+        const { rows: populated } = await executePostgresSql(GAPS_SUMMARY_TABLE_SQL, [], env);
         return { computedAt: refreshed.rows[0]?.computed_at || new Date().toISOString(), works: populated };
       }
       const computedAt = meta?.computed_at ? new Date(meta.computed_at).toISOString() : new Date().toISOString();
@@ -118,7 +118,7 @@ async function summary(env: any, fresh: boolean) {
       return { computedAt, works: rows };
     } catch (err: any) {
       if (/does not exist|42P01/i.test(String(err?.message || ''))) {
-        const { rows } = await executeYugabyteSql(GAPS_SUMMARY_SQL, [null], env, undefined, { queryTimeoutMs: 40_000 });
+        const { rows } = await executePostgresSql(GAPS_SUMMARY_SQL, [null], env, undefined, { queryTimeoutMs: 40_000 });
         return { computedAt: new Date().toISOString(), works: rows };
       }
       throw err;
@@ -140,9 +140,9 @@ export const GET = async ({ url, locals, platform, fetch }: any) => {
         return json(await checkImages(fetch, workId, from, env));
       }
       const [{ rows: [work] }, { rows: chapters }, { rows: recovered }] = await Promise.all([
-        executeYugabyteSql(`SELECT id, title, slug FROM public.works WHERE id = $1::uuid`, [workId], env),
-        executeYugabyteSql(GAPS_WORK_SQL, [workId], env),
-        executeYugabyteSql(GAPS_RECOVERED_SQL, [workId], env),
+        executePostgresSql(`SELECT id, title, slug FROM public.works WHERE id = $1::uuid`, [workId], env),
+        executePostgresSql(GAPS_WORK_SQL, [workId], env),
+        executePostgresSql(GAPS_RECOVERED_SQL, [workId], env),
       ]);
       if (!work) return json({ error: 'Obra não encontrada.' }, { status: 404 });
       return json({ work, chapters, recovered, checkedAt: new Date().toISOString() });

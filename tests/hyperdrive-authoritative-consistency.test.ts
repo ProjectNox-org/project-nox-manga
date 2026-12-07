@@ -187,11 +187,11 @@ vi.mock('$lib/server/session-cache', () => ({
 }));
 
 import {
-  fetchMediaMetadataFromYugabyte,
+  fetchMediaMetadataFromPostgres,
   invalidateMediaMetadataCache,
   setLkg,
   getLkg
-} from '../src/lib/server/yugabyte';
+} from '../src/lib/server/postgres';
 import { GET as getPublicMediaRoute, HEAD as headPublicMediaRoute } from '../src/routes/media/[id]/+server';
 import { GET as getPrivateMediaRoute } from '../src/routes/api/media/[id]/+server';
 import { POST as revokeMediaEndpoint } from '../src/routes/api/internal/media/revoke/+server';
@@ -313,7 +313,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       const row = makeSampleMedia(mediaId, { access_class: 'PUBLIC', status: 'ACTIVE' });
       authoritativeDb.set(mediaId, row);
 
-      const result = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const result = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(result).not.toBeNull();
       expect(result.status).toBe('ACTIVE');
       expect(result.access_class).toBe('PUBLIC');
@@ -336,11 +336,11 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { access_class: 'PRIVATE' }));
 
       // Conventional read receives stale PUBLIC from Hyperdrive cache
-      const staleRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv);
+      const staleRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv);
       expect(staleRead.access_class).toBe('PUBLIC');
 
       // Authoritative read bypasses Hyperdrive cache via clock_timestamp() and sees PRIVATE
-      const authRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const authRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(authRead.access_class).toBe('PRIVATE');
       const classification = classifyMediaAccess(authRead);
       expect(classification.isPublic).toBe(false);
@@ -352,7 +352,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       hyperdriveQueryCache.set(`select_media_${mediaId}`, makeSampleMedia(mediaId, { status: 'ACTIVE' }));
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { status: 'DELETED' }));
 
-      const authRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const authRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(authRead.status).toBe('DELETED');
       const classification = classifyMediaAccess(authRead);
       expect(classification.isPublic).toBe(false);
@@ -364,7 +364,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       hyperdriveQueryCache.set(`select_media_${mediaId}`, makeSampleMedia(mediaId, { is_adult_associated: false }));
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { is_adult_associated: true }));
 
-      const authRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const authRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(authRead.is_adult_associated).toBe(true);
       const classification = classifyMediaAccess(authRead);
       expect(classification.isPublic).toBe(false);
@@ -376,7 +376,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       hyperdriveQueryCache.set(`select_media_${mediaId}`, makeSampleMedia(mediaId, { all_works_published: true }));
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { all_works_published: false }));
 
-      const authRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const authRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(authRead.all_works_published).toBe(false);
       const classification = classifyMediaAccess(authRead);
       expect(classification.isPublic).toBe(false);
@@ -388,7 +388,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       hyperdriveQueryCache.set(`select_media_${mediaId}`, makeSampleMedia(mediaId, { has_published_chapter: true }));
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { has_published_chapter: false }));
 
-      const authRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const authRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(authRead.has_published_chapter).toBe(false);
       const classification = classifyMediaAccess(authRead);
       expect(classification.isPublic).toBe(false);
@@ -401,7 +401,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       authoritativeDb.set(mediaId, initial);
 
       // 1. Initial conventional read warms the Hyperdrive query cache
-      const first = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv);
+      const first = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv);
       expect(first.status).toBe('ACTIVE');
       expect(hyperdriveQueryCache.has(`select_media_${mediaId}`)).toBe(true);
 
@@ -410,11 +410,11 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
 
       // 3. Conventional read still gets stale ACTIVE hit from Hyperdrive cache
       invalidateMediaMetadataCache(mediaId); // clear Worker memory only
-      const conventionalRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv);
+      const conventionalRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv);
       expect(conventionalRead.status).toBe('ACTIVE');
 
       // 4. Authoritative read uses clock_timestamp(), bypassing Hyperdrive cache to fetch true DELETED status
-      const authRead = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const authRead = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(authRead.status).toBe('DELETED');
     });
 
@@ -424,7 +424,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
         new Error('Hyperdrive origin connection refused: 5433')
       );
 
-      const result = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const result = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(result).toBeNull();
     });
 
@@ -441,7 +441,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       );
 
       // Authoritative read MUST strictly return null, ignoring the cached LKG entry
-      const result = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const result = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(result).toBeNull();
     });
 
@@ -451,14 +451,14 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       hyperdriveQueryCache.set(`select_media_${mediaId}`, makeSampleMedia(mediaId, { status: 'ACTIVE' }));
 
       // Alternating interleaved reads
-      const r1 = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const r1 = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(r1.status).toBe('DELETED');
 
       invalidateMediaMetadataCache(mediaId);
-      const r2 = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv);
+      const r2 = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv);
       expect(r2.status).toBe('ACTIVE');
 
-      const r3 = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const r3 = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(r3.status).toBe('DELETED');
     });
   });
@@ -988,7 +988,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       invalidateMediaMetadataCache(mediaId);
 
       // Conventional read will bypass memory cache and query DB fresh
-      const meta = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const meta = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(meta).not.toBeNull();
       expect(meta.access_class).toBe('PRIVATE');
 
@@ -997,7 +997,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       invalidateMediaMetadataCache(mediaId);
 
       // Authoritative read immediately observes DELETED
-      const deletedMeta = await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      const deletedMeta = await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
       expect(deletedMeta?.status).toBe('DELETED');
     });
 
@@ -1043,7 +1043,7 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       const mediaId = 'eeeeeeee-1111-4000-8000-000000000001';
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { status: 'ACTIVE' }));
 
-      await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv, { authoritative: true });
+      await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv, { authoritative: true });
 
       const lastTelemetry = hyperdriveTelemetry[hyperdriveTelemetry.length - 1];
       expect(lastTelemetry).toBeDefined();
@@ -1056,14 +1056,14 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       authoritativeDb.set(mediaId, makeSampleMedia(mediaId, { status: 'ACTIVE' }));
 
       // First conventional read: miss (populates cache)
-      await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv);
+      await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv);
       const t1 = hyperdriveTelemetry[hyperdriveTelemetry.length - 1];
       expect(t1.cacheStatus).toBe('miss');
       expect(t1.query).not.toContain('clock_timestamp()');
 
       // Second conventional read (simulating another worker or isolate after LRU eviction): hit
       invalidateMediaMetadataCache(mediaId);
-      await fetchMediaMetadataFromYugabyte(mediaId, mockPlatformEnv);
+      await fetchMediaMetadataFromPostgres(mediaId, mockPlatformEnv);
       const t2 = hyperdriveTelemetry[hyperdriveTelemetry.length - 1];
       expect(t2.cacheStatus).toBe('hit');
       expect(t2.query).not.toContain('clock_timestamp()');
@@ -1080,13 +1080,13 @@ describe('PROJECT NOX — Hyperdrive Media Authoritative Consistency & Zero Wast
       };
 
       // Authoritative read uses the authoritative env
-      const resAuth = await fetchMediaMetadataFromYugabyte(mediaId, envWithSeparateBinding, { authoritative: true });
+      const resAuth = await fetchMediaMetadataFromPostgres(mediaId, envWithSeparateBinding, { authoritative: true });
       expect(resAuth).not.toBeNull();
       expect(hyperdriveTelemetry[hyperdriveTelemetry.length - 1].cacheStatus).toBe('volatile');
 
       // Conventional read preserves HYPERDRIVE without disabling cache globally
       invalidateMediaMetadataCache(mediaId);
-      const resConv = await fetchMediaMetadataFromYugabyte(mediaId, envWithSeparateBinding);
+      const resConv = await fetchMediaMetadataFromPostgres(mediaId, envWithSeparateBinding);
       expect(resConv).not.toBeNull();
       expect(hyperdriveTelemetry[hyperdriveTelemetry.length - 1].cacheStatus).toBe('miss');
     });

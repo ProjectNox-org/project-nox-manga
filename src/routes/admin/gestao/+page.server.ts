@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { listMembers, MEMBERS_PAGE_SIZE } from '$lib/server/members-admin';
 import { isSiteAdminRole } from '$lib/role-labels';
@@ -18,7 +18,7 @@ export const load = async ({ platform, url, locals }: any) => {
     async () => {
       const [membersRes, commentsRes, invitesRes] = await Promise.all([
         listMembers(q, page, platform?.env),
-        executeYugabyteSql(`
+        executePostgresSql(`
           SELECT c.id, c.body, c.removed, c.created_at,
                  json_build_object('display_name', m.display_name) AS members,
                  json_build_object('title', w.title) AS works
@@ -30,7 +30,7 @@ export const load = async ({ platform, url, locals }: any) => {
         `, [], platform?.env),
         // Invitations (e-mails) are Líder-only (OBS-007): never sent to a Moderador's browser.
         isLeader
-          ? executeYugabyteSql(`
+          ? executePostgresSql(`
               SELECT email, created_at
               FROM editor_invites
               ORDER BY created_at DESC

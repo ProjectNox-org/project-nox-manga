@@ -15,7 +15,7 @@
 import { type sendBrevoEmail } from './brevo';
 import { computeOutboxRetryDisposition } from './email-outbox-reliability';
 import { sendTransactionalEmail } from './email-service';
-import { withYugabyteTransaction } from './yugabyte';
+import { withPostgresTransaction } from './postgres';
 
 export const ACCOUNT_EMAIL_NOTICE_SUBJECT = 'Aviso de segurança: e-mail da sua conta foi alterado';
 export const ACCOUNT_EMAIL_MAX_ATTEMPTS = 5;
@@ -124,7 +124,7 @@ export interface ClaimedAccountEmail {
 }
 
 export async function claimAccountEmailOutbox(env: any, limit: number, workerId: string, leaseSeconds = 120): Promise<ClaimedAccountEmail[]> {
-  return withYugabyteTransaction(env, async (client) => {
+  return withPostgresTransaction(env, async (client) => {
     const res = await client.query(`SELECT * FROM public.claim_account_email_outbox($1, $2, $3)`, [limit, workerId, leaseSeconds]);
     return res.rows as ClaimedAccountEmail[];
   });
@@ -167,7 +167,7 @@ export async function completeAccountEmailOutbox(
     incrementDeferred?: boolean;
   }
 ): Promise<boolean> {
-  return withYugabyteTransaction(env, async (client) => {
+  return withPostgresTransaction(env, async (client) => {
     try {
       const res = await client.query(
         `UPDATE public.account_email_outbox
@@ -240,7 +240,7 @@ export async function completeAccountEmailOutbox(
 }
 
 export async function purgeAccountEmailOutbox(env: any, limit = ACCOUNT_EMAIL_PURGE_LIMIT): Promise<number> {
-  return withYugabyteTransaction(env, async (client) => {
+  return withPostgresTransaction(env, async (client) => {
     const res = await client.query(`SELECT public.purge_account_email_outbox($1) AS removed`, [limit]);
     return Number(res.rows[0]?.removed ?? 0);
   });
@@ -254,7 +254,7 @@ export async function purgeAccountEmailOutbox(env: any, limit = ACCOUNT_EMAIL_PU
  */
 export async function countOutstandingAccountEmailFailures(env: any): Promise<{ failed: number; error: boolean }> {
   try {
-    return await withYugabyteTransaction(env, async (client) => {
+    return await withPostgresTransaction(env, async (client) => {
       const res = await client.query(`SELECT count(*)::int AS failed FROM public.account_email_outbox WHERE status = 'FAILED'`);
       return { failed: Number(res.rows[0]?.failed ?? 0), error: false };
     });

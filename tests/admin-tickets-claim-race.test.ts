@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Simulates losing the race: another operator's claim committed first, so the guarded UPDATE matches no row.
 const calls: string[] = [];
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string) => {
     calls.push(sql);
     if (sql.includes('SELECT id, assigned_to')) return { rows: [{ id: 'r1', assigned_to: null, status: 'NOVO' }], rowCount: 1 };
     if (sql.trim().startsWith('UPDATE public.reports')) return { rows: [], rowCount: 0 };

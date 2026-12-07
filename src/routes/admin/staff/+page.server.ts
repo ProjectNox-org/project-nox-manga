@@ -5,7 +5,7 @@ import {
   loadRecentRoleAuditLogs,
   setMemberSiteRoleAndAudit
 } from '$lib/server/admin-rbac';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import type { PageServerLoad, Actions } from './$types';
 
 export const load: PageServerLoad = async ({ locals, platform }: any) => {
@@ -15,7 +15,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
 
   const staffList = await withSingleFlightCache(adminStaffCache, adminStaffFlights, 'staff_list', 30_000, async () => {
     try {
-      const res = await executeYugabyteSql(
+      const res = await executePostgresSql(
         `SELECT ar.user_id, ar.role, ar.suspended,
                 m.username, m.display_name, m.avatar_id, m.xp, m.created_at
          FROM public.access_roles ar

@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import {
   adminAuxPanelCache,
   adminAuxPanelFlights,
@@ -12,7 +12,7 @@ export const load = async ({ platform }: any) => {
     'admin:tags',
     45_000,
     async () => {
-      const res = await executeYugabyteSql(`
+      const res = await executePostgresSql(`
         SELECT t.id, t.name, t.slug, t.kind, COUNT(wt.work_id)::int AS work_count
         FROM tags t
         LEFT JOIN work_tags wt ON wt.tag_id = t.id

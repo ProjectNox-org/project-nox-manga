@@ -1,5 +1,5 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { verifySessionJwtAny, AUTH_COOKIE_NAME } from '$lib/server/yugabyte-auth';
+import { executePostgresSql } from '$lib/server/postgres';
+import { verifySessionJwtAny, AUTH_COOKIE_NAME } from '$lib/server/postgres-auth';
 
 export interface DecodedJwt {
   sub: string;
@@ -194,7 +194,7 @@ async function assertSessionActive(userId: string, sessionId: string, platformEn
   if (!SESSION_ID_RE.test(sessionId)) throw new Error('SESSION_INVALID');
   let res: any;
   try {
-    res = await executeYugabyteSql(
+    res = await executePostgresSql(
       `SELECT revoked_at IS NULL AND expires_at > now() AS active,
               (SELECT COALESCE(ar.role, '') || '|' || COALESCE(ar.suspended, false)::text
                  FROM public.access_roles ar WHERE ar.user_id = $1 LIMIT 1) AS role_fp
@@ -203,7 +203,7 @@ async function assertSessionActive(userId: string, sessionId: string, platformEn
       platformEnv
     );
   } catch (err: any) {
-    console.error('[SESSION_YUGABYTE_READ_ERROR]', err?.message || err);
+    console.error('[SESSION_POSTGRES_READ_ERROR]', err?.message || err);
     throw new Error('SESSION_DB_UNAVAILABLE', { cause: err });
   }
   if (!res.rows?.[0] || res.rows[0].active !== true) throw new Error('SESSION_REVOKED');
@@ -291,7 +291,7 @@ export async function resolveSessionData(
       let unreadCount = 0;
 
       try {
-        const ybRes = await executeYugabyteSql(
+        const ybRes = await executePostgresSql(
           `SELECT 
              (SELECT row_to_json(m) FROM (SELECT * FROM members WHERE id = $1 LIMIT 1) m) AS profile,
              (SELECT row_to_json(r) FROM (SELECT role, suspended FROM access_roles WHERE user_id = $1 LIMIT 1) r) AS role,
@@ -327,7 +327,7 @@ export async function resolveSessionData(
         // A revoked session must never be downgraded to a warning; a database
         // outage must never authorize a protected session either.
         if (err?.message === 'SESSION_REVOKED') throw err;
-        console.error('[SESSION_YUGABYTE_READ_ERROR]', err?.message || err);
+        console.error('[SESSION_POSTGRES_READ_ERROR]', err?.message || err);
         throw new Error('SESSION_DB_UNAVAILABLE', { cause: err });
       }
 

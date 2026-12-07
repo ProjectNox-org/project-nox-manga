@@ -1,4 +1,4 @@
-import { getAuthSecret } from '$lib/server/yugabyte-auth';
+import { getAuthSecret } from '$lib/server/postgres-auth';
 
 type Limiter = { limit(input: { key: string }): Promise<{ success: boolean }> };
 type Decision = 'allow' | 'limited' | 'unavailable';

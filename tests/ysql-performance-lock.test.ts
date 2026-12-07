@@ -7,19 +7,19 @@ function readRepoFile(relPath: string): string {
 }
 
 describe('YSQL & Site Performance Lock invariants', () => {
-  it('restores event.platform.env in hooks.server.ts and guards against closed YugabyteReadSession reuse', () => {
+  it('restores event.platform.env in hooks.server.ts and guards against closed PostgresReadSession reuse', () => {
     const hooks = readRepoFile('src/hooks.server.ts');
-    const yugabyte = readRepoFile('src/lib/server/yugabyte.ts');
+    const yugabyte = readRepoFile('src/lib/server/postgres.ts');
 
     expect(hooks).toContain('const previousEnv = platform?.env;');
     expect(hooks).toContain('platform.env = previousEnv;');
-    expect(yugabyte).toContain('YUGABYTE_BASE_ENV_KEY');
+    expect(yugabyte).toContain('POSTGRES_BASE_ENV_KEY');
     expect(yugabyte).toContain('existingSession && !existingSession.isClosed()');
-    expect(yugabyte).toContain("throw new Error('YUGABYTE_READ_SESSION_CLOSED')");
+    expect(yugabyte).toContain("throw new Error('POSTGRES_READ_SESSION_CLOSED')");
   });
 
   it('keeps two-stage materialized CTEs for catalog search fallback and tag filtering without scanning search_text in stage 2', () => {
-    const yugabyte = readRepoFile('src/lib/server/yugabyte.ts');
+    const yugabyte = readRepoFile('src/lib/server/postgres.ts');
 
     expect(yugabyte).toContain('const buildFallbackSql = (searchExpr: string) => `WITH matched AS MATERIALIZED');
     expect(yugabyte).toContain("concat_ws(' ', works.title, works.author, works.artist, array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' '))");

@@ -5,7 +5,7 @@ import {
   EMAIL_CHANGE_UPDATE_SQL,
   verifyEmailChangeToken
 } from '../src/lib/server/account-security';
-import { signSessionJwt } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt } from '../src/lib/server/postgres-auth';
 
 const SECRET = 'email-change-test-secret-at-least-32-chars';
 process.env.AUTH_SECRET = SECRET;

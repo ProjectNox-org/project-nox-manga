@@ -5,12 +5,12 @@ process.env.AUTH_SECRET = TEST_SECRET;
 
 const mocks = vi.hoisted(() => ({
   claimInvite: vi.fn(),
-  authenticateWithYugabyte: vi.fn(),
-  registerWithYugabyte: vi.fn(),
+  authenticateWithPostgres: vi.fn(),
+  registerWithPostgres: vi.fn(),
   setAuthCookie: vi.fn(),
   sendBrevoEmail: vi.fn(),
-  executeYugabyteSql: vi.fn(),
-  withYugabyteTransaction: vi.fn(),
+  executePostgresSql: vi.fn(),
+  withPostgresTransaction: vi.fn(),
   txQuery: vi.fn(),
   checkAuthAttemptAbuse: vi.fn(async (_input: any) => 'allowed'),
   checkCanonicalAuthSubjectAbuse: vi.fn(async (_input: any) => 'allowed')
@@ -22,25 +22,25 @@ vi.mock('$lib/server/auth-abuse-limit', () => ({
   checkCanonicalAuthSubjectAbuse: mocks.checkCanonicalAuthSubjectAbuse
 }));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    executeYugabyteSql: mocks.executeYugabyteSql,
-    withYugabyteTransaction: mocks.withYugabyteTransaction
+    executePostgresSql: mocks.executePostgresSql,
+    withPostgresTransaction: mocks.withPostgresTransaction
   };
 });
-vi.mock('$lib/server/yugabyte-auth', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte-auth')>();
+vi.mock('$lib/server/postgres-auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres-auth')>();
   return {
     ...actual,
-    authenticateWithYugabyte: mocks.authenticateWithYugabyte,
-    registerWithYugabyte: mocks.registerWithYugabyte,
+    authenticateWithPostgres: mocks.authenticateWithPostgres,
+    registerWithPostgres: mocks.registerWithPostgres,
     setAuthCookie: mocks.setAuthCookie
   };
 });
 
-import { signSessionJwt } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt } from '../src/lib/server/postgres-auth';
 import { signEmailChangeToken, verifyEmailChangeToken } from '../src/lib/server/account-security';
 import { actions, load } from '../src/routes/[auth=auth]/+page.server';
 import { GET } from '../src/routes/auth/confirm/+server';
@@ -60,7 +60,7 @@ function event(mode = 'entrar', fields: Record<string, string> = { email: 'reade
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.authenticateWithYugabyte.mockResolvedValue({
+  mocks.authenticateWithPostgres.mockResolvedValue({
     success: true,
     session: {
       user: { id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', role: 'USER' },
@@ -71,17 +71,17 @@ beforeEach(() => {
       session_id: '22222222-2222-2222-2222-222222222222'
     }
   });
-  mocks.registerWithYugabyte.mockResolvedValue({
+  mocks.registerWithPostgres.mockResolvedValue({
     success: true,
     user: { id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', role: 'USER' }
   });
-  mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+  mocks.executePostgresSql.mockImplementation(async (sql: string) => {
     if (String(sql).includes('INSERT INTO public.member_sessions')) {
       return { rowCount: 1, rows: [{ id: '22222222-2222-2222-2222-222222222222' }] };
     }
     return { rows: [] };
   });
-  mocks.withYugabyteTransaction.mockImplementation(async (_env: any, cb: any) =>
+  mocks.withPostgresTransaction.mockImplementation(async (_env: any, cb: any) =>
     cb({ query: mocks.txQuery })
   );
   mocks.txQuery.mockResolvedValue({ rowCount: 1, rows: [{ id: '11111111-1111-1111-1111-111111111111' }] });
@@ -92,7 +92,7 @@ describe('account actions', () => {
     { code: 'email_not_confirmed' },
     { status: 400, message: 'Email not confirmed' }
   ])('preserves unconfirmed-account handling for provider error variants', async (error) => {
-    mocks.authenticateWithYugabyte.mockResolvedValueOnce({ success: false, error });
+    mocks.authenticateWithPostgres.mockResolvedValueOnce({ success: false, error });
     expect(await actions.default(event())).toMatchObject({ status: 400, data: { unconfirmed: true } });
     expect(mocks.claimInvite).not.toHaveBeenCalled();
   });
@@ -110,9 +110,9 @@ describe('account actions', () => {
       AUTH_IDENTITY_RATE_LIMIT: { limit: vi.fn().mockResolvedValue({ success: true }) }
     } };
     expect(await actions.default(e)).toMatchObject({ status: 429 });
-    expect(mocks.authenticateWithYugabyte).not.toHaveBeenCalled();
-    expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.authenticateWithPostgres).not.toHaveBeenCalled();
+    expect(mocks.registerWithPostgres).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
   });
   it.each([
@@ -124,24 +124,24 @@ describe('account actions', () => {
     async (mode, badIdentifier) => {
       const e = event(mode, { email: badIdentifier, password: 'long-password' });
       expect(await actions.default(e)).toMatchObject({ status: 400 });
-      expect(mocks.authenticateWithYugabyte).not.toHaveBeenCalled();
-      expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
+      expect(mocks.authenticateWithPostgres).not.toHaveBeenCalled();
+      expect(mocks.registerWithPostgres).not.toHaveBeenCalled();
     }
   );
 
   it('never fails login on a 7-character password with a 10-character length message', async () => {
-    mocks.authenticateWithYugabyte.mockResolvedValueOnce({
+    mocks.authenticateWithPostgres.mockResolvedValueOnce({
       success: false,
       error: { message: 'E-mail, @usuário ou senha incorretos.', status: 400 }
     });
     const res = await actions.default(event('entrar', { email: 'reader@example.invalid', password: '1234567' }));
     expect(res).toMatchObject({ status: 400 });
     expect(String((res as any).data?.message || '')).not.toContain('10 caracteres');
-    expect(mocks.authenticateWithYugabyte).toHaveBeenCalledWith('reader@example.invalid', '1234567', undefined);
+    expect(mocks.authenticateWithPostgres).toHaveBeenCalledWith('reader@example.invalid', '1234567', undefined);
   });
 
   it('allows login via handle and @handle and applies canonical rate-limit when account resolves', async () => {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid' }]
     });
     const e = event('entrar', { email: '@Reader_QA', password: '1234567' });
@@ -150,10 +150,10 @@ describe('account actions', () => {
     expect(mocks.checkCanonicalAuthSubjectAbuse).toHaveBeenCalledWith(
       expect.objectContaining({ mode: 'entrar', canonicalId: '11111111-1111-1111-1111-111111111111' })
     );
-    expect(mocks.authenticateWithYugabyte).toHaveBeenCalledWith('@Reader_QA', '1234567', undefined);
+    expect(mocks.authenticateWithPostgres).toHaveBeenCalledWith('@Reader_QA', '1234567', undefined);
 
     mocks.checkCanonicalAuthSubjectAbuse.mockResolvedValueOnce('limited');
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid' }]
     });
     expect(await actions.default(event('entrar', { email: 'reader_qa', password: '1234567' }))).toMatchObject({ status: 429 });
@@ -162,15 +162,15 @@ describe('account actions', () => {
   it.each(['short', 'x'.repeat(129)])('rejects password outside limits', async (password) => {
     const e = event('cadastrar', { email: 'reader@example.invalid', password });
     expect(await actions.default(e)).toMatchObject({ status: 400 });
-    expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
+    expect(mocks.registerWithPostgres).not.toHaveBeenCalled();
   });
 
   it('claims editorial invitation only after successful password authentication', async () => {
     const e = event();
     await expect(actions.default(e)).rejects.toMatchObject({ status: 303, location: '/biblioteca' });
-    expect(mocks.authenticateWithYugabyte).toHaveBeenCalledWith('reader@example.invalid', 'long-password', undefined);
+    expect(mocks.authenticateWithPostgres).toHaveBeenCalledWith('reader@example.invalid', 'long-password', undefined);
     expect(mocks.claimInvite).toHaveBeenCalledWith(e.locals);
-    expect(mocks.authenticateWithYugabyte.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mocks.authenticateWithPostgres.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.claimInvite.mock.invocationCallOrder[0]
     );
   });
@@ -180,12 +180,12 @@ describe('account actions', () => {
     expect(await actions.default(event())).toMatchObject({ status: 429 });
     mocks.checkAuthAttemptAbuse.mockResolvedValueOnce('unavailable');
     expect(await actions.default(event())).toMatchObject({ status: 503 });
-    expect(mocks.authenticateWithYugabyte).not.toHaveBeenCalled();
+    expect(mocks.authenticateWithPostgres).not.toHaveBeenCalled();
     expect(mocks.checkAuthAttemptAbuse).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'entrar', subject: 'reader@example.invalid' }));
   });
 
   it('does not claim roles or expose provider details after invalid login', async () => {
-    mocks.authenticateWithYugabyte.mockResolvedValueOnce({
+    mocks.authenticateWithPostgres.mockResolvedValueOnce({
       success: false,
       error: { message: 'private provider detail' }
     });
@@ -196,7 +196,7 @@ describe('account actions', () => {
   });
 
   it('guides an existing unconfirmed account without exposing provider details', async () => {
-    mocks.authenticateWithYugabyte.mockResolvedValueOnce({
+    mocks.authenticateWithPostgres.mockResolvedValueOnce({
       success: false,
       error: { unconfirmed: true, message: 'Verifique seu e-mail para continuar.' }
     });
@@ -223,7 +223,7 @@ describe('account actions', () => {
       passwordConfirm: 'long-password'
     });
     expect(await actions.default(e)).toMatchObject({ success: true });
-    expect(mocks.registerWithYugabyte).toHaveBeenCalledWith(
+    expect(mocks.registerWithPostgres).toHaveBeenCalledWith(
       'reader@example.invalid',
       'long-password',
       'reader_qa',
@@ -285,7 +285,7 @@ describe('account actions', () => {
       )
     ).toMatchObject({ status: 400 });
 
-    expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
+    expect(mocks.registerWithPostgres).not.toHaveBeenCalled();
   });
 
   it('requires a username before attempting registration', async () => {
@@ -300,7 +300,7 @@ describe('account actions', () => {
       status: 400,
       data: { message: 'Informe um @handle para criar sua conta.' }
     });
-    expect(mocks.registerWithYugabyte).not.toHaveBeenCalled();
+    expect(mocks.registerWithPostgres).not.toHaveBeenCalled();
   });
 
   it('shows confirmed-email notice when redirected with confirmado=1', () => {
@@ -331,7 +331,7 @@ describe('confirmation callback', () => {
       },
       TEST_SECRET
     );
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ id: '11111111-1111-1111-1111-111111111111', encrypted_password: null, updated_at: 'initial' }]
     });
     e.url = new URL(
@@ -384,7 +384,7 @@ describe('password recovery for accounts without a stored password', () => {
   const updatedAt = new Date('2026-11-29T12:34:56.789Z');
 
   async function issueRecoveryToken(row: Record<string, unknown>) {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ id: USER_ID, email: 'reader@example.invalid', ...row }]
     });
     expect(await actions.default(event('recuperar'))).toMatchObject({ success: true });
@@ -397,7 +397,7 @@ describe('password recovery for accounts without a stored password', () => {
   it('uses a canonical fingerprint so a Date/ISO updated_at still confirms', async () => {
     const token = await issueRecoveryToken({ encrypted_password: null, updated_at: updatedAt });
 
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ encrypted_password: null, updated_at: updatedAt }]
     });
     const e = event();
@@ -408,7 +408,7 @@ describe('password recovery for accounts without a stored password', () => {
   it('invalidates the link once updated_at changed', async () => {
     const token = await issueRecoveryToken({ encrypted_password: null, updated_at: updatedAt });
 
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ encrypted_password: null, updated_at: new Date('2026-11-29T13:00:00.000Z') }]
     });
     const e = event();
@@ -468,7 +468,7 @@ describe('email-change confirmation links', () => {
     expect(page.status).toBe(200);
     expect(await page.text()).toContain('name="token"');
     // Prefetch/scanning only renders the form: no UPDATE is issued by GET.
-    expect(mocks.withYugabyteTransaction).not.toHaveBeenCalled();
+    expect(mocks.withPostgresTransaction).not.toHaveBeenCalled();
   });
 
   it('applies the change only on POST with the bound account state', async () => {
@@ -520,7 +520,7 @@ describe('email-change confirmation links', () => {
 
   it('fails closed when the DB transaction is unavailable', async () => {
     const token = await signEmailChangeToken(STATE, undefined);
-    mocks.withYugabyteTransaction.mockRejectedValueOnce(new Error('YUGABYTE_TRANSACTION_UNAVAILABLE'));
+    mocks.withPostgresTransaction.mockRejectedValueOnce(new Error('POSTGRES_TRANSACTION_UNAVAILABLE'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const e = event('confirmar', { token });
     e.url = new URL('https://nox.invalid/auth/confirm-email');
@@ -546,7 +546,7 @@ describe('email-change confirmation links', () => {
 
 describe('direct auth emails use the official template identity', () => {
   it('resend confirmation sends an official subject, HTML and plain-text part with the token link', async () => {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', email_confirmed_at: null }]
     });
 
@@ -567,7 +567,7 @@ describe('direct auth emails use the official template identity', () => {
   });
 
   it('password recovery sends an official subject, HTML and plain-text part with the token link', async () => {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ id: '11111111-1111-1111-1111-111111111111', email: 'reader@example.invalid', encrypted_password: null, updated_at: new Date() }]
     });
 

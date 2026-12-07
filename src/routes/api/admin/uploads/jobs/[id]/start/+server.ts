@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { editor } from '$lib/server/db';
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 import { ensureManualUploadWorkerBooted, kickManualUploadWorker } from '$lib/server/manual-upload-worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,7 +19,7 @@ export const POST = async ({ params, request, locals, platform }: any) => {
     ? body.selectedChapterIds.filter((id: unknown) => typeof id === 'string' && UUID_RE.test(id))
     : [];
 
-  const result = await withYugabyteTransaction(platform?.env, async (client) => {
+  const result = await withPostgresTransaction(platform?.env, async (client) => {
     const jobRes = await client.query(
       `SELECT id, created_by, status FROM public.manual_upload_jobs WHERE id = $1::uuid FOR UPDATE`,
       [jobId]

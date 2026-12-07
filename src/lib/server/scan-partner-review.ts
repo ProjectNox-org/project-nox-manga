@@ -1,4 +1,4 @@
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
@@ -25,7 +25,7 @@ export async function decidePartnerRequest(
   args: { requestId: string; reviewerId: string; action: 'APPROVE' | 'REJECT'; reason: string | null; meta: { logo_id?: string | null; banner_id?: string | null } }
 ): Promise<PartnerDecision> {
   try {
-    return await withYugabyteTransaction(env, async (db: any) => {
+    return await withPostgresTransaction(env, async (db: any) => {
       const { rows: [req] } = await db.query(
         `SELECT id, user_id, scan_name, scan_slug, description, website, discord, status
          FROM public.scan_partner_requests WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,

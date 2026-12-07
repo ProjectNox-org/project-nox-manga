@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
+  executePostgresSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
   createScanNotification: vi.fn(async () => ({ notificationId: 'notif-1', deduped: false, emailQueued: true }))
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql
 }));
 
 vi.mock('$lib/server/scan-notifications', () => ({
@@ -168,12 +168,12 @@ describe('P0 Reopening — Code Architecture & Guardrails Verification', () => {
 
 describe('P0 Reopening — Pipeline Notification Dispatchers', () => {
   beforeEach(() => {
-    mocks.executeYugabyteSql.mockReset();
+    mocks.executePostgresSql.mockReset();
     mocks.createScanNotification.mockReset();
   });
 
   it('matches Typer / Typeset and Clean / Redraw aliases cleanly in findEligibleUsersForWorkflowStage', async () => {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [
         {
           user_id: 'u-typer',
@@ -206,7 +206,7 @@ describe('P0 Reopening — Pipeline Notification Dispatchers', () => {
 
   it('notifies eligible members on releaseStage and chapter contributors on publishProductionChapter', async () => {
     // 1. releaseStage -> query stage, context, eligible members
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [
           {
@@ -245,7 +245,7 @@ describe('P0 Reopening — Pipeline Notification Dispatchers', () => {
     mocks.createScanNotification.mockClear();
 
     // 2. publish -> context + contributors excluding actor
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [{ chapter_number: 10, chapter_label: null, work_title: 'Obra Teste', scan_name: 'Scan QA', scan_slug: 'scan-qa' }],
         rowCount: 1

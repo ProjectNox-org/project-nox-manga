@@ -1,6 +1,6 @@
 import { json, isHttpError } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { RateLimitError, storeImage } from '$lib/server/media';
 import {
   ALLOWED_SCAN_MEDIA_MIMES,
@@ -77,7 +77,7 @@ export const POST: RequestHandler = async ({ request, locals, url, platform }) =
 
   // Authorize Scan OWNER / ADMIN / MANAGER or platform ADMIN
   if (locals.role !== 'ADMIN') {
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
        LIMIT 1`,

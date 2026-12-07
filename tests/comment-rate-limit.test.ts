@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkCommentPostLimit } from '../src/lib/server/comment-rate-limit';
 import { POST } from '../src/routes/api/action/+server';
-import * as yugabyte from '../src/lib/server/yugabyte';
+import * as yugabyte from '../src/lib/server/postgres';
 
 describe('comment post guard', () => {
   it('uses the authenticated identity and distinguishes success and denial', async () => {
@@ -22,7 +22,7 @@ describe('comment post guard', () => {
     [{ COMMENT_POST_RATE_LIMITER: { limit: vi.fn().mockResolvedValue({ success: false }) } }, 429],
     [{}, 503]
   ])('blocks before chapter lookup or any SQL when denied or unavailable', async (env, status) => {
-    const sql = vi.spyOn(yugabyte, 'executeYugabyteSql');
+    const sql = vi.spyOn(yugabyte, 'executePostgresSql');
     const request = new Request('https://projectnox.org/api/action', {
       method: 'POST',
       body: JSON.stringify({ scope: 'member', action: 'comment', data: { body: 'hello', chapter_id: 'chapter' } })
@@ -33,7 +33,7 @@ describe('comment post guard', () => {
   });
 
   it('preserves posting when the limiter allows the authenticated reader', async () => {
-    const sql = vi.spyOn(yugabyte, 'executeYugabyteSql').mockResolvedValue({
+    const sql = vi.spyOn(yugabyte, 'executePostgresSql').mockResolvedValue({
       rows: [{ id: 'comment-1', user_id: 'reader-1', work_id: 'work-1', body: 'hello' }],
       rowCount: 1
     });

@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { enrichInvitesWithPositions } from '$lib/server/scan-invites';
-import { executeYugabyteSql, withYugabyteLkg, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresLkg, withPostgresReadSession } from '$lib/server/postgres';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ locals, url, platform }) => {
@@ -15,9 +15,9 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     return json({ error: 'Missing scan_id or module' }, { status: 400 });
   }
 
-  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+  return withPostgresReadSession(platform?.env, async (sessionEnv) => {
   // 1. Verify membership and role in this scan
-  const memberRes = await executeYugabyteSql<{ role: string }>(
+  const memberRes = await executePostgresSql<{ role: string }>(
     `SELECT role FROM public.scan_members
      WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
     [scanId, locals.user.id],
@@ -37,14 +37,14 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   switch (moduleName) {
     case 'recruitment': {
       const [posRes, openRes, appRes, qRes, aRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT position.* FROM public.scan_positions position
            WHERE position.scan_id = $1 AND (position.is_active = true OR $2::boolean)
            ORDER BY position.display_order ASC`,
           [scanId, canManageRecruitment],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT opening.*,
              CASE WHEN position.id IS NULL THEN NULL ELSE jsonb_build_object(
                'id', position.id, 'name', position.name, 'description', position.description,
@@ -57,7 +57,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId, canManageRecruitment],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT application.*,
              CASE WHEN position.id IS NULL THEN NULL ELSE jsonb_build_object(
                'id', position.id, 'name', position.name, 'description', position.description,
@@ -79,13 +79,13 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT question.* FROM public.scan_recruitment_questions question
            WHERE question.scan_id = $1 ORDER BY question.display_order ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT answer.*,
              CASE WHEN question.id IS NULL THEN NULL ELSE jsonb_build_object(
                'id', question.id, 'question', question.question,
@@ -122,19 +122,19 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'knowledge': {
       const [wikiRes, glossRes, refRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT wiki_page.* FROM public.scan_wiki_pages wiki_page
            WHERE wiki_page.scan_id = $1 ORDER BY wiki_page.is_pinned DESC, wiki_page.title ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT glossary_entry.* FROM public.work_glossary_entries glossary_entry
            WHERE glossary_entry.scan_id = $1 ORDER BY glossary_entry.source_term ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT work_reference.* FROM public.work_references work_reference
            WHERE work_reference.scan_id = $1 ORDER BY work_reference.created_at DESC`,
           [scanId],
@@ -150,20 +150,20 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'academy': {
       const [tutRes, attRes, posRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT tutorial.* FROM public.scan_academy_tutorials tutorial
            WHERE tutorial.scan_id = $1 ORDER BY tutorial.display_order ASC, tutorial.created_at ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT attachment.* FROM public.scan_attachments attachment
            WHERE attachment.scan_id = $1 AND attachment.context_type = 'TUTORIAL'
            ORDER BY attachment.created_at ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT position.* FROM public.scan_positions position
            WHERE position.scan_id = $1 AND position.is_active = true
            ORDER BY position.display_order ASC`,
@@ -179,7 +179,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'activity': {
-      const res = await executeYugabyteSql(
+      const res = await executePostgresSql(
         `SELECT activity.*, jsonb_build_object('id', member.id, 'username', member.username,
            'display_name', member.display_name, 'avatar_id', member.avatar_id,
            'avatar_crop', member.avatar_crop, 'avatar_frame_id', member.avatar_frame_id) AS members
@@ -193,7 +193,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'staff_notes': {
-      const res = await executeYugabyteSql(
+      const res = await executePostgresSql(
         `SELECT note.id, note.scan_id, note.user_id, note.parent_id, note.body,
            note.is_pinned, note.created_at, note.updated_at,
            jsonb_build_object('id', member.id, 'username', member.username,
@@ -217,13 +217,13 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'settings': {
       const [intRes, trRes, incRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT integration.* FROM public.scan_integrations integration
            WHERE integration.scan_id = $1 ORDER BY integration.created_at DESC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT transfer_request.*,
              jsonb_build_object('id', sender.id, 'username', sender.username, 'display_name', sender.display_name) AS from_user,
              jsonb_build_object('id', receiver.id, 'username', receiver.username, 'display_name', receiver.display_name) AS to_user
@@ -234,7 +234,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT transfer_request.*,
              jsonb_build_object('id', scan.id, 'name', scan.name, 'slug', scan.slug) AS scans,
              jsonb_build_object('id', sender.id, 'username', sender.username, 'display_name', sender.display_name) AS from_user
@@ -259,7 +259,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
         return json({ error: 'Forbidden' }, { status: 403 });
       }
       const [categoriesRes, channelsRes, posRes, membersRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT cat.*,
              (SELECT count(*)::int FROM public.scan_channels ch WHERE ch.category_id = cat.id AND COALESCE(ch.is_archived, false) = false) AS channel_count
            FROM public.scan_chat_categories cat
@@ -268,7 +268,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ).catch(() => ({ rows: [] as any[] })),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT c.*, cat.name AS category_name, cat.display_order AS category_order,
              (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
            FROM public.scan_channels c
@@ -278,14 +278,14 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT position.* FROM public.scan_positions position
            WHERE position.scan_id = $1
            ORDER BY position.display_order ASC, position.name ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT sm.user_id AS id, sm.role, m.username, m.display_name
            FROM public.scan_members sm
            JOIN public.members m ON m.id = sm.user_id
@@ -304,10 +304,10 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'catalog_works': {
-      const res = await withYugabyteLkg(
+      const res = await withPostgresLkg(
         'scan_catalog_works_top100',
         () =>
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT id, title, slug, cover_id FROM public.works
              WHERE published = true ORDER BY title LIMIT 100`,
             [],
@@ -323,7 +323,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       const workId = url.searchParams.get('work_id');
       if (!workId) return json({ error: 'Missing work_id' }, { status: 400 });
       const [pubRes, prodRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT c.id, c.number, c.title, c.published_at, c.views_total,
                   EXISTS(SELECT 1 FROM public.chapter_scans cs WHERE cs.chapter_id = c.id AND cs.scan_id = $1) as is_scan_chapter
            FROM public.chapters c
@@ -332,7 +332,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId, workId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT spc.id, spc.chapter_number, spc.chapter_title, spc.status,
                   spc.current_stage_slug, spc.target_chapter_id, spc.updated_at
            FROM public.scan_production_chapters spc
@@ -350,7 +350,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'team_invites': {
       const [invitesRes, posRes] = await Promise.all([
-        executeYugabyteSql<any>(
+        executePostgresSql<any>(
           `SELECT invite.* FROM public.scan_invites invite
            WHERE invite.scan_id = $1 AND invite.revoked = false
              AND invite.used_at IS NULL AND invite.expires_at > now()
@@ -358,7 +358,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql<{
+        executePostgresSql<{
           id: string;
           name: string;
           description: string | null;
@@ -382,7 +382,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'obras_metadata': {
       const [projRes, catRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT request.*,
                   jsonb_build_object(
                     'id', work.id,
@@ -396,10 +396,10 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        withYugabyteLkg(
+        withPostgresLkg(
           'scan_catalog_works_top100',
           () =>
-            executeYugabyteSql(
+            executePostgresSql(
               `SELECT id, title, slug, cover_id FROM public.works
                WHERE published = true ORDER BY title LIMIT 100`,
               [],
@@ -414,7 +414,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'mural': {
       const [postsRes, commentsRes, reactionsRes, attachmentsRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT post.*, jsonb_build_object('id', author.id, 'username', author.username,
              'display_name', author.display_name, 'avatar_id', author.avatar_id,
              'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id) AS author
@@ -424,7 +424,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT comment.*, jsonb_build_object('id', author.id, 'username', author.username,
              'display_name', author.display_name, 'avatar_id', author.avatar_id,
              'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id) AS author
@@ -434,13 +434,13 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT reaction.* FROM public.scan_mural_reactions reaction
            WHERE reaction.scan_id = $1`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT attachment.* FROM public.scan_attachments attachment
            WHERE attachment.scan_id = $1 ORDER BY attachment.created_at ASC`,
           [scanId],
@@ -457,13 +457,13 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'queue_metadata': {
       const [overridesRes, creditsRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT override.* FROM public.scan_work_workflow_overrides override
            WHERE override.scan_id = $1`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT credit.* FROM public.chapter_credit_snapshots credit
            WHERE credit.scan_id = $1 ORDER BY credit.role_order ASC`,
           [scanId],
@@ -478,7 +478,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'pipeline_files': {
       const [filesRes, notesRes, qcRes, unreadRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT pf.*, ws.slug AS workflow_stage_slug, ws.name AS stage_name,
                   jsonb_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name) AS uploader
            FROM public.scan_production_files pf
@@ -489,7 +489,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT n.*,
                   jsonb_build_object(
                     'id', a.id, 'username', a.username, 'display_name', a.display_name,
@@ -506,12 +506,12 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT * FROM public.scan_chapter_qc_issues WHERE scan_id = $1 ORDER BY page_number ASC, created_at ASC`,
           [scanId],
           sessionEnv
         ),
-        executeYugabyteSql<{ cnt: number }>(
+        executePostgresSql<{ cnt: number }>(
           `SELECT count(*)::int AS cnt FROM public.scan_notifications WHERE scan_id = $1 AND user_id = $2 AND is_read = false`,
           [scanId, locals.user.id],
           sessionEnv
@@ -527,14 +527,14 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
 
     case 'inbox': {
       const [notifRes, unreadRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT * FROM public.scan_notifications
            WHERE scan_id = $1 AND user_id = $2
            ORDER BY created_at DESC LIMIT 100`,
           [scanId, locals.user.id],
           sessionEnv
         ),
-        executeYugabyteSql<{ cnt: number }>(
+        executePostgresSql<{ cnt: number }>(
           `SELECT count(*)::int AS cnt FROM public.scan_notifications WHERE scan_id = $1 AND user_id = $2 AND is_read = false`,
           [scanId, locals.user.id],
           sessionEnv

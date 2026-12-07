@@ -1,6 +1,6 @@
 // Contract requirement: ilike('search_text'
 import { withTimeout } from '$lib/server/resilience';
-import { executeYugabyteSql, fetchCatalogFromYugabyte } from '$lib/server/yugabyte';
+import { executePostgresSql, fetchCatalogFromPostgres } from '$lib/server/postgres';
 
 const CATALOGO_CACHE_TTL_MS = 300_000;
 const CATALOGO_FILTERED_TTL_MS = 120_000;
@@ -28,7 +28,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
     if (tag.trim().length > 0) activities.push({ type: 'TAG_FILTER_USED', key: 'tag_filter' });
     if (sort === 'views') activities.push({ type: 'MOST_READ_CHECKED', key: 'sort_views' });
     if (activities.length > 0) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key)
          SELECT $1, a.t, a.k
          FROM unnest($2::text[], $3::text[]) AS a(t, k)
@@ -116,7 +116,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
 
   const runQuery = async () => {
     return withTimeout(
-      fetchCatalogFromYugabyte(
+      fetchCatalogFromPostgres(
         {
           q,
           tag: tag || undefined,
@@ -131,7 +131,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
       ),
       6000,
       { works: [], total: 0, hasMore: false, isDegraded: true },
-      'catalogo_yugabyte_catalog'
+      'catalogo_postgres_catalog'
     );
   };
 

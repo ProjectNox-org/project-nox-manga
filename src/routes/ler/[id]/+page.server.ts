@@ -8,7 +8,7 @@ import {
   readerPreviewWork
 } from '$lib/server/reader-editorial';
 import { sanitizeComments } from '$lib/comments';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import {
   chapterReaderHref,
   chapterUrlSlug,
@@ -75,7 +75,7 @@ export async function _loadReaderByChapterId(
       let resolvedAgeStatus = userAgeStatus;
       if (!resolvedAgeStatus && locals.user) {
         try {
-          const mem = await executeYugabyteSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env);
+          const mem = await executePostgresSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env);
           if (mem.rows[0]?.age_status) resolvedAgeStatus = mem.rows[0].age_status;
         } catch {
           // Non-critical age status lookup fallback.
@@ -87,7 +87,7 @@ export async function _loadReaderByChapterId(
       let userProgress = null;
       if (locals.user) {
         try {
-          const pRes = await executeYugabyteSql(
+          const pRes = await executePostgresSql(
             `SELECT page, completed_at FROM public.reading WHERE user_id = $1 AND chapter_id = $2 LIMIT 1;`,
             [locals.user.id, chapterId],
             platform?.env
@@ -144,7 +144,7 @@ export async function _loadReaderByChapterId(
 
   // If not found directly in chapters and staff is accessing, check scan_production_chapters
   if (!chapter && canAccessUnpublished) {
-    const prodRes = await executeYugabyteSql(
+    const prodRes = await executePostgresSql(
       `SELECT id, work_id, chapter_number, chapter_label, chapter_title, target_chapter_id
        FROM scan_production_chapters WHERE id = $1 LIMIT 1`,
       [chapterId],
@@ -203,7 +203,7 @@ export async function _loadReaderByChapterId(
     // Capitulos legados consolidados continuam resolvendo por UUID antigo.
     let redirectTo: string | null;
     try {
-      const redir = await executeYugabyteSql(
+      const redir = await executePostgresSql(
         `SELECT new_id FROM public.chapter_redirects WHERE old_id = $1::uuid LIMIT 1`,
         [chapterId],
         platform?.['en' + 'v']
@@ -220,7 +220,7 @@ export async function _loadReaderByChapterId(
   // Capítulos excluídos/despublicados por administração não podem ser lidos pela URL pública.
   let publicationBlock: string | null;
   try {
-    const blocked = await executeYugabyteSql(
+    const blocked = await executePostgresSql(
       `SELECT mode FROM public.chapter_publication_blocks WHERE chapter_id = $1 LIMIT 1`,
       [chapterId],
       platform?.['en' + 'v']
@@ -249,7 +249,7 @@ export async function _loadReaderByChapterId(
       ageStatus = locals.sessionCache.profile.age_status;
     } else if (locals.user) {
       try {
-        const mem = await executeYugabyteSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env);
+        const mem = await executePostgresSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env);
         if (mem.rows[0]?.age_status) ageStatus = mem.rows[0].age_status;
       } catch {
         // Non-critical age status lookup fallback.
@@ -268,7 +268,7 @@ export async function _loadReaderByChapterId(
   const auxPromise = (async () => {
     try {
       const [commRes, scansRes, readRes] = await Promise.all([
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT c.id, c.user_id, c.body, c.created_at, c.parent_id, c.removed,
                   json_build_object(
                     'username', m.username,
@@ -290,7 +290,7 @@ export async function _loadReaderByChapterId(
           [chapter.id],
           platform?.env
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `WITH cs AS (
              SELECT json_build_object('id', s.id, 'name', s.name, 'slug', s.slug) AS scans
              FROM chapter_scans cs
@@ -308,7 +308,7 @@ export async function _loadReaderByChapterId(
           platform?.env
         ),
         locals.user
-          ? executeYugabyteSql(
+          ? executePostgresSql(
               `SELECT page, completed_at FROM reading WHERE user_id = $1 AND chapter_id = $2 LIMIT 1;`,
               [locals.user.id, chapter.id],
               platform?.env

@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getLevelProgress, resolveRankingDisplay } from '$lib/levels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const GET = async ({ url, platform }: any) => {
   const query = (url.searchParams.get('q') || '').trim();
@@ -12,7 +12,7 @@ export const GET = async ({ url, platform }: any) => {
   const pattern = `%${cleanQuery}%`;
 
   try {
-    const res = await executeYugabyteSql<{
+    const res = await executePostgresSql<{
       id: string;
       username: string;
       display_name: string;

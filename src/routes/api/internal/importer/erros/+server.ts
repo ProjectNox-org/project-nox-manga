@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { ERROR_TASK_SQL, PATTERN_SQL, RATE_LIMIT_SQL, UNSAFE_REASON_SQL, retryBlocker, errorKind } from '$lib/importer-errors';
@@ -108,7 +108,7 @@ export const GET = async ({ locals, platform, url }: any) => {
   try {
     const cacheKey = `erros:${params.map((v) => v ?? '').join('|')}`;
     const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, cacheKey, 12_000, async () => {
-      const { rows } = await executeYugabyteSql(SQL, params, platform?.env);
+      const { rows } = await executePostgresSql(SQL, params, platform?.env);
       const row = rows[0] || {};
       const nowMs = Date.now();
       const all = (row.items || []) as any[];

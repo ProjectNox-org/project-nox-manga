@@ -1,7 +1,7 @@
 // Contract requirement: ilike('search_text'
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth } from '$lib/server/mihon';
-import { fetchCatalogFromYugabyte } from '$lib/server/yugabyte';
+import { fetchCatalogFromPostgres } from '$lib/server/postgres';
 
 export const GET = async ({ request, url, platform }: any) => {
   const auth = await verifyMihonAuth(request, platform?.env);
@@ -14,7 +14,7 @@ export const GET = async ({ request, url, platform }: any) => {
 
   const offset = (page - 1) * limit;
 
-  const catalogRes = await fetchCatalogFromYugabyte(
+  const catalogRes = await fetchCatalogFromPostgres(
     {
       q: search || undefined,
       status: status && ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'].includes(status) ? status : undefined,

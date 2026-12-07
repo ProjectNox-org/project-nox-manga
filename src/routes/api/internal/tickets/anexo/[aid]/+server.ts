@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { canModerateCommunity } from '$lib/server/admin-rbac';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { buildVaultFileResponse, statVaultObject } from '$lib/server/private-vault';
 import { UUID_RE } from '$lib/server/report-tickets';
 
@@ -11,7 +11,7 @@ export const GET = async ({ locals, params, request, platform }: any) => {
     return json({ error: 'Seu cargo não tem acesso a anexos de tickets.' }, { status: 403 });
   }
   if (!UUID_RE.test(params.aid)) return json({ error: 'ID de anexo inválido.' }, { status: 400 });
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     `SELECT t.original_filename, t.mime_type, t.storage_reference
        FROM public.report_attachments t JOIN public.reports r ON r.id = t.report_id
       WHERE t.id = $1 AND t.deleted_at IS NULL AND r.deleted_at IS NULL

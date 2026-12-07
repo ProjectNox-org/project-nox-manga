@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 // Mirrors production PG18 (2026-12-03): reports/scan_partner_requests lack deleted_at.
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string) => {
     if (sql.includes('deleted_at')) throw new Error('column "deleted_at" does not exist');
     return { rows: [] };
   },

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { buildVaultFileResponse, statVaultObject } from '$lib/server/private-vault';
 import {
   canUserAccessChannel,
@@ -17,7 +17,7 @@ export const GET = async ({ locals, params, url, request, platform }: any) => {
     return json({ error: 'Autenticação necessária' }, { status: 401 });
   }
 
-  const lookup = await executeYugabyteSql<any>(
+  const lookup = await executePostgresSql<any>(
     `SELECT * FROM public.scan_attachments WHERE id = $1 LIMIT 1`,
     [params.id],
     platform?.env
@@ -32,7 +32,7 @@ export const GET = async ({ locals, params, url, request, platform }: any) => {
   if (!isGlobalAdmin) {
     const member =
       (
-        await executeYugabyteSql<{ role: string }>(
+        await executePostgresSql<{ role: string }>(
           `SELECT role FROM public.scan_members
            WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
            LIMIT 1`,
@@ -54,7 +54,7 @@ export const GET = async ({ locals, params, url, request, platform }: any) => {
       String(attachment.context_type || '').toUpperCase() === 'SCAN_CHAT' &&
       UUID.test(String(attachment.context_id || ''))
     ) {
-      const chRes = await executeYugabyteSql<any>(
+      const chRes = await executePostgresSql<any>(
         `SELECT * FROM public.scan_channels WHERE id = $1 AND scan_id = $2 LIMIT 1`,
         [attachment.context_id, attachment.scan_id],
         platform?.env
@@ -65,14 +65,14 @@ export const GET = async ({ locals, params, url, request, platform }: any) => {
       }
       let cat: any = null;
       if (ch.inherit_category_permissions !== false && ch.category_id) {
-        const cr = await executeYugabyteSql<any>(
+        const cr = await executePostgresSql<any>(
           `SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
           [ch.category_id, attachment.scan_id],
           platform?.env
         ).catch(() => ({ rows: [] as any[] }));
         cat = cr.rows[0] || null;
       }
-      const posRes = await executeYugabyteSql<{ position_id: string }>(
+      const posRes = await executePostgresSql<{ position_id: string }>(
         `SELECT position_id FROM public.scan_member_positions
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
         [attachment.scan_id, locals.user.id],

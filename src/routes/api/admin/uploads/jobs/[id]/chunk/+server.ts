@@ -2,7 +2,9 @@ import { json, error } from '@sveltejs/kit';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { editor } from '$lib/server/db';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
+import { validateSafeStagingSubpath } from '$lib/server/storage-admission';
+import { resolveManualUploadRootDir } from '$lib/server/manual-upload-worker';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
@@ -43,7 +45,7 @@ export const PUT = async ({ params, request, url, locals, platform }: any) => {
   const offset = Number(url.searchParams.get('offset') ?? -1);
   if (!Number.isInteger(offset) || offset < 0) error(400, 'Offset do chunk inválido.');
 
-  const jobRes = await executeYugabyteSql<{
+  const jobRes = await executePostgresSql<{
     id: string;
     created_by: string;
     status: string;
@@ -74,8 +76,14 @@ export const PUT = async ({ params, request, url, locals, platform }: any) => {
     error(400, 'O pedaço enviado ultrapassa o tamanho declarado do arquivo.');
   }
 
-  const destPath = path.join(job.staging_path, 'source.zip');
-  await fsp.mkdir(job.staging_path, { recursive: true, mode: 0o700 });
+  let safeDir = '';
+  try {
+    safeDir = validateSafeStagingSubpath(resolveManualUploadRootDir(), job.staging_path);
+  } catch {
+    error(400, 'Caminho de staging inválido.');
+  }
+  const destPath = path.join(safeDir, 'source.zip');
+  await fsp.mkdir(safeDir, { recursive: true, mode: 0o700 });
   const handle = await fsp.open(destPath, 'r+').catch(() => fsp.open(destPath, 'w+'));
   try {
     await handle.write(buf, 0, buf.byteLength, offset);
@@ -84,7 +92,7 @@ export const PUT = async ({ params, request, url, locals, platform }: any) => {
   }
 
   const uploadedBytes = Math.min(Number(job.source_size_bytes), offset + buf.byteLength);
-  await executeYugabyteSql(
+  await executePostgresSql(
     `UPDATE public.manual_upload_jobs SET uploaded_bytes = GREATEST(uploaded_bytes, $2), updated_at = now() WHERE id = $1`,
     [jobId, uploadedBytes],
     platform?.env

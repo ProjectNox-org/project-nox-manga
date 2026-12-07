@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { deleteTelegramObject } from '$lib/server/storage-router';
 import { checkScanUploadsBlocked } from '$lib/server/scan-maintenance';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import {
   assembleChunkSession,
   cleanupChunkSession,
@@ -37,7 +37,7 @@ function logYsqlFailure(operation: string, error: any) {
 }
 
 async function ysql<T>(platform: any, query: string, params: any[] = []) {
-  return executeYugabyteSql<T>(query, params, platform?.env);
+  return executePostgresSql<T>(query, params, platform?.env);
 }
 
 async function checkScanAccess(platform: any, scanId: string, userId: string, isGlobalAdmin: boolean) {

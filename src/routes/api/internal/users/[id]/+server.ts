@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isSiteAdminRole } from '$lib/role-labels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { MEMBER_FIELDS_SQL } from '$lib/server/members-admin';
 import { loadRecentRoleAuditLogs } from '$lib/server/admin-rbac';
 
@@ -12,12 +12,12 @@ export const GET = async ({ locals, params, platform }: any) => {
   if (!UUID_RE.test(params.id || '')) return json({ error: 'ID de membro inválido.' }, { status: 400 });
   try {
     const [member, sessions, history] = await Promise.all([
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT ${MEMBER_FIELDS_SQL} FROM public.members m LEFT JOIN public.access_roles ar ON ar.user_id = m.id WHERE m.id = $1::uuid`,
         [params.id],
         platform?.env
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT created_at, last_seen_at, expires_at, left(COALESCE(user_agent, ''), 120) AS user_agent
            FROM public.member_sessions WHERE user_id = $1::uuid AND revoked_at IS NULL AND expires_at > now()
           ORDER BY last_seen_at DESC NULLS LAST LIMIT 20`,

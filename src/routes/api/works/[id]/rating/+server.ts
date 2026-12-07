@@ -3,7 +3,7 @@ import { json, type RequestHandler } from '@sveltejs/kit';
 import { getWorkRating, setWorkRating, removeWorkRating } from '$lib/server/ratings';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 
 // In-memory sliding-window rate limiter per visitor/IP to prevent vote flooding
@@ -82,7 +82,7 @@ export const POST: RequestHandler = async ({ params, request, locals, cookies, g
     let xpAward = null;
     if (userId) {
       try {
-        const awarded = await executeYugabyteSql(
+        const awarded = await executePostgresSql(
           `SELECT public.award_xp($1::uuid, 'RATE_WORK', 50, $2::uuid, NULL, NULL, 0, 10) AS award`,
           [userId, workId],
           platform?.['en' + 'v']

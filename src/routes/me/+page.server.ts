@@ -2,11 +2,11 @@ import { redirect, fail } from '@sveltejs/kit';
 import { normalizeAvatarCrop } from '$lib/avatar';
 import { storeImage, RateLimitError } from '$lib/server/media';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { claimHandleForChange, UsernameError } from '$lib/server/username-window';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { decryptSecret, EMAIL_CHANGE_STATE_SQL, encryptSecret, generateRecoveryCodes, hashRecoveryCode, listActiveSessions, revokeAllSessions, revokeSession, signEmailChangeToken } from '$lib/server/account-security';
-import { clearAllAuthCookies } from '$lib/server/yugabyte-auth';
+import { clearAllAuthCookies } from '$lib/server/postgres-auth';
 import { createNotification } from '$lib/server/notifications';
 import { maskEmail } from '$lib/server/account-email-outbox';
 import { generateTotpSecret, totpUri, verifyTotp } from '$lib/server/totp';
@@ -75,8 +75,8 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
       invRes,
       metricsRes
     ] = await Promise.all([
-      executeYugabyteSql(`SELECT * FROM public.members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
-      executeYugabyteSql(
+      executePostgresSql(`SELECT * FROM public.members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
+      executePostgresSql(
         `SELECT l.*, row_to_json(w.*) AS works
          FROM public.library l
          JOIN public.works w ON w.id = l.work_id
@@ -85,7 +85,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
         [locals.user.id],
         platform?.env
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT r.chapter_id, c.work_id, r.page, r.max_page, r.completed_at, r.updated_at,
                 c.id AS chapter_catalog_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
                 c.canonical_chapter_key, c.chapter_order_key, c.title AS chapter_title,
@@ -102,13 +102,13 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
         [locals.user.id],
         platform?.env
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT * FROM public.notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50;`,
         [locals.user.id],
         platform?.env
       ),
-      executeYugabyteSql(`SELECT * FROM public.achievements WHERE retired_at IS NULL ORDER BY order_index ASC;`, [], platform?.env),
-      executeYugabyteSql(
+      executePostgresSql(`SELECT * FROM public.achievements WHERE retired_at IS NULL ORDER BY order_index ASC;`, [], platform?.env),
+      executePostgresSql(
         `SELECT ma.achievement_id, ma.unlocked_at
          FROM public.member_achievements ma
          JOIN public.achievements a ON a.id = ma.achievement_id
@@ -116,7 +116,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
         [locals.user.id],
         platform?.env
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT mi.item_id, mi.origin, mi.acquired_at, row_to_json(si.*) AS shop_items
          FROM public.member_inventory mi
          LEFT JOIN public.shop_items si ON si.id = mi.item_id
@@ -125,7 +125,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
         [locals.user.id],
         platform?.env
       ),
-      executeYugabyteSql<{ metrics: Record<string, number>; baseline: Record<string, number> | null }>(
+      executePostgresSql<{ metrics: Record<string, number>; baseline: Record<string, number> | null }>(
         `SELECT public.achievement_metrics($1, r.reset_at) AS metrics,
                 r.baseline
          FROM (SELECT 1) AS dummy
@@ -147,7 +147,7 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
       resetBaseline = metricsRes.rows?.[0]?.baseline || null;
     }
   } catch (ybErr) {
-    console.warn('ME_LOAD_YUGABYTE_ERROR', ybErr);
+    console.warn('ME_LOAD_POSTGRES_ERROR', ybErr);
   }
 
   const rawMember =
@@ -194,13 +194,13 @@ export const load: PageServerLoad = async ({ locals, platform }: any) => {
         sessionsLoadError = true;
         return [] as any[];
       }),
-      executeYugabyteSql(`SELECT enabled_at FROM public.member_totp WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
-      executeYugabyteSql(`SELECT count(*)::int AS cnt FROM public.member_recovery_codes WHERE user_id = $1 AND used_at IS NULL;`, [locals.user.id], platform?.env).catch(() => ({ rows: [{ cnt: 0 }] })),
-      executeYugabyteSql(`SELECT email FROM auth.users WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
-      executeYugabyteSql(`SELECT new_email, expires_at FROM public.member_pending_email_changes WHERE user_id = $1 AND expires_at > now() LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
-      executeYugabyteSql(`SELECT max(changed_at) AS last_change FROM public.member_username_changes WHERE user_id = $1 AND recovery = false;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
-      executeYugabyteSql(`SELECT old_username, reserved_until FROM public.member_username_history WHERE user_id = $1 AND reclaimed_at IS NULL AND superseded_at IS NULL AND reserved_until > clock_timestamp() ORDER BY reserved_until DESC LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
-      executeYugabyteSql(`SELECT email_new_chapters, email_mentions, email_replies, email_activity, inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity FROM public.member_notification_preferences WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] }))
+      executePostgresSql(`SELECT enabled_at FROM public.member_totp WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env),
+      executePostgresSql(`SELECT count(*)::int AS cnt FROM public.member_recovery_codes WHERE user_id = $1 AND used_at IS NULL;`, [locals.user.id], platform?.env).catch(() => ({ rows: [{ cnt: 0 }] })),
+      executePostgresSql(`SELECT email FROM auth.users WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executePostgresSql(`SELECT new_email, expires_at FROM public.member_pending_email_changes WHERE user_id = $1 AND expires_at > now() LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executePostgresSql(`SELECT max(changed_at) AS last_change FROM public.member_username_changes WHERE user_id = $1 AND recovery = false;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executePostgresSql(`SELECT old_username, reserved_until FROM public.member_username_history WHERE user_id = $1 AND reclaimed_at IS NULL AND superseded_at IS NULL AND reserved_until > clock_timestamp() ORDER BY reserved_until DESC LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] })),
+      executePostgresSql(`SELECT email_new_chapters, email_mentions, email_replies, email_activity, inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity FROM public.member_notification_preferences WHERE user_id = $1 LIMIT 1;`, [locals.user.id], platform?.env).catch(() => ({ rows: [] as any[] }))
     ]);
     sessions = activeSessions || [];
     totpEnabled = Boolean(totpResult.rows?.[0]?.enabled_at);
@@ -329,7 +329,7 @@ export const actions: Actions = {
     const currentPassword = String(data.get('currentPassword') || '');
     const validation = validateUsername(String(data.get('newUsername') || ''));
 
-    const password = await executeYugabyteSql(
+    const password = await executePostgresSql(
       `SELECT 1 FROM auth.users WHERE id=$1 AND encrypted_password=crypt($2,encrypted_password)`,
       [locals.user.id, currentPassword],
       platform?.env
@@ -337,7 +337,7 @@ export const actions: Actions = {
     if (!password.rows[0]) return fail(400, { action: 'username', error: 'Senha atual incorreta.' });
     if (!validation.ok) return fail(400, { action: 'username', error: validation.reason });
 
-    const current = await executeYugabyteSql(
+    const current = await executePostgresSql(
       `SELECT username FROM public.members WHERE id=$1 LIMIT 1`,
       [locals.user.id],
       platform?.env
@@ -350,7 +350,7 @@ export const actions: Actions = {
       new Intl.DateTimeFormat('pt-BR', { dateStyle: 'long' }).format(new Date(value));
 
     try {
-      await withYugabyteTransaction(platform?.env, (client) =>
+      await withPostgresTransaction(platform?.env, (client) =>
         claimHandleForChange(client as any, { userId: locals.user.id, newHandle: validation.username })
       );
     } catch (err: any) {
@@ -399,7 +399,7 @@ export const actions: Actions = {
 
     let outcome: 'ok' | 'wrong_password';
     try {
-      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+      outcome = await withPostgresTransaction(platform?.env, async (client) => {
         const res = await client.query(
           `UPDATE auth.users
            SET encrypted_password = crypt($3, gen_salt('bf', 10)), updated_at = now()
@@ -446,7 +446,7 @@ export const actions: Actions = {
     // Fail closed: anything that is not an explicit 'allowed' (unavailable, or an
     // unexpected value) must never let the e-mail change through.
     if (abuse !== 'allowed') return fail(503, { action: 'email', error: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
-    const check = await executeYugabyteSql(
+    const check = await executePostgresSql(
       `SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint,
               EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1)) AS exists,
               (u.encrypted_password IS NOT NULL AND u.encrypted_password=crypt($3, u.encrypted_password)) AS password_ok,
@@ -496,7 +496,7 @@ export const actions: Actions = {
       console.error('[EMAIL_CHANGE_SEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
       return fail(confirmation.isRateLimit ? 429 : 503, { action: 'email', error: 'Não foi possível enviar a confirmação agora. Tente novamente em instantes.' });
     }
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.member_pending_email_changes (user_id, new_email, requested_at, expires_at)
        VALUES ($1, $2, now(), now() + interval '1 hour')
        ON CONFLICT (user_id) DO UPDATE SET new_email = EXCLUDED.new_email, requested_at = now(), expires_at = now() + interval '1 hour'`,
@@ -514,14 +514,14 @@ export const actions: Actions = {
     });
     if (abuse === 'limited') return fail(429, { action: 'email', error: 'Muitas tentativas. Aguarde um pouco e tente novamente.' });
     if (abuse !== 'allowed') return fail(503, { action: 'email', error: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
-    const pending = await executeYugabyteSql(
+    const pending = await executePostgresSql(
       `SELECT new_email FROM public.member_pending_email_changes WHERE user_id = $1 AND expires_at > now() LIMIT 1`,
       [locals.user.id],
       platform?.env
     ).catch(() => ({ rows: [] as any[] }));
     const newEmail = String(pending.rows?.[0]?.new_email || '').trim().toLowerCase();
     if (!newEmail) return fail(400, { action: 'email', error: 'Não há solicitação de troca de e-mail pendente.' });
-    const check = await executeYugabyteSql(
+    const check = await executePostgresSql(
       `SELECT u.email AS current_email, ${EMAIL_CHANGE_STATE_SQL} AS fingerprint,
               EXISTS(SELECT 1 FROM auth.users WHERE lower(email)=lower($1) AND id <> $2) AS exists,
               NULLIF(BTRIM(m.display_name), '') AS display_name,
@@ -569,7 +569,7 @@ export const actions: Actions = {
       console.error('[EMAIL_CHANGE_RESEND_FAILED]', { status: confirmation.status, rateLimited: Boolean(confirmation.isRateLimit) });
       return fail(confirmation.isRateLimit ? 429 : 503, { action: 'email', error: 'Não foi possível reenviar a confirmação agora. Tente novamente em instantes.' });
     }
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.member_pending_email_changes SET requested_at = now(), expires_at = now() + interval '1 hour' WHERE user_id = $1`,
       [locals.user.id],
       platform?.env
@@ -579,7 +579,7 @@ export const actions: Actions = {
   cancelEmailChange: async ({ locals, platform }: any) => {
     if (!locals.user) return fail(401, { action: 'email', error: 'Não autenticado.' });
     try {
-      await withYugabyteTransaction(platform?.env, async (client) => {
+      await withPostgresTransaction(platform?.env, async (client) => {
         const pendingTbl = await client.query(`SELECT to_regclass('public.member_pending_email_changes') AS tbl`).catch(() => ({ rows: [{ tbl: null }] }));
         if (pendingTbl.rows?.[0]?.tbl) {
           await client.query(`DELETE FROM public.member_pending_email_changes WHERE user_id = $1`, [locals.user.id]);
@@ -595,10 +595,10 @@ export const actions: Actions = {
   },
   start2fa: async ({ locals, platform }: any) => {
     if (!locals.user) return fail(401, { error: 'Não autenticado.' });
-    const existing = (await executeYugabyteSql(`SELECT enabled_at FROM public.member_totp WHERE user_id=$1 LIMIT 1`, [locals.user.id], platform?.env)).rows[0];
+    const existing = (await executePostgresSql(`SELECT enabled_at FROM public.member_totp WHERE user_id=$1 LIMIT 1`, [locals.user.id], platform?.env)).rows[0];
     if (existing?.enabled_at) return fail(400, { error: 'A autenticação em duas etapas já está ativa. Desative-a antes de reconfigurar.' });
     const secret = generateTotpSecret();
-    await executeYugabyteSql(`INSERT INTO public.member_totp (user_id,secret,enabled_at,failed_attempts,locked_until) VALUES ($1,$2,NULL,0,NULL) ON CONFLICT (user_id) DO UPDATE SET secret=EXCLUDED.secret,enabled_at=NULL,failed_attempts=0,locked_until=NULL`, [locals.user.id, encryptSecret(secret, platform?.env)], platform?.env);
+    await executePostgresSql(`INSERT INTO public.member_totp (user_id,secret,enabled_at,failed_attempts,locked_until) VALUES ($1,$2,NULL,0,NULL) ON CONFLICT (user_id) DO UPDATE SET secret=EXCLUDED.secret,enabled_at=NULL,failed_attempts=0,locked_until=NULL`, [locals.user.id, encryptSecret(secret, platform?.env)], platform?.env);
     const uri = totpUri({ secret, account: locals.user.email, issuer: 'Project Nox' });
     return { success: true, secret, uri, qrSvg: await QRCode.toString(uri, { type: 'svg', margin: 1, width: 220 }) };
   },
@@ -609,7 +609,7 @@ export const actions: Actions = {
     const hashedCodes = codes.map((c) => hashRecoveryCode(locals.user.id, c));
     let outcome: 'ok' | 'invalid';
     try {
-      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+      outcome = await withPostgresTransaction(platform?.env, async (client) => {
         const res = await client.query(
           `SELECT secret FROM public.member_totp WHERE user_id = $1 AND enabled_at IS NULL FOR UPDATE`,
           [locals.user.id]
@@ -660,7 +660,7 @@ export const actions: Actions = {
     if (!password || !code) return fail(400, { action: 'disable2fa', error: 'Informe a senha atual e um código de verificação ou recuperação.' });
     let outcome: 'ok' | 'invalid';
     try {
-      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+      outcome = await withPostgresTransaction(platform?.env, async (client) => {
         const res = await client.query(
           `SELECT t.secret, t.last_used_step
            FROM public.member_totp t
@@ -716,7 +716,7 @@ export const actions: Actions = {
     const hashedCodes = codes.map((c) => hashRecoveryCode(locals.user.id, c));
     let outcome: 'ok' | 'invalid' | 'not_enabled';
     try {
-      outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+      outcome = await withPostgresTransaction(platform?.env, async (client) => {
         const res = await client.query(
           `SELECT t.enabled_at
            FROM auth.users u
@@ -810,7 +810,7 @@ export const actions: Actions = {
       inapp_activity: formData.get('inapp_activity') === 'on'
     };
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.member_notification_preferences (
            user_id, email_new_chapters, email_mentions, email_replies, email_activity,
            inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity, updated_at
@@ -907,7 +907,7 @@ export const actions: Actions = {
 
     let updatedMember: any = null;
     try {
-      const ybRes = await executeYugabyteSql(
+      const ybRes = await executePostgresSql(
         `UPDATE public.members
          SET display_name = COALESCE($1, display_name),
              bio = COALESCE($2, bio),
@@ -932,7 +932,7 @@ export const actions: Actions = {
         updatedMember = ybRes.rows[0];
       }
     } catch (ybProblem) {
-      console.warn('me_profile_yugabyte_update_warning', ybProblem);
+      console.warn('me_profile_postgres_update_warning', ybProblem);
     }
 
     if (!updatedMember) {
@@ -960,7 +960,7 @@ export const actions: Actions = {
     const privacyScanMode = ['PRIMARY', 'ALL', 'NONE'].includes(scanMode) ? scanMode : 'PRIMARY';
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.members
          SET blur_nsfw = $1,
              privacy_show_achievements = $2,
@@ -974,7 +974,7 @@ export const actions: Actions = {
         platform?.env
       );
     } catch (ybErr) {
-      console.warn('ME_SETTINGS_YUGABYTE_UPDATE_ERROR:', ybErr);
+      console.warn('ME_SETTINGS_POSTGRES_UPDATE_ERROR:', ybErr);
       return fail(500, { error: 'Não foi possível salvar suas preferências. Tente novamente.' });
     }
 
@@ -985,7 +985,7 @@ export const actions: Actions = {
   markAllNotificationsRead: async ({ locals, platform }: any) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL;`,
         [locals.user.id],
         platform?.env
@@ -1002,7 +1002,7 @@ export const actions: Actions = {
     const id = String(formData.get('id') || '');
     if (!id) return fail(400, { message: 'ID ausente' });
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.notifications SET read_at = now() WHERE id = $1 AND user_id = $2;`,
         [id, locals.user.id],
         platform?.env
@@ -1019,7 +1019,7 @@ export const actions: Actions = {
     const crop = normalizeAvatarCrop({ x: formData.get('x'), y: formData.get('y'), zoom: formData.get('zoom') });
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.members SET avatar_crop = $1 WHERE id = $2;`,
         [JSON.stringify(crop), locals.user.id],
         platform?.env
@@ -1044,7 +1044,7 @@ export const actions: Actions = {
     };
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.members SET banner_crop = $1 WHERE id = $2;`,
         [JSON.stringify(crop), locals.user.id],
         platform?.env

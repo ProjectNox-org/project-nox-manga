@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import crypto from 'node:crypto';
 import { isSiteStaffRole } from '$lib/role-labels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { writeVaultBuffer, deleteVaultObject } from '$lib/server/private-vault';
 import { validateAttachmentFile } from '$lib/server/archive-inspector';
 import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
@@ -16,7 +16,7 @@ export const POST = async ({ locals, params, request, platform }: any) => {
   if (!UUID_RE.test(params.id)) return json({ error: 'ID de ticket inválido.' }, { status: 400 });
   const env = platform?.env;
 
-  const exists = await executeYugabyteSql(
+  const exists = await executePostgresSql(
     `SELECT 1 FROM public.reports WHERE id = $1 AND deleted_at IS NULL AND target_type NOT IN ('COMMENT', 'USER')`,
     [params.id],
     env
@@ -50,7 +50,7 @@ export const POST = async ({ locals, params, request, platform }: any) => {
   const ref = `reports/${params.id}/${crypto.randomUUID()}-${safe}`;
   const written = await writeVaultBuffer(ref, bytes);
   try {
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `INSERT INTO public.report_attachments (report_id, uploaded_by, original_filename, mime_type, size, checksum, storage_reference)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        RETURNING id, original_filename, mime_type, size, checksum, created_at`,

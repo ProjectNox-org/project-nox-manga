@@ -4,11 +4,11 @@ const workId = '11111111-1111-4111-8111-111111111111';
 
 let currentWork: any = { id: workId, title: 'Obra QA', metadata_provenance: {} };
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    executeYugabyteSql: vi.fn(async (sql: string) => {
+    executePostgresSql: vi.fn(async (sql: string) => {
       if (sql.includes('FROM public.works WHERE id = $1')) {
         return { rows: currentWork ? [currentWork] : [] };
       }

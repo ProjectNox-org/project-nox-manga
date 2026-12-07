@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
-  withYugabyteTransaction: vi.fn(),
+  executePostgresSql: vi.fn(),
+  withPostgresTransaction: vi.fn(),
   sendBrevoEmail: vi.fn(),
   sendSendPulseEmail: vi.fn(),
   checkAuthRateLimit: vi.fn(),
   checkEmailChangeAbuse: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteTransaction: mocks.withYugabyteTransaction
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresTransaction: mocks.withPostgresTransaction
 }));
 
 vi.mock('$lib/server/brevo', () => ({
@@ -103,7 +103,7 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
       meta_username: null as string | null
     };
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       const q = String(sql);
       if (q.includes('FROM auth.users u') && q.includes('LEFT JOIN public.members m')) {
         return { rows: [{ ...profileState }] };
@@ -124,7 +124,7 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
     expect(refreshed).toEqual({ email: 'awerkori@gmail.com', name: 'Awerkori Novo' });
 
     // No name/username anywhere -> undefined
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ email: 'anon@test.local', display_name: '   ', username: '', meta_display_name: null, meta_username: null }]
     });
     const anon = await resolveRecipientContact(USER_2, {});
@@ -132,7 +132,7 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
   });
 
   it('passes personalized greeting in direct auth flows (recovery & email change)', async () => {
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       const q = String(sql);
       if (q.includes('FROM auth.users u') && q.includes('LEFT JOIN public.members m')) {
         return {
@@ -200,7 +200,7 @@ describe('Personalized recipient greetings and immediate Node outbox dispatch', 
     expect(canDispatchOutboxImmediately({ env: {}, context: { waitUntil: () => {} } })).toBe(false);
 
     const outboxClaims: string[] = [];
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
       const q = String(sql);
       if (q.includes('INSERT INTO public.notifications')) return { rows: [{ id: 'notif-2fa-1' }] };
       if (q.includes('FROM auth.users u') && q.includes('LEFT JOIN public.members m')) {

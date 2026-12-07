@@ -1,4 +1,4 @@
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { invalidateImporterSnapshotCache } from '$lib/server/importer-snapshot';
 
 export interface RecoveryRunScope {
@@ -97,7 +97,7 @@ const RESOLVED_CHAPTER_EXISTS_SQL = `(
 
 /** Returns latest recovery run with live progress counts against all run-tagged tasks. */
 export async function getLatestRecoveryRun(env: any): Promise<RecoveryRunRecord | null> {
-  const { rows } = await executeYugabyteSql<any>(
+  const { rows } = await executePostgresSql<any>(
     `SELECT r.*,
             COALESCE((
               SELECT count(*)::int
@@ -195,7 +195,7 @@ export async function getLatestRecoveryRun(env: any): Promise<RecoveryRunRecord 
       : row.status;
 
   if (status === 'COMPLETED' && row.status === 'DISPATCHED') {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.importer_recovery_runs
           SET status = 'COMPLETED',
               completed_recovered_count = $2,
@@ -232,7 +232,7 @@ export async function triggerRecoveryRun(
 
   // Enforce atomic concurrency lock for global manual trigger (also guarded by DB unique index)
   if (triggerType === 'MANUAL_GLOBAL') {
-    const active = await executeYugabyteSql<{ id: string }>(
+    const active = await executePostgresSql<{ id: string }>(
       `SELECT id::text AS id FROM public.importer_recovery_runs
         WHERE trigger_type = 'MANUAL_GLOBAL'
           AND (
@@ -262,7 +262,7 @@ export async function triggerRecoveryRun(
   let runId = '';
   const isContinuous = triggerType === 'MANUAL_GLOBAL';
   try {
-    const created = await executeYugabyteSql<{ id: string }>(
+    const created = await executePostgresSql<{ id: string }>(
       `INSERT INTO public.importer_recovery_runs (trigger_type, scope, requested_by, status, continuous, started_at)
        VALUES ($1, $2::jsonb, $3::uuid, 'RUNNING', $4::boolean, now())
        RETURNING id::text AS id;`,
@@ -279,7 +279,7 @@ export async function triggerRecoveryRun(
   }
 
   try {
-    const stats = await withYugabyteTransaction(env, async (client) => {
+    const stats = await withPostgresTransaction(env, async (client) => {
       const scopeSource = scope.source?.trim() || null;
       const scopeWorkId = scope.workId?.trim() || null;
       const scopeEstado = scope.estado?.trim() || null;
@@ -674,7 +674,7 @@ export async function triggerRecoveryRun(
 
     // Outside TX: refresh importer_lite_ready_works for every touched work
     if (touchedWorkKeys.size > 0) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `SELECT public.importer_lite_refresh_ready_work(wk) FROM unnest($1::text[]) AS wk;`,
         [[...touchedWorkKeys]],
         env,
@@ -686,7 +686,7 @@ export async function triggerRecoveryRun(
     return { alreadyRunning: false, run };
   } catch (err: any) {
     if (runId) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.importer_recovery_runs SET status = 'FAILED', error = $2, finished_at = now(), updated_at = now() WHERE id = $1::uuid;`,
         [runId, String(err?.message || 'RECOVERY_FAILED').slice(0, 400)],
         env,

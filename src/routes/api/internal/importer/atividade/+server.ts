@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { activityParams, toCsv, ACTIVITY_PAGE, ACTIVITY_EXPORT_MAX } from '$lib/importer-activity';
@@ -67,7 +67,7 @@ export const GET = async ({ locals, platform, url }: any) => {
     const id = url.searchParams.get('id');
     if (id != null) {
       if (!UUID.test(id)) return json({ error: 'ID de tarefa inválido.' }, { status: 400 });
-      const { rows } = await executeYugabyteSql(DETAIL_SQL, [id], env);
+      const { rows } = await executePostgresSql(DETAIL_SQL, [id], env);
       if (!rows[0]) return json({ error: 'Tarefa não encontrada (pode ter sido removida).' }, { status: 404 });
       return json({ job: rows[0] });
     }
@@ -75,7 +75,7 @@ export const GET = async ({ locals, platform, url }: any) => {
     if ('error' in p) return json({ error: p.error }, { status: 400 });
     const filters = [p.interval, p.obra, p.obraLike, p.capitulo, p.fonte, p.status];
     if (url.searchParams.get('formato') === 'csv') {
-      const { rows } = await executeYugabyteSql(exportSql, [...filters, ACTIVITY_EXPORT_MAX], env);
+      const { rows } = await executePostgresSql(exportSql, [...filters, ACTIVITY_EXPORT_MAX], env);
       return new Response(toCsv(rows), {
         headers: {
           'content-type': 'text/csv; charset=utf-8',
@@ -86,7 +86,7 @@ export const GET = async ({ locals, platform, url }: any) => {
     }
     const cacheKey = `atividade:${filters.map((v) => v ?? '').join('|')}:${p.asc}:${p.cursorAt ?? ''}:${p.cursorId ?? ''}`;
     const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, cacheKey, 10_000, async () => {
-      const { rows } = await executeYugabyteSql(pageSql(p.asc), [...filters, p.cursorAt, p.cursorId, ACTIVITY_PAGE + 1], env);
+      const { rows } = await executePostgresSql(pageSql(p.asc), [...filters, p.cursorAt, p.cursorId, ACTIVITY_PAGE + 1], env);
       const row = rows[0] || {};
       const items = (row.items || []) as any[];
       const more = items.length > ACTIVITY_PAGE;

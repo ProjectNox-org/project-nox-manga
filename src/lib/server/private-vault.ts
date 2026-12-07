@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { env } from '$env/dynamic/private';
+import { releaseStorageBudget, reserveStorageBudget } from '$lib/server/storage-admission';
 
 /**
  * Resolve the root directory for the private server vault (never publicly exposed).
@@ -41,16 +42,28 @@ export async function writeVaultBuffer(storageKey: string, data: Uint8Array): Pr
   sha256: string;
 }> {
   const target = resolveVaultKeyPath(storageKey);
-  await fsp.mkdir(path.dirname(target), { recursive: true });
-  const tmpPath = `${target}.tmp-${crypto.randomUUID()}`;
-  const sha256 = crypto.createHash('sha256').update(data).digest('hex');
-  await fsp.writeFile(tmpPath, data);
-  await fsp.rename(tmpPath, target);
-  return {
-    storageKey,
-    byteSize: data.byteLength,
-    sha256
-  };
+  const reservationId = `vault:${crypto.randomUUID()}`;
+  await reserveStorageBudget({
+    reservationId,
+    rootDir: getPrivateVaultRoot(),
+    compressedBytes: Math.max(1, data.byteLength),
+    expansionFactor: 1,
+    enforceStagingQuota: false
+  });
+  try {
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    const tmpPath = `${target}.tmp-${crypto.randomUUID()}`;
+    const sha256 = crypto.createHash('sha256').update(data).digest('hex');
+    await fsp.writeFile(tmpPath, data);
+    await fsp.rename(tmpPath, target);
+    return {
+      storageKey,
+      byteSize: data.byteLength,
+      sha256
+    };
+  } finally {
+    releaseStorageBudget(reservationId);
+  }
 }
 
 export async function readVaultBuffer(storageKey: string): Promise<Uint8Array> {

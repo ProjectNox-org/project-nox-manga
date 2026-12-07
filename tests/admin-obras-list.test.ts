@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { sql } = vi.hoisted(() => ({ sql: vi.fn() }));
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: sql }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: sql }));
 // admin-cache bypasses its cache in the test runtime, so every load really queries.
 
 import { load } from '../src/routes/admin/obras/+page.server';

@@ -162,8 +162,8 @@ describe('Mihon API & Security Helpers', () => {
     });
 
     // Mock YSQL returning valid active member for initial warm-up
-    const yugabyte = await import('../src/lib/server/yugabyte');
-    const spy = vi.spyOn(yugabyte, 'executeYugabyteSql').mockResolvedValue({
+    const yugabyte = await import('../src/lib/server/postgres');
+    const spy = vi.spyOn(yugabyte, 'executePostgresSql').mockResolvedValue({
       rows: [
         {
           id: 't-123',
@@ -206,8 +206,8 @@ describe('Mihon API & Security Helpers', () => {
       headers: { Authorization: `Bearer ${rawToken}` }
     });
 
-    const yugabyte = await import('../src/lib/server/yugabyte');
-    const spy = vi.spyOn(yugabyte, 'executeYugabyteSql').mockResolvedValueOnce({
+    const yugabyte = await import('../src/lib/server/postgres');
+    const spy = vi.spyOn(yugabyte, 'executePostgresSql').mockResolvedValueOnce({
       rows: [{ id: 't-1', user_id: 'u-1', member_id: 'u-1', username: 'fail_closed_tester', age_status: 'ADULT', xp: 100, is_test: false }]
     } as any);
 

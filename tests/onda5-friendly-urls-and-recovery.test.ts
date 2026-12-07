@@ -51,7 +51,7 @@ describe('Onda 5 — URLs amigáveis do admin', () => {
   it('resolveAdminWork e resolveAdminChapter protegem nova/novo, redirecionam UUID/slug antigo e tratam 302', async () => {
     vi.resetModules();
     const sqlMock = vi.fn();
-    vi.doMock('$lib/server/yugabyte', () => ({ executeYugabyteSql: sqlMock }));
+    vi.doMock('$lib/server/postgres', () => ({ executePostgresSql: sqlMock }));
     const { resolveAdminWork, resolveAdminChapter } = await import('../src/lib/server/admin-urls');
 
     // Reserved routes /nova and /novo
@@ -133,13 +133,13 @@ describe('Onda 5 — Taxonomia de Fontes, Erros, Lacunas e Endpoint de Recupera�
     expect(await dupPost.json()).toMatchObject({ alreadyRunning: true });
   });
 
-  it('triggerRecoveryRun chama withYugabyteTransaction com (env, callback) na ordem correta', async () => {
+  it('triggerRecoveryRun chama withPostgresTransaction com (env, callback) na ordem correta', async () => {
     vi.resetModules();
     vi.doUnmock('$lib/server/importer-recovery');
     const txCalls: Array<{ firstIsEnv: boolean; secondIsFn: boolean }> = [];
     vi.doMock('$lib/server/importer-snapshot', () => ({ invalidateImporterSnapshotCache: vi.fn() }));
-    vi.doMock('$lib/server/yugabyte', () => ({
-      executeYugabyteSql: vi.fn(async (sql: string) => {
+    vi.doMock('$lib/server/postgres', () => ({
+      executePostgresSql: vi.fn(async (sql: string) => {
         if (/INSERT INTO public\.importer_recovery_runs/i.test(sql)) {
           return { rows: [{ id: '99999999-9999-4999-8999-999999999999' }] };
         }
@@ -148,7 +148,7 @@ describe('Onda 5 — Taxonomia de Fontes, Erros, Lacunas e Endpoint de Recupera�
         }
         return { rows: [] };
       }),
-      withYugabyteTransaction: vi.fn(async (envArg: any, fnArg: any) => {
+      withPostgresTransaction: vi.fn(async (envArg: any, fnArg: any) => {
         txCalls.push({ firstIsEnv: Boolean(envArg?.marker), secondIsFn: typeof fnArg === 'function' });
         const client = {
           query: vi.fn(async () => ({ rows: [{ analyzed: 0, human_review: 0, external_blocked: 0 }] })),

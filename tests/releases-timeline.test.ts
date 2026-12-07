@@ -20,10 +20,10 @@ vi.mock('pg', () => {
   return { Client: MockClient, Pool: MockPool };
 });
 
-import { fetchRecentReleaseTimelineFromYugabyte } from '../src/lib/server/yugabyte';
+import { fetchRecentReleaseTimelineFromPostgres } from '../src/lib/server/postgres';
 
 it('uses an indexed chapter publication timeline with a stable chapter cursor', async () => {
-  await fetchRecentReleaseTimelineFromYugabyte(
+  await fetchRecentReleaseTimelineFromPostgres(
     24,
     '2026-09-28T00:00:00Z',
     '11111111-1111-4111-8111-111111111111',

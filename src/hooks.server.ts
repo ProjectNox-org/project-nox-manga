@@ -3,12 +3,12 @@
 
 import { error } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit';
-import { withYugabyteReadSession } from '$lib/server/yugabyte';
+import { withPostgresReadSession } from '$lib/server/postgres';
 
 import { building, dev } from '$app/environment';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
 import { env } from '$env/dynamic/private';
-import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/yugabyte-auth';
+import { setAuthCookie, clearAllAuthCookies, signSessionJwt, getAuthSecret, type AuthSession } from '$lib/server/postgres-auth';
 import { renewSessionExpiry, touchSessionLastSeen } from '$lib/server/account-security';
 import { isSiteAdminRole } from '$lib/role-labels';
 import { ensureManualUploadWorkerBooted } from '$lib/server/manual-upload-worker';
@@ -466,7 +466,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 
   injectVpsOrDevPlatform(event);
 
-  return withYugabyteReadSession(
+  return withPostgresReadSession(
     event.platform?.env,
     async (sessionEnv) => {
       const platform = event.platform as any;
@@ -517,7 +517,7 @@ const LOGGABLE_ERROR_CODES = new Set([
   '42P01',
   '57014',
   'XX000',
-  'YUGABYTE_READ_SESSION_CLOSED'
+  'POSTGRES_READ_SESSION_CLOSED'
 ]);
 // A route id is a developer-defined pattern (`/u/[username]`), never the
 // concrete request path. The charset gate keeps control characters out.

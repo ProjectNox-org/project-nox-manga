@@ -2,7 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
 import { getEnvValue, type EmailProviderId } from '$lib/server/email-guard';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const VALID_PROVIDERS = new Set<EmailProviderId>(['brevo', 'sender', 'sendpulse']);
 
@@ -245,7 +245,7 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
     const rank = mapped.rank || deliveryStatusRank(mapped.deliveryStatus);
 
     try {
-      const scanRes = await executeYugabyteSql(
+      const scanRes = await executePostgresSql(
         `UPDATE public.scan_email_outbox_ysql
             SET delivery_status = $2,
                 provider_event = $3,
@@ -266,7 +266,7 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
     }
 
     try {
-      const accRes = await executeYugabyteSql(
+      const accRes = await executePostgresSql(
         `UPDATE public.account_email_outbox
             SET delivery_status = $2,
                 provider_event = $3,
@@ -280,7 +280,7 @@ export const POST: RequestHandler = async ({ params, request, platform }) => {
       updated += accRes.rowCount ?? 0;
     } catch (err: any) {
       if (err?.code === '42703') {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.account_email_outbox
               SET provider_event = $2,
                   delivered_at = CASE WHEN $3::boolean THEN COALESCE(delivered_at, now()) ELSE delivered_at END

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('$lib/server/yugabyte', () => ({ withYugabyteTransaction: async () => undefined }));
+vi.mock('$lib/server/postgres', () => ({ withPostgresTransaction: async () => undefined }));
 
 import { validateSettingValue } from '../src/lib/server/editor-actions';
 

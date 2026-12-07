@@ -20,13 +20,13 @@ import { invalidateLancamentosCache } from '$lib/server/lancamentos-cache';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
 import { invalidateTrendingCache } from '$lib/server/trending';
 import {
-  executeYugabyteSql,
+  executePostgresSql,
   invalidateReleasesCountCache,
-  invalidateYugabyteLkgPrefix,
-  withYugabyteLkg,
-  withYugabyteReadSession,
-  withYugabyteTransaction
-} from '$lib/server/yugabyte';
+  invalidatePostgresLkgPrefix,
+  withPostgresLkg,
+  withPostgresReadSession,
+  withPostgresTransaction
+} from '$lib/server/postgres';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
 import { checkScanInvitesBlocked, checkScanUploadsBlocked } from '$lib/server/scan-maintenance';
 import { parseScanBannerCropInput } from '$lib/scan-banner-crop';
@@ -102,11 +102,11 @@ const ysqlCollection = async <T = any>(
   timeoutMs = 5_000
 ): Promise<YsqlCollection<T>> => {
   const result = await withTimeout(
-    executeYugabyteSql<T>(query, params, platform?.env),
+    executePostgresSql<T>(query, params, platform?.env),
     timeoutMs,
     { rows: [], rowCount: 0 },
     operation,
-    'YUGABYTE'
+    'POSTGRES'
   );
   return { data: result.rows, error: null };
 };
@@ -179,7 +179,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     };
   }
 
-  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+  return withPostgresReadSession(platform?.env, async (sessionEnv) => {
   platform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
 
   // 1. Authoritative member avatar/profile synchronizer in YugabyteDB
@@ -192,7 +192,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const userDisplayName = currentUserProfile?.display_name || locals.user?.display_name || null;
 
   if (currentUserId && userAvatarId) {
-    executeYugabyteSql(
+    executePostgresSql(
       `UPDATE public.members 
        SET avatar_id = $1,
            avatar_crop = COALESCE($2::jsonb, avatar_crop),
@@ -210,7 +210,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   // 2. User has valid scan membership -> render scan workspace
   // 3. Database timeout / transient error -> render recoverable error with retry, NEVER false diagnosis of no scan
   let memberRowsYsql = await withTimeout(
-    executeYugabyteSql<any>(`
+    executePostgresSql<any>(`
       SELECT scan_member.role, scan_member.scan_id, to_jsonb(scan) AS scans
       FROM public.scan_members scan_member
       JOIN public.scans scan ON scan.id = scan_member.scan_id
@@ -220,13 +220,13 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     6000,
     null,
     'scan_member_rows_ysql',
-    'YUGABYTE'
+    'POSTGRES'
   );
 
   // If initial query timed out or failed (e.g. cold start), retry once with higher threshold
   if (memberRowsYsql === null) {
     memberRowsYsql = await withTimeout(
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT scan_member.role, scan_member.scan_id, to_jsonb(scan) AS scans
         FROM public.scan_members scan_member
         JOIN public.scans scan ON scan.id = scan_member.scan_id
@@ -236,7 +236,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       10000,
       null,
       'scan_member_rows_ysql_retry',
-      'YUGABYTE'
+      'POSTGRES'
     );
   }
 
@@ -423,7 +423,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const needsMural = isMural || isHome;
 
   const publicationBlocksPromise = withTimeout(
-    executeYugabyteSql<{ chapter_id: string; mode: string }>(
+    executePostgresSql<{ chapter_id: string; mode: string }>(
       `SELECT chapter_id, mode
        FROM public.chapter_publication_blocks
        WHERE work_id IN (
@@ -444,13 +444,13 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   // unrelated backoffice widgets before the pipeline can render.
   const pipelineSnapshotPromise = withTimeout(
     Promise.all([
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT workflow_stage.*
         FROM public.scan_workflow_stages workflow_stage
         WHERE workflow_stage.scan_id = $1
         ORDER BY workflow_stage.display_order ASC
       `, [currentScan.id], platform?.env),
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT chapter_stage.*,
           CASE WHEN workflow_stage.id IS NULL THEN NULL ELSE jsonb_build_object(
             'id', workflow_stage.id, 'name', workflow_stage.name, 'slug', workflow_stage.slug,
@@ -477,7 +477,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         ORDER BY chapter_stage.created_at ASC
         LIMIT 1000
       `, [currentScan.id], platform?.env),
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT production_chapter.*,
           target_ch.published_at AS target_published_at,
           (target_ch.id IS NOT NULL) AS target_chapter_exists,
@@ -491,7 +491,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         ORDER BY production_chapter.chapter_sort_key ASC
         LIMIT 500
       `, [currentScan.id], platform?.env),
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT timeline.*
         FROM public.scan_chapter_timeline timeline
         WHERE timeline.scan_id = $1
@@ -510,13 +510,13 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   /* const requestedTab = url.searchParams.get('tab');
   const legacyChatSnapshotPromise = requestedTab === 'chat' ? withTimeout(
     Promise.all([
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT channel.*
         FROM public.scan_channels channel
         WHERE channel.scan_id = $1
         ORDER BY channel.display_order ASC
       `, [currentScan.id], platform?.env),
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         WITH recent_messages AS (
           SELECT message.*
           FROM public.scan_messages message
@@ -549,7 +549,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         LEFT JOIN public.members reply_author ON reply_author.id = reply.user_id
         ORDER BY message.created_at ASC
       `, [currentScan.id], platform?.env),
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT read_state.*
         FROM public.scan_channel_read_states_ysql read_state
         WHERE read_state.scan_id = $1 AND read_state.user_id = $2
@@ -566,14 +566,14 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const recruitmentSnapshotPromise = needsRecruitment
     ? withTimeout(
         Promise.all([
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT position.*
             FROM public.scan_positions position
             WHERE position.scan_id = $1
               AND (position.is_active = true OR $2::boolean)
             ORDER BY position.display_order ASC
           `, [currentScan.id, canManageRecruitment], platform?.env),
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT opening.*,
               CASE WHEN position.id IS NULL THEN NULL ELSE jsonb_build_object(
                 'id', position.id, 'name', position.name, 'description', position.description,
@@ -585,7 +585,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
               AND (opening.status = 'OPEN' OR $2::boolean)
             ORDER BY opening.created_at DESC
           `, [currentScan.id, canManageRecruitment], platform?.env),
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT application.*,
               CASE WHEN position.id IS NULL THEN NULL ELSE jsonb_build_object(
                 'id', position.id, 'name', position.name, 'description', position.description,
@@ -605,13 +605,13 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
             WHERE application.scan_id = $1
             ORDER BY application.created_at DESC
           `, [currentScan.id], platform?.env),
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT question.*
             FROM public.scan_recruitment_questions question
             WHERE question.scan_id = $1
             ORDER BY question.display_order ASC
           `, [currentScan.id], platform?.env),
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT answer.*,
               CASE WHEN question.id IS NULL THEN NULL ELSE jsonb_build_object(
                 'id', question.id, 'question', question.question,
@@ -633,7 +633,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   const chatPositionsPromise = (!needsRecruitment && (requestedTab === 'chat' || requestedTab === 'membros'))
     ? withTimeout(
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT position.*
           FROM public.scan_positions position
           WHERE position.scan_id = $1
@@ -648,7 +648,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   const pendingAppsCountPromise = (!needsRecruitment && canManageRecruitment)
     ? withTimeout(
-        executeYugabyteSql<{ count: number }>(`
+        executePostgresSql<{ count: number }>(`
           SELECT count(*)::int as count
           FROM public.scan_applications
           WHERE scan_id = $1 AND status IN ('PENDING', 'UNDER_REVIEW')
@@ -663,19 +663,19 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const knowledgeSnapshotPromise = needsKnowledge
     ? withTimeout(
         Promise.all([
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT wiki_page.*
             FROM public.scan_wiki_pages wiki_page
             WHERE wiki_page.scan_id = $1
             ORDER BY wiki_page.is_pinned DESC, wiki_page.title ASC
           `, [currentScan.id], platform?.env),
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT glossary_entry.*
             FROM public.work_glossary_entries glossary_entry
             WHERE glossary_entry.scan_id = $1
             ORDER BY glossary_entry.source_term ASC
           `, [currentScan.id], platform?.env),
-          executeYugabyteSql<any>(`
+          executePostgresSql<any>(`
             SELECT work_reference.*
             FROM public.work_references work_reference
             WHERE work_reference.scan_id = $1
@@ -691,7 +691,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   // Task transitions already run through YSQL transactions. Keep the queue
   // itself on that same data plane, skipping correlated comments on initial home overview.
   const taskSnapshotPromise = withTimeout(
-    executeYugabyteSql<any>(`
+    executePostgresSql<any>(`
       SELECT task.*,
         CASE
           WHEN $2::boolean THEN COALESCE((
@@ -730,20 +730,20 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   // transitions. Both queries are scoped to the authenticated Scan member.
   const notificationSnapshotPromise = withTimeout(
     Promise.all([
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT notification.*
         FROM public.scan_notifications notification
         WHERE notification.scan_id = $1 AND notification.user_id = $2
         ORDER BY notification.created_at DESC
         LIMIT 50
       `, [currentScan.id, locals.user.id], platform?.env),
-      executeYugabyteSql<any>(`
+      executePostgresSql<any>(`
         SELECT preference.*
         FROM public.scan_notification_preferences preference
         WHERE preference.scan_id = $1 AND preference.user_id = $2
         LIMIT 1
       `, [currentScan.id, locals.user.id], platform?.env),
-      executeYugabyteSql<{ cnt: number }>(`
+      executePostgresSql<{ cnt: number }>(`
         SELECT count(*)::int AS cnt
         FROM public.scan_notifications notification
         WHERE notification.scan_id = $1 AND notification.user_id = $2 AND notification.is_read = false
@@ -756,7 +756,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   const pipelineFilesSnapshotPromise = (isPipeline || isMyQueue || isCapitulo || isEditorialStage)
     ? withTimeout(
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT file.*,
             jsonb_build_object('id', member.id, 'username', member.username,
               'display_name', member.display_name, 'avatar_id', member.avatar_id) AS uploader,
@@ -780,7 +780,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const needsChapterNotes = isPipeline || isCapitulo || isMyQueue || isEditorialStage;
   const chapterNotesSnapshotPromise = needsChapterNotes
     ? withTimeout(
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT note.*,
             jsonb_build_object(
               'id', author.id, 'username', author.username,
@@ -814,7 +814,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const adminChannelsSnapshotPromise = needsChannelsAdmin && isScanLeader
     ? withTimeout(
         Promise.all([
-          executeYugabyteSql<any>(
+          executePostgresSql<any>(
             `SELECT c.*, cat.name AS category_name, cat.display_order AS category_order,
                (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS message_count
              FROM public.scan_channels c
@@ -824,14 +824,14 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
             [currentScan.id],
             platform?.env
           ),
-          executeYugabyteSql<any>(
+          executePostgresSql<any>(
             `SELECT position.* FROM public.scan_positions position
              WHERE position.scan_id = $1
              ORDER BY position.display_order ASC, position.name ASC`,
             [currentScan.id],
             platform?.env
           ),
-          executeYugabyteSql<any>(
+          executePostgresSql<any>(
             `SELECT cat.*,
                (SELECT count(*)::int FROM public.scan_channels ch WHERE ch.category_id = cat.id AND COALESCE(ch.is_archived, false) = false) AS channel_count
              FROM public.scan_chat_categories cat
@@ -840,7 +840,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
             [currentScan.id],
             platform?.env
           ).catch(() => ({ rows: [], rowCount: 0 })),
-          executeYugabyteSql<any>(
+          executePostgresSql<any>(
             `SELECT sm.user_id AS id, sm.role, m.username, m.display_name
              FROM public.scan_members sm
              JOIN public.members m ON m.id = sm.user_id
@@ -964,7 +964,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
        WHERE request.scan_id = $1 ORDER BY request.created_at DESC`,
       [currentScan.id], platform, 'scan_project_requests_ysql'
     ) : Promise.resolve({ data: [] }),
-    needsCatalogWorks ? withYugabyteLkg(
+    needsCatalogWorks ? withPostgresLkg(
       'scan_catalog_works_top100',
       () =>
         ysqlCollection<any>(
@@ -1376,7 +1376,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   });
 
   if (needsDbSync) {
-    void executeYugabyteSql(`
+    void executePostgresSql(`
       UPDATE public.scan_production_files
       SET byte_size = CASE
         WHEN file_key = 'prod_type_85_v2_1789173310574' OR id = '64f6372d-7f27-46b6-9b5c-8a2dfb97d8c3' THEN 46637037
@@ -1564,7 +1564,7 @@ export const actions: Actions = {
     const webCheck = validateSafeHttpUrl(website, 'Website oficial');
     if (!webCheck.ok) return fail(400, { action: 'updateProfile', message: webCheck.message });
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -1574,7 +1574,7 @@ export const actions: Actions = {
       return fail(403, { action: 'updateProfile', message: 'Permissão negada. Apenas o Dono ou Gerentes podem editar as informações da scan.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scans SET description = $2, discord = $3, website = $4,
          display_preposition = $5, updated_at = now()
        WHERE id = $1`,
@@ -1593,7 +1593,7 @@ export const actions: Actions = {
       return fail(400, { action: 'updateScanBranding', message: 'Identificador da Scan inválido.' });
     }
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -1637,7 +1637,7 @@ export const actions: Actions = {
       if (!isValidMediaUuid(cleanLogoId)) {
         return fail(400, { action: 'updateScanBranding', message: 'Identificador de logo inválido.' });
       }
-      const mediaCheck = await executeYugabyteSql<{ id: string }>(
+      const mediaCheck = await executePostgresSql<{ id: string }>(
         `SELECT id FROM public.media WHERE id = $1 AND status = 'ACTIVE' AND storage_ready = true LIMIT 1`,
         [cleanLogoId], platform?.env
       );
@@ -1653,7 +1653,7 @@ export const actions: Actions = {
       if (!isValidMediaUuid(cleanBannerId)) {
         return fail(400, { action: 'updateScanBranding', message: 'Identificador de banner inválido.' });
       }
-      const mediaCheck = await executeYugabyteSql<{ id: string }>(
+      const mediaCheck = await executePostgresSql<{ id: string }>(
         `SELECT id FROM public.media WHERE id = $1 AND status = 'ACTIVE' AND storage_ready = true LIMIT 1`,
         [cleanBannerId], platform?.env
       );
@@ -1682,7 +1682,7 @@ export const actions: Actions = {
 
     let updatedScanRow: any;
     try {
-      const result = await executeYugabyteSql(
+      const result = await executePostgresSql(
         `UPDATE public.scans SET name = COALESCE(NULLIF($2, ''), name),
            description = $3, bio = $4, discord = $5, fluxer = $6, website = $7,
            display_preposition = $8,
@@ -1725,7 +1725,7 @@ export const actions: Actions = {
             message: 'A coluna banner_crop ainda não foi aplicada no banco de dados. Execute a migração 20261205_scan_banner_crop.sql antes de salvar recorte/enquadramento.'
           });
         }
-        const fallbackRes = await executeYugabyteSql(
+        const fallbackRes = await executePostgresSql(
           `UPDATE public.scans SET name = COALESCE(NULLIF($2, ''), name),
              description = $3, bio = $4, discord = $5, fluxer = $6, website = $7,
              display_preposition = $8,
@@ -1768,7 +1768,7 @@ export const actions: Actions = {
     const scanId = String(formData.get('scan_id') || '').trim();
     if (!isValidMediaUuid(scanId)) return fail(400, { action: 'removeScanLogo', message: 'Scan inválida.' });
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -1778,7 +1778,7 @@ export const actions: Actions = {
       return fail(403, { action: 'removeScanLogo', message: 'Permissão negada para remover logo.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scans SET logo_id = NULL, updated_at = now() WHERE id = $1`,
       [scanId], platform?.env
     );
@@ -1793,7 +1793,7 @@ export const actions: Actions = {
     const scanId = String(formData.get('scan_id') || '').trim();
     if (!isValidMediaUuid(scanId)) return fail(400, { action: 'removeScanBanner', message: 'Scan inválida.' });
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -1805,14 +1805,14 @@ export const actions: Actions = {
 
     let rowCount: number;
     try {
-      const result = await executeYugabyteSql(
+      const result = await executePostgresSql(
         `UPDATE public.scans SET banner_id = NULL, banner_crop = NULL, updated_at = now() WHERE id = $1`,
         [scanId], platform?.env
       );
       rowCount = result.rowCount ?? 0;
     } catch (err: any) {
       if (err?.code === '42703') {
-        const result = await executeYugabyteSql(
+        const result = await executePostgresSql(
           `UPDATE public.scans SET banner_id = NULL, updated_at = now() WHERE id = $1`,
           [scanId], platform?.env
         );
@@ -1833,7 +1833,7 @@ export const actions: Actions = {
     if (!taskId) return fail(400, { message: 'ID da tarefa ausente' });
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.claim_scan_task_ysql($1, $2, $3) AS result',
         [taskId, locals.user.id, locals.role === 'ADMIN'], platform?.env
       );
@@ -1854,7 +1854,7 @@ export const actions: Actions = {
     if (!taskId) return fail(400, { message: 'ID da tarefa ausente' });
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.release_scan_task_ysql($1, $2, $3, $4) AS result',
         [taskId, locals.user.id, locals.role === 'ADMIN', reason], platform?.env
       );
@@ -1876,7 +1876,7 @@ export const actions: Actions = {
     if (!taskId) return fail(400, { message: 'ID da tarefa ausente' });
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.complete_scan_task_ysql($1, $2, $3, $4, $5) AS result',
         [taskId, locals.user.id, locals.role === 'ADMIN', note, fileId], platform?.env
       );
@@ -1904,7 +1904,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Nome da scan e slug são obrigatórios.' });
     }
 
-    const insPartner = await executeYugabyteSql<{ id: string }>(
+    const insPartner = await executePostgresSql<{ id: string }>(
       `INSERT INTO public.scan_partner_requests
        (user_id, scan_name, scan_slug, description, discord, fluxer, website, sample_links)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -1935,7 +1935,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Scan inválida para gerar convite.' });
     }
 
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
        LIMIT 1`,
@@ -1944,7 +1944,7 @@ export const actions: Actions = {
     );
     const callerRole = memberRes.rows[0]?.role || null;
 
-    const scanPosRes = await executeYugabyteSql<{
+    const scanPosRes = await executePostgresSql<{
       id: string;
       name: string;
       description: string | null;
@@ -1989,7 +1989,7 @@ export const actions: Actions = {
     ) {
       const opt = SCAN_INVITE_ROLE_OPTIONS.find((o) => o.code === plan.canonicalCode);
       if (opt?.canonicalPositionName) {
-        const insertedPos = await executeYugabyteSql<{ id: string; name: string }>(
+        const insertedPos = await executePostgresSql<{ id: string; name: string }>(
           `INSERT INTO public.scan_positions (scan_id, name, description, display_order, is_active)
            VALUES ($1, $2, $3, $4, true)
            RETURNING id, name`,
@@ -2010,7 +2010,7 @@ export const actions: Actions = {
     }
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.create_scan_invite_ysql($1::uuid, $2::uuid, $3::text, $4::integer, $5::uuid[]) AS result`,
         [scanId, locals.user.id, plan.dbRole, plan.hours, finalPositionIds],
         platform?.env
@@ -2024,19 +2024,19 @@ export const actions: Actions = {
       if (created?.code && (isValidUuid(targetUserIdRaw) || targetUsernameRaw)) {
         try {
           const targetLookup = isValidUuid(targetUserIdRaw)
-            ? await executeYugabyteSql<{ id: string }>(
+            ? await executePostgresSql<{ id: string }>(
                 `SELECT id FROM public.members WHERE id = $1::uuid LIMIT 1`,
                 [targetUserIdRaw],
                 platform?.env
               )
-            : await executeYugabyteSql<{ id: string }>(
+            : await executePostgresSql<{ id: string }>(
                 `SELECT id FROM public.members WHERE lower(username) = lower($1) LIMIT 1`,
                 [targetUsernameRaw],
                 platform?.env
               );
           const invitedUserId = targetLookup.rows[0]?.id;
           if (invitedUserId && invitedUserId !== locals.user.id) {
-            const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+            const scanInfo = await executePostgresSql<{ name: string | null }>(
               `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
               [scanId],
               platform?.env
@@ -2095,7 +2095,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Identificador de convite inválido.' });
     }
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -2105,7 +2105,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Permissão negada para revogar convites.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_invites
        SET revoked = true, status = 'REVOKED', revoked_at = now()
        WHERE id = $1 AND scan_id = $2 AND used_at IS NULL AND revoked = false
@@ -2134,7 +2134,7 @@ export const actions: Actions = {
       }
     }
 
-    const roles = await executeYugabyteSql<{ actor_role: string; target_role: string }>(
+    const roles = await executePostgresSql<{ actor_role: string; target_role: string }>(
       `SELECT actor.role AS actor_role, target.role AS target_role
        FROM public.scan_members actor
        LEFT JOIN public.scan_members target ON target.scan_id = actor.scan_id AND target.user_id = $2
@@ -2150,7 +2150,7 @@ export const actions: Actions = {
         return fail(403, { message: 'A alteração de função exige o Dono da Scan.' });
       }
       if (targetRole === 'ADMIN' && role === 'MEMBER' && !confirmLastManager) {
-        const managers = await executeYugabyteSql<{ count: number }>(
+        const managers = await executePostgresSql<{ count: number }>(
           `SELECT count(*)::int AS count FROM public.scan_members WHERE scan_id = $1 AND role = 'ADMIN'`,
           [scanId], platform?.env
         );
@@ -2158,19 +2158,19 @@ export const actions: Actions = {
           return { success: false, requiresConfirmation: true, warning: 'Esta Scan ficará sem Gerentes. Deseja continuar?' };
         }
       }
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_members SET role = $3 WHERE scan_id = $1 AND user_id = $2`,
         [scanId, targetUserId, role], platform?.env
       );
     }
     if (positionIdsRaw !== null) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `DELETE FROM public.scan_member_positions WHERE scan_id = $1 AND user_id = $2
            AND NOT (position_id = ANY($3::uuid[]))`,
         [scanId, targetUserId, positionIds], platform?.env
       );
       if (positionIds.length) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.scan_member_positions (scan_id, user_id, position_id, is_primary)
            SELECT $1, $2, position_id, false FROM unnest($3::uuid[]) AS position_id
            ON CONFLICT (scan_id, user_id, position_id) DO NOTHING`,
@@ -2179,7 +2179,7 @@ export const actions: Actions = {
       }
     }
     if (targetUserId !== locals.user.id) {
-      const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null; slug: string | null }>(
         `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [scanId],
         platform?.env
@@ -2214,7 +2214,7 @@ export const actions: Actions = {
     const targetUserId = formData.get('user_id') as string;
     const newRole = formData.get('role') as string;
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_members target SET role = $3
        WHERE target.scan_id = $1 AND target.user_id = $2 AND target.role <> 'OWNER'
          AND ($4::text = 'ADMIN' OR EXISTS (
@@ -2224,7 +2224,7 @@ export const actions: Actions = {
     );
     if (result.rowCount === 0) return fail(403, { message: 'Membro inexistente ou sem permissão.' });
     if (targetUserId !== locals.user.id) {
-      const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null; slug: string | null }>(
         `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [scanId],
         platform?.env
@@ -2256,7 +2256,7 @@ export const actions: Actions = {
     const targetUserId = formData.get('user_id') as string;
     const resolution = formData.get('resolution') as string | null;
 
-    const roles = await executeYugabyteSql<{ actor_role: string; target_role: string }>(
+    const roles = await executePostgresSql<{ actor_role: string; target_role: string }>(
       `SELECT actor.role AS actor_role, target.role AS target_role
        FROM public.scan_members actor LEFT JOIN public.scan_members target
          ON target.scan_id = actor.scan_id AND target.user_id = $2
@@ -2267,7 +2267,7 @@ export const actions: Actions = {
     const targetRole = roles.rows[0]?.target_role;
     if (!targetRole || !['OWNER', 'ADMIN'].includes(actorRole || '') && locals.role !== 'ADMIN') return fail(403, { message: 'Membro inexistente ou sem permissão.' });
     if (targetRole === 'OWNER' || (actorRole === 'ADMIN' && targetRole === 'ADMIN')) return fail(403, { message: 'Este membro não pode ser removido por este fluxo.' });
-    const activeTasks = await executeYugabyteSql<{ count: number }>(
+    const activeTasks = await executePostgresSql<{ count: number }>(
       `SELECT count(*)::int AS count FROM public.scan_chapter_stages
        WHERE scan_id = $1 AND assigned_to = $2 AND status IN ('IN_PROGRESS','REWORK')`,
       [scanId, targetUserId], platform?.env
@@ -2281,23 +2281,23 @@ export const actions: Actions = {
       });
     }
     if (activeCount > 0 && resolution === 'RETURN_TO_QUEUE') {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_chapter_stages SET assigned_to = NULL, status = 'AVAILABLE', updated_at = now()
          WHERE scan_id = $1 AND assigned_to = $2 AND status IN ('IN_PROGRESS','REWORK')`,
         [scanId, targetUserId], platform?.env
       );
     }
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
       [scanId, targetUserId], platform?.env
     );
     if (result.rowCount === 0) return fail(404, { message: 'Membro não encontrado.' });
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.members SET equipped_scan_title_id = NULL WHERE id = $1 AND equipped_scan_title_id = $2`,
       [targetUserId, `scan:${scanId}`], platform?.env
     ).catch(() => {});
     if (targetUserId !== locals.user.id) {
-      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null }>(
         `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [scanId],
         platform?.env
@@ -2327,7 +2327,7 @@ export const actions: Actions = {
     const scanId = formData.get('scan_id') as string;
     const targetUserId = formData.get('target_user_id') as string || formData.get('new_owner_id') as string;
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `WITH authorized AS (
          SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $3 AND role = 'OWNER'
        ), cancelled AS (
@@ -2341,7 +2341,7 @@ export const actions: Actions = {
     );
     if (result.rowCount === 0) return fail(403, { message: 'Apenas o Dono pode transferir a posse para outro membro.' });
     if (targetUserId !== locals.user.id) {
-      const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null; slug: string | null }>(
         `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [scanId],
         platform?.env
@@ -2372,21 +2372,21 @@ export const actions: Actions = {
     const requestId = formData.get('request_id') as string;
     const accept = formData.get('accept') === 'true';
 
-    const req = await executeYugabyteSql<{ scan_id: string; from_user_id: string; to_user_id: string; status: string }>(
+    const req = await executePostgresSql<{ scan_id: string; from_user_id: string; to_user_id: string; status: string }>(
       'SELECT scan_id, from_user_id, to_user_id, status FROM public.scan_transfer_requests WHERE id = $1 FOR UPDATE',
       [requestId], platform?.env
     );
     const transfer = req.rows[0];
     if (!transfer || transfer.to_user_id !== locals.user.id || transfer.status !== 'PENDING') return fail(409, { message: 'Transferência inexistente ou já respondida.' });
     if (accept) {
-      await executeYugabyteSql(`UPDATE public.scan_members SET role = 'ADMIN' WHERE scan_id = $1 AND user_id = $2`, [transfer.scan_id, transfer.from_user_id], platform?.env);
-      await executeYugabyteSql(`UPDATE public.scan_members SET role = 'OWNER' WHERE scan_id = $1 AND user_id = $2`, [transfer.scan_id, transfer.to_user_id], platform?.env);
+      await executePostgresSql(`UPDATE public.scan_members SET role = 'ADMIN' WHERE scan_id = $1 AND user_id = $2`, [transfer.scan_id, transfer.from_user_id], platform?.env);
+      await executePostgresSql(`UPDATE public.scan_members SET role = 'OWNER' WHERE scan_id = $1 AND user_id = $2`, [transfer.scan_id, transfer.to_user_id], platform?.env);
     }
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_transfer_requests SET status = $2, responded_at = now() WHERE id = $1`,
       [requestId, accept ? 'ACCEPTED' : 'REJECTED'], platform?.env
     );
-    const scanInfo = await executeYugabyteSql<{ name: string | null; slug: string | null }>(
+    const scanInfo = await executePostgresSql<{ name: string | null; slug: string | null }>(
       `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
       [transfer.scan_id],
       platform?.env
@@ -2417,7 +2417,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const requestId = formData.get('request_id') as string;
 
-    const result = await executeYugabyteSql<{ scan_id: string; to_user_id: string }>(
+    const result = await executePostgresSql<{ scan_id: string; to_user_id: string }>(
       `UPDATE public.scan_transfer_requests transfer SET status = 'CANCELLED', responded_at = now()
        WHERE transfer.id = $1 AND transfer.status = 'PENDING' AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = transfer.scan_id AND member.user_id = $2 AND member.role = 'OWNER'
@@ -2428,7 +2428,7 @@ export const actions: Actions = {
     if (result.rowCount === 0) return fail(404, { message: 'Transferência inexistente ou sem permissão.' });
     const cancelled = result.rows[0];
     if (cancelled?.to_user_id && cancelled.to_user_id !== locals.user.id) {
-      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null }>(
         `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [cancelled.scan_id],
         platform?.env
@@ -2464,7 +2464,7 @@ export const actions: Actions = {
     }
 
     // 1. Strict Server-Side RBAC Guard: caller must be scan leadership (OWNER or ADMIN in scan_members)
-    const permRes = await executeYugabyteSql<{ role: string }>(
+    const permRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
       [scanId, locals.user.id],
       platform?.env
@@ -2478,7 +2478,7 @@ export const actions: Actions = {
     }
 
     // 2. Verify work exists in catalog
-    const workRes = await executeYugabyteSql<{ id: string; title: string; slug: string }>(
+    const workRes = await executePostgresSql<{ id: string; title: string; slug: string }>(
       `SELECT id, title, slug FROM public.works WHERE id = $1`,
       [workId],
       platform?.env
@@ -2490,7 +2490,7 @@ export const actions: Actions = {
     }
 
     // 3. Prevent duplicate requests: check if work is already linked
-    const linkedRes = await executeYugabyteSql(
+    const linkedRes = await executePostgresSql(
       `SELECT 1 FROM public.work_scans WHERE scan_id = $1 AND work_id = $2`,
       [scanId, workId],
       platform?.env
@@ -2501,7 +2501,7 @@ export const actions: Actions = {
     }
 
     // 4. Prevent duplicate requests: check if there is an active pending request
-    const pendingRes = await executeYugabyteSql(
+    const pendingRes = await executePostgresSql(
       `SELECT id FROM public.scan_project_requests WHERE scan_id = $1 AND work_id = $2 AND status = 'PENDING'`,
       [scanId, workId],
       platform?.env
@@ -2516,7 +2516,7 @@ export const actions: Actions = {
     // 5. Insert under a per-(scan, obra) advisory lock (B-104): the INSERT's snapshot starts after the lock, so a
     // concurrent twin sees the winner's row. 23505 (unique index scan_project_requests_one_pending) = lost race → 409 (B-115).
     const requesterId = locals.user.id;
-    const insertRes = await withYugabyteTransaction(platform?.env, async (db) => {
+    const insertRes = await withPostgresTransaction(platform?.env, async (db) => {
       await db.query(`SELECT pg_advisory_xact_lock(hashtext('scan_project_request:' || $1 || ':' || $2))`, [scanId, workId]);
       return db.query(
       `INSERT INTO public.scan_project_requests (scan_id, work_id, user_id, message, status)
@@ -2556,7 +2556,7 @@ export const actions: Actions = {
         deepLink: '/scan?tab=obras'
       }, platform);
 
-      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null }>(
         `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [scanId],
         platform?.env
@@ -2591,7 +2591,7 @@ export const actions: Actions = {
     }
 
     // Can cancel if is requester OR is scan leader OR is site admin
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_project_requests
        SET status = 'CANCELLED'
        WHERE id = $1
@@ -2624,7 +2624,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const requestId = formData.get('request_id') as string;
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_partner_requests request
        WHERE request.id = $1 AND request.user_id = $2`,
       [requestId, locals.user.id], platform?.env
@@ -2649,7 +2649,7 @@ export const actions: Actions = {
     }
 
     // 1. Verify user role: OWNER or ADMIN in this scan
-    const permRes = await executeYugabyteSql<{ role: string }>(
+    const permRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
       [scanId, locals.user.id], platform?.env
     );
@@ -2664,7 +2664,7 @@ export const actions: Actions = {
       return { success: true, projectStatusUpdated: true, newStatus: status, simulated: true };
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.work_scans SET status = $1 WHERE scan_id = $2 AND work_id = $3`,
       [status, scanId, workId], platform?.env
     );
@@ -2689,7 +2689,7 @@ export const actions: Actions = {
     }
 
     // 1. Verify user role: OWNER or ADMIN in this scan
-    const permRes = await executeYugabyteSql<{ role: string }>(
+    const permRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
       [scanId, locals.user.id], platform?.env
     );
@@ -2698,7 +2698,7 @@ export const actions: Actions = {
     }
 
     // 2. Verify work is associated with this scan
-    const wsRes = await executeYugabyteSql<{ is_primary: boolean }>(
+    const wsRes = await executePostgresSql<{ is_primary: boolean }>(
       `SELECT is_primary FROM public.work_scans WHERE scan_id = $1 AND work_id = $2`,
       [scanId, workId], platform?.env
     );
@@ -2721,7 +2721,7 @@ export const actions: Actions = {
 
     // 4. Update scan project status in work_scans if valid
     if (projectStatus && ['ACTIVE', 'PAUSED', 'COMPLETED', 'ABANDONED'].includes(projectStatus)) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.work_scans SET status = $1 WHERE scan_id = $2 AND work_id = $3`,
         [projectStatus, scanId, workId], platform?.env
       );
@@ -2732,7 +2732,7 @@ export const actions: Actions = {
       ? aliasesRaw.split('\n').map((s: string) => s.trim()).filter(Boolean)
       : [];
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.works 
        SET title = COALESCE(NULLIF($1, ''), title),
            synopsis = $2,
@@ -2763,7 +2763,7 @@ export const actions: Actions = {
     if (!name) return fail(400, { message: 'Nome do cargo é obrigatório' });
 
     const result = positionId
-      ? await executeYugabyteSql(
+      ? await executePostgresSql(
         `UPDATE public.scan_positions position SET name = $2, description = $3,
            display_order = $4, is_active = $5, updated_at = now()
          WHERE position.id = $1 AND position.scan_id = $6 AND EXISTS (
@@ -2771,7 +2771,7 @@ export const actions: Actions = {
          ) RETURNING *`,
         [positionId, name, description, displayOrder, isActive, scanId, locals.user.id], platform?.env
       )
-      : await executeYugabyteSql(
+      : await executePostgresSql(
         `INSERT INTO public.scan_positions (scan_id, name, description, display_order, is_active)
          SELECT $1,$2,$3,$4,$5 WHERE EXISTS (
            SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $6 AND role IN ('OWNER','ADMIN')
@@ -2803,7 +2803,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_opening_ysql($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) AS result`,
         [
           scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), openingId,
@@ -2854,7 +2854,7 @@ export const actions: Actions = {
     }
 
     if (action.toUpperCase() === 'APPROVE' && addToTeam && preCheck.initialRole === 'ADMIN') {
-      const appLookup = await executeYugabyteSql<{ scan_id: string; caller_role: string | null }>(
+      const appLookup = await executePostgresSql<{ scan_id: string; caller_role: string | null }>(
         `SELECT a.scan_id, m.role AS caller_role
          FROM public.scan_applications a
          LEFT JOIN public.scan_members m
@@ -2884,7 +2884,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.review_scan_application_ysql($1, $2, $3, $4, $5, $6, $7) AS result`,
         [applicationId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), action, notes, addToTeam, initialRole],
         platform?.env
@@ -2912,7 +2912,7 @@ export const actions: Actions = {
     try {
       if (data.applicant_id && data.applicant_id !== locals.user.id) {
         const scanName = String(data.scan_name || 'Scan');
-        const posRes = await executeYugabyteSql<{ position_name: string | null }>(
+        const posRes = await executePostgresSql<{ position_name: string | null }>(
           `SELECT p.name AS position_name
            FROM public.scan_applications a
            JOIN public.scan_positions p ON p.id = a.position_id
@@ -2985,13 +2985,13 @@ export const actions: Actions = {
     const isPrimary = formData.get('is_primary') === 'true';
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_member_position_ysql('ASSIGN', $1, $2, $3, $4, $5, $6) AS result`,
         [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId, isPrimary],
         platform?.env
       );
       if (userId !== locals.user.id) {
-        const info = await executeYugabyteSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
+        const info = await executePostgresSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
           `SELECT s.name AS scan_name, s.slug AS scan_slug, sp.name AS pos_name
              FROM public.scans s LEFT JOIN public.scan_positions sp ON sp.id = $2::uuid
             WHERE s.id = $1::uuid LIMIT 1`,
@@ -3032,13 +3032,13 @@ export const actions: Actions = {
     const positionId = formData.get('position_id') as string;
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_member_position_ysql('REMOVE', $1, $2, $3, $4, $5, false) AS result`,
         [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
         platform?.env
       );
       if (userId !== locals.user.id) {
-        const info = await executeYugabyteSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
+        const info = await executePostgresSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
           `SELECT s.name AS scan_name, s.slug AS scan_slug, sp.name AS pos_name
              FROM public.scans s LEFT JOIN public.scan_positions sp ON sp.id = $2::uuid
             WHERE s.id = $1::uuid LIMIT 1`,
@@ -3079,13 +3079,13 @@ export const actions: Actions = {
     const positionId = formData.get('position_id') as string;
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.manage_scan_member_position_ysql('SET_PRIMARY', $1, $2, $3, $4, $5, true) AS result`,
         [scanId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), userId, positionId],
         platform?.env
       );
       if (userId !== locals.user.id) {
-        const info = await executeYugabyteSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
+        const info = await executePostgresSql<{ scan_name: string | null; scan_slug: string | null; pos_name: string | null }>(
           `SELECT s.name AS scan_name, s.slug AS scan_slug, sp.name AS pos_name
              FROM public.scans s LEFT JOIN public.scan_positions sp ON sp.id = $2::uuid
             WHERE s.id = $1::uuid LIMIT 1`,
@@ -3128,7 +3128,7 @@ export const actions: Actions = {
 
     if (!scanId || !body) return fail(400, { message: 'Mensagem não pode estar vazia.' });
 
-    const result = await executeYugabyteSql<any>(
+    const result = await executePostgresSql<any>(
       `INSERT INTO public.scan_staff_notes (scan_id, user_id, parent_id, body, is_pinned)
        SELECT $1, $2, $3, $4, $5
        WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $2)
@@ -3146,7 +3146,7 @@ export const actions: Actions = {
 
     if (!noteId) return fail(400, { message: 'Nota não informada.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_staff_notes note
        WHERE note.id = $1 AND (note.user_id = $2 OR EXISTS (
          SELECT 1 FROM public.scan_members member
@@ -3167,7 +3167,7 @@ export const actions: Actions = {
 
     if (!scanId || !targetUserId) return fail(400, { message: 'Dados insuficientes.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_members target_member SET is_public = $3
        WHERE target_member.scan_id = $1 AND target_member.user_id = $2
          AND EXISTS (SELECT 1 FROM public.scan_members actor
@@ -3192,7 +3192,7 @@ export const actions: Actions = {
 
     if (!scanId || !title) return fail(400, { message: 'Título da tarefa é obrigatório.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_tasks
        (scan_id, work_id, stage_id, title, description, assigned_to, created_by, priority, due_at)
        SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
@@ -3202,7 +3202,7 @@ export const actions: Actions = {
     );
     if (result.rowCount === 0) return fail(403, { message: 'Você não pertence a esta Scan.' });
     if (assignedTo && assignedTo !== locals.user.id) {
-      const scanInfo = await executeYugabyteSql<{ name: string | null }>(
+      const scanInfo = await executePostgresSql<{ name: string | null }>(
         `SELECT name FROM public.scans WHERE id = $1::uuid LIMIT 1`,
         [scanId],
         platform?.env
@@ -3243,7 +3243,7 @@ export const actions: Actions = {
     }
 
     const isGlobalAdmin = locals.role === 'ADMIN';
-    const lookup = await executeYugabyteSql<{
+    const lookup = await executePostgresSql<{
       id: string;
       scan_id: string;
       assigned_to: string | null;
@@ -3272,7 +3272,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Somente o responsável ou a liderança podem alterar o status desta tarefa.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_tasks task
        SET status = $2,
            completed_at = CASE WHEN $2 = 'DONE' THEN now() ELSE NULL END,
@@ -3296,7 +3296,7 @@ export const actions: Actions = {
 
     if (!taskId || !targetUserId) return fail(400, { message: 'Membro de destino obrigatório.' });
 
-    const result = await executeYugabyteSql<{ handoff_task: any }>(
+    const result = await executePostgresSql<{ handoff_task: any }>(
       `WITH current_task AS (
          SELECT task.id, task.scan_id, task.assigned_to
          FROM public.scan_tasks task
@@ -3317,7 +3317,7 @@ export const actions: Actions = {
     );
     if (result.rowCount === 0) return fail(404, { message: 'Tarefa não encontrada, destino inválido ou sem permissão.' });
     if (targetUserId !== locals.user.id) {
-      const taskInfo = await executeYugabyteSql<{ scan_id: string; title: string; scan_name: string | null }>(
+      const taskInfo = await executePostgresSql<{ scan_id: string; title: string; scan_name: string | null }>(
         `SELECT t.scan_id, t.title, s.name AS scan_name
            FROM public.scan_tasks t
            JOIN public.scans s ON s.id = t.scan_id
@@ -3361,7 +3361,7 @@ export const actions: Actions = {
     if (!taskId) return fail(400, { message: 'ID da tarefa obrigatório.' });
 
     const isGlobalAdmin = locals.role === 'ADMIN';
-    const lookup = await executeYugabyteSql<{ id: string; member_role: string | null }>(
+    const lookup = await executePostgresSql<{ id: string; member_role: string | null }>(
       `SELECT task.id, member.role AS member_role
        FROM public.scan_tasks task
        LEFT JOIN public.scan_members member
@@ -3379,7 +3379,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Somente o Dono ou Gerentes podem excluir tarefas.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_tasks task WHERE task.id = $1 RETURNING task.id`,
       [taskId],
       platform?.env
@@ -3400,7 +3400,7 @@ export const actions: Actions = {
 
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_workflow_stages (scan_id, name, slug, color, required)
        SELECT $1,$2,$3,$4,$5
        WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $6 AND role IN ('OWNER','ADMIN'))
@@ -3427,7 +3427,7 @@ export const actions: Actions = {
     }
 
     const result = entryId
-      ? await executeYugabyteSql(
+      ? await executePostgresSql(
         `UPDATE public.work_glossary_entries entry SET work_id = $2, source_term = $3,
            preferred_translation = $4, category = $5, notes = $6, updated_by = $7, updated_at = now()
          WHERE entry.id = $1 AND entry.scan_id = $8 AND EXISTS (
@@ -3435,7 +3435,7 @@ export const actions: Actions = {
          )`,
         [entryId, workId, sourceTerm, preferredTranslation, category, notes, locals.user.id, scanId], platform?.env
       )
-      : await executeYugabyteSql(
+      : await executePostgresSql(
         `INSERT INTO public.work_glossary_entries
            (scan_id, work_id, source_term, preferred_translation, category, notes, created_by, updated_by)
          SELECT $1,$2,$3,$4,$5,$6,$7,$7
@@ -3453,7 +3453,7 @@ export const actions: Actions = {
     const entryId = formData.get('entry_id') as string;
     if (!entryId) return fail(400, { message: 'ID ausente.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.work_glossary_entries entry
        WHERE entry.id = $1 AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = entry.scan_id AND member.user_id = $2
@@ -3491,7 +3491,7 @@ export const actions: Actions = {
       }
     }
 
-    const workOk = await executeYugabyteSql<{ cnt: number }>(
+    const workOk = await executePostgresSql<{ cnt: number }>(
       `SELECT count(*)::int AS cnt FROM public.work_scans WHERE scan_id = $1 AND work_id = $2`,
       [scanId, workId],
       platform?.env
@@ -3500,7 +3500,7 @@ export const actions: Actions = {
       return fail(403, { message: 'A obra selecionada não está vinculada a esta Scan.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.work_references (scan_id, work_id, title, ref_type, content, notes, created_by)
        SELECT $1,$2,$3,$4,$5,$6,$7
        WHERE EXISTS (
@@ -3542,7 +3542,7 @@ export const actions: Actions = {
       }
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.work_references reference
        SET work_id = COALESCE(NULLIF($2, '')::uuid, reference.work_id),
            title = $3,
@@ -3570,7 +3570,7 @@ export const actions: Actions = {
     const refId = String(formData.get('ref_id') || '');
     if (!refId) return fail(400, { message: 'ID ausente.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.work_references reference
        WHERE reference.id = $1 AND EXISTS (
          SELECT 1 FROM public.scan_members member
@@ -3596,7 +3596,7 @@ export const actions: Actions = {
 
     if (!scanId || !title || !content) return fail(400, { message: 'Título e conteúdo obrigatórios.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_wiki_pages
        (scan_id, title, slug, category, content, is_pinned, created_by, updated_by)
        SELECT $1,$2,$3,$4,$5,$6,$7,$7
@@ -3619,7 +3619,7 @@ export const actions: Actions = {
 
     if (!pageId || !title || !content) return fail(400, { message: 'Dados incompletos.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_wiki_pages page SET title = $2, category = $3, content = $4,
          is_pinned = $5, updated_by = $6, updated_at = now()
        WHERE page.id = $1 AND EXISTS (
@@ -3637,7 +3637,7 @@ export const actions: Actions = {
     const pageId = formData.get('page_id') as string;
     if (!pageId) return fail(400, { message: 'ID ausente.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_wiki_pages page
        WHERE page.id = $1 AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = page.scan_id AND member.user_id = $2
@@ -3665,7 +3665,7 @@ export const actions: Actions = {
       return fail(400, { action: 'setMaintenance', message: 'O motivo do modo de emergência deve ter no máximo 500 caracteres.' });
     }
 
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
        LIMIT 1`,
@@ -3675,7 +3675,7 @@ export const actions: Actions = {
       return fail(403, { action: 'setMaintenance', message: 'Permissão negada. Apenas Dono ou Gerentes podem alterar modos de manutenção.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scans SET pause_uploads = $2, pause_recruitment = $3,
          emergency_mode = $4, emergency_reason = $5, updated_at = now()
        WHERE id = $1`,
@@ -3728,7 +3728,7 @@ export const actions: Actions = {
     }
 
     if (locals.role !== 'ADMIN') {
-      const ownerRes = await executeYugabyteSql<{ role: string }>(
+      const ownerRes = await executePostgresSql<{ role: string }>(
         `SELECT role FROM public.scan_members
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
         [scanId, locals.user.id], platform?.env
@@ -3738,7 +3738,7 @@ export const actions: Actions = {
       }
     }
 
-    const currentRes = await executeYugabyteSql<{ slug: string }>(
+    const currentRes = await executePostgresSql<{ slug: string }>(
       `SELECT slug FROM public.scans WHERE id = $1 LIMIT 1`,
       [scanId], platform?.env
     );
@@ -3751,7 +3751,7 @@ export const actions: Actions = {
       return fail(409, { action: 'changeSlug', message: `Este slug já está em uso. Sugestão disponível: ${uniqueSlug}` });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scans SET slug = $2, updated_at = now() WHERE id = $1`,
       [scanId, uniqueSlug], platform?.env
     );
@@ -3781,7 +3781,7 @@ export const actions: Actions = {
     }
 
     if (locals.role !== 'ADMIN') {
-      const memberRes = await executeYugabyteSql<{ role: string }>(
+      const memberRes = await executePostgresSql<{ role: string }>(
         `SELECT role FROM public.scan_members
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
         [scanId, locals.user.id], platform?.env
@@ -3791,7 +3791,7 @@ export const actions: Actions = {
       }
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_integrations (scan_id, platform, name, webhook_url)
        VALUES ($1, $2, $3, $4)
        RETURNING id`,
@@ -3807,7 +3807,7 @@ export const actions: Actions = {
     const integrationId = String(formData.get('integration_id') || '').trim();
     if (!isValidMediaUuid(integrationId)) return fail(400, { action: 'deleteIntegration', message: 'Identificador de webhook inválido.' });
 
-    const existing = await executeYugabyteSql<{ scan_id: string }>(
+    const existing = await executePostgresSql<{ scan_id: string }>(
       `SELECT scan_id FROM public.scan_integrations WHERE id = $1 LIMIT 1`,
       [integrationId], platform?.env
     );
@@ -3815,7 +3815,7 @@ export const actions: Actions = {
     if (!scanId) return fail(404, { action: 'deleteIntegration', message: 'Integração não encontrada.' });
 
     if (locals.role !== 'ADMIN') {
-      const memberRes = await executeYugabyteSql<{ role: string }>(
+      const memberRes = await executePostgresSql<{ role: string }>(
         `SELECT role FROM public.scan_members
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
         [scanId, locals.user.id], platform?.env
@@ -3825,7 +3825,7 @@ export const actions: Actions = {
       }
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_integrations WHERE id = $1`,
       [integrationId], platform?.env
     );
@@ -3839,7 +3839,7 @@ export const actions: Actions = {
     const scanId = String(formData.get('scan_id') || '').trim();
     if (!isValidMediaUuid(scanId)) return fail(400, { action: 'leaveScan', message: 'Scan inválida.' });
 
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1`,
       [scanId, locals.user.id], platform?.env
     );
@@ -3851,13 +3851,13 @@ export const actions: Actions = {
       return fail(403, { action: 'leaveScan', message: 'O Dono da Scan não pode sair sem transferir a titularidade.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_members member
        WHERE member.scan_id = $1 AND member.user_id = $2 AND member.role <> 'OWNER'`,
       [scanId, locals.user.id], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { action: 'leaveScan', message: 'Não foi possível sair desta Scan.' });
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.members SET equipped_scan_title_id = NULL WHERE id = $1 AND equipped_scan_title_id = $2`,
       [locals.user.id, `scan:${scanId}`], platform?.env
     ).catch(() => {});
@@ -3873,7 +3873,7 @@ export const actions: Actions = {
 
     if (!scanId || !status) return fail(400, { message: 'Dados inválidos.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_members SET availability_status = $3,
          availability_message = $4, availability_updated_at = now()
        WHERE scan_id = $1 AND user_id = $2`,
@@ -3894,7 +3894,7 @@ export const actions: Actions = {
 
     if (!scanId || !openingId || !question) return fail(400, { message: 'Pergunta obrigatória.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_recruitment_questions (scan_id, opening_id, question, question_type, required)
        SELECT $1,$2,$3,$4,$5
        WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $6 AND role IN ('OWNER','ADMIN'))
@@ -3911,7 +3911,7 @@ export const actions: Actions = {
     const questionId = formData.get('question_id') as string;
     if (!questionId) return fail(400, { message: 'ID ausente.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_recruitment_questions question
        WHERE question.id = $1 AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = question.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
@@ -3930,7 +3930,7 @@ export const actions: Actions = {
     const replyToId = String(formData.get('replyToId') || '').trim() || null;
     if (!channelId || !content) return fail(400, { message: 'Mensagem obrigatória' });
 
-    const channelResult = await executeYugabyteSql<{
+    const channelResult = await executePostgresSql<{
       scan_id: string;
       name: string;
       type: string;
@@ -3973,7 +3973,7 @@ export const actions: Actions = {
 
     let catRow: any = null;
     if (ch.inherit_category_permissions !== false && ch.category_id) {
-      const catRes = await executeYugabyteSql<any>(
+      const catRes = await executePostgresSql<any>(
         'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
         [ch.category_id, ch.scan_id],
         platform?.env
@@ -3982,7 +3982,7 @@ export const actions: Actions = {
     }
     const effective = resolveEffectiveChannelPermissions(ch, catRow);
 
-    const callerPosRes = await executeYugabyteSql<{ position_id: string }>(
+    const callerPosRes = await executePostgresSql<{ position_id: string }>(
       `SELECT position_id FROM public.scan_member_positions
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [ch.scan_id, locals.user.id],
@@ -3998,7 +3998,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Este canal está em modo somente leitura ou restrito para envio.' });
     }
 
-    const messageResult = await executeYugabyteSql<any>(
+    const messageResult = await executePostgresSql<any>(
       `INSERT INTO public.scan_messages (scan_id, channel_id, user_id, reply_to_id, content)
        VALUES ($1,$2,$3,$4,$5) RETURNING *`,
       [ch.scan_id, channelId, locals.user.id, replyToId, content],
@@ -4008,7 +4008,7 @@ export const actions: Actions = {
     if (!msg) return fail(503, { message: 'Não foi possível publicar a mensagem agora.' });
 
     const [scanInfoRes, scanRef] = await Promise.all([
-      executeYugabyteSql<{ name: string | null }>(
+      executePostgresSql<{ name: string | null }>(
         'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
         [ch.scan_id],
         platform?.env
@@ -4056,7 +4056,7 @@ export const actions: Actions = {
     // Plain Reply Notification: in-app Global + Scan ONLY (skipEmail=true — Responder !== Mencionar)
     if (replyToId) {
       try {
-        const originalResult = await executeYugabyteSql<{ user_id: string; content: string; deleted_at: string | null }>(
+        const originalResult = await executePostgresSql<{ user_id: string; content: string; deleted_at: string | null }>(
           'SELECT user_id, content, deleted_at FROM public.scan_messages WHERE id = $1 AND scan_id = $2 AND channel_id = $3 LIMIT 1',
           [replyToId, ch.scan_id, channelId],
           platform?.env
@@ -4064,7 +4064,7 @@ export const actions: Actions = {
         const origMsg = originalResult.rows[0] || null;
 
         if (origMsg && origMsg.user_id && origMsg.user_id !== locals.user.id && !mentionNotifiedIds.has(origMsg.user_id)) {
-          const targetMemberRes = await executeYugabyteSql<{ role: string }>(
+          const targetMemberRes = await executePostgresSql<{ role: string }>(
             `SELECT role FROM public.scan_members
              WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
              LIMIT 1`,
@@ -4074,7 +4074,7 @@ export const actions: Actions = {
           const targetRole = targetMemberRes.rows[0]?.role;
           if (targetRole) {
             const targetPosRes = effective.is_private
-              ? await executeYugabyteSql<{ position_id: string }>(
+              ? await executePostgresSql<{ position_id: string }>(
                   `SELECT position_id FROM public.scan_member_positions
                    WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
                   [ch.scan_id, origMsg.user_id],
@@ -4123,7 +4123,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Conteúdo ou identificador inválido.' });
     }
 
-    const msgAccessRes = await executeYugabyteSql<any>(
+    const msgAccessRes = await executePostgresSql<any>(
       `SELECT m.id AS message_id, m.user_id AS message_user_id, m.scan_id, m.channel_id, m.deleted_at,
               ch.*, member.role AS member_role
        FROM public.scan_messages m
@@ -4141,14 +4141,14 @@ export const actions: Actions = {
 
     let editCat: any = null;
     if (accessRow.inherit_category_permissions !== false && accessRow.category_id) {
-      const cr = await executeYugabyteSql<any>(
+      const cr = await executePostgresSql<any>(
         'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
         [accessRow.category_id, accessRow.scan_id],
         platform?.env
       ).catch(() => ({ rows: [] as any[] }));
       editCat = cr.rows[0] || null;
     }
-    const editPosRes = await executeYugabyteSql<{ position_id: string }>(
+    const editPosRes = await executePostgresSql<{ position_id: string }>(
       `SELECT position_id FROM public.scan_member_positions
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [accessRow.scan_id, locals.user.id],
@@ -4160,7 +4160,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Você não tem permissão para editar mensagens neste canal.' });
     }
 
-    const messageResult = await executeYugabyteSql<any>(
+    const messageResult = await executePostgresSql<any>(
       `UPDATE public.scan_messages message SET content = $2, edited_at = now()
        WHERE message.id = $1 AND message.user_id = $3 AND message.deleted_at IS NULL
        RETURNING message.*`,
@@ -4176,7 +4176,7 @@ export const actions: Actions = {
 
       if (currentMsg) {
         const [scanInfoRes, scanRef] = await Promise.all([
-          executeYugabyteSql<{ name: string | null }>(
+          executePostgresSql<{ name: string | null }>(
             'SELECT name FROM public.scans WHERE id = $1 LIMIT 1',
             [currentMsg.scan_id],
             platform?.env
@@ -4231,7 +4231,7 @@ export const actions: Actions = {
     const paramsList: any[] = scanId ? [messageId, locals.user.id, scanId] : [messageId, locals.user.id];
     const scanScopeClause = scanId ? ' AND message.scan_id = $3' : '';
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_messages message
        SET deleted_at = now(), content = '[mensagem removida]'
        WHERE message.id = $1
@@ -4259,14 +4259,14 @@ export const actions: Actions = {
     const content = String(formData.get('content') || '').trim();
     if (!parentMessageId || !content) return fail(400, { message: 'Conteúdo obrigatório' });
 
-    const parentResult = await executeYugabyteSql<{ scan_id: string; user_id: string; channel_id: string; content: string }>(
+    const parentResult = await executePostgresSql<{ scan_id: string; user_id: string; channel_id: string; content: string }>(
       'SELECT scan_id, user_id, channel_id, content FROM public.scan_messages WHERE id = $1 LIMIT 1',
       [parentMessageId], platform?.env
     );
     const parent = parentResult.rows[0] || null;
     if (!parent) return fail(404, { message: 'Mensagem original não encontrada' });
 
-    const callerMemberRes = await executeYugabyteSql<{ role: string | null }>(
+    const callerMemberRes = await executePostgresSql<{ role: string | null }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
        LIMIT 1`,
@@ -4276,7 +4276,7 @@ export const actions: Actions = {
     const callerMember = callerMemberRes.rows[0] || null;
     if (!callerMember) return fail(403, { message: 'Você não pertence a esta Scan.' });
 
-    const metaRes = await executeYugabyteSql<{
+    const metaRes = await executePostgresSql<{
       scan_name: string | null;
       scan_slug: string | null;
       channel_name: string | null;
@@ -4310,7 +4310,7 @@ export const actions: Actions = {
     const metaRow = metaRes.rows[0] || null;
     let threadCatRow: any = null;
     if (metaRow && metaRow.inherit_category_permissions !== false && metaRow.category_id) {
-      const catRes = await executeYugabyteSql<any>(
+      const catRes = await executePostgresSql<any>(
         'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
         [metaRow.category_id, parent.scan_id],
         platform?.env
@@ -4319,7 +4319,7 @@ export const actions: Actions = {
     }
     const effectiveThread = metaRow ? resolveEffectiveChannelPermissions(metaRow, threadCatRow) : null;
     const callerPosRes = effectiveThread
-      ? await executeYugabyteSql<{ position_id: string }>(
+      ? await executePostgresSql<{ position_id: string }>(
           `SELECT position_id FROM public.scan_member_positions
            WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
           [parent.scan_id, locals.user.id],
@@ -4334,7 +4334,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Este canal está em modo somente leitura ou restrito para envio.' });
     }
 
-    const threadResult = await executeYugabyteSql<{ id: string }>(
+    const threadResult = await executePostgresSql<{ id: string }>(
       `INSERT INTO public.scan_message_threads (scan_id, parent_message_id, user_id, content)
        VALUES ($1,$2,$3,$4)
        RETURNING id`,
@@ -4371,7 +4371,7 @@ export const actions: Actions = {
 
     // Notify parent author in-app only (skipEmail=true) when not already mentioned
     if (parent.user_id && parent.user_id !== locals.user.id && !mentionNotifiedIds.has(parent.user_id)) {
-      const targetMemberRes = await executeYugabyteSql<{ role: string }>(
+      const targetMemberRes = await executePostgresSql<{ role: string }>(
         `SELECT role FROM public.scan_members
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
          LIMIT 1`,
@@ -4381,7 +4381,7 @@ export const actions: Actions = {
       const targetRole = targetMemberRes.rows[0]?.role;
       if (targetRole) {
         const targetPosRes = effectiveThread?.is_private
-          ? await executeYugabyteSql<{ position_id: string }>(
+          ? await executePostgresSql<{ position_id: string }>(
               `SELECT position_id FROM public.scan_member_positions
                WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
               [parent.scan_id, parent.user_id],
@@ -4422,7 +4422,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const messageId = String(formData.get('messageId') || '');
     const pinned = formData.get('pinned') === 'true';
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_messages message SET pinned = $2
        WHERE message.id = $1 AND EXISTS (
          SELECT 1 FROM public.scan_members member
@@ -4444,7 +4444,7 @@ export const actions: Actions = {
     const emoji = String(formData.get('emoji') || '').trim();
     if (!messageId || !emoji) return fail(400, { message: 'Dados inválidos' });
 
-    const msgAccessRes = await executeYugabyteSql<any>(
+    const msgAccessRes = await executePostgresSql<any>(
       `SELECT m.scan_id, ch.*, member.role AS member_role
        FROM public.scan_messages m
        JOIN public.scan_channels ch ON ch.id = m.channel_id
@@ -4458,14 +4458,14 @@ export const actions: Actions = {
     if (!accessRow) return fail(403, { message: 'Sem permissão para reagir nesta mensagem.' });
     let reactCat: any = null;
     if (accessRow.inherit_category_permissions !== false && accessRow.category_id) {
-      const cr = await executeYugabyteSql<any>(
+      const cr = await executePostgresSql<any>(
         'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
         [accessRow.category_id, accessRow.scan_id],
         platform?.env
       ).catch(() => ({ rows: [] as any[] }));
       reactCat = cr.rows[0] || null;
     }
-    const reactPosRes = await executeYugabyteSql<{ position_id: string }>(
+    const reactPosRes = await executePostgresSql<{ position_id: string }>(
       `SELECT position_id FROM public.scan_member_positions
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [accessRow.scan_id, locals.user.id],
@@ -4477,16 +4477,16 @@ export const actions: Actions = {
       return fail(403, { message: 'Você não tem acesso a este canal privado.' });
     }
 
-    const existing = await executeYugabyteSql<{ id: string }>(
+    const existing = await executePostgresSql<{ id: string }>(
       `SELECT reaction.id FROM public.scan_message_reactions reaction
        JOIN public.scan_messages message ON message.id = reaction.message_id
        WHERE reaction.message_id = $1 AND reaction.user_id = $2 AND reaction.emoji = $3`,
       [messageId, locals.user.id, emoji], platform?.env
     );
     if (existing.rows[0]) {
-      await executeYugabyteSql('DELETE FROM public.scan_message_reactions WHERE id = $1', [existing.rows[0].id], platform?.env);
+      await executePostgresSql('DELETE FROM public.scan_message_reactions WHERE id = $1', [existing.rows[0].id], platform?.env);
     } else {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.scan_message_reactions (message_id, user_id, emoji)
          SELECT $1,$2,$3 WHERE EXISTS (SELECT 1 FROM public.scan_messages WHERE id = $1)`,
         [messageId, locals.user.id, emoji], platform?.env
@@ -4505,7 +4505,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Dados inválidos' });
     }
 
-    const msgAccessRes = await executeYugabyteSql<any>(
+    const msgAccessRes = await executePostgresSql<any>(
       `SELECT m.scan_id, m.deleted_at, ch.*, member.role AS member_role
        FROM public.scan_messages m
        JOIN public.scan_channels ch ON ch.id = m.channel_id
@@ -4521,14 +4521,14 @@ export const actions: Actions = {
     }
     let reactCat: any = null;
     if (accessRow.inherit_category_permissions !== false && accessRow.category_id) {
-      const cr = await executeYugabyteSql<any>(
+      const cr = await executePostgresSql<any>(
         'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
         [accessRow.category_id, accessRow.scan_id],
         platform?.env
       ).catch(() => ({ rows: [] as any[] }));
       reactCat = cr.rows[0] || null;
     }
-    const reactPosRes = await executeYugabyteSql<{ position_id: string }>(
+    const reactPosRes = await executePostgresSql<{ position_id: string }>(
       `SELECT position_id FROM public.scan_member_positions
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [accessRow.scan_id, locals.user.id],
@@ -4540,15 +4540,15 @@ export const actions: Actions = {
       return fail(403, { message: 'Você não tem acesso a este canal privado.' });
     }
 
-    const existing = await executeYugabyteSql<{ id: string }>(
+    const existing = await executePostgresSql<{ id: string }>(
       `SELECT reaction.id FROM public.scan_message_reactions reaction
        WHERE reaction.message_id = $1 AND reaction.user_id = $2 AND reaction.emoji = $3`,
       [messageId, locals.user.id, emoji], platform?.env
     );
     if (existing.rows[0]) {
-      await executeYugabyteSql('DELETE FROM public.scan_message_reactions WHERE id = $1', [existing.rows[0].id], platform?.env);
+      await executePostgresSql('DELETE FROM public.scan_message_reactions WHERE id = $1', [existing.rows[0].id], platform?.env);
     } else {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.scan_message_reactions (message_id, user_id, emoji)
          SELECT $1,$2,$3 WHERE EXISTS (SELECT 1 FROM public.scan_messages WHERE id = $1 AND deleted_at IS NULL)`,
         [messageId, locals.user.id, emoji],
@@ -4567,7 +4567,7 @@ export const actions: Actions = {
     const messageId = String(formData.get('messageId') || '') || null;
     if (!scanId || !channelId) return fail(400, { message: 'Dados inválidos' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_channel_read_states_ysql (scan_id, channel_id, user_id, last_read_message_id, last_read_at)
        VALUES ($1,$2,$3,$4,now())
        ON CONFLICT (channel_id, user_id) DO UPDATE SET scan_id = EXCLUDED.scan_id, last_read_message_id = EXCLUDED.last_read_message_id, last_read_at = now()`,
@@ -4588,7 +4588,7 @@ export const actions: Actions = {
     const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
     if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem criar categorias.' });
 
-    const existing = await executeYugabyteSql<{ id: string }>(
+    const existing = await executePostgresSql<{ id: string }>(
       `SELECT id FROM public.scan_chat_categories WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2)) LIMIT 1`,
       [scanId, name],
       platform?.env
@@ -4608,14 +4608,14 @@ export const actions: Actions = {
     const writeUserIds = normalizeUuidArray(formData.getAll('write_user_ids'));
     const deniedWriteUserIds = normalizeUuidArray(formData.getAll('denied_write_user_ids'));
 
-    const orderRes = await executeYugabyteSql<{ next_order: number }>(
+    const orderRes = await executePostgresSql<{ next_order: number }>(
       `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_chat_categories WHERE scan_id = $1`,
       [scanId],
       platform?.env
     );
     const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
 
-    const inserted = await executeYugabyteSql(
+    const inserted = await executePostgresSql(
       `INSERT INTO public.scan_chat_categories
          (scan_id, name, display_order, created_by,
           is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids,
@@ -4653,7 +4653,7 @@ export const actions: Actions = {
     if (!categoryId) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
 
     if (name) {
-      const collision = await executeYugabyteSql<{ id: string }>(
+      const collision = await executePostgresSql<{ id: string }>(
         `SELECT id FROM public.scan_chat_categories
          WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND id <> $3 LIMIT 1`,
         [scanId, name, categoryId],
@@ -4675,7 +4675,7 @@ export const actions: Actions = {
     const writeUserIds = normalizeUuidArray(formData.getAll('write_user_ids'));
     const deniedWriteUserIds = normalizeUuidArray(formData.getAll('denied_write_user_ids'));
 
-    const updated = await executeYugabyteSql(
+    const updated = await executePostgresSql(
       `UPDATE public.scan_chat_categories
        SET name = COALESCE(NULLIF($3, ''), name),
            is_private = COALESCE($4, is_private),
@@ -4711,7 +4711,7 @@ export const actions: Actions = {
     if (updated.rowCount === 0) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
 
     if (name || oldCategory) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_channels
          SET category = COALESCE(NULLIF($3, ''), category),
              category_id = $2
@@ -4757,7 +4757,7 @@ export const actions: Actions = {
     let resolvedCategoryLabel = 'Sem categoria';
 
     if (rawCategoryId && rawCategoryId !== 'NONE' && /^[0-9a-f-]{36}$/i.test(rawCategoryId)) {
-      const catRes = await executeYugabyteSql<{ id: string; name: string }>(
+      const catRes = await executePostgresSql<{ id: string; name: string }>(
         `SELECT id, name FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
         [rawCategoryId, scanId],
         platform?.env
@@ -4786,7 +4786,7 @@ export const actions: Actions = {
       ? String(formData.get('inherit_category_permissions')) !== 'false' && Boolean(resolvedCategoryId)
       : Boolean(resolvedCategoryId) && !hasExplicitCustomPerms;
 
-    const orderRes = await executeYugabyteSql<{ next_order: number }>(
+    const orderRes = await executePostgresSql<{ next_order: number }>(
       `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_channels WHERE scan_id = $1`,
       [scanId],
       platform?.env
@@ -4794,7 +4794,7 @@ export const actions: Actions = {
     const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
     const slug = await resolveUniqueChannelSlug(scanId, name, platform?.env);
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_channels
          (scan_id, name, slug, category, category_id, type, description, display_order,
           inherit_category_permissions, is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids,
@@ -4882,7 +4882,7 @@ export const actions: Actions = {
           nextCategoryLabel = 'Sem categoria';
         }
       } else if (/^[0-9a-f-]{36}$/i.test(rawCategoryId)) {
-        const catRes = await executeYugabyteSql<{ id: string; name: string }>(
+        const catRes = await executePostgresSql<{ id: string; name: string }>(
           `SELECT id, name FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
           [rawCategoryId, scanId],
           platform?.env
@@ -4905,7 +4905,7 @@ export const actions: Actions = {
       }
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_channels c
        SET name = COALESCE(NULLIF($3, ''), c.name),
            category = CASE WHEN $4 THEN COALESCE($5, 'Sem categoria') ELSE c.category END,
@@ -4971,7 +4971,7 @@ export const actions: Actions = {
     const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
     if (!leader) return fail(403, { message: 'Sem permissão para arquivar canal.' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_channels c
        SET is_archived = $3
        WHERE c.id = $1 AND c.scan_id = $2
@@ -4996,7 +4996,7 @@ export const actions: Actions = {
     const leader = await assertScanChatManager(scanId, locals.user.id, platform?.env);
     if (!leader) return fail(403, { message: 'Somente Dono ou Gerente desta Scan podem excluir canais.' });
 
-    const chRes = await executeYugabyteSql<{ id: string; msg_count: number }>(
+    const chRes = await executePostgresSql<{ id: string; msg_count: number }>(
       `SELECT c.id,
          (SELECT count(*)::int FROM public.scan_messages m WHERE m.channel_id = c.id) AS msg_count
        FROM public.scan_channels c
@@ -5015,12 +5015,12 @@ export const actions: Actions = {
       });
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `DELETE FROM public.scan_channel_read_states_ysql WHERE channel_id = $1 AND scan_id = $2`,
       [channelId, scanId],
       platform?.env
     ).catch(() => {});
-    await executeYugabyteSql(
+    await executePostgresSql(
       `DELETE FROM public.scan_channels WHERE id = $1 AND scan_id = $2`,
       [channelId, scanId],
       platform?.env
@@ -5049,7 +5049,7 @@ export const actions: Actions = {
     }
     if (!targetCatId) return fail(404, { message: 'Categoria não encontrada.' });
 
-    const collision = await executeYugabyteSql<{ id: string }>(
+    const collision = await executePostgresSql<{ id: string }>(
       `SELECT id FROM public.scan_chat_categories
        WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2)) AND id <> $3 LIMIT 1`,
       [scanId, newCategory, targetCatId],
@@ -5059,7 +5059,7 @@ export const actions: Actions = {
       return fail(409, { message: `Já existe outra categoria chamada "${newCategory}".` });
     }
 
-    const updCat = await executeYugabyteSql(
+    const updCat = await executePostgresSql(
       `UPDATE public.scan_chat_categories
        SET name = $3, updated_at = now()
        WHERE id = $1 AND scan_id = $2
@@ -5069,7 +5069,7 @@ export const actions: Actions = {
     );
     if (updCat.rowCount === 0) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_channels
        SET category = $3,
            category_id = $2
@@ -5105,7 +5105,7 @@ export const actions: Actions = {
     }
     if (!categoryId) return fail(404, { message: 'Categoria não encontrada nesta Scan.' });
 
-    const chCountRes = await executeYugabyteSql<{ cnt: number }>(
+    const chCountRes = await executePostgresSql<{ cnt: number }>(
       `SELECT count(*)::int AS cnt FROM public.scan_channels WHERE scan_id = $1 AND category_id = $2`,
       [scanId, categoryId],
       platform?.env
@@ -5117,19 +5117,19 @@ export const actions: Actions = {
         if (!targetCategoryId || targetCategoryId === categoryId) {
           return fail(400, { message: 'Escolha outra categoria válida para mover os canais existentes.' });
         }
-        const targetRes = await executeYugabyteSql<{ id: string; name: string }>(
+        const targetRes = await executePostgresSql<{ id: string; name: string }>(
           `SELECT id, name FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
           [targetCategoryId, scanId],
           platform?.env
         );
         if (!targetRes.rows[0]) return fail(404, { message: 'Categoria de destino não encontrada.' });
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.scan_channels SET category_id = $3, category = $4 WHERE scan_id = $1 AND category_id = $2`,
           [scanId, categoryId, targetRes.rows[0].id, targetRes.rows[0].name],
           platform?.env
         );
       } else {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.scan_channels SET category_id = NULL, category = 'Sem categoria' WHERE scan_id = $1 AND category_id = $2`,
           [scanId, categoryId],
           platform?.env
@@ -5137,7 +5137,7 @@ export const actions: Actions = {
       }
     }
 
-    const del = await executeYugabyteSql(
+    const del = await executePostgresSql(
       `DELETE FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 RETURNING id`,
       [categoryId, scanId],
       platform?.env
@@ -5160,7 +5160,7 @@ export const actions: Actions = {
       const orders: Array<{ id: string; display_order: number }> = JSON.parse(ordersRaw);
       for (const item of orders) {
         if (!item?.id || !Number.isFinite(Number(item.display_order))) continue;
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.scan_chat_categories SET display_order = $3, updated_at = now() WHERE id = $1 AND scan_id = $2`,
           [item.id, scanId, Number(item.display_order)],
           platform?.env
@@ -5191,7 +5191,7 @@ export const actions: Actions = {
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !isUuidString(chapterId)) return fail(400, { message: 'Dados incompletos' });
 
-    const targetRes = await executeYugabyteSql<{
+    const targetRes = await executePostgresSql<{
       prod_id: string | null;
       target_chapter_id: string | null;
       pub_id: string | null;
@@ -5210,7 +5210,7 @@ export const actions: Actions = {
       return fail(404, { message: 'Capítulo não encontrado nesta Scan.' });
     }
 
-    const result = await executeYugabyteSql<{ id: string }>(
+    const result = await executePostgresSql<{ id: string }>(
       `INSERT INTO public.scan_chapter_qc_issues
        (scan_id, chapter_id, production_chapter_id, page_number, issue_type, region_label, description, assigned_to, created_by)
        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE EXISTS (
@@ -5245,7 +5245,7 @@ export const actions: Actions = {
     const issueId = String(formData.get('issueId') || '');
     if (!issueId) return fail(400, { message: 'ID do apontamento ausente' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_chapter_qc_issues issue
        WHERE issue.id = $1 AND (
          issue.created_by = $2 OR EXISTS (
@@ -5274,7 +5274,7 @@ export const actions: Actions = {
     }
 
     // Look up scan_id, production_chapter_id and optional target published chapter_id
-    const stageQuery = await executeYugabyteSql<{
+    const stageQuery = await executePostgresSql<{
       scan_id: string;
       production_chapter_id: string | null;
       chapter_id: string | null;
@@ -5343,7 +5343,7 @@ export const actions: Actions = {
           : defaultReason;
 
       try {
-        const res = await executeYugabyteSql<{ result: any }>(
+        const res = await executePostgresSql<{ result: any }>(
           `SELECT public.return_scan_chapter_stage_ysql($1, $2, $3, $4, $5) AS result`,
           [qcStageId, locals.user.id, locals.role === 'ADMIN', stageSlug, stageReason], platform?.env
         );
@@ -5374,7 +5374,7 @@ export const actions: Actions = {
             const fullDesc = iss.region ? `[${iss.region}] ${desc}` : desc;
             const pageNum = (iss.page_number && Number(iss.page_number) >= 1) ? Number(iss.page_number) : 1;
 
-            await executeYugabyteSql(
+            await executePostgresSql(
               `INSERT INTO public.scan_chapter_qc_issues
                  (scan_id, chapter_id, production_chapter_id, page_number, issue_type, region_label, description, created_by)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
@@ -5401,7 +5401,7 @@ export const actions: Actions = {
 
     try {
       // 1. Resolve chapter ID & validate QC stage/status
-      const stageRes = await executeYugabyteSql<{
+      const stageRes = await executePostgresSql<{
         production_chapter_id: string | null;
         chapter_id: string | null;
         stage_slug: string | null;
@@ -5428,7 +5428,7 @@ export const actions: Actions = {
 
       if (prodChId) {
         // 2. Strict check: No open QC issues allowed
-        const openIssuesRes = await executeYugabyteSql<{ count: number }>(
+        const openIssuesRes = await executePostgresSql<{ count: number }>(
           `SELECT count(*)::int as count FROM public.scan_chapter_qc_issues
            WHERE (production_chapter_id = $1 OR chapter_id = $1) AND status = 'OPEN'`,
           [prodChId], platform?.env
@@ -5441,7 +5441,7 @@ export const actions: Actions = {
         }
 
         // 3. Strict check: Typeset deliverable package must exist, be valid and non-stale
-        const typesetFilesRes = await executeYugabyteSql<{ id: string; byte_size: number; file_key: string; note: string; is_stale: boolean }>(
+        const typesetFilesRes = await executePostgresSql<{ id: string; byte_size: number; file_key: string; note: string; is_stale: boolean }>(
           `SELECT id, byte_size, file_key, note, COALESCE(is_stale, false) AS is_stale FROM public.scan_production_files
            WHERE production_chapter_id = $1 AND is_current = true
              AND (stage_slug = 'typeset' OR stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'typeset'))
@@ -5465,13 +5465,13 @@ export const actions: Actions = {
         }
       }
 
-      const stageMeta = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string; chapter_id: string }>(
+      const stageMeta = await executePostgresSql<{ scan_id: string; production_chapter_id: string; chapter_id: string }>(
         `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1 LIMIT 1`,
         [chapterStageId],
         platform?.env
       );
 
-      const result = await executeYugabyteSql<{ result: any }>(`
+      const result = await executePostgresSql<{ result: any }>(`
         SELECT public.complete_scan_chapter_stage_ysql($1, $2, $3, $4) AS result
       `, [chapterStageId, locals.user.id, locals.role === 'ADMIN', notes], platform?.env);
       const data = result.rows[0]?.result;
@@ -5500,7 +5500,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const issueId = String(formData.get('issueId') || '');
     const status = String(formData.get('status') || 'OPEN');
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_chapter_qc_issues issue SET status = $2,
          resolved_by = CASE WHEN $2 = 'RESOLVED' THEN $3 ELSE resolved_by END,
          resolved_at = CASE WHEN $2 = 'RESOLVED' THEN now() ELSE NULL END,
@@ -5540,7 +5540,7 @@ export const actions: Actions = {
 
     const slug = slugify(title) || 'tutorial';
     const result = tutorialId
-      ? await executeYugabyteSql(
+      ? await executePostgresSql(
         `UPDATE public.scan_academy_tutorials tutorial SET title = $2, slug = $3,
            category = $4, material_type = $5, content = $6, status = $7, is_published = $8,
            target_position_id = $9, target_position_ids = $10::uuid[], updated_at = now()
@@ -5552,7 +5552,7 @@ export const actions: Actions = {
         [tutorialId, title, slug, category, materialType, content, status, isPublished, targetPositionId || null, targetPositionIds, scanId, locals.user.id],
         platform?.env
       )
-      : await executeYugabyteSql(
+      : await executePostgresSql(
         `INSERT INTO public.scan_academy_tutorials
            (scan_id, title, slug, category, material_type, content, status, is_published, target_position_id, target_position_ids, created_by)
          SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11 WHERE EXISTS (
@@ -5573,7 +5573,7 @@ export const actions: Actions = {
     const scanId = formData.get('scan_id') as string;
     if (!tutorialId || !scanId) return fail(400, { message: 'ID do tutorial ausente' });
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -5583,11 +5583,11 @@ export const actions: Actions = {
       if (locals.role !== 'ADMIN') return fail(403, { message: 'Permissão negada. Apenas Líderes ou Admins podem excluir tutoriais.' });
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `DELETE FROM public.scan_attachments WHERE scan_id = $1 AND context_type = 'TUTORIAL' AND context_id = $2`,
       [scanId, tutorialId], platform?.env
     );
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_academy_tutorials WHERE id = $1 AND scan_id = $2`,
       [tutorialId, scanId], platform?.env
     );
@@ -5603,7 +5603,7 @@ export const actions: Actions = {
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId || !chapterId || !stageSlug) return fail(400, { message: 'Dados incompletos' });
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_production_chapters chapter SET current_stage_slug = $2, updated_at = now()
        WHERE chapter.id = $1 AND chapter.scan_id = $3 AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = $3 AND member.user_id = $4
@@ -5620,7 +5620,7 @@ export const actions: Actions = {
     const chapterId = String(formData.get('chapterId') || '');
     if (!isUuidString(chapterId)) return fail(400, { message: 'ID do capítulo ausente' });
 
-    const qcResult = await executeYugabyteSql<{ open_count: number }>(
+    const qcResult = await executePostgresSql<{ open_count: number }>(
       `SELECT count(*)::int AS open_count FROM public.scan_chapter_qc_issues
        WHERE chapter_id = $1 AND status = 'OPEN'`,
       [chapterId], platform?.env
@@ -5630,7 +5630,7 @@ export const actions: Actions = {
     }
 
     // Authorization lives in `target`: a data-modifying CTE always runs, so `published` must depend on it.
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `WITH target AS (
          SELECT production.id FROM public.scan_production_chapters production
          WHERE production.target_chapter_id = $1
@@ -5662,7 +5662,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Título e conteúdo são obrigatórios' });
     }
 
-    const memberResult = await executeYugabyteSql<{ role: string }>(
+    const memberResult = await executePostgresSql<{ role: string }>(
       'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
       [scanId, locals.user.id], platform?.env
     );
@@ -5674,7 +5674,7 @@ export const actions: Actions = {
     const canPinMural = locals.role === 'ADMIN' || ['OWNER', 'ADMIN'].includes(member?.role || '');
     const effectiveIsPinned = Boolean(isPinned && canPinMural);
 
-    const postResult = await executeYugabyteSql<any>(
+    const postResult = await executePostgresSql<any>(
       `INSERT INTO public.scan_mural_posts
        (scan_id, author_id, title, content, post_type, is_pinned, pinned_at, pinned_by)
        VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::boolean, CASE WHEN $6::boolean THEN now() ELSE NULL END, CASE WHEN $6::boolean THEN $2::uuid ELSE NULL END)
@@ -5699,7 +5699,7 @@ export const actions: Actions = {
           .replace(/[^a-zA-Z0-9._-]/g, '_')
           .toLowerCase();
 
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.scan_attachments
            (scan_id, context_type, context_id, uploaded_by, original_filename, safe_filename, mime_type, size, storage_reference, storage_provider)
            VALUES ($1,'MURAL_POST',$2,$3,$4,$5,$6,$7,$8,'PRIVATE_STORAGE')`,
@@ -5730,12 +5730,12 @@ export const actions: Actions = {
     if (isImportantMuralAnnouncement) {
       try {
         const [membersRes, scanRes] = await Promise.all([
-          executeYugabyteSql<{ user_id: string }>(
+          executePostgresSql<{ user_id: string }>(
             `SELECT user_id FROM public.scan_members WHERE scan_id = $1::uuid AND COALESCE(hidden_by_admin, false) = false`,
             [scanId],
             platform?.env
           ),
-          executeYugabyteSql<{ name: string | null; slug: string | null }>(
+          executePostgresSql<{ name: string | null; slug: string | null }>(
             `SELECT name, slug FROM public.scans WHERE id = $1::uuid LIMIT 1`,
             [scanId],
             platform?.env
@@ -5788,7 +5788,7 @@ export const actions: Actions = {
     const content = String(formData.get('content') || '').trim();
     const parentCommentId = formData.get('parent_comment_id') ? String(formData.get('parent_comment_id')) : null;
 
-    const postResult = await executeYugabyteSql<{ scan_id: string }>(
+    const postResult = await executePostgresSql<{ scan_id: string }>(
       'SELECT scan_id FROM public.scan_mural_posts WHERE id = $1 LIMIT 1',
       [postId], platform?.env
     );
@@ -5797,7 +5797,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Comentário inválido' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `INSERT INTO public.scan_mural_comments (scan_id, post_id, author_id, content, parent_comment_id)
        SELECT $1,$2,$3,$4,$5 WHERE EXISTS (
          SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $3
@@ -5836,7 +5836,7 @@ export const actions: Actions = {
     }
 
     // Only members may react, and only to a post/comment that belongs to that scan.
-    const allowed = await executeYugabyteSql(
+    const allowed = await executePostgresSql(
       `SELECT 1 FROM public.scan_members member
        WHERE member.scan_id = $1 AND member.user_id = $2 AND COALESCE(member.hidden_by_admin, false) = false
          AND (($3::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM public.scan_mural_posts p WHERE p.id = $3 AND p.scan_id = $1))
@@ -5846,7 +5846,7 @@ export const actions: Actions = {
     );
     if (!allowed.rows.length) return fail(403, { message: 'Sem permissão para reagir neste mural.' });
 
-    const existingResult = await executeYugabyteSql<{ id: string }>(
+    const existingResult = await executePostgresSql<{ id: string }>(
       `SELECT id FROM public.scan_mural_reactions
        WHERE scan_id = $1 AND user_id = $2 AND emoji = $3
          AND (($4::uuid IS NOT NULL AND post_id = $4) OR ($5::uuid IS NOT NULL AND comment_id = $5)) LIMIT 1`,
@@ -5855,9 +5855,9 @@ export const actions: Actions = {
     const existing = existingResult.rows[0] || null;
 
     if (existing) {
-      await executeYugabyteSql('DELETE FROM public.scan_mural_reactions WHERE id = $1', [existing.id], platform?.env);
+      await executePostgresSql('DELETE FROM public.scan_mural_reactions WHERE id = $1', [existing.id], platform?.env);
     } else {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.scan_mural_reactions (scan_id, post_id, comment_id, user_id, emoji)
          VALUES ($1,$2,$3,$4,$5)`,
         [scanId, postId, commentId, locals.user.id, emoji], platform?.env
@@ -5872,7 +5872,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const postId = String(formData.get('post_id') || '');
 
-    const postResult = await executeYugabyteSql<{ is_pinned: boolean; scan_id: string }>(
+    const postResult = await executePostgresSql<{ is_pinned: boolean; scan_id: string }>(
       'SELECT is_pinned, scan_id FROM public.scan_mural_posts WHERE id = $1 LIMIT 1',
       [postId], platform?.env
     );
@@ -5880,7 +5880,7 @@ export const actions: Actions = {
     if (!post) return fail(404, { message: 'Post não encontrado' });
 
     const newPinned = !post.is_pinned;
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `UPDATE public.scan_mural_posts post SET is_pinned = $2,
          pinned_at = CASE WHEN $2 THEN now() ELSE NULL END,
          pinned_by = CASE WHEN $2 THEN $3 ELSE NULL END
@@ -5898,7 +5898,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const postId = String(formData.get('post_id') || '');
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_mural_posts post
        WHERE post.id = $1 AND (post.author_id = $2 OR EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = post.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
@@ -5924,7 +5924,7 @@ export const actions: Actions = {
     const slug = slugify(name);
 
     if (stageId) {
-      const result = await executeYugabyteSql(
+      const result = await executePostgresSql(
         `UPDATE public.scan_workflow_stages stage SET name = $2, color = $3,
            description = $4, required = $5, updated_at = now()
          WHERE stage.id = $1 AND stage.scan_id = $6 AND EXISTS (
@@ -5934,7 +5934,7 @@ export const actions: Actions = {
       );
       if (result.rowCount === 0) return fail(404, { message: 'Etapa inexistente ou sem permissão.' });
     } else {
-      const result = await executeYugabyteSql(
+      const result = await executePostgresSql(
         `INSERT INTO public.scan_workflow_stages (scan_id, name, slug, color, description, required, display_order)
          SELECT $1,$2,$3,$4,$5,$6,COALESCE((SELECT max(display_order) + 1 FROM public.scan_workflow_stages WHERE scan_id = $1), 1)
          WHERE EXISTS (SELECT 1 FROM public.scan_members WHERE scan_id = $1 AND user_id = $7 AND role IN ('OWNER','ADMIN'))`,
@@ -5951,7 +5951,7 @@ export const actions: Actions = {
     const formData = await request.formData();
     const stageId = String(formData.get('stage_id') || '');
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_workflow_stages stage
        WHERE stage.id = $1 AND EXISTS (
          SELECT 1 FROM public.scan_members member WHERE member.scan_id = stage.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
@@ -5979,7 +5979,7 @@ export const actions: Actions = {
     }
 
     // Role-gating check: Dono/Gerente have leadership bypass. Staff MUST hold Raw Provider role.
-    const { rows: memberRows } = await executeYugabyteSql<{ role: string }>(
+    const { rows: memberRows } = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
       [scanId, locals.user.id], platform?.env
     );
@@ -5996,7 +5996,7 @@ export const actions: Actions = {
 
     const isLeadership = ['OWNER', 'ADMIN'].includes(memberRow.role);
     if (!isLeadership) {
-      const { rows: memberPositions } = await executeYugabyteSql<{ name: string }>(
+      const { rows: memberPositions } = await executePostgresSql<{ name: string }>(
         `SELECT position.name FROM public.scan_member_positions assignment
          JOIN public.scan_positions position ON position.id = assignment.position_id
          WHERE assignment.scan_id = $1 AND assignment.user_id = $2`,
@@ -6017,7 +6017,7 @@ export const actions: Actions = {
 
     let chapterId: string;
     try {
-      const result = await executeYugabyteSql<{ id: string }>(
+      const result = await executePostgresSql<{ id: string }>(
         `SELECT public.create_scan_production_chapter_ysql($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS id`,
         [scanId, workId, chapterNumber, chapterLabel, chapterType, template, priority, locals.user.id, locals.role === 'ADMIN', autoClaim], platform?.env
       );
@@ -6057,7 +6057,7 @@ export const actions: Actions = {
 
     let resultData: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.bulk_create_scan_production_chapters_ysql($1,$2,$3,$4,$5,$6,$7,$8) AS result`,
         [scanId, workId, fromNumber, toNumber, template, priority, locals.user.id, locals.role === 'ADMIN'], platform?.env
       );
@@ -6069,7 +6069,7 @@ export const actions: Actions = {
 
     if (Number(resultData?.created || 0) > 0) {
       try {
-        const createdRows = await executeYugabyteSql<{ id: string }>(
+        const createdRows = await executePostgresSql<{ id: string }>(
           `SELECT id FROM public.scan_production_chapters
             WHERE scan_id = $1::uuid AND work_id = $2::uuid
               AND chapter_number BETWEEN $3 AND $4
@@ -6108,7 +6108,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(`
+      const result = await executePostgresSql<{ result: any }>(`
         SELECT public.claim_scan_chapter_stage_ysql($1, $2, $3, $4::timestamptz, $5) AS result
       `, [stageId, locals.user.id, locals.role === 'ADMIN', dueAt, notes], platform?.env);
       data = result.rows[0]?.result;
@@ -6143,7 +6143,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.release_scan_chapter_stage_ysql($1, $2, $3, $4) AS result`,
         [stageId, locals.user.id, locals.role === 'ADMIN', reason], platform?.env
       );
@@ -6186,7 +6186,7 @@ export const actions: Actions = {
     // complete per-file lineage, which could allow a stage to close while a
     // sibling upload was still pending.
     let data: any;
-    const stageLookup = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string | null; chapter_id: string | null }>(
+    const stageLookup = await executePostgresSql<{ scan_id: string; production_chapter_id: string | null; chapter_id: string | null }>(
       `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1 LIMIT 1`,
       [stageId],
       platform?.env
@@ -6194,7 +6194,7 @@ export const actions: Actions = {
     const stMeta = stageLookup.rows[0];
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(`
+      const result = await executePostgresSql<{ result: any }>(`
         SELECT public.complete_scan_chapter_stage_ysql($1, $2, $3, $4) AS result
       `, [stageId, locals.user.id, locals.role === 'ADMIN', notes], platform?.env);
       data = result.rows[0]?.result;
@@ -6241,7 +6241,7 @@ export const actions: Actions = {
     if (!stageId) return fail(400, { message: 'ID da etapa ausente.' });
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.extend_scan_chapter_stage_ysql($1::uuid, $2::uuid, $3::boolean, $4::timestamptz) AS result`,
         [stageId, locals.user.id, locals.role === 'ADMIN', newDueAtRaw || null],
         platform?.env
@@ -6280,7 +6280,7 @@ export const actions: Actions = {
     const notificationId = String(formData.get('notification_id') || '').trim();
     if (!scanId || !notificationId) return fail(400, { message: 'Dados inválidos.' });
     try {
-      const res = await executeYugabyteSql<{ result: any }>(
+      const res = await executePostgresSql<{ result: any }>(
         `SELECT public.mark_scan_notification_read_ysql($1::uuid, $2::uuid, $3::uuid) AS result`,
         [scanId, locals.user.id, notificationId],
         platform?.env
@@ -6297,7 +6297,7 @@ export const actions: Actions = {
     const scanId = await resolveActionScanId(params, url, formData, platform?.env);
     if (!scanId) return fail(400, { message: 'Scan inválida.' });
     try {
-      const res = await executeYugabyteSql<{ result: any }>(
+      const res = await executePostgresSql<{ result: any }>(
         `SELECT public.mark_scan_notification_read_ysql($1::uuid, $2::uuid, NULL::uuid) AS result`,
         [scanId, locals.user.id],
         platform?.env
@@ -6320,7 +6320,7 @@ export const actions: Actions = {
     }
 
     let data: any;
-    const srcLookup = await executeYugabyteSql<{ scan_id: string; production_chapter_id: string | null; chapter_id: string | null }>(
+    const srcLookup = await executePostgresSql<{ scan_id: string; production_chapter_id: string | null; chapter_id: string | null }>(
       `SELECT scan_id, production_chapter_id, chapter_id FROM public.scan_chapter_stages WHERE id = $1 LIMIT 1`,
       [sourceStageId],
       platform?.env
@@ -6328,7 +6328,7 @@ export const actions: Actions = {
     const srcMeta = srcLookup.rows[0];
 
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.return_scan_chapter_stage_ysql($1, $2, $3, $4, $5) AS result`,
         [sourceStageId, locals.user.id, locals.role === 'ADMIN', targetStageSlug, reason], platform?.env
       );
@@ -6378,7 +6378,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.admin_override_scan_stage_ysql($1, $2, $3, $4, $5, $6) AS result`,
         [stageId, locals.user.id, locals.role === 'ADMIN', action, reason, targetUserId], platform?.env
       );
@@ -6400,7 +6400,7 @@ export const actions: Actions = {
     }
 
     const actionUpper = action.trim().toUpperCase();
-    const stInfo = await executeYugabyteSql<{
+    const stInfo = await executePostgresSql<{
       scan_id: string;
       production_chapter_id: string | null;
       chapter_id: string | null;
@@ -6483,7 +6483,7 @@ export const actions: Actions = {
     const kind = String(formData.get('kind') || 'NORMAL').toUpperCase();
     if (!scanId || !productionChapterId || !body) return fail(400, { message: 'Escreva uma observação para o capítulo.' });
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.create_scan_chapter_note_ysql($1, $2, $3, $4, $5, $6, $7) AS result',
         [scanId, productionChapterId, locals.user.id, locals.role === 'ADMIN', stageId, body, kind], platform?.env
       );
@@ -6515,7 +6515,7 @@ export const actions: Actions = {
     const kind = String(formData.get('kind') || '').toUpperCase() || null;
     if (!noteId || !body) return fail(400, { message: 'A observação não pode ficar vazia.' });
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.edit_scan_chapter_note_ysql($1, $2, $3, $4, $5) AS result',
         [noteId, locals.user.id, locals.role === 'ADMIN', body, kind], platform?.env
       );
@@ -6534,7 +6534,7 @@ export const actions: Actions = {
     const noteId = String(formData.get('note_id') || '');
     if (!noteId) return fail(400, { message: 'Observação ausente.' });
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.delete_scan_chapter_note_ysql($1, $2, $3) AS result',
         [noteId, locals.user.id, locals.role === 'ADMIN'], platform?.env
       );
@@ -6554,7 +6554,7 @@ export const actions: Actions = {
     const pinned = String(formData.get('pinned') || '') === 'true';
     if (!noteId) return fail(400, { message: 'Observação ausente.' });
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         'SELECT public.pin_scan_chapter_note_ysql($1, $2, $3, $4) AS result',
         [noteId, locals.user.id, locals.role === 'ADMIN', pinned], platform?.env
       );
@@ -6580,7 +6580,7 @@ export const actions: Actions = {
     const confirmDuplicate = String(formData.get('confirm_duplicate') || '') === 'true';
 
     // 1. Fetch production chapter details & verify scan authorization
-    const prodChRes = await executeYugabyteSql<{
+    const prodChRes = await executePostgresSql<{
       id: string;
       scan_id: string;
       work_id: string;
@@ -6598,7 +6598,7 @@ export const actions: Actions = {
     if (!prodCh) return fail(404, { message: 'Capítulo de produção não encontrado.' });
 
     // Check member role in scan - Strictly OWNER, ADMIN and MANAGER can publish from Pré-aprovado
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [prodCh.scan_id, locals.user.id], platform?.env
     );
@@ -6610,7 +6610,7 @@ export const actions: Actions = {
 
     // Idempotent guard against double-click/retry when this exact production chapter was already published
     if (prodCh.status === 'PUBLISHED' && prodCh.target_chapter_id && !isSimulation && !confirmDuplicate) {
-      const existingPubPages = await executeYugabyteSql<{ count: number }>(
+      const existingPubPages = await executePostgresSql<{ count: number }>(
         `SELECT count(*)::int AS count FROM public.pages WHERE chapter_id = $1`,
         [prodCh.target_chapter_id], platform?.env
       );
@@ -6638,7 +6638,7 @@ export const actions: Actions = {
     if (!targetWorkId) {
       return fail(400, { message: 'Selecione uma obra associada para o destino no catálogo.' });
     }
-    const workAssocRes = await executeYugabyteSql<{ count: number }>(
+    const workAssocRes = await executePostgresSql<{ count: number }>(
       `SELECT count(*)::int as count FROM public.work_scans WHERE scan_id = $1 AND work_id = $2`,
       [prodCh.scan_id, targetWorkId], platform?.env
     );
@@ -6652,7 +6652,7 @@ export const actions: Actions = {
     }
 
     // 4. Validate duplicate in catalog
-    const existingCatRes = await executeYugabyteSql<{ id: string; title: string }>(
+    const existingCatRes = await executePostgresSql<{ id: string; title: string }>(
       `SELECT id, title FROM public.chapters WHERE work_id = $1 AND number = $2 LIMIT 1`,
       [targetWorkId, targetChapterNumber], platform?.env
     );
@@ -6666,14 +6666,14 @@ export const actions: Actions = {
 
     // 5. Strict QC & Typeset Deliverable Integrity Guard
     // Checks for unfinished materials, empty speech bubbles, or pending QC pointings
-    const openQcIssuesRes = await executeYugabyteSql<{ count: number }>(
+    const openQcIssuesRes = await executePostgresSql<{ count: number }>(
       `SELECT count(*)::int as count FROM public.scan_chapter_qc_issues
        WHERE (production_chapter_id = $1 OR chapter_id = $1) AND status = 'OPEN'`,
       [productionChapterId], platform?.env
     );
     const openQcCount = Number(openQcIssuesRes.rows[0]?.count || 0);
 
-    const typesetFileRes = await executeYugabyteSql<{
+    const typesetFileRes = await executePostgresSql<{
       id: string;
       byte_size: number;
       file_key: string;
@@ -6690,7 +6690,7 @@ export const actions: Actions = {
     );
     const latestTypeset = typesetFileRes.rows[0];
 
-    const stageCheckRes = await executeYugabyteSql<{ slug: string; status: string }>(
+    const stageCheckRes = await executePostgresSql<{ slug: string; status: string }>(
       `SELECT ws.slug, cs.status
        FROM public.scan_chapter_stages cs
        JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
@@ -6742,20 +6742,20 @@ export const actions: Actions = {
     // 6. Safe Simulation Mode (Homologation Isolation)
     if (isSimulation) {
       // Safe simulated publication: zero mutations on public.chapters
-      await executeYugabyteSql(`
+      await executePostgresSql(`
         UPDATE public.scan_production_chapters
         SET status = 'PUBLISHED', current_stage_slug = 'publicado', updated_at = now()
         WHERE id = $1
       `, [productionChapterId], platform?.env).catch(() => {});
 
-      await executeYugabyteSql(`
+      await executePostgresSql(`
         UPDATE public.scan_chapter_stages
         SET status = 'BLOCKED', assigned_to = NULL, updated_at = now()
         WHERE production_chapter_id = $1
       `, [productionChapterId], platform?.env).catch(() => {});
 
       const userName = locals.user.display_name || locals.user.username || 'Membro';
-      await executeYugabyteSql(`
+      await executePostgresSql(`
         INSERT INTO public.scan_chapter_timeline
           (scan_id, production_chapter_id, event_type, user_id, user_name, details)
         VALUES ($1, $2, 'CHAPTER_PUBLISHED_SIMULATION', $3, $4, $5)
@@ -6786,7 +6786,7 @@ export const actions: Actions = {
 
     // 7. Real Publication Mode (Only valid, approved chapters)
     if (targetWorkId) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_production_chapters
          SET work_id = $2,
              chapter_number = COALESCE($3, chapter_number),
@@ -6799,7 +6799,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const typesetFullRes = await executeYugabyteSql<any>(
+      const typesetFullRes = await executePostgresSql<any>(
         `SELECT * FROM public.scan_production_files
          WHERE production_chapter_id = $1 AND is_current = true
            AND COALESCE(is_stale, false) = false
@@ -6859,7 +6859,7 @@ export const actions: Actions = {
     if (!productionChapterId) return fail(400, { message: 'ID do capítulo ausente.' });
 
     // 1. Fetch chapter
-    const prodChRes = await executeYugabyteSql<{
+    const prodChRes = await executePostgresSql<{
       id: string;
       scan_id: string;
       checklist_state: any;
@@ -6871,7 +6871,7 @@ export const actions: Actions = {
     if (!prodCh) return fail(404, { message: 'Capítulo não encontrado.' });
 
     // 2. Permission check: Strictly OWNER, ADMIN and MANAGER
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
       [prodCh.scan_id, locals.user.id], platform?.env
     );
@@ -6882,7 +6882,7 @@ export const actions: Actions = {
     }
 
     // 3. Fetch latest Typeset package to bind file_key and version
-    const typesetFileRes = await executeYugabyteSql<{
+    const typesetFileRes = await executePostgresSql<{
       file_key: string;
       version: number;
     }>(
@@ -6906,7 +6906,7 @@ export const actions: Actions = {
     };
 
     // 4. Update checklist_state in Yugabyte
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_production_chapters
        SET checklist_state = jsonb_set(
          COALESCE(checklist_state, '{}'::jsonb),
@@ -6921,7 +6921,7 @@ export const actions: Actions = {
 
     // 5. Audit log in scan_chapter_timeline
     const userName = locals.user.display_name || locals.user.username || (memberRole === 'OWNER' ? 'Dono' : 'Gerente');
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.scan_chapter_timeline
          (scan_id, production_chapter_id, event_type, user_id, user_name, details)
        VALUES ($1, $2, 'EDITORIAL_CONFERENCE_CONFIRMED', $3, $4, $5)`,
@@ -6940,7 +6940,7 @@ export const actions: Actions = {
 
   setPreAprovadoFixture: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
-    const memberRes = await executeYugabyteSql<{ role: string }>(
+    const memberRes = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = '04872e99-37ad-4d45-aed4-35759d0eae33' AND user_id = $1 AND COALESCE(hidden_by_admin, false) = false
        LIMIT 1`,
@@ -6956,24 +6956,24 @@ export const actions: Actions = {
     const chId = 'b5a9fbf0-206d-475a-8e05-70aaa672f71e';
     if (mode === 'set-ready') {
       try {
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_production_chapters
           SET status = 'IN_PRODUCTION', current_stage_slug = 'pre_aprovado', target_chapter_id = NULL, updated_at = now()
           WHERE id = $1
         `, [chId], platform?.env);
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_chapter_stages
           SET status = 'DONE', completed_at = now(), updated_at = now()
           WHERE production_chapter_id = $1
             AND stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug IN ('raw', 'traducao', 'clean_redraw', 'typeset', 'revisor_qc'))
         `, [chId], platform?.env);
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_chapter_stages
           SET status = 'AVAILABLE', assigned_to = NULL, claimed_at = NULL, availability_version = 1, availability_reason = 'qc_completed', updated_at = now()
           WHERE production_chapter_id = $1
             AND stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'pre_aprovado')
         `, [chId], platform?.env);
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_chapter_stages
           SET status = 'BLOCKED', updated_at = now()
           WHERE production_chapter_id = $1
@@ -6985,12 +6985,12 @@ export const actions: Actions = {
       return { success: true, mode: 'set-ready' };
     } else if (mode === 'set-empty') {
       try {
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_production_chapters
           SET status = 'PUBLISHED', updated_at = now()
           WHERE id = $1
         `, [chId], platform?.env);
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_chapter_stages
           SET status = 'BLOCKED', assigned_to = NULL, updated_at = now()
           WHERE production_chapter_id = $1
@@ -7002,18 +7002,18 @@ export const actions: Actions = {
       return { success: true, mode: 'set-empty' };
     } else if (mode === 'restore-qc') {
       try {
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_production_chapters
           SET status = 'IN_PRODUCTION', current_stage_slug = 'revisor_qc', target_chapter_id = NULL, updated_at = now()
           WHERE id = $1
         `, [chId], platform?.env);
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_chapter_stages
           SET status = 'IN_PROGRESS', assigned_to = '732fbe87-5040-41fb-9983-0aedb2af44c8', completed_at = NULL, updated_at = now()
           WHERE production_chapter_id = $1
             AND stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE slug = 'revisor_qc')
         `, [chId], platform?.env);
-        await executeYugabyteSql(`
+        await executePostgresSql(`
           UPDATE public.scan_chapter_stages
           SET status = 'BLOCKED', assigned_to = NULL, completed_at = NULL, updated_at = now()
           WHERE production_chapter_id = $1
@@ -7024,8 +7024,8 @@ export const actions: Actions = {
       }
       return { success: true, mode: 'restore-qc' };
     }
-    const ch = await executeYugabyteSql(`SELECT id, chapter_number, status, current_stage_slug FROM public.scan_production_chapters WHERE id = $1`, [chId], platform?.env);
-    const stages = await executeYugabyteSql(`SELECT s.id, s.stage_id, s.status, s.assigned_to, ws.slug FROM public.scan_chapter_stages s JOIN public.scan_workflow_stages ws ON ws.id = s.stage_id WHERE s.production_chapter_id = $1`, [chId], platform?.env);
+    const ch = await executePostgresSql(`SELECT id, chapter_number, status, current_stage_slug FROM public.scan_production_chapters WHERE id = $1`, [chId], platform?.env);
+    const stages = await executePostgresSql(`SELECT s.id, s.stage_id, s.status, s.assigned_to, ws.slug FROM public.scan_chapter_stages s JOIN public.scan_workflow_stages ws ON ws.id = s.stage_id WHERE s.production_chapter_id = $1`, [chId], platform?.env);
     return { success: true, chapter: ch.rows[0], stages: stages.rows };
   },
 
@@ -7039,7 +7039,7 @@ export const actions: Actions = {
     let data: any;
     const isGlobalAdmin = ['ADMIN', 'STAFF_SITE'].includes(String(locals.role || ''));
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.unpublish_scan_production_chapter_ysql($1,$2,$3,$4) AS result`,
         [productionChapterId, locals.user.id, isGlobalAdmin, reason], platform?.env
       );
@@ -7059,8 +7059,8 @@ export const actions: Actions = {
     invalidateLancamentosCache();
     invalidateReleasesCountCache();
     invalidateTrendingCache();
-    invalidateYugabyteLkgPrefix('work_chapters_');
-    invalidateYugabyteLkgPrefix('work_full_');
+    invalidatePostgresLkgPrefix('work_chapters_');
+    invalidatePostgresLkgPrefix('work_full_');
     invalidateObraAuxCache();
 
     return { success: true, result: data };
@@ -7084,7 +7084,7 @@ export const actions: Actions = {
     }
 
     try {
-      const saved = await executeYugabyteSql(
+      const saved = await executePostgresSql(
         `INSERT INTO public.scan_work_workflow_overrides (scan_id, work_id, template, custom_stages, updated_at)
          SELECT $1::uuid, $2::uuid, $3, $4::jsonb, now()
          WHERE EXISTS (SELECT 1 FROM public.work_scans ws WHERE ws.scan_id = $1::uuid AND ws.work_id = $2::uuid)
@@ -7116,7 +7116,7 @@ export const actions: Actions = {
     let data: any;
     const isGlobalAdmin = ['ADMIN', 'STAFF_SITE'].includes(String(locals.role || ''));
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.delete_scan_production_chapter_ysql($1,$2,$3,$4,$5) AS result`,
         [productionChapterId, confirmation, reason, locals.user.id, isGlobalAdmin], platform?.env
       );
@@ -7163,7 +7163,7 @@ export const actions: Actions = {
       return fail(400, { message: 'ID da produção é obrigatório.' });
     }
 
-    const { rows: prodRows } = await executeYugabyteSql<{ id: string; scan_id: string; status: string }>(
+    const { rows: prodRows } = await executePostgresSql<{ id: string; scan_id: string; status: string }>(
       `SELECT id, scan_id, status FROM public.scan_production_chapters WHERE id = $1 LIMIT 1`,
       [productionChapterId], platform?.env
     );
@@ -7173,7 +7173,7 @@ export const actions: Actions = {
       return fail(404, { message: 'Capítulo de produção não encontrado.' });
     }
 
-    const { rows: memberRows } = await executeYugabyteSql<{ role: string }>(
+    const { rows: memberRows } = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1`,
       [prodCh.scan_id, locals.user.id], platform?.env
@@ -7185,7 +7185,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Permissão negada. Apenas Gerentes e Dono podem editar detalhes da produção.' });
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_production_chapters SET
          chapter_label = COALESCE($2, chapter_label),
          priority = CASE WHEN $3::text IN ('LOW','NORMAL','HIGH','URGENT') THEN $3 ELSE priority END,
@@ -7195,7 +7195,7 @@ export const actions: Actions = {
     );
 
     if (notes !== null) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_chapter_stages SET notes = $2, updated_at = now()
          WHERE production_chapter_id = $1 AND status IN ('AVAILABLE','IN_PROGRESS','REWORK')`,
         [productionChapterId, notes || null], platform?.env
@@ -7215,7 +7215,7 @@ export const actions: Actions = {
       return fail(400, { message: 'Dados insuficientes para excluir vaga.' });
     }
 
-    const { rows: memberRows } = await executeYugabyteSql<{ role: string }>(
+    const { rows: memberRows } = await executePostgresSql<{ role: string }>(
       `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1`,
       [scanId, locals.user.id], platform?.env
     );
@@ -7225,7 +7225,7 @@ export const actions: Actions = {
       return fail(403, { message: 'Apenas Gerentes ou Dono podem excluir vagas de recrutamento.' });
     }
 
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `DELETE FROM public.scan_recruitment_openings WHERE id = $1 AND scan_id = $2`,
       [openingId, scanId], platform?.env
     );
@@ -7250,7 +7250,7 @@ export const actions: Actions = {
 
     try {
       const orders: Array<{ id: string; display_order: number; category_id?: string | null }> = JSON.parse(ordersRaw);
-      const catRows = await executeYugabyteSql<{ id: string; name: string }>(
+      const catRows = await executePostgresSql<{ id: string; name: string }>(
         `SELECT id, name FROM public.scan_chat_categories WHERE scan_id = $1`,
         [scanId],
         platform?.env
@@ -7262,7 +7262,7 @@ export const actions: Actions = {
         if (Object.prototype.hasOwnProperty.call(item, 'category_id')) {
           const nextCatId = item.category_id && catMap.has(String(item.category_id)) ? String(item.category_id) : null;
           const nextCatLabel = nextCatId ? (catMap.get(nextCatId) || 'Sem categoria') : 'Sem categoria';
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.scan_channels
              SET display_order = $3, category_id = $4::uuid, category = $5
              WHERE id = $1 AND scan_id = $2`,
@@ -7270,7 +7270,7 @@ export const actions: Actions = {
             platform?.env
           );
         } else {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.scan_channels SET display_order = $3 WHERE id = $1 AND scan_id = $2`,
             [item.id, scanId, Number(item.display_order)],
             platform?.env

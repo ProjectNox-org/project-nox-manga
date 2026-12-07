@@ -1,6 +1,6 @@
 import { normalizeHomeMode, type HomeMode } from '$lib/adult-classification';
 import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export type TrendingPeriod = 'week' | 'rising' | 'month' | 'total';
 
@@ -90,7 +90,7 @@ export async function getTrendingWorks(
   const hit = cache.get(key);
   if (hit && now - hit.at < TRENDING_TTL_MS) return hit.works;
   try {
-    const res = await executeYugabyteSql<any>(periodSql(period, limit, offset, mode), [], platformEnv);
+    const res = await executePostgresSql<any>(periodSql(period, limit, offset, mode), [], platformEnv);
     const works = res.rows || [];
     if (works.length > 0) cache.set(key, { at: now, works });
     return works;

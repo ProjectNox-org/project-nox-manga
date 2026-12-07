@@ -44,25 +44,25 @@ vi.mock('pg', () => {
   return { Client: MockClient };
 });
 
-import { executeYugabyteSql, withYugabyteReadSession } from '../src/lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '../src/lib/server/postgres';
 
-describe('withYugabyteReadSession connection multiplexing', () => {
+describe('withPostgresReadSession connection multiplexing', () => {
   beforeEach(() => {
     clientInstances.length = 0;
     activeConnected = 0;
     peakConnected = 0;
   });
 
-  it('caps 25 concurrent executeYugabyteSql reads to at most 2 reused Hyperdrive clients and closes them on completion', async () => {
+  it('caps 25 concurrent executePostgresSql reads to at most 2 reused Hyperdrive clients and closes them on completion', async () => {
     const platformEnv = {
       HYPERDRIVE: { connectionString: 'postgres://hyperdrive.local/nox' }
     };
 
-    const results = await withYugabyteReadSession(
+    const results = await withPostgresReadSession(
       platformEnv,
       async (sessionEnv) => {
         const queries = Array.from({ length: 25 }, (_, idx) =>
-          executeYugabyteSql<{ sql: string }>(`SELECT ${idx}`, [], sessionEnv)
+          executePostgresSql<{ sql: string }>(`SELECT ${idx}`, [], sessionEnv)
         );
         return Promise.all(queries);
       },
@@ -84,14 +84,14 @@ describe('withYugabyteReadSession connection multiplexing', () => {
     };
     let staleSessionEnv: any;
 
-    await withYugabyteReadSession(baseEnv, async (sessionEnv) => {
+    await withPostgresReadSession(baseEnv, async (sessionEnv) => {
       staleSessionEnv = sessionEnv;
-      await executeYugabyteSql('SELECT first_request', [], sessionEnv);
+      await executePostgresSql('SELECT first_request', [], sessionEnv);
     });
 
-    await withYugabyteReadSession(staleSessionEnv, async (sessionEnv) => {
+    await withPostgresReadSession(staleSessionEnv, async (sessionEnv) => {
       expect(sessionEnv).not.toBe(staleSessionEnv);
-      await executeYugabyteSql('SELECT second_request', [], sessionEnv);
+      await executePostgresSql('SELECT second_request', [], sessionEnv);
     });
 
     expect(clientInstances).toHaveLength(2);
@@ -108,12 +108,12 @@ describe('withYugabyteReadSession connection multiplexing', () => {
     };
     let closedSessionEnv: any;
 
-    await withYugabyteReadSession(baseEnv, async (sessionEnv) => {
+    await withPostgresReadSession(baseEnv, async (sessionEnv) => {
       closedSessionEnv = sessionEnv;
     });
 
-    await expect(executeYugabyteSql('SELECT too_late', [], closedSessionEnv)).rejects.toThrow(
-      'YUGABYTE_READ_SESSION_CLOSED'
+    await expect(executePostgresSql('SELECT too_late', [], closedSessionEnv)).rejects.toThrow(
+      'POSTGRES_READ_SESSION_CLOSED'
     );
     expect(clientInstances).toHaveLength(0);
   });

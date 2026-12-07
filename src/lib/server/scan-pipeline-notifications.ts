@@ -1,8 +1,8 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { createScanNotification } from '$lib/server/scan-notifications';
 
 async function resolveChapterContext(scanId: string, productionChapterId: string, platformEnv?: any) {
-  const res = await executeYugabyteSql<{
+  const res = await executePostgresSql<{
     chapter_number: number;
     chapter_label: string | null;
     work_title: string | null;
@@ -65,7 +65,7 @@ export async function findEligibleUsersForWorkflowStage(
   stageSlug: string,
   platformEnv?: any
 ): Promise<string[]> {
-  const res = await executeYugabyteSql<{
+  const res = await executePostgresSql<{
     user_id: string;
     role: string;
     position_names: string[] | null;
@@ -131,7 +131,7 @@ export async function notifyRawStageCreated(options: {
 }) {
   const { scanId, productionChapterId, actorId, platform } = options;
   const ctx = await resolveChapterContext(scanId, productionChapterId, platform?.env);
-  const stageRes = await executeYugabyteSql<{ row_id: string; id: string; status: string; availability_version: number }>(
+  const stageRes = await executePostgresSql<{ row_id: string; id: string; status: string; availability_version: number }>(
     `SELECT cs.id AS row_id, cs.stage_id AS id, cs.status, cs.availability_version
      FROM public.scan_chapter_stages cs
      JOIN public.scan_workflow_stages ws ON ws.id = cs.stage_id
@@ -186,7 +186,7 @@ export async function notifyUnlockedStagesOnCompletion(options: {
   const { scanId, productionChapterId, actorId, platform } = options;
   const ctx = await resolveChapterContext(scanId, productionChapterId, platform?.env);
 
-  const unlockedRes = await executeYugabyteSql<{
+  const unlockedRes = await executePostgresSql<{
     chapter_stage_id: string;
     workflow_stage_id: string;
     slug: string;
@@ -251,7 +251,7 @@ export async function notifyStageReturnedForRework(options: {
   const { scanId, productionChapterId, targetStageId, targetSlug, reason, actorId, platform } = options;
   const ctx = await resolveChapterContext(scanId, productionChapterId, platform?.env);
 
-  const stageRes = await executeYugabyteSql<{
+  const stageRes = await executePostgresSql<{
     workflow_stage_id: string;
     name: string;
     previous_assigned_to: string | null;
@@ -318,7 +318,7 @@ export async function notifyStageReleasedToQueue(options: {
   platform?: any;
 }) {
   const { stageId, actorId, reason, platform } = options;
-  const stageRes = await executeYugabyteSql<{
+  const stageRes = await executePostgresSql<{
     scan_id: string;
     production_chapter_id: string;
     workflow_stage_id: string;
@@ -384,7 +384,7 @@ export async function notifyStageDeadlineExtended(options: {
   platform?: any;
 }) {
   const { stageId, actorId, newDueAt, platform } = options;
-  const stageRes = await executeYugabyteSql<{
+  const stageRes = await executePostgresSql<{
     scan_id: string;
     production_chapter_id: string;
     assigned_to: string | null;
@@ -422,7 +422,7 @@ export async function notifyStageDeadlineExtended(options: {
     ? new Date(newDueAt || st.due_at || '').toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })
     : 'atualizado';
 
-  const leadersRes = await executeYugabyteSql<{ user_id: string }>(
+  const leadersRes = await executePostgresSql<{ user_id: string }>(
     `SELECT user_id FROM public.scan_members
      WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN', 'MANAGER') AND COALESCE(hidden_by_admin, false) = false`,
     [st.scan_id],
@@ -470,7 +470,7 @@ export async function notifyChapterPublished(options: {
   const { scanId, productionChapterId, actorId, platform } = options;
   const ctx = await resolveChapterContext(scanId, productionChapterId, platform?.env);
 
-  const recRes = await executeYugabyteSql<{ user_id: string }>(
+  const recRes = await executePostgresSql<{ user_id: string }>(
     `SELECT DISTINCT u_id AS user_id FROM (
        SELECT cs.assigned_to AS u_id
          FROM public.scan_chapter_stages cs

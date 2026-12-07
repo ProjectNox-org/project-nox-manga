@@ -4,22 +4,22 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  fetchPaginatedReleasesFromYugabyte: vi.fn(),
-  fetchMediaMetadataFromYugabyte: vi.fn(),
-  executeYugabyteSql: vi.fn(async () => ({ rows: [], rowCount: 0 })),
+  fetchPaginatedReleasesFromPostgres: vi.fn(),
+  fetchMediaMetadataFromPostgres: vi.fn(),
+  executePostgresSql: vi.fn(async () => ({ rows: [], rowCount: 0 })),
   invalidateMediaMetadataCache: vi.fn(),
   isMediaRevoked: vi.fn(async () => false),
   purgeMediaVariants: vi.fn(async () => {}),
   downloadByBot: new Map<string, ReturnType<typeof vi.fn>>()
 }));
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    fetchPaginatedReleasesFromYugabyte: mocks.fetchPaginatedReleasesFromYugabyte,
-    fetchMediaMetadataFromYugabyte: mocks.fetchMediaMetadataFromYugabyte,
-    executeYugabyteSql: mocks.executeYugabyteSql,
+    fetchPaginatedReleasesFromPostgres: mocks.fetchPaginatedReleasesFromPostgres,
+    fetchMediaMetadataFromPostgres: mocks.fetchMediaMetadataFromPostgres,
+    executePostgresSql: mocks.executePostgresSql,
     invalidateMediaMetadataCache: mocks.invalidateMediaMetadataCache
   };
 });
@@ -114,7 +114,7 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
   it('bounds page-1 cache window to 5s (vs legacy 60s), deduplicates concurrent traffic, and invalidates immediately', async () => {
     let dbVersion = 1;
     let sqlQueries = 0;
-    mocks.fetchPaginatedReleasesFromYugabyte.mockImplementation(async () => {
+    mocks.fetchPaginatedReleasesFromPostgres.mockImplementation(async () => {
       sqlQueries += 1;
       return {
         releases: [{ workId: 'w1', workSlug: `obra-v${dbVersion}`, workTitle: 'Obra', chapters: [] }],
@@ -138,7 +138,7 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
     expect(burst[0].releases[0].workSlug).toBe('obra-v1');
     expect(headersLog[0]['cache-control']).toBe('public, max-age=0, s-maxage=5, stale-while-revalidate=15');
     // Passes cacheTtlMs=0 to avoid double-stacking inner 15s LKG TTL on top of lancamentosCache
-    expect(mocks.fetchPaginatedReleasesFromYugabyte).toHaveBeenCalledWith(1, 24, 4, {}, null, 0);
+    expect(mocks.fetchPaginatedReleasesFromPostgres).toHaveBeenCalledWith(1, 24, 4, {}, null, 0);
 
     // Chapter published in PG18 at t=+1s: reflected automatically once 5s TTL elapses without waiting 60s
     dbVersion = 2;
@@ -196,7 +196,7 @@ describe('SITE-004 /media/[id] Telegram status preservation, fallback and DB fai
 
   it('recovers from primary bot mismatch (400) via alternate bot and heals bot_reference without violating PRODUCTION_STORAGE isolation', async () => {
     const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
-    mocks.fetchMediaMetadataFromYugabyte.mockResolvedValue({
+    mocks.fetchMediaMetadataFromPostgres.mockResolvedValue({
       id: MEDIA_ID,
       provider: 'telegram',
       storage_ready: true,
@@ -228,7 +228,7 @@ describe('SITE-004 /media/[id] Telegram status preservation, fallback and DB fai
     expect(res.status).toBe(200);
     expect(mocks.downloadByBot.get('MANGA_STORAGE_01')).toHaveBeenCalledTimes(1);
     expect(mocks.downloadByBot.get('MANGA_STORAGE_2')).toHaveBeenCalledTimes(1);
-    expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       'UPDATE media SET bot_reference = $1 WHERE id = $2;',
       ['MANGA_STORAGE_2', MEDIA_ID],
       undefined
@@ -236,7 +236,7 @@ describe('SITE-004 /media/[id] Telegram status preservation, fallback and DB fai
 
     // PRODUCTION_STORAGE remains strictly fail-closed and never falls back to public manga bots
     mocks.downloadByBot.clear();
-    mocks.fetchMediaMetadataFromYugabyte.mockResolvedValue({
+    mocks.fetchMediaMetadataFromPostgres.mockResolvedValue({
       id: MEDIA_ID,
       provider: 'telegram',
       storage_ready: true,
@@ -267,7 +267,7 @@ describe('SITE-004 /media/[id] Telegram status preservation, fallback and DB fai
   });
 
   it('returns HTTP 503 no-store instead of false 404 when Yugabyte metadata lookup fails transiently', async () => {
-    mocks.fetchMediaMetadataFromYugabyte.mockRejectedValueOnce(new Error('Yugabyte timeout'));
+    mocks.fetchMediaMetadataFromPostgres.mockRejectedValueOnce(new Error('Yugabyte timeout'));
 
     const res = await getMedia({
       locals: {},

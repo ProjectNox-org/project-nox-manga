@@ -519,8 +519,8 @@ describe('home caches, loaders, and endpoints segregation', () => {
   });
 
   it('enforces age gate on /adulto even if MINOR user tries to spoof cookie, and keeps / normal-only for ADULT', async () => {
-    vi.doMock('$lib/server/yugabyte', () => ({
-      executeYugabyteSql: vi.fn().mockResolvedValue({ rows: [{ age_status: 'MINOR' }], rowCount: 1 })
+    vi.doMock('$lib/server/postgres', () => ({
+      executePostgresSql: vi.fn().mockResolvedValue({ rows: [{ age_status: 'MINOR' }], rowCount: 1 })
     }));
     const loadHomeMock = vi.fn().mockResolvedValue({
       mode: 'ADULT',

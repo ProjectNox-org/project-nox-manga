@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { workIsAdultSql } from '$lib/server/adult-classification';
 import { withTimeout } from '$lib/server/resilience';
 
@@ -125,7 +125,7 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
   if (chapterIds.length > 0) {
     try {
       const ysqlRes = await withTimeout(
-        executeYugabyteSql<any>(
+        executePostgresSql<any>(
           `SELECT
            c.id,
            c.number,
@@ -182,7 +182,7 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
         });
       }
     } catch (err) {
-      console.warn('[READING_HISTORY_YUGABYTE_WARN]', err);
+      console.warn('[READING_HISTORY_POSTGRES_WARN]', err);
     }
   }
 

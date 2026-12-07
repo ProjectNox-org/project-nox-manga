@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const POST: RequestHandler = async ({ request, locals, platform }: any) => {
   if (!locals.user) {
@@ -15,7 +15,7 @@ export const POST: RequestHandler = async ({ request, locals, platform }: any) =
   }
 
   try {
-    const result = await executeYugabyteSql<{ result: any }>(
+    const result = await executePostgresSql<{ result: any }>(
       `SELECT public.mark_pipeline_stage_seen_ysql($1,$2,$3) AS result`,
       [chapterStageId, locals.user.id, locals.role === 'ADMIN'], platform?.env
     );

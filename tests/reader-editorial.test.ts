@@ -1,8 +1,8 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-vi.mock('../src/lib/server/yugabyte', () => ({ executeYugabyteSql: vi.fn() }));
-import { executeYugabyteSql } from '../src/lib/server/yugabyte';
+vi.mock('../src/lib/server/postgres', () => ({ executePostgresSql: vi.fn() }));
+import { executePostgresSql } from '../src/lib/server/postgres';
 import { load } from '../src/routes/ler/[id]/+page.server';
-const sql = vi.mocked(executeYugabyteSql);
+const sql = vi.mocked(executePostgresSql);
 beforeEach(() => { sql.mockReset(); });
 function event(id: string, rating = 'GENERAL') {
   const db = { from: vi.fn((table: string) => {

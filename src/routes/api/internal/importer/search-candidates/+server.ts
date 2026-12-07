@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { looksLikeUrl, parsePriorityLink } from '$lib/importer-priority-url';
 import { loadSupportedSources } from '$lib/server/importer-supported-sources';
@@ -73,7 +73,7 @@ async function byLink(q: string, ownHost: string, env: any) {
   const link = parsePriorityLink(q, ownHost, Object.fromEntries(known.map((s) => [s.host, s.id])));
   if (link.kind === 'error') return { isUrl: true, candidates: [], error: link.error };
   if (link.kind === 'site') {
-    const { rows } = await executeYugabyteSql(`SELECT ${WORK_FIELDS} FROM public.works w WHERE w.slug = $1`, [link.slug], env);
+    const { rows } = await executePostgresSql(`SELECT ${WORK_FIELDS} FROM public.works w WHERE w.slug = $1`, [link.slug], env);
     if (!rows.length) return { isUrl: true, candidates: [], error: `Nenhuma obra do Project Nox com o endereço /obra/${link.slug}.` };
     return { isUrl: true, candidates: rows.map((w: any) => toCandidate(w, { matchedBy: 'link do Project Nox' })) };
   }
@@ -83,7 +83,7 @@ async function byLink(q: string, ownHost: string, env: any) {
   }
   // first path segment (from the end) that a mapping knows; supports composite "id|slug" and full-URL source_work_id
   const matchTokens = [...new Set([...link.segments, link.cleanUrl, link.cleanUrl.replace(/\/+$/, '')])];
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     `SELECT DISTINCT ON (w.id) ${WORK_FIELDS}, m.source_work_id, array_position($2::text[], s.seg) AS rank
      FROM unnest($2::text[]) AS s(seg)
      JOIN public.importer_work_mappings m
@@ -116,7 +116,7 @@ async function byLink(q: string, ownHost: string, env: any) {
 }
 
 async function byTitle(q: string, env: any) {
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     // $3: lower-case, accent-free (production has no unaccent extension; search_text already holds that form)
     `SELECT ${WORK_FIELDS}
      FROM public.works w
@@ -130,7 +130,7 @@ async function byTitle(q: string, env: any) {
   );
   if (rows.length) return { isUrl: false, candidates: rows.map((w: any) => toCandidate(w)) };
   // typo: nearest titles by trigram word similarity (pg_trgm, index on search_text)
-  const near = await executeYugabyteSql(
+  const near = await executePostgresSql(
     `SELECT ${WORK_FIELDS}, word_similarity($1, w.search_text) AS score
      FROM public.works w
      WHERE $1 <% w.search_text

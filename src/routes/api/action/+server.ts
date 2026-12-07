@@ -9,7 +9,7 @@ import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
 import { invalidateAdminCatalogCaches, invalidateAdminStaffCache } from '$lib/server/admin-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
@@ -17,7 +17,7 @@ import { canModerateCommunity, setMemberSiteRoleAndAudit, setMemberSuspensionAnd
 
 /** Moderator actions on someone else's comment leave an audit row; a failed insert is logged, never silent. */
 async function auditModeration(env: any, actorId: string, action: string, targetId: string, metadata: Record<string, unknown>) {
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb);`,
     [actorId, action, targetId, JSON.stringify(metadata)],
     env
@@ -78,7 +78,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   const targetChapterId = normalizeChapterUuid(body.data?.chapter_id);
   if (!targetWorkId && targetChapterId) {
     try {
-      const cRes = await executeYugabyteSql<{ work_id: string }>(
+      const cRes = await executePostgresSql<{ work_id: string }>(
         `SELECT work_id FROM chapters WHERE id = $1 LIMIT 1;`,
         [targetChapterId],
         platform?.env
@@ -98,7 +98,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const notifId = body.data?.id ? String(body.data.id) : null;
     if (!notifId) error(400, 'ID da notificação obrigatório');
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE notifications SET read_at = NOW() WHERE id = $1 AND user_id = $2 RETURNING id;`,
       [notifId, locals.user.id],
       platform?.env
@@ -116,7 +116,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   if (body.scope === 'member' && body.action === 'read_all_notifications') {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL;`,
       [locals.user.id],
       platform?.env
@@ -135,7 +135,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const isStaff = canModerateCommunity(locals.role);
 
     // 1. Fetch target comment from YugabyteDB
-    const targetRes = await executeYugabyteSql<{ id: string; user_id: string; chapter_id: string; work_id: string }>(
+    const targetRes = await executePostgresSql<{ id: string; user_id: string; chapter_id: string; work_id: string }>(
       `SELECT id, user_id, chapter_id, work_id FROM comments WHERE id = $1 LIMIT 1;`,
       [commentId],
       platform?.env
@@ -152,7 +152,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     // 3. Perform recursive logical deletion in YugabyteDB
-    const deleteRes = await executeYugabyteSql<{ id: string }>(
+    const deleteRes = await executePostgresSql<{ id: string }>(
       `WITH RECURSIVE comment_tree AS (
          SELECT id FROM comments WHERE id = $1
          UNION ALL
@@ -192,7 +192,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     if (!commentId || !mediaUrl) error(400, 'comment_id e media_url obrigatórios');
 
     // Check target comment from YugabyteDB
-    const targetRes = await executeYugabyteSql<{ id: string; user_id: string; body: string; removed: boolean; deleted: boolean }>(
+    const targetRes = await executePostgresSql<{ id: string; user_id: string; body: string; removed: boolean; deleted: boolean }>(
       `SELECT id, user_id, body, COALESCE(removed, false) AS removed, COALESCE(deleted, false) AS deleted FROM comments WHERE id = $1 LIMIT 1;`,
       [commentId],
       platform?.env
@@ -217,8 +217,8 @@ export const POST = async ({ request, locals, platform }: any) => {
     const reason = body.data?.reason ? String(body.data.reason).trim().slice(0, 500) : null;
     const moderate = (sql: string, params: unknown[], result: string) =>
       targetComment.user_id === locals.user!.id
-        ? executeYugabyteSql(sql, params, platform?.env)
-        : executeYugabyteSql(
+        ? executePostgresSql(sql, params, platform?.env)
+        : executePostgresSql(
             `WITH u AS (${sql} RETURNING id)
              INSERT INTO public.audit_log (actor_id, action, target_id, metadata)
              SELECT $${params.length + 1}::uuid, 'comment_moderate_media', u.id, $${params.length + 2}::jsonb FROM u`,
@@ -269,7 +269,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     let isLiked = false;
     const xpAward = null;
 
-    const delRes = await executeYugabyteSql(
+    const delRes = await executePostgresSql(
       `DELETE FROM likes WHERE user_id = $1 AND work_id = $2 RETURNING 1;`,
       [userId, targetWorkId],
       platform?.env
@@ -278,7 +278,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     if (delRes.rowCount > 0) {
       isLiked = false;
     } else {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO likes (user_id, work_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;`,
         [userId, targetWorkId],
         platform?.env
@@ -286,7 +286,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       isLiked = true;
     }
 
-    const countRes = await executeYugabyteSql<{ count: string }>(
+    const countRes = await executePostgresSql<{ count: string }>(
       `SELECT count(*)::int AS count FROM likes WHERE work_id = $1;`,
       [targetWorkId],
       platform?.env
@@ -318,7 +318,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const favorite = typeof body.data?.favorite === 'boolean' ? body.data.favorite : null;
     const following = typeof body.data?.following === 'boolean' ? body.data.following : null;
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO library (user_id, work_id, status, favorite, following, updated_at)
        VALUES ($1, $2, COALESCE($3, 'READING'), COALESCE($4, false), COALESCE($5, true), NOW())
        ON CONFLICT (user_id, work_id) DO UPDATE SET
@@ -334,7 +334,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     let favoriteXp: any = null;
     if (favorite === true) {
-      const r = await executeYugabyteSql<{ award_xp: any }>(
+      const r = await executePostgresSql<{ award_xp: any }>(
         `SELECT public.award_xp($1::uuid, 'FAVORITE', 75, $2::uuid, NULL, NULL, 0, 10) AS award_xp;`,
         [locals.user.id, targetWorkId],
         platform?.['en' + 'v']
@@ -365,7 +365,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const ageStatus = body.data?.age_status ? String(body.data.age_status) : null;
     const blurNsfw = typeof body.data?.blur_nsfw === 'boolean' ? body.data.blur_nsfw : null;
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE members
        SET age_status = COALESCE($1, age_status),
            blur_nsfw = COALESCE($2, blur_nsfw)
@@ -384,7 +384,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   if (body.scope === 'member' && body.action === 'clear_history') {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `DELETE FROM reading WHERE user_id = $1;`,
       [locals.user.id],
       platform?.env
@@ -402,7 +402,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const titleId = body.data?.title_id ? String(body.data.title_id).trim() : null;
 
     if (titleId) {
-      const ownRes = await executeYugabyteSql<{ owned: boolean }>(
+      const ownRes = await executePostgresSql<{ owned: boolean }>(
         `SELECT (
            EXISTS(SELECT 1 FROM public.member_inventory WHERE user_id = $1 AND item_id = $2)
            OR EXISTS(SELECT 1 FROM public.shop_items WHERE id = $2 AND price_xp = 0)
@@ -414,7 +414,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       if (!allowed) {
         const seasonTitle = NOX_SEASON_ACHIEVEMENT_TITLES.find((t) => t.id === titleId);
         if (seasonTitle) {
-          const xpRes = await executeYugabyteSql<{ xp: number; season_xp: number }>(
+          const xpRes = await executePostgresSql<{ xp: number; season_xp: number }>(
             `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp FROM public.members WHERE id = $1 LIMIT 1;`,
             [locals.user.id],
             platform?.env
@@ -428,7 +428,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       }
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE members SET equipped_title_id = $1 WHERE id = $2;`,
       [titleId, locals.user.id],
       platform?.env
@@ -445,7 +445,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
     const badgeId = body.data?.badge_id ? String(body.data.badge_id) : null;
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE members SET equipped_badge_id = $1 WHERE id = $2;`,
       [badgeId, locals.user.id],
       platform?.env
@@ -464,7 +464,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     if (!commentId) error(400, 'comment_id obrigatório');
 
     let liked = false;
-    const delRes = await executeYugabyteSql(
+    const delRes = await executePostgresSql(
       `DELETE FROM comment_likes WHERE user_id = $1 AND comment_id = $2 RETURNING 1;`,
       [locals.user.id, commentId],
       platform?.env
@@ -473,7 +473,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     if (delRes.rowCount > 0) {
       liked = false;
     } else {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO comment_likes (user_id, comment_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;`,
         [locals.user.id, commentId],
         platform?.env
@@ -481,7 +481,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       liked = true;
     }
 
-    const countRes = await executeYugabyteSql<{ count: string }>(
+    const countRes = await executePostgresSql<{ count: string }>(
       `SELECT count(*)::int AS count FROM comment_likes WHERE comment_id = $1;`,
       [commentId],
       platform?.env
@@ -489,14 +489,14 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     let likeXp: any = null;
     if (liked) {
-      const ownerRes = await executeYugabyteSql<{ user_id: string }>(
+      const ownerRes = await executePostgresSql<{ user_id: string }>(
         `SELECT user_id FROM comments WHERE id = $1 LIMIT 1;`,
         [commentId],
         platform?.['en' + 'v']
       ).catch(() => ({ rows: [] as any[] }));
       const ownerId = ownerRes.rows?.[0]?.user_id;
       if (ownerId && ownerId !== locals.user.id) {
-        const r = await executeYugabyteSql<{ award_xp: any }>(
+        const r = await executePostgresSql<{ award_xp: any }>(
           `SELECT public.award_xp($1::uuid, 'COMMENT_LIKE', 5, NULL, NULL, $2::uuid, 10, 10) AS award_xp;`,
           [locals.user.id, commentId],
           platform?.['en' + 'v']
@@ -521,7 +521,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   if (body.scope === 'member' && body.action === 'notifications') {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL;`,
       [locals.user.id],
       platform?.env
@@ -547,7 +547,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     const page = Math.max(1, Number(body.data?.page) || 1);
-    const chMetaRes = await executeYugabyteSql<{ id: string; total_pages: number }>(
+    const chMetaRes = await executePostgresSql<{ id: string; total_pages: number }>(
       `SELECT c.id, (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
        FROM public.chapters c
        JOIN public.works w ON w.id = c.work_id
@@ -568,7 +568,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     // Consolidated single atomic statement: Upsert reading progress with RETURNING
     let readUpsertRes: any = null;
     try {
-      readUpsertRes = await executeYugabyteSql<{
+      readUpsertRes = await executePostgresSql<{
         page: number;
         max_page: number;
         completed_at: string | null;
@@ -603,7 +603,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       let atomicXpRes: any = null;
       let xpDatabaseError = false;
       try {
-        atomicXpRes = await executeYugabyteSql<{ xp: number }>(
+        atomicXpRes = await executePostgresSql<{ xp: number }>(
           `WITH lock_user AS (
              SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
            ),
@@ -668,7 +668,7 @@ export const POST = async ({ request, locals, platform }: any) => {
           const currentXp = locals.sessionCache?.profile?.xp;
           let totalXp = typeof currentXp === 'number' ? currentXp : 0;
           if (typeof currentXp !== 'number') {
-            const memRes = await executeYugabyteSql<{ xp: number }>(
+            const memRes = await executePostgresSql<{ xp: number }>(
               `SELECT COALESCE(xp, 0) AS xp FROM members WHERE id = $1 LIMIT 1;`,
               [locals.user.id],
               platform?.env
@@ -710,7 +710,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const cCid = normalizeChapterUuid(body.data?.chapter_id) || targetChapterId;
     const cPid = normalizeChapterUuid(body.data?.parent_id);
 
-    const insRes = await executeYugabyteSql<{
+    const insRes = await executePostgresSql<{
       id: string;
       user_id: string;
       work_id: string;
@@ -734,7 +734,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       const isReply = Boolean(cPid);
       // Loja rule: top-level comments require >= 15 characters to earn +30 XP (replies earn +20 XP).
       if (isReply || cBody.length >= 15) {
-        const r = await executeYugabyteSql<{ award_xp: any }>(
+        const r = await executePostgresSql<{ award_xp: any }>(
           `SELECT public.award_xp($1::uuid, $2::text, $3::int, $4::uuid, $5::uuid, $6::uuid, 60, 5) AS award_xp;`,
           [locals.user.id, isReply ? 'REPLY' : 'COMMENT', isReply ? 20 : 30, cWid || null, cCid || null, data.id],
           platform?.['en' + 'v']
@@ -752,7 +752,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const cId = String(body.data?.id || body.data?.comment_id || '').trim();
     const cBody = String(body.data?.body || '').trim();
     if (!cId || !cBody) error(400, 'ID e conteúdo do comentário obrigatórios');
-    const editRes = await executeYugabyteSql<{
+    const editRes = await executePostgresSql<{
       id: string;
       user_id: string;
       work_id: string;
@@ -773,7 +773,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     const cId = String(body.data?.id || body.data?.comment_id || '').trim();
     if (!cId) error(400, 'id do comentário obrigatório');
     const isStaff = ['ADMIN', 'MODERATOR', 'EDITOR'].includes(locals.role || '');
-    const delRes = await executeYugabyteSql<{ id: string }>(
+    const delRes = await executePostgresSql<{ id: string }>(
       `UPDATE comments
        SET removed = true, updated_at = NOW()
        WHERE id = $1 AND (user_id = $2 OR $3 = true)
@@ -797,7 +797,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       error(400, 'Nome de exibição deve ter entre 2 e 50 caracteres.');
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE members
        SET display_name = COALESCE($1, display_name),
            bio = COALESCE($2, bio)
@@ -809,7 +809,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     });
 
     if (displayName) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public."user" SET name = $1, "updatedAt" = NOW() WHERE id = $2;`,
         [displayName, locals.user.id],
         platform?.env
@@ -837,7 +837,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     if (!isUnequip && finalVal) {
       const baseItemId = finalVal.includes(':') ? finalVal.split(':')[0] : finalVal;
-      const ownRes = await executeYugabyteSql<{ owned: boolean }>(
+      const ownRes = await executePostgresSql<{ owned: boolean }>(
         `SELECT (
            EXISTS(SELECT 1 FROM public.member_inventory WHERE user_id = $1 AND item_id = $2)
            OR EXISTS(SELECT 1 FROM public.shop_items WHERE id = $2 AND price_xp = 0)
@@ -850,7 +850,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       }
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE members SET ${targetCol} = $1 WHERE id = $2;`,
       [finalVal, locals.user.id],
       platform?.env
@@ -949,7 +949,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     if (isEdit && commentId && (!chapterId || !workId)) {
       try {
-        const cMetaRes = await executeYugabyteSql<{ chapter_id: string; work_id: string; parent_id: string }>(
+        const cMetaRes = await executePostgresSql<{ chapter_id: string; work_id: string; parent_id: string }>(
           `SELECT chapter_id, work_id, parent_id FROM comments WHERE id = $1 LIMIT 1;`,
           [commentId],
           platform?.env
@@ -972,7 +972,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     if (workId) {
       try {
-        const wRes = await executeYugabyteSql<{ slug: string; title: string; published: boolean }>(
+        const wRes = await executePostgresSql<{ slug: string; title: string; published: boolean }>(
           `SELECT slug, title, published FROM works WHERE id = $1 LIMIT 1;`,
           [workId],
           platform?.env
@@ -987,7 +987,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     if (chapterId) {
       try {
-        const chRes = await executeYugabyteSql<{ number: string; display_number: string; slug: string; title: string; published: boolean }>(
+        const chRes = await executePostgresSql<{ number: string; display_number: string; slug: string; title: string; published: boolean }>(
           `SELECT c.number, c.display_number, w.slug, w.title, w.published
            FROM chapters c
            LEFT JOIN works w ON c.work_id = w.id
@@ -1017,7 +1017,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       '';
     if (!authorName) {
       try {
-        const memRes = await executeYugabyteSql<{ display_name: string; username: string }>(
+        const memRes = await executePostgresSql<{ display_name: string; username: string }>(
           `SELECT display_name, username FROM members WHERE id = $1 LIMIT 1;`,
           [locals.user.id],
           platform?.env
@@ -1032,7 +1032,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     if (workPublished && parentId && !isEdit) {
       try {
-        const parentRes = await executeYugabyteSql<{ user_id: string; body: string }>(
+        const parentRes = await executePostgresSql<{ user_id: string; body: string }>(
           `SELECT user_id, body FROM comments WHERE id = $1 AND COALESCE(removed, false) = false LIMIT 1;`,
           [parentId],
           platform?.env

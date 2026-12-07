@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const EASTER_EGG_CODE = 'NOX-ABYSS-ARCHIVE-07';
 
@@ -46,7 +46,7 @@ export const POST = async ({ locals, request, platform }: any) => {
     return json({ error: 'Muitas solicitações. Tente novamente em instantes.' }, { status: 429 });
   }
 
-  const dbRateRes = await executeYugabyteSql<{ cnt: number }>(
+  const dbRateRes = await executePostgresSql<{ cnt: number }>(
     `SELECT count(*)::int AS cnt
      FROM public.member_achievement_activities
      WHERE user_id = $1 AND created_at > now() - interval '1 minute';`,
@@ -65,7 +65,7 @@ export const POST = async ({ locals, request, platform }: any) => {
   }
 
   if (body.type === 'OFFLINE_DOWNLOAD') {
-    const chRes = await executeYugabyteSql<{ id: string }>(
+    const chRes = await executePostgresSql<{ id: string }>(
       `SELECT c.id
        FROM public.chapters c
        JOIN public.works w ON w.id = c.work_id
@@ -80,7 +80,7 @@ export const POST = async ({ locals, request, platform }: any) => {
       return json({ error: 'Capítulo publicado não encontrado.' }, { status: 404 });
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
        VALUES ($1::uuid, 'OFFLINE_DOWNLOAD', $2::text, jsonb_build_object('chapter_id', $2::text))
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
@@ -88,7 +88,7 @@ export const POST = async ({ locals, request, platform }: any) => {
       platform?.env
     );
   } else if (body.type === 'OFFLINE_BATCH') {
-    const validRes = await executeYugabyteSql<{ id: string }>(
+    const validRes = await executePostgresSql<{ id: string }>(
       `SELECT c.id
        FROM public.chapters c
        JOIN public.works w ON w.id = c.work_id
@@ -104,7 +104,7 @@ export const POST = async ({ locals, request, platform }: any) => {
       return json({ error: 'Nenhum capítulo publicado válido informado para o lote.' }, { status: 400 });
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
        SELECT $1::uuid, 'OFFLINE_DOWNLOAD', cid::text, jsonb_build_object('chapter_id', cid::text, 'work_id', $2::text)
        FROM unnest($3::uuid[]) AS cid
@@ -113,7 +113,7 @@ export const POST = async ({ locals, request, platform }: any) => {
       platform?.env
     );
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
        VALUES ($1::uuid, 'OFFLINE_BATCH', $2::text, jsonb_build_object('work_id', $2::text, 'count', $3::int))
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
@@ -124,7 +124,7 @@ export const POST = async ({ locals, request, platform }: any) => {
     if (body.code !== EASTER_EGG_CODE) {
       return json({ error: 'Código secreto incorreto.' }, { status: 400 });
     }
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
        VALUES ($1, 'EASTER_EGG', 'nox-abyss-archive-07', jsonb_build_object('source', 'html_comment'))
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
@@ -133,7 +133,7 @@ export const POST = async ({ locals, request, platform }: any) => {
     );
   }
 
-  const pendingRes = await executeYugabyteSql<{ cnt: number }>(
+  const pendingRes = await executePostgresSql<{ cnt: number }>(
     `SELECT count(*)::int AS cnt
      FROM public.achievement_unlock_events
      WHERE user_id = $1 AND seen_at IS NULL;`,

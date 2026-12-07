@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { parseOptionalHomeMode } from '$lib/adult-classification';
 import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
-import { fetchCatalogFromYugabyte } from '$lib/server/yugabyte';
+import { fetchCatalogFromPostgres } from '$lib/server/postgres';
 
 export const GET = async ({ url, locals, cookies, platform }: any) => {
   const sortParam = url.searchParams.get('sort') || 'latest';
@@ -36,7 +36,7 @@ export const GET = async ({ url, locals, cookies, platform }: any) => {
           ? 'first_published'
           : 'recentes';
 
-  const result = await fetchCatalogFromYugabyte(
+  const result = await fetchCatalogFromPostgres(
     {
       q: q || undefined,
       sort,

@@ -6,7 +6,7 @@ import { handle } from '../src/hooks.server';
 // consumed at @sveltejs/kit respond.js:226). This suite runs two concurrent
 // requests over that same object and checks the request-scoped read session
 // never leaves its own request.
-const SESSION_KEY = Symbol.for('nox.yugabyte.readSession');
+const SESSION_KEY = Symbol.for('nox.postgres.readSession');
 const BASE_ENV = { HYPERDRIVE: { connectionString: 'postgresql://qa:qa@127.0.0.1:1/qa' } };
 
 function deferred() {

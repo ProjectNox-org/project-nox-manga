@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { loadYsqlImporterHeartbeat } from '$lib/server/importer-snapshot';
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 import { isSiteAdminRole } from '$lib/role-labels';
 
 export type HealthSeverity = 'OTIMO' | 'BOM' | 'ATENCAO' | 'RUIM' | 'CRITICO' | 'SEM_DADOS';
@@ -107,25 +107,25 @@ export const load = async ({ locals, platform, url }: { locals: App.Locals; plat
 
 async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, url?: URL) {
   try {
-    const ysqlStats = await withYugabyteReadSession(
+    const ysqlStats = await withPostgresReadSession(
       platform?.env,
       async (sessionEnv) => {
         const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
         const pingStart = Date.now();
-        const pingMs = await executeYugabyteSql('SELECT 1', [], sessionEnv).then(
+        const pingMs = await executePostgresSql('SELECT 1', [], sessionEnv).then(
           () => Date.now() - pingStart,
           () => null,
         );
         const [hb, relRows, connRows, opsRows] = await Promise.all([
           loadYsqlImporterHeartbeat(sessionPlatform),
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT relname, GREATEST(0, reltuples::bigint)::int AS est
              FROM pg_class
              WHERE relname IN ('chapters', 'importer_lite_tasks')`,
             [],
             sessionEnv,
           ).catch(() => ({ rows: [] })),
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database())::int AS total_conn,
                     (SELECT count(*) FILTER (WHERE state = 'active') FROM pg_stat_activity WHERE datname = current_database())::int AS active_conn,
                     current_setting('max_connections')::int
@@ -139,7 +139,7 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
             return { rows: [] };
           }),
           // M10 collectors: aggregates only (no tokens, IPs, bot references or channel ids leave the database)
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT
                (SELECT coalesce(json_agg(x ORDER BY x.pool), '[]') FROM (
                   SELECT p.key AS pool, count(*)::int AS shards,

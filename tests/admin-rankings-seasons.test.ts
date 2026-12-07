@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 // Production PG18 on 2026-12-03: no season tables (B-034).
 const calls: string[] = [];
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string) => {
     calls.push(sql);
     if (sql.includes('to_regclass')) return { rows: [{ ok: false }] };
     if (/public\.season/.test(sql)) throw new Error('relation "public.seasons" does not exist');

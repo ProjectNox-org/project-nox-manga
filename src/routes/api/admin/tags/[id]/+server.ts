@@ -1,6 +1,6 @@
 import { error, json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 import { invalidateAdminCatalogCaches } from '$lib/server/admin-cache';
 import { isSiteAdminRole } from '$lib/role-labels';
 
@@ -19,7 +19,7 @@ export const DELETE = async ({ locals, params, request, platform }: any) => {
   // B-071: public.delete_taxonomy_term() authorized with is_owner()/auth.uid(), which the server never sets (and
   // production lacks is_owner), so deleting failed for everyone. Same rules here, authorized by the route above.
   const { id } = parsedParams.data;
-  const result = await withYugabyteTransaction(platform?.env, async (client: any) => {
+  const result = await withPostgresTransaction(platform?.env, async (client: any) => {
     const tag = (await client.query(`SELECT id, name, slug, kind FROM public.tags WHERE id = $1 FOR UPDATE`, [id])).rows[0];
     if (!tag) error(404, 'Gênero ou tag não encontrado');
     if (tag.slug === 'adulto-18') error(400, 'A classificação canônica Adulto (+18) é protegida');

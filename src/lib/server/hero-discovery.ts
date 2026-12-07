@@ -1,6 +1,6 @@
 import { normalizeHomeMode, type HomeMode } from '$lib/adult-classification';
 import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const HERO_ROTATION_MS = 15 * 60 * 1000;
 export const HERO_SIZE = 10;
@@ -101,7 +101,7 @@ async function pickIds(
 ): Promise<string[]> {
   const adultSlotFlag = mode === 'ADULT';
   const params = withCooldown ? [adultSlotFlag, slot, HERO_SIZE] : [HERO_SIZE];
-  const res = await executeYugabyteSql<any>(
+  const res = await executePostgresSql<any>(
     selectionSql(mode, withSynopsis, withCooldown),
     params,
     env
@@ -110,7 +110,7 @@ async function pickIds(
 }
 
 async function readManifest(env: any, slot: number, adultAllowed: boolean): Promise<string[]> {
-  const res = await executeYugabyteSql<any>(
+  const res = await executePostgresSql<any>(
     `SELECT work_ids FROM public.hero_discovery_selection WHERE rotation_slot = $1::bigint AND adult_allowed = $2::boolean LIMIT 1`,
     [slot, adultAllowed],
     env
@@ -129,7 +129,7 @@ async function writeManifest(
   const conflictClause = overwrite
     ? `ON CONFLICT (rotation_slot, adult_allowed) DO UPDATE SET work_ids = EXCLUDED.work_ids, selected_at = now()`
     : `ON CONFLICT (rotation_slot, adult_allowed) DO NOTHING`;
-  await executeYugabyteSql<any>(
+  await executePostgresSql<any>(
     `INSERT INTO public.hero_discovery_selection (rotation_slot, adult_allowed, work_ids)
      VALUES ($1::bigint, $2::boolean, $3::uuid[])
      ${conflictClause}`,
@@ -140,7 +140,7 @@ async function writeManifest(
 
 async function enrich(env: any, ids: string[], mode: HomeMode): Promise<HeroWork[]> {
   if (!ids.length) return [];
-  const res = await executeYugabyteSql<any>(
+  const res = await executePostgresSql<any>(
     `SELECT w.id::text AS id,
             w.slug,
             w.title,
@@ -224,7 +224,7 @@ async function selectAndEnrichForSlot(env: any, mode: HomeMode, slot: number): P
 
 export async function getHeroViews(ids: string[], env: any): Promise<Record<string, number>> {
   if (!ids.length) return {};
-  const res = await executeYugabyteSql<any>(
+  const res = await executePostgresSql<any>(
     `SELECT id::text AS id, views_total FROM public.works WHERE id = ANY($1::uuid[])`,
     [ids],
     env

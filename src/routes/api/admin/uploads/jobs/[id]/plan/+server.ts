@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { editor } from '$lib/server/db';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { planStagedZipArchive } from '$lib/server/manual-upload-archive';
 import { cleanupJobStagingDir, type StagedChapterPlanFile } from '$lib/server/manual-upload-worker';
 
@@ -14,7 +14,7 @@ export const POST = async ({ params, locals, platform }: any) => {
   const jobId = (params?.id || '').trim();
   if (!UUID_RE.test(jobId)) error(400, 'jobId inválido.');
 
-  const jobRes = await executeYugabyteSql<{
+  const jobRes = await executePostgresSql<{
     id: string;
     created_by: string;
     work_id: string;
@@ -41,14 +41,14 @@ export const POST = async ({ params, locals, platform }: any) => {
     error(400, 'Arquivo ZIP ainda não foi completamente enviado.');
   }
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `UPDATE public.manual_upload_jobs SET status = 'PLANNING', updated_at = now() WHERE id = $1`,
     [jobId],
     platform?.env
   );
 
   try {
-    const exRes = await executeYugabyteSql<{
+    const exRes = await executePostgresSql<{
       id: string;
       number: string | null;
       display_number: string | null;
@@ -117,7 +117,7 @@ export const POST = async ({ params, locals, platform }: any) => {
 
     await fsp.writeFile(path.join(job.staging_path, 'plan.json'), JSON.stringify(planFileEntries), 'utf8');
 
-    await withYugabyteTransaction(platform?.env, async (client) => {
+    await withPostgresTransaction(platform?.env, async (client) => {
       await client.query(`DELETE FROM public.manual_upload_job_chapters WHERE job_id = $1::uuid`, [jobId]);
 
       if (rowsToInsert.length > 0) {
@@ -174,7 +174,7 @@ export const POST = async ({ params, locals, platform }: any) => {
       );
     });
 
-    const chaptersRes = await executeYugabyteSql(
+    const chaptersRes = await executePostgresSql(
       `SELECT id, sort_index, source_label, source_kind, display_number, chapter_kind,
               title, page_count, processed_pages, plan_status, action, existing_chapter_id, error_message
        FROM public.manual_upload_job_chapters
@@ -192,7 +192,7 @@ export const POST = async ({ params, locals, platform }: any) => {
     });
   } catch (err) {
     const msg = (err as Error)?.message || 'Falha ao analisar arquivo ZIP.';
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.manual_upload_jobs SET status = 'FAILED', error_message = $2, finished_at = now(), updated_at = now() WHERE id = $1::uuid`,
       [jobId, msg.slice(0, 300)],
       platform?.env

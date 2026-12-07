@@ -10,8 +10,8 @@ vi.mock('$lib/server/editor-actions', async (importOriginal) => ({
   runEditorAction,
   runOwnerAction,
 }));
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: vi.fn(async () => ({ rows: [{ result: { ok: true, id: 'c1' } }], rowCount: 1 })),
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: vi.fn(async () => ({ rows: [{ result: { ok: true, id: 'c1' } }], rowCount: 1 })),
 }));
 
 import { POST } from '../src/routes/api/action/+server';

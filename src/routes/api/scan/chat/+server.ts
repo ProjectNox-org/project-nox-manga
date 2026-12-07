@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 import {
   canUserAccessChannel,
   canUserPostInChannel,
@@ -42,8 +42,8 @@ export const GET = async ({ locals, url, platform }) => {
   if (!UUID.test(scanId)) return json({ error: 'Scan inválida' }, { status: 400 });
 
   try {
-    return await withYugabyteReadSession(platform?.env, async (sessionEnv) => {
-      const membership = await executeYugabyteSql<{ role: string | null }>(
+    return await withPostgresReadSession(platform?.env, async (sessionEnv) => {
+      const membership = await executePostgresSql<{ role: string | null }>(
         'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false LIMIT 1',
         [scanId, locals.user!.id],
         sessionEnv
@@ -53,7 +53,7 @@ export const GET = async ({ locals, url, platform }) => {
       }
       const callerRole = membership.rows[0]?.role ? String(membership.rows[0].role) : (locals.role === 'ADMIN' ? 'ADMIN' : null);
 
-      const posRes = await executeYugabyteSql<{ position_id: string }>(
+      const posRes = await executePostgresSql<{ position_id: string }>(
         `SELECT position_id FROM public.scan_member_positions
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
         [scanId, locals.user!.id],
@@ -62,11 +62,11 @@ export const GET = async ({ locals, url, platform }) => {
       const callerPositionIds = new Set(posRes.rows.map((r) => String(r.position_id)));
 
       const [categoriesResult, channelsResult, messagesResult, readStatesResult] = await Promise.all([
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT cat.* FROM public.scan_chat_categories cat
           WHERE cat.scan_id = $1 ORDER BY cat.display_order ASC, cat.created_at ASC
         `, [scanId], sessionEnv).catch(() => ({ rows: [] as any[] })),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT channel.*, cat.name AS category_name, cat.display_order AS category_order
           FROM public.scan_channels channel
           LEFT JOIN public.scan_chat_categories cat ON cat.id = channel.category_id
@@ -74,7 +74,7 @@ export const GET = async ({ locals, url, platform }) => {
             AND COALESCE(channel.is_archived, false) = false
           ORDER BY COALESCE(cat.display_order, 999999) ASC, channel.display_order ASC, channel.created_at ASC
         `, [scanId], sessionEnv),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           WITH recent_messages AS (
             SELECT message.* FROM public.scan_messages message
             WHERE message.scan_id = $1
@@ -109,7 +109,7 @@ export const GET = async ({ locals, url, platform }) => {
           LEFT JOIN public.members reply_author ON reply_author.id = reply.user_id
           ORDER BY message.created_at ASC
         `, [scanId], sessionEnv),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT read_state.* FROM public.scan_channel_read_states_ysql read_state
           WHERE read_state.scan_id = $1 AND read_state.user_id = $2
         `, [scanId, locals.user!.id], sessionEnv)
@@ -147,14 +147,14 @@ export const GET = async ({ locals, url, platform }) => {
       let mergedMessages = messagesResult.rows.filter((m: any) => allowedChannelIds.has(String(m.channel_id)));
 
       if (aroundMessageId && UUID.test(aroundMessageId)) {
-        const targetMeta = await executeYugabyteSql<{ id: string; channel_id: string; created_at: string }>(
+        const targetMeta = await executePostgresSql<{ id: string; channel_id: string; created_at: string }>(
           `SELECT id, channel_id, created_at FROM public.scan_messages WHERE id = $1 AND scan_id = $2 LIMIT 1`,
           [aroundMessageId, scanId],
           sessionEnv
         );
         const target = targetMeta.rows[0];
         if (target && allowedChannelIds.has(String(target.channel_id))) {
-          const contextRes = await executeYugabyteSql<any>(`
+          const contextRes = await executePostgresSql<any>(`
             (SELECT message.*,
               CASE WHEN author.id IS NULL THEN NULL ELSE jsonb_build_object(
                 'id', author.id, 'username', author.username,

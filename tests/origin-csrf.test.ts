@@ -4,11 +4,11 @@ process.env.AUTH_SECRET = 'origin-csrf-test-secret-at-least-32-chars';
 
 // The hook only needs the request-scoped session wrapper to pass through; the
 // origin check runs before any database-backed session or route work.
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    withYugabyteReadSession: async (_env: any, cb: (env: any) => any) => cb(_env)
+    withPostgresReadSession: async (_env: any, cb: (env: any) => any) => cb(_env)
   };
 });
 

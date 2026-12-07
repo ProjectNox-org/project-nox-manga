@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const MEMBERS_PAGE_SIZE = 50;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -24,7 +24,7 @@ export async function listMembers(q: string, page: number, env?: any) {
   const where = memberFilterSql(params, q);
   params.push(MEMBERS_PAGE_SIZE, (page - 1) * MEMBERS_PAGE_SIZE);
   const [list, counts] = await Promise.all([
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT ${MEMBER_FIELDS_SQL}, count(*) OVER () AS total
          FROM public.members m LEFT JOIN public.access_roles ar ON ar.user_id = m.id
         WHERE true ${where}
@@ -33,7 +33,7 @@ export async function listMembers(q: string, page: number, env?: any) {
       params,
       env
     ),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT (SELECT count(*) FROM public.members)::int AS members,
               count(*) FILTER (WHERE role = 'ADMIN')::int AS admin,
               count(*) FILTER (WHERE role = 'MODERATOR')::int AS moderator,

@@ -1,5 +1,5 @@
 import { json, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import type { RequestHandler } from './$types';
 
 function foldAccents(str: string): string {
@@ -48,7 +48,7 @@ export const GET: RequestHandler = async ({ url, locals, platform }: any) => {
     }> = [];
 
     // Buscar cargos compatíveis
-    const posRes = await executeYugabyteSql<{ id: string; name: string }>(`
+    const posRes = await executePostgresSql<{ id: string; name: string }>(`
       SELECT id, name
       FROM scan_positions
       WHERE scan_id = $1 AND name ILIKE $2
@@ -79,7 +79,7 @@ export const GET: RequestHandler = async ({ url, locals, platform }: any) => {
     }
 
     // Membros da Scan
-    const memRes = await executeYugabyteSql<{
+    const memRes = await executePostgresSql<{
       user_id: string; role: string; id: string; username: string; display_name: string;
       avatar_id: string | null; avatar_crop: unknown;
     }>(`
@@ -121,7 +121,7 @@ export const GET: RequestHandler = async ({ url, locals, platform }: any) => {
 
   // 2. Public Platform Context (Comentários de Obras, Capítulos, Comunidade)
   const searchPattern = cleanQ ? `%${cleanQ}%` : '';
-  const pubRes = await executeYugabyteSql<{
+  const pubRes = await executePostgresSql<{
     id: string; username: string; display_name: string; avatar_id: string | null;
     avatar_crop: unknown; xp: number;
   }>(`
@@ -155,7 +155,7 @@ export const GET: RequestHandler = async ({ url, locals, platform }: any) => {
     return b.xp - a.xp;
   });
 
-  const candidates = rawList.slice(0, 10).map(({ xp, score, ...rest }) => rest);
+  const candidates = rawList.slice(0, 10).map(({ xp: _xp, score: _score, ...rest }) => rest);
 
   return json({
     candidates

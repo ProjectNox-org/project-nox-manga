@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 
 // Only the auth token helpers are replaced; the module under test and its real
-// transaction helper (src/lib/server/yugabyte.ts) run unchanged against PostgreSQL.
-vi.mock('$lib/server/yugabyte-auth', () => ({
+// transaction helper (src/lib/server/postgres.ts) run unchanged against PostgreSQL.
+vi.mock('$lib/server/postgres-auth', () => ({
   getAuthSecret: () => 'test-secret-not-used-here',
   signSessionJwt: async () => '',
   verifySessionJwt: async () => null

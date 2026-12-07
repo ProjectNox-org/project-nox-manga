@@ -1,5 +1,5 @@
 import { json, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { getLevelFromXp } from '$lib/levels';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -27,12 +27,12 @@ export const GET = async ({ url, locals, platform, setHeaders }: any) => {
 
   try {
     const [targetRes, countsRes, blockRes] = await Promise.all([
-      executeYugabyteSql<{ id: string }>(
+      executePostgresSql<{ id: string }>(
         `SELECT id FROM public.members WHERE id = $1::uuid LIMIT 1;`,
         [userId],
         platform?.env
       ),
-      executeYugabyteSql<{ followers_count: number; following_count: number }>(
+      executePostgresSql<{ followers_count: number; following_count: number }>(
         `SELECT
            (SELECT COUNT(*)::int FROM public.user_follows WHERE following_id = $1::uuid) AS followers_count,
            (SELECT COUNT(*)::int FROM public.user_follows WHERE follower_id = $1::uuid) AS following_count;`,
@@ -40,7 +40,7 @@ export const GET = async ({ url, locals, platform, setHeaders }: any) => {
         platform?.env
       ),
       viewerId
-        ? executeYugabyteSql<{ blocked: number }>(
+        ? executePostgresSql<{ blocked: number }>(
             `SELECT 1 AS blocked FROM public.user_blocks
              WHERE (user_id = $1::uuid AND blocked_id = $2::uuid)
                 OR (user_id = $2::uuid AND blocked_id = $1::uuid)
@@ -127,7 +127,7 @@ export const GET = async ({ url, locals, platform, setHeaders }: any) => {
       ? [userId, viewerId, limit, offset, searchLike]
       : [userId, viewerId, limit, offset];
 
-    const listRes = await executeYugabyteSql(listSql, params, platform?.env);
+    const listRes = await executePostgresSql(listSql, params, platform?.env);
     const rows = listRes.rows || [];
     const total = Number(rows[0]?.total_count ?? 0);
 

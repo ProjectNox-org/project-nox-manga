@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { upcomingParams, encodeCursor, priorityName, UPCOMING_PAGE } from '$lib/importer-upcoming';
@@ -124,16 +124,16 @@ export const GET = async ({ locals, platform, url }: any) => {
       if (p.vista === 'obras') {
         const filters = [p.prioridade, p.obra, p.obraLike];
         const [{ rows }, { rows: totalRows }] = await Promise.all([
-          executeYugabyteSql(WORKS_SQL, [...filters, ...(c ?? [null, null, null, null, null]), UPCOMING_PAGE + 1], env),
-          executeYugabyteSql(WORKS_TOTAL_SQL, filters, env),
+          executePostgresSql(WORKS_SQL, [...filters, ...(c ?? [null, null, null, null, null]), UPCOMING_PAGE + 1], env),
+          executePostgresSql(WORKS_TOTAL_SQL, filters, env),
         ]);
         const more = rows.length > UPCOMING_PAGE;
         const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;
         const workIds = [...new Set(page.map((r: any) => r.work_id).filter(Boolean))];
         const [statesRes, sourcesRes] = page.length
           ? await Promise.all([
-              executeYugabyteSql(WORK_STATES_SQL, [page.map((r: any) => r.work_key)], env),
-              workIds.length ? executeYugabyteSql(WORK_SOURCES_SQL, [workIds], env) : Promise.resolve({ rows: [] }),
+              executePostgresSql(WORK_STATES_SQL, [page.map((r: any) => r.work_key)], env),
+              workIds.length ? executePostgresSql(WORK_SOURCES_SQL, [workIds], env) : Promise.resolve({ rows: [] }),
             ])
           : [{ rows: [] }, { rows: [] }];
         const byKey = new Map(statesRes.rows.map((s: any) => [s.work_key, s]));
@@ -171,9 +171,9 @@ export const GET = async ({ locals, platform, url }: any) => {
       const filters = [p.prioridade, p.obra, p.obraLike, p.capNum, p.capText];
       const sql = chaptersSql(ordem, Boolean(c));
       const [{ rows }, { rows: totalRows }] = await Promise.all([
-        executeYugabyteSql(sql, [...filters, ...(c ?? []), UPCOMING_PAGE + 1], env),
+        executePostgresSql(sql, [...filters, ...(c ?? []), UPCOMING_PAGE + 1], env),
         // Capped count: an exact count of 600k rows on every page turn would cost more than the page itself.
-        executeYugabyteSql(`SELECT count(*)::int AS total FROM (SELECT 1 ${CHAPTER_FILTER} LIMIT 100001) x`, filters, env),
+        executePostgresSql(`SELECT count(*)::int AS total FROM (SELECT 1 ${CHAPTER_FILTER} LIMIT 100001) x`, filters, env),
       ]);
       const more = rows.length > UPCOMING_PAGE;
       const page = more ? rows.slice(0, UPCOMING_PAGE) : rows;

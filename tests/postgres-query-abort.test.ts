@@ -31,14 +31,14 @@ vi.mock('pg', () => ({
   }
 }));
 
-import { executeYugabyteSql, withYugabyteReadSession } from '../src/lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '../src/lib/server/postgres';
 
 describe('Yugabyte session query cancellation', () => {
   it('cancels an in-flight query when the caller signal fires', async () => {
     const controller = new AbortController();
     const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' } };
-    const pending = withYugabyteReadSession(env, (scoped) =>
-      executeYugabyteSql('SELECT 1', [], scoped, controller.signal)
+    const pending = withPostgresReadSession(env, (scoped) =>
+      executePostgresSql('SELECT 1', [], scoped, controller.signal)
     );
 
     await vi.waitFor(() => expect(state.rejectQuery).not.toBeNull());
@@ -55,8 +55,8 @@ describe('Yugabyte session query cancellation', () => {
     const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' } };
 
     await expect(
-      withYugabyteReadSession(env, (scoped) => executeYugabyteSql('SELECT 1', [], scoped, controller.signal))
-    ).rejects.toThrow('YUGABYTE_QUERY_ABORTED');
+      withPostgresReadSession(env, (scoped) => executePostgresSql('SELECT 1', [], scoped, controller.signal))
+    ).rejects.toThrow('POSTGRES_QUERY_ABORTED');
     expect(state.connected).toBe(0);
   });
 });

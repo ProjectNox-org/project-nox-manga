@@ -2,7 +2,7 @@ import { error, fail, redirect } from "@sveltejs/kit";
 import { createNotification, notifyAdminsForModeration } from "$lib/server/notifications";
 import { createScanNotification } from "$lib/server/scan-notifications";
 import { checkScanRecruitmentBlocked, evaluateScanRecruitmentBlock } from "$lib/server/scan-maintenance";
-import { executeYugabyteSql, withYugabyteReadSession } from "$lib/server/yugabyte";
+import { executePostgresSql, withPostgresReadSession } from "$lib/server/postgres";
 import { getOrFetchScanProfile, invalidateScansDirectoryCache } from "$lib/server/scans-directory-cache";
 import type { PageServerLoad, Actions } from "./$types";
 
@@ -13,11 +13,11 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
     });
   }
 
-  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+  return withPostgresReadSession(platform?.env, async (sessionEnv) => {
     platform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
 
     const publicBundle = await getOrFetchScanProfile(params.slug, async () => {
-      const scanResult = await executeYugabyteSql<any>(
+      const scanResult = await executePostgresSql<any>(
         `SELECT id, name, slug, description, display_preposition,
                 logo_id, banner_id, website, discord, fluxer,
                 bio, to_jsonb(scans)->'banner_crop' AS banner_crop,
@@ -34,7 +34,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
       const scan = scanResult.rows[0] || null;
 
       if (!scan) {
-        const historyResult = await executeYugabyteSql<{ slug: string }>(`
+        const historyResult = await executePostgresSql<{ slug: string }>(`
           SELECT current_scan.slug
           FROM public.scan_slug_history history
           JOIN public.scans current_scan ON current_scan.id = history.scan_id
@@ -48,7 +48,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
       }
 
       const [worksRes, chaptersRes, membersRes, positionsRes, openingsRes, activitiesRes, commentsRes, questionsRes, catalogChaptersRes] = await Promise.all([
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT work_scan.is_primary, work_scan.status,
                  jsonb_build_object(
                    'id', work.id, 'slug', work.slug, 'title', work.title, 'aliases', work.aliases,
@@ -62,7 +62,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
           JOIN public.works work ON work.id = work_scan.work_id AND work.published = true
           WHERE work_scan.scan_id = $1
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT jsonb_build_object(
             'id', chapter.id, 'number', chapter.number, 'title', chapter.title,
             'published_at', chapter.published_at, 'work_id', chapter.work_id, 'views_total', chapter.views_total,
@@ -76,7 +76,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
           ORDER BY chapter.published_at DESC
           LIMIT 30
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT scan_member.role, scan_member.created_at,
                  jsonb_build_object('id', member.id, 'username', member.username,
                    'display_name', member.display_name, 'avatar_id', member.avatar_id, 'avatar_crop', member.avatar_crop, 'xp', member.xp,
@@ -86,21 +86,21 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
           WHERE scan_member.scan_id = $1
           ORDER BY scan_member.role ASC, scan_member.created_at ASC
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT member_position.scan_id, member_position.user_id, member_position.is_primary,
                  jsonb_build_object('id', position.id, 'name', position.name, 'display_order', position.display_order) AS position
           FROM public.scan_member_positions member_position
           JOIN public.scan_positions position ON position.id = member_position.position_id
           WHERE member_position.scan_id = $1
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT opening.*, jsonb_build_object('id', position.id, 'name', position.name, 'display_order', position.display_order) AS position
           FROM public.scan_recruitment_openings opening
           JOIN public.scan_positions position ON position.id = opening.position_id
           WHERE opening.scan_id = $1 AND opening.status = 'OPEN'
           ORDER BY opening.created_at DESC
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT activity.*, jsonb_build_object('id', member.id, 'username', member.username,
             'display_name', member.display_name, 'avatar_id', member.avatar_id, 'avatar_crop', member.avatar_crop) AS activity_user
           FROM public.scan_activity activity
@@ -109,7 +109,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
           ORDER BY activity.created_at DESC
           LIMIT 20
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT comment.id, comment.scan_id, comment.user_id, comment.parent_id, comment.body,
             comment.removed, comment.pinned, comment.created_at, comment.updated_at,
             jsonb_build_object('id', member.id, 'username', member.username, 'display_name', member.display_name,
@@ -123,12 +123,12 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
           GROUP BY comment.id, member.id
           ORDER BY comment.pinned DESC, comment.created_at DESC
         `, [scan.id], platform?.env),
-        executeYugabyteSql<any>(`
+        executePostgresSql<any>(`
           SELECT * FROM public.scan_recruitment_questions
           WHERE scan_id = $1
           ORDER BY display_order ASC
         `, [scan.id], platform?.env),
-        executeYugabyteSql<{
+        executePostgresSql<{
           id: string;
           number: number | string;
           title: string | null;
@@ -185,7 +185,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
 
     const scan = publicBundle.scan;
     if (locals.user?.id && scan?.id) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key, meta)
          VALUES ($1::uuid, 'SCAN_PAGE_VIEW', $2::text, jsonb_build_object('scan_slug', $3::text))
          ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
@@ -194,7 +194,7 @@ export const load: PageServerLoad = async ({ locals, params, platform, setHeader
       ).catch(() => {});
     }
     const userAppsRes = locals.user
-      ? await executeYugabyteSql<any>(`
+      ? await executePostgresSql<any>(`
           SELECT id, opening_id, status, created_at
           FROM public.scan_applications
           WHERE scan_id = $1 AND user_id = $2
@@ -455,7 +455,7 @@ export const actions: Actions = {
       return fail(400, { message: "Vaga não especificada." });
     }
 
-    const openingScanRes = await executeYugabyteSql<{ scan_id: string }>(
+    const openingScanRes = await executePostgresSql<{ scan_id: string }>(
       `SELECT scan_id FROM public.scan_recruitment_openings WHERE id = $1 LIMIT 1`,
       [openingId],
       platform?.env
@@ -477,7 +477,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.apply_for_scan_opening_ysql($1, $2, $3, $4, $5, $6, $7, $8::jsonb) AS result`,
         [openingId, locals.user.id, experience, availability, presentation, portfolioUrl, contactInfo, JSON.stringify(answers)],
         platform?.env
@@ -582,7 +582,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.post_scan_comment_ysql($1, $2, $3, $4) AS result`,
         [scanId, locals.user.id, body, parentId],
         platform?.env
@@ -644,7 +644,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.toggle_scan_comment_like_ysql($1, $2) AS result`,
         [commentId, locals.user.id],
         platform?.env
@@ -679,7 +679,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.moderate_scan_comment_ysql($1, $2, $3, $4) AS result`,
         [commentId, locals.user.id, ['ADMIN', 'EDITOR', 'STAFF_SITE'].includes(locals.role || ''), actionType],
         platform?.env
@@ -715,7 +715,7 @@ export const actions: Actions = {
 
     let data: any;
     try {
-      const result = await executeYugabyteSql<{ result: any }>(
+      const result = await executePostgresSql<{ result: any }>(
         `SELECT public.report_scan_comment_ysql($1, $2, $3) AS result`,
         [commentId, locals.user.id, reason],
         platform?.env
@@ -734,7 +734,7 @@ export const actions: Actions = {
     }
 
     try {
-      const cInfo = await executeYugabyteSql<{ body: string | null; author_name: string | null }>(
+      const cInfo = await executePostgresSql<{ body: string | null; author_name: string | null }>(
         `SELECT sc.body, m.username AS author_name
            FROM public.scan_comments sc
            LEFT JOIN public.members m ON m.id = sc.user_id

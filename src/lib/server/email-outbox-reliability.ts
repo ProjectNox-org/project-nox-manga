@@ -3,7 +3,7 @@ import type { ProviderSendResult } from './email-guard';
 import { inferLegacyOutboxRouting } from './email-router';
 import * as sendpulseModule from './providers/sendpulse';
 import { isScanLeaderRole, resolveEffectiveChannelPermissions } from './scan-chat-admin';
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export type OutboxFailureClass =
   | 'EXPIRED'
@@ -165,7 +165,7 @@ export async function verifyOutboxItemEligibility(
 
   // 1. Account suspension & strict Staff/Admin RBAC re-verification at send time
   if (!SUSPENSION_EXEMPT_EVENTS.has(normalized)) {
-    const roleRes = await executeYugabyteSql<{ role: string | null; suspended: boolean | null }>(
+    const roleRes = await executePostgresSql<{ role: string | null; suspended: boolean | null }>(
       `SELECT role, COALESCE(suspended, false) AS suspended
          FROM public.access_roles
         WHERE user_id = $1::uuid
@@ -194,7 +194,7 @@ export async function verifyOutboxItemEligibility(
 
   // 2. Scan active non-hidden membership re-verification for internal Scan events
   if (item.scan_id && !SCAN_MEMBERSHIP_EXEMPT_EVENTS.has(normalized)) {
-    const memRes = await executeYugabyteSql<{ total: number; active: boolean | null }>(
+    const memRes = await executePostgresSql<{ total: number; active: boolean | null }>(
       `SELECT COUNT(*)::int AS total,
               BOOL_OR(user_id = $2::uuid AND COALESCE(hidden_by_admin, false) = false) AS active
          FROM public.scan_members
@@ -214,7 +214,7 @@ export async function verifyOutboxItemEligibility(
   const channelId = meta.channelId || (item.entity_type === 'CHANNEL' ? item.entity_id : null);
   if (channelId && item.scan_id && (normalized === 'MENTION' || normalized === 'ROLE_MENTION')) {
     try {
-      const chRes = await executeYugabyteSql<{
+      const chRes = await executePostgresSql<{
         is_private: boolean | null;
         allowed_roles?: string[] | null;
         allowed_position_ids?: string[] | null;
@@ -234,7 +234,7 @@ export async function verifyOutboxItemEligibility(
       if (chRow?.is_private || (chRow?.inherit_category_permissions !== false && chRow?.category_id)) {
         let catRow: Record<string, any> | null = null;
         if (chRow.inherit_category_permissions !== false && chRow.category_id) {
-          const catRes = await executeYugabyteSql<Record<string, any>>(
+          const catRes = await executePostgresSql<Record<string, any>>(
             `SELECT is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids
                FROM public.scan_chat_categories
               WHERE id = $1::uuid AND scan_id = $2::uuid
@@ -246,7 +246,7 @@ export async function verifyOutboxItemEligibility(
         }
         const effective = resolveEffectiveChannelPermissions(chRow as any, catRow as any);
         if (effective?.is_private) {
-          const memberRes = await executeYugabyteSql<{
+          const memberRes = await executePostgresSql<{
             role: string;
             position_ids: string[] | null;
           }>(
@@ -284,7 +284,7 @@ export async function verifyOutboxItemEligibility(
 
   const stageId = meta.stageId || (item.entity_type === 'STAGE' ? item.entity_id : null);
   if (stageId && ['STAGE_READY', 'STAGE_UNCLAIMED_REMINDER', 'TASK_REMINDER_STALE', 'DEADLINE_WARNING'].includes(normalized)) {
-    const stRes = await executeYugabyteSql<{
+    const stRes = await executePostgresSql<{
       status: string | null;
       assigned_to: string | null;
       chapter_status: string | null;

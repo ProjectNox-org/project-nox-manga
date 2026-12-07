@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import { NOX_TITLES, hallOfFameTitle } from '$lib/levels';
 import { getDefaultSiteTitleForRole, normalizeSiteRole, resolveActiveSiteTitle } from '$lib/role-labels';
@@ -117,7 +117,7 @@ export async function resolveTitleDisplayName(
   );
   if (fromLevelTitles) return fromLevelTitles.name;
 
-  const dbRes = await executeYugabyteSql<{ name: string }>(
+  const dbRes = await executePostgresSql<{ name: string }>(
     `SELECT name FROM public.shop_items WHERE kind = 'TITLE' AND (id = $1 OR lower(name) = lower($1)) LIMIT 1;`,
     [equippedTitleId],
     platformEnv
@@ -160,7 +160,7 @@ export async function loadUnifiedCosmeticsAndTitles(
   const [invRowsRes, freeShopTitlesRes, accessRes, scanRowsRes, scanPosRes, hofRes] = await Promise.all([
     options.preloadedInventoryRows
       ? Promise.resolve({ rows: options.preloadedInventoryRows })
-      : executeYugabyteSql(
+      : executePostgresSql(
           `SELECT mi.item_id, mi.acquired_at, mi.origin, row_to_json(si.*) AS shop_items
            FROM public.member_inventory mi
            LEFT JOIN public.shop_items si ON si.id = mi.item_id
@@ -170,7 +170,7 @@ export async function loadUnifiedCosmeticsAndTitles(
           platformEnv
         ).catch(() => ({ rows: [] as any[] })),
 
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT id, name, description, kind, rarity, price_xp, min_level, is_animated, order_index, asset_url, style_data
        FROM public.shop_items
        WHERE kind = 'TITLE' AND COALESCE(price_xp, 0) = 0 AND is_active IS NOT FALSE
@@ -179,13 +179,13 @@ export async function loadUnifiedCosmeticsAndTitles(
       platformEnv
     ).catch(() => ({ rows: [] as any[] })),
 
-    executeYugabyteSql<{ role: string; suspended: boolean }>(
+    executePostgresSql<{ role: string; suspended: boolean }>(
       `SELECT role, suspended FROM public.access_roles WHERE user_id = $1 LIMIT 1;`,
       [userId],
       platformEnv
     ).catch(() => ({ rows: [] as any[] })),
 
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT sm.scan_id, sm.role, sm.is_public, sm.hidden_by_admin, sm.created_at,
               s.id AS s_id, s.name AS s_name, s.slug AS s_slug, s.logo_id AS s_logo_id,
               s.status AS s_status
@@ -197,7 +197,7 @@ export async function loadUnifiedCosmeticsAndTitles(
       platformEnv
     ).catch(() => ({ rows: [] as any[] })),
 
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT smp.scan_id, smp.is_primary, sp.id AS position_id, sp.name AS position_name,
               smp.is_public, smp.hidden_by_admin
        FROM public.scan_member_positions smp
@@ -207,7 +207,7 @@ export async function loadUnifiedCosmeticsAndTitles(
       platformEnv
     ).catch(() => ({ rows: [] as any[] })),
 
-    executeYugabyteSql<{ place: number; number: number; name: string }>(
+    executePostgresSql<{ place: number; number: number; name: string }>(
       `SELECT w.place, s.number, s.name FROM public.season_winners w JOIN public.seasons s ON s.id = w.season_id
        WHERE w.user_id = $1 AND w.place IN (1, 2, 3);`,
       [userId],

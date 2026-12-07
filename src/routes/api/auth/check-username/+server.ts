@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { validateUsername } from '$lib/usernames';
 
 const noStore = { headers: { 'Cache-Control': 'no-store' } };
@@ -19,7 +19,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   let collision = false;
 
   try {
-    const ybRes = await executeYugabyteSql(
+    const ybRes = await executePostgresSql(
       `SELECT id, username FROM members WHERE LOWER(username) = LOWER($1) LIMIT 1;`,
       [raw],
       platform?.env
@@ -33,7 +33,7 @@ export const GET = async ({ url, locals, platform }: any) => {
 
     if (!collision) {
       // Informative read only: the write protocol re-checks under the global lock.
-      const reserved = await executeYugabyteSql(
+      const reserved = await executePostgresSql(
         `SELECT user_id, reserved_until, reclaimed_at
            FROM public.member_username_history
           WHERE old_username=$1 AND reserved_until > clock_timestamp() AND superseded_at IS NULL

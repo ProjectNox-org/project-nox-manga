@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const ackSchema = z.object({
   ids: z.array(z.number().int().positive()).min(1).max(100)
@@ -12,7 +12,7 @@ export const GET = async ({ locals, platform }: any) => {
   }
 
   const [eventsRes, memberRes] = await Promise.all([
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT e.id, e.achievement_id, e.xp, e.created_at, a.title, a.description, a.rarity, a.icon
        FROM public.achievement_unlock_events e
        JOIN public.achievements a ON a.id = e.achievement_id
@@ -24,7 +24,7 @@ export const GET = async ({ locals, platform }: any) => {
       [locals.user.id],
       platform?.env
     ),
-    executeYugabyteSql<{ xp: number }>(
+    executePostgresSql<{ xp: number }>(
       `SELECT COALESCE(xp, 0)::int AS xp FROM public.members WHERE id = $1 LIMIT 1;`,
       [locals.user.id],
       platform?.env
@@ -56,7 +56,7 @@ export const POST = async ({ locals, request, platform }: any) => {
     return json({ ok: false, error: 'Lista de IDs inválida' }, { status: 400 });
   }
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `UPDATE public.achievement_unlock_events
      SET seen_at = now()
      WHERE user_id = $1

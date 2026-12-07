@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   download: vi.fn(),
-  fetchMediaMetadataFromYugabyte: vi.fn(),
-  executeYugabyteSql: vi.fn(),
+  fetchMediaMetadataFromPostgres: vi.fn(),
+  executePostgresSql: vi.fn(),
   dbFrom: vi.fn(),
   mediaRecord: null as any
 }));
@@ -27,14 +27,14 @@ vi.mock('$lib/server/storage-router', () => ({
   deduceMangaShardFromFileId: () => null
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchMediaMetadataFromYugabyte: mocks.fetchMediaMetadataFromYugabyte,
-  executeYugabyteSql: mocks.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  fetchMediaMetadataFromPostgres: mocks.fetchMediaMetadataFromPostgres,
+  executePostgresSql: mocks.executePostgresSql
 }));
 
 import { GET as getPublicMediaRoute } from '../src/routes/media/[id]/+server';
 import { GET as getPrivateMediaRoute } from '../src/routes/api/media/[id]/+server';
-import { signSessionJwt, getAuthSecret } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt, getAuthSecret } from '../src/lib/server/postgres-auth';
 
 describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Private Media Isolation', () => {
   const secret = getAuthSecret();
@@ -45,10 +45,10 @@ describe('Project Nox Final Security Audit — Priority 2: 1-Year Cache & Privat
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.fetchMediaMetadataFromYugabyte.mockImplementation(async (id: string) =>
+    mocks.fetchMediaMetadataFromPostgres.mockImplementation(async (id: string) =>
       mocks.mediaRecord?.id === id ? mocks.mediaRecord : null
     );
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('AS session_active')) {
         const isStaff = params?.[0] === staffUserId;
         return {

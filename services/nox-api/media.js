@@ -26,7 +26,7 @@ function isDirectLoopback(req) {
 }
 
 const CACHE_DIR = process.env.NOX_MEDIA_CACHE || '/srv/project-nox/shared/cache/media';
-const CACHE_MAX = Number(process.env.NOX_MEDIA_CACHE_BYTES || 2 * 1024 * 1024 * 1024);
+const CACHE_MAX = Number(process.env.NOX_MEDIA_CACHE_BYTES || 1 * 1024 * 1024 * 1024);
 const CONCURRENCY = Number(process.env.NOX_MEDIA_CONCURRENCY || 8);
 const TOKEN_FILE = process.env.NOX_MEDIA_BOTS || '/etc/nox/media-bots.conf';
 const TIMEOUT_MS = 12000;
@@ -34,7 +34,7 @@ const TIMEOUT_MS = 12000;
 // variantes otimizadas (webp) geradas sob demanda a partir do original
 const VARIANT_DIR = process.env.NOX_MEDIA_VARIANTS || '/srv/project-nox/releases/api-01/var/media-variants';
 const VARIANT_WIDTHS = new Set([325, 650, 750, 900]);
-const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 2 * 1024 * 1024 * 1024);
+const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 512 * 1024 * 1024);
 
 let sharpLib = null;
 let sharpFailed = false;
@@ -43,7 +43,10 @@ async function getSharp() {
   try {
     const { createRequire } = await import('node:module');
     const req = createRequire('/srv/project-nox/shared/media-opt/');
-    sharpLib = req('sharp');
+    const loaded = req('sharp');
+    loaded?.concurrency?.(1);
+    loaded?.cache?.({ memory: 24, files: 10, items: 50 });
+    sharpLib = loaded;
   } catch (err) {
     sharpFailed = true;
     console.warn('[MEDIA_VARIANT] sharp indisponivel:', err?.message || err);

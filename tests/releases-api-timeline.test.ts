@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 vi.mock('$env/dynamic/public', () => ({ env: {} }));
 
-import * as yugabyte from '../src/lib/server/yugabyte';
+import * as yugabyte from '../src/lib/server/postgres';
 import { GET } from '../src/routes/api/releases/+server';
 
 it('keeps every timeline chapter for a work and cursors from the final chapter', async () => {
@@ -26,7 +26,7 @@ it('keeps every timeline chapter for a work and cursors from the final chapter',
     chapter_title: null,
     chapter_published_at: `2026-09-28T00:0${5 - index}:00Z`
   }));
-  vi.spyOn(yugabyte, 'fetchRecentReleaseTimelineFromYugabyte').mockResolvedValue(rows as any);
+  vi.spyOn(yugabyte, 'fetchRecentReleaseTimelineFromPostgres').mockResolvedValue(rows as any);
 
   const response = await GET({
     url: new URL('https://manga.project-nox.test/api/releases?limit=5'),
@@ -42,7 +42,7 @@ it('keeps every timeline chapter for a work and cursors from the final chapter',
 });
 
 it('bounds cache growth, preserves cache hits within capacity, and evicts oldest entries', async () => {
-  const fetchSpy = vi.spyOn(yugabyte, 'fetchRecentReleaseTimelineFromYugabyte').mockResolvedValue([]);
+  const fetchSpy = vi.spyOn(yugabyte, 'fetchRecentReleaseTimelineFromPostgres').mockResolvedValue([]);
 
   // Populate 120 unique keys (capacity is 100)
   for (let i = 0; i < 120; i++) {

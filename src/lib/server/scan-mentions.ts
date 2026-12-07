@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { createScanNotification } from './scan-notifications';
 import { isScanLeaderRole, resolveEffectiveChannelPermissions } from './scan-chat-admin';
 
@@ -38,7 +38,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
   const targets = new Map<string, { username: string; mentionType: 'USER' | 'ROLE' | 'ALL'; roleId?: string | null }>();
   const persisted: Array<Record<string, string | null>> = [];
 
-  const author = await executeYugabyteSql<{ display_name: string | null; username: string | null }>(
+  const author = await executePostgresSql<{ display_name: string | null; username: string | null }>(
     'SELECT display_name, username FROM public.members WHERE id = $1 LIMIT 1',
     [params.authorId],
     platformEnv
@@ -53,7 +53,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       targets.set(id, { username: item.label.replace(/^@/, ''), mentionType: 'USER' });
       if (params.messageId) persisted.push({ message_id: params.messageId, mention_type: 'USER', target_user_id: id, target_role_id: null, mention_text: item.label });
     } else if (type === 'POSITION' || type === 'ROLE') {
-      const members = await executeYugabyteSql<{ user_id: string }>(
+      const members = await executePostgresSql<{ user_id: string }>(
         `SELECT user_id FROM public.scan_member_positions WHERE scan_id=$1 AND position_id=$2`,
         [params.scanId, id],
         platformEnv
@@ -64,7 +64,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       }
       if (params.messageId) persisted.push({ message_id: params.messageId, mention_type: 'ROLE', target_user_id: null, target_role_id: id, mention_text: item.label });
     } else if (type === 'ALL') {
-      const members = await executeYugabyteSql<{ user_id: string }>(
+      const members = await executePostgresSql<{ user_id: string }>(
         'SELECT user_id FROM public.scan_members WHERE scan_id=$1 AND COALESCE(hidden_by_admin,false)=false',
         [params.scanId],
         platformEnv
@@ -76,7 +76,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
 
   const rawTags = extractMentions(params.text);
   if (rawTags.length) {
-    const resolved = await executeYugabyteSql<{ user_id: string; username: string; role_id: string | null; mention_type: string; label: string }>(
+    const resolved = await executePostgresSql<{ user_id: string; username: string; role_id: string | null; mention_type: string; label: string }>(
       `SELECT DISTINCT m.id AS user_id, m.username,
          smp.position_id AS role_id,
          CASE WHEN lower(COALESCE(sp.name,'')) = ANY($2::text[]) THEN 'ROLE' ELSE 'USER' END AS mention_type,
@@ -102,7 +102,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
 
   if (targets.size) {
     // Segurança: apenas membros ativos e não ocultos da Scan podem receber menções ou conteúdo do chat privado.
-    const activeMembers = await executeYugabyteSql<{ user_id: string }>(
+    const activeMembers = await executePostgresSql<{ user_id: string }>(
       `SELECT user_id FROM public.scan_members
        WHERE scan_id = $1 AND user_id = ANY($2::uuid[]) AND COALESCE(hidden_by_admin, false) = false`,
       [params.scanId, Array.from(targets.keys())],
@@ -116,7 +116,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
 
   let resolvedChannelName = params.channelName?.trim() || null;
   if (params.channelId && targets.size) {
-    const channel = await executeYugabyteSql<{
+    const channel = await executePostgresSql<{
       is_private: boolean;
       allowed_roles?: string[] | null;
       allowed_position_ids?: string[] | null;
@@ -136,7 +136,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
     }
     let catRow: any = null;
     if (chRow && chRow.inherit_category_permissions !== false && chRow.category_id) {
-      const catRes = await executeYugabyteSql<any>(
+      const catRes = await executePostgresSql<any>(
         'SELECT * FROM public.scan_chat_categories WHERE id=$1 AND scan_id=$2 LIMIT 1',
         [chRow.category_id, params.scanId],
         platformEnv
@@ -152,7 +152,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       const allowedPositionIds = (effective.allowed_position_ids || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
       const allowedUserIds = (effective.allowed_user_ids || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
       const deniedUserIds = (effective.denied_user_ids || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id));
-      const allowed = await executeYugabyteSql<{ user_id: string }>(
+      const allowed = await executePostgresSql<{ user_id: string }>(
         `SELECT DISTINCT sm.user_id
          FROM public.scan_members sm
          LEFT JOIN public.scan_member_positions smp
@@ -180,7 +180,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       const deniedSet = new Set(effective.denied_user_ids);
       const candidateDenied = Array.from(targets.keys()).filter((uid) => deniedSet.has(uid));
       if (candidateDenied.length > 0) {
-        const deniedRoles = await executeYugabyteSql<{ user_id: string; role: string }>(
+        const deniedRoles = await executePostgresSql<{ user_id: string; role: string }>(
           `SELECT user_id, role FROM public.scan_members WHERE scan_id = $1 AND user_id = ANY($2::uuid[])`,
           [params.scanId, candidateDenied],
           platformEnv
@@ -196,7 +196,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
   let resolvedScanName = params.scanName?.trim() || null;
   if (!resolvedScanName && targets.size && (params.contextType === 'CHAT' || params.contextType === 'CHAPTER_CHAT' || params.contextType === 'MURAL')) {
     try {
-      const scanRes = await executeYugabyteSql<{ name: string | null }>(
+      const scanRes = await executePostgresSql<{ name: string | null }>(
         'SELECT name FROM public.scans WHERE id=$1 LIMIT 1',
         [params.scanId],
         platformEnv
@@ -208,7 +208,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
   }
 
   if (params.messageId && persisted.length) {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.scan_message_mentions_ysql(message_id, mention_type, target_user_id, target_role_id, mention_text)
        SELECT message_id::uuid, mention_type, target_user_id::uuid, target_role_id::uuid, mention_text
        FROM jsonb_to_recordset($1::jsonb) AS row(message_id text, mention_type text, target_user_id text, target_role_id text, mention_text text)`,
@@ -216,7 +216,7 @@ export async function dispatchScanMentions(params: DispatchScanMentionsParams) {
       platformEnv
     );
     const mentions = Array.from(targets.entries()).map(([userId, target]) => ({ type: target.mentionType, user_id: userId, role_id: target.roleId || null, label: `@${target.username}` }));
-    await executeYugabyteSql('UPDATE public.scan_messages SET mentions=$2::jsonb, updated_at=now() WHERE id=$1 AND scan_id=$3', [params.messageId, JSON.stringify(mentions), params.scanId], platformEnv);
+    await executePostgresSql('UPDATE public.scan_messages SET mentions=$2::jsonb, updated_at=now() WHERE id=$1 AND scan_id=$3', [params.messageId, JSON.stringify(mentions), params.scanId], platformEnv);
   }
 
   const excluded = new Set(params.excludeUserIds || []);

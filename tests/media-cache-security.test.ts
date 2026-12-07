@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => {
     extractFullAuthCookie: vi.fn(),
     decodeSessionJwt: vi.fn(),
     dbFrom: vi.fn(),
-    fetchMediaMetadataFromYugabyte: vi.fn(),
+    fetchMediaMetadataFromPostgres: vi.fn(),
     mediaRecord: null as any
   };
 });
@@ -38,9 +38,9 @@ vi.mock('$lib/server/session-cache', () => ({
   resolveSessionData: mocks.resolveSessionData
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchMediaMetadataFromYugabyte: mocks.fetchMediaMetadataFromYugabyte,
-  executeYugabyteSql: vi.fn(async () => ({ rows: [] }))
+vi.mock('$lib/server/postgres', () => ({
+  fetchMediaMetadataFromPostgres: mocks.fetchMediaMetadataFromPostgres,
+  executePostgresSql: vi.fn(async () => ({ rows: [] }))
 }));
 
 import { GET } from '../src/routes/media/[id]/+server';
@@ -50,7 +50,7 @@ describe('Media Security and Cache Guard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.resolveBotClient.mockImplementation((_botRef?: string) => ({ download: mocks.download }));
-    mocks.fetchMediaMetadataFromYugabyte.mockImplementation(async () => mocks.mediaRecord);
+    mocks.fetchMediaMetadataFromPostgres.mockImplementation(async () => mocks.mediaRecord);
     // Default mock DB behavior
     mocks.dbFrom.mockReturnValue({
       select: () => ({

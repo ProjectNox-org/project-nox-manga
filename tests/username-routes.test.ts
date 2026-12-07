@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ sql: vi.fn() }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: state.sql,
-  withYugabyteReadSession: async (_env: any, fn: (env: any) => Promise<any>) => fn(_env)
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: state.sql,
+  withPostgresReadSession: async (_env: any, fn: (env: any) => Promise<any>) => fn(_env)
 }));
 vi.mock('$lib/server/reading-history', () => ({ enrichReadingRowsWithCatalog: vi.fn(async (rows: any) => rows) }));
 vi.mock('$lib/levels', () => ({ NOX_TITLES: {} }));

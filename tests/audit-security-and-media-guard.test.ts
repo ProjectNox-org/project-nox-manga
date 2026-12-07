@@ -6,14 +6,14 @@ import {
   invalidateToken,
   clearSessionCache
 } from '../src/lib/server/session-cache';
-import { signSessionJwt, getAuthSecret } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt, getAuthSecret } from '../src/lib/server/postgres-auth';
 
 const auditSession = vi.hoisted(() => ({ active: true, roleFp: 'USER|false' }));
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    executeYugabyteSql: vi.fn(async () => ({
+    executePostgresSql: vi.fn(async () => ({
       rowCount: 1,
       rows: [{
         profile: { id: '11111111-1111-4111-8111-111111111111', username: 'user', display_name: 'User' },

@@ -18,7 +18,7 @@ vi.mock('../src/lib/server/brevo', () => ({
   }
 }));
 
-import { withYugabyteTransaction } from '../src/lib/server/yugabyte';
+import { withPostgresTransaction } from '../src/lib/server/postgres';
 import {
   claimAccountEmailOutbox,
   completeAccountEmailOutbox,
@@ -42,7 +42,7 @@ const env = DATABASE_URL ? { HYPERDRIVE: { connectionString: DATABASE_URL } } : 
 const suite = DATABASE_URL ? describe : describe.skip;
 
 const enqueue = (fingerprint = 'fp') =>
-  withYugabyteTransaction(env, (client) =>
+  withPostgresTransaction(env, (client) =>
     enqueueAccountEmailNotice(client, { userId: U1, oldEmail: 'old@example.com', newEmail: 'new@example.com', fingerprint })
   );
 
@@ -81,7 +81,7 @@ suite('account email outbox against isolated real PostgreSQL', () => {
 
   it('rolls the notice back with the e-mail swap transaction', async () => {
     await expect(
-      withYugabyteTransaction(env, async (client) => {
+      withPostgresTransaction(env, async (client) => {
         await enqueueAccountEmailNotice(client, { userId: U1, oldEmail: 'old@example.com', newEmail: 'new@example.com', fingerprint: 'boom' });
         throw new Error('swap_failed');
       })

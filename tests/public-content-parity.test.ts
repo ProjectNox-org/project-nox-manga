@@ -5,17 +5,17 @@ const published = { id: 'public', work_id: 'work', number: 1, published_at: '202
 const draft = { id: 'draft', work_id: 'work', number: 2, published_at: null };
 
 vi.mock('$lib/server/db', () => ({ WORK_FIELDS: '*' }));
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    fetchFullWorkPageFromYugabyte: vi.fn(async (_slug: string, _vid: any, _uid: any, preview: boolean) => ({
+    fetchFullWorkPageFromPostgres: vi.fn(async (_slug: string, _vid: any, _uid: any, preview: boolean) => ({
       work,
       chapters: preview ? [published, draft] : [published],
       tags: [],
       rating: { rating: 5, total_votes: 10 }
     })),
-    executeYugabyteSql: vi.fn(async () => ({ rows: [] }))
+    executePostgresSql: vi.fn(async () => ({ rows: [] }))
   };
 });
 

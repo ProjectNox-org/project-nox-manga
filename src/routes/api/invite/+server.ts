@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { inviteEditor } from '$lib/server/invites';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const POST = async ({ request, locals, platform }: any) => {
   if (locals.role !== 'ADMIN') error(403, 'Somente administradores');
@@ -18,7 +18,7 @@ export const DELETE = async ({ request, locals, platform }: any) => {
   const { email } = await request.json();
   if (typeof email !== 'string' || email.length > 254) error(400, 'E-mail inválido');
   
-  await executeYugabyteSql(
+  await executePostgresSql(
     `DELETE FROM public.editor_invites WHERE LOWER(email) = LOWER($1);`,
     [email.trim().toLowerCase()],
     platform?.env

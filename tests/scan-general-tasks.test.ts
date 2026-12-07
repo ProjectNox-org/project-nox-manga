@@ -5,12 +5,12 @@ import { resolve } from 'node:path';
 
 let activeDb: PGlite;
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: vi.fn(async (sql: string, params: unknown[] = []) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: vi.fn(async (sql: string, params: unknown[] = []) => {
     const res = await activeDb.query(sql, params as any[]);
     return { rows: res.rows as any[], rowCount: res.affectedRows ?? res.rows.length };
   }),
-  withYugabyteReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
+  withPostgresReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
 }));
 
 import { actions } from '../src/routes/scan/+page.server';

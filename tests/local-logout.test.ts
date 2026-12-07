@@ -51,7 +51,7 @@ describe('local-only logout during a session DB outage', () => {
 
   it('never attempts server revocation or database access from this action', () => {
     const source = readFileSync('src/routes/logout-local/+page.server.ts', 'utf8');
-    expect(source).not.toMatch(/revokeSession|revokeAllSessions|executeYugabyteSql|withYugabyteTransaction/);
+    expect(source).not.toMatch(/revokeSession|revokeAllSessions|executePostgresSql|withPostgresTransaction/);
   });
 
   it('refuses local-only logout while the database is available', async () => {

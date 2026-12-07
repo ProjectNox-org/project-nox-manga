@@ -1,5 +1,5 @@
 import { json, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -24,12 +24,12 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   try {
     const [targetRes, blockRes, existingRes] = await Promise.all([
-      executeYugabyteSql<{ id: string }>(
+      executePostgresSql<{ id: string }>(
         `SELECT id FROM public.members WHERE id = $1::uuid LIMIT 1;`,
         [targetUserId],
         platform?.env
       ),
-      executeYugabyteSql<{ blocked: number }>(
+      executePostgresSql<{ blocked: number }>(
         `SELECT 1 AS blocked FROM public.user_blocks
          WHERE (user_id = $1::uuid AND blocked_id = $2::uuid)
             OR (user_id = $2::uuid AND blocked_id = $1::uuid)
@@ -37,7 +37,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         [currentUserId, targetUserId],
         platform?.env
       ),
-      executeYugabyteSql<{ present: number }>(
+      executePostgresSql<{ present: number }>(
         `SELECT 1 AS present FROM public.user_follows
          WHERE follower_id = $1::uuid AND following_id = $2::uuid
          LIMIT 1;`,
@@ -64,7 +64,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     if (shouldFollow && !alreadyFollowing) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.user_follows (follower_id, following_id, created_at)
          VALUES ($1::uuid, $2::uuid, now())
          ON CONFLICT (follower_id, following_id) DO NOTHING;`,
@@ -72,7 +72,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         platform?.env
       );
     } else if (!shouldFollow && alreadyFollowing) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `DELETE FROM public.user_follows
          WHERE follower_id = $1::uuid AND following_id = $2::uuid;`,
         [currentUserId, targetUserId],
@@ -80,7 +80,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       );
     }
 
-    const countRes = await executeYugabyteSql<{ cnt: number }>(
+    const countRes = await executePostgresSql<{ cnt: number }>(
       `SELECT COUNT(*)::int AS cnt FROM public.user_follows WHERE following_id = $1::uuid;`,
       [targetUserId],
       platform?.env

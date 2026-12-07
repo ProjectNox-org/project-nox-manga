@@ -1,8 +1,8 @@
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 
-const YUGABYTE_BASE_ENV_SYMBOL = Symbol.for('nox.yugabyte.baseEnv');
-function detachYugabyteReadSession<T = any>(platformEnv: T): T {
-  return (platformEnv as any)?.[YUGABYTE_BASE_ENV_SYMBOL] ?? platformEnv;
+const POSTGRES_BASE_ENV_SYMBOL = Symbol.for('nox.postgres.baseEnv');
+function detachPostgresReadSession<T = any>(platformEnv: T): T {
+  return (platformEnv as any)?.[POSTGRES_BASE_ENV_SYMBOL] ?? platformEnv;
 }
 import { classifyEnabledSource } from '$lib/importer-sources';
 import { computePriorityProgress, type PriorityProgressStats } from '$lib/importer-priority';
@@ -162,7 +162,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
   const since = new Date(nowMs - 65 * 60_000).toISOString();
   try {
     const [publishedResult, pipelineResult] = await Promise.allSettled([
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT date_trunc('minute', published_at) AS bucket_minute,
                 MAX(published_at) AS latest_published_at,
                 COUNT(*)::int AS visible_published,
@@ -180,7 +180,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
         [since],
         platform?.env,
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT bucket_minute, completed_jobs
          FROM public.importer_rate_buckets
          WHERE bucket_minute >= $1::timestamptz
@@ -247,7 +247,7 @@ export async function loadCanonicalPublicationSnapshot(platform: any, nowMs = Da
 
 export async function loadYsqlImporterHeartbeat(platform: any): Promise<any | null> {
   try {
-    const result = await executeYugabyteSql(
+    const result = await executePostgresSql(
       `SELECT value FROM public.settings WHERE key = 'importer_heartbeat' LIMIT 1`,
       [],
       platform?.env,
@@ -373,7 +373,7 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
 
   const promise = (async () => {
     const settled = await Promise.allSettled([
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT r.*,
                 json_build_object('id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id) AS works,
                 json_build_object('id', req.id, 'username', req.username, 'display_name', req.display_name) AS requester,
@@ -388,7 +388,7 @@ async function loadAuxYsqlMetadata(platformEnv?: any, forceRefresh = false) {
         [],
         platformEnv,
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT a.*,
                 json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name) AS actor
          FROM public.importer_staff_audit a
@@ -472,7 +472,7 @@ export async function loadSnapshot(
       }
       if (ageMs < SNAPSHOT_STALE_TTL_MS) {
         if (!inFlightSnapshotPromise) {
-          const detachedPlatform = platform ? { ...platform, env: detachYugabyteReadSession(platform?.env) } : platform;
+          const detachedPlatform = platform ? { ...platform, env: detachPostgresReadSession(platform?.env) } : platform;
           void buildSnapshot({ locals, platform: detachedPlatform }, false, isTestEnv).catch(() => {});
         }
         return cachedSnapshotEntry.data;
@@ -515,7 +515,7 @@ async function buildSnapshot(
     // Execute all YugabyteDB reads on a single pinned session (maxConcurrency = 1)
     // in parallel with bounded, cached Supabase operational metadata. Never invoke
     // legacy 215k-row `importer_queue` or `admin_importer_queue_counts` scans.
-    const detachedEnv = detachYugabyteReadSession(platform?.env);
+    const detachedEnv = detachPostgresReadSession(platform?.env);
     const useSharedPoolDirectly =
       !isTestEnv &&
       typeof process !== 'undefined' &&
@@ -525,7 +525,7 @@ async function buildSnapshot(
       if (useSharedPoolDirectly) {
         return fn(detachedEnv);
       }
-      return withYugabyteReadSession(detachedEnv, fn, 3);
+      return withPostgresReadSession(detachedEnv, fn, 3);
     };
 
     const [ysqlBundle, auxMeta] = await Promise.all([
@@ -534,7 +534,7 @@ async function buildSnapshot(
           const sqlFailures = new Set<string>();
           const safeSql = async (name: string, sql: string, params: unknown[] = []) => {
             try {
-              const res = await timed(name, () => executeYugabyteSql(sql, params, sessionEnv));
+              const res = await timed(name, () => executePostgresSql(sql, params, sessionEnv));
               return res.rows || [];
             } catch (err: any) {
               sqlFailures.add(name);
@@ -901,7 +901,7 @@ async function buildSnapshot(
 
       try {
         const [pubRes, tasksRes] = await Promise.all([
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT
                COUNT(*)::int AS total_cnt,
                COUNT(*) FILTER (WHERE published_at >= $2::timestamptz)::int AS since_req_cnt
@@ -910,7 +910,7 @@ async function buildSnapshot(
             [focusWorkId, activeFocus.created_at],
             detachedEnv,
           ),
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT
                COUNT(*) FILTER (WHERE t.state IN ('READY', 'RUNNING', 'RETRY_WAIT') AND NOT t.monitoring
                                   AND NOT (t.payload ? 'metadataEnrichmentVersion')

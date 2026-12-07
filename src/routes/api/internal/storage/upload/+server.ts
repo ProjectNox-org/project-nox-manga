@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { TelegramStorageError } from '$lib/server/telegram';
 import { resolveBotClient, resolveStoragePoolForPurpose, KNOWN_MANGA_SHARDS } from '$lib/server/storage-router';
 import { inspectImage } from '$lib/media-validation';
@@ -146,7 +146,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, url, pla
     const poolKey = resolveStoragePoolForPurpose(purpose);
     let shardRows: any[] = [];
     try {
-      const qRes = await executeYugabyteSql<{
+      const qRes = await executePostgresSql<{
         shard_id: string;
         pool_id: string;
         backend: string;
@@ -162,7 +162,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, url, pla
       );
       shardRows = qRes.rows || [];
     } catch (err: any) {
-      console.warn('storage_router_selection_yugabyte_failed', err?.message);
+      console.warn('storage_router_selection_postgres_failed', err?.message);
     }
 
     if (!shardRows.length) {
@@ -191,7 +191,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, url, pla
   }
 
   if (shardId) {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `SELECT public.record_shard_upload_start($1);`,
       [shardId],
       platform?.env
@@ -210,7 +210,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, url, pla
     const elapsedMs = Date.now() - startTime;
 
     if (shardId) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `SELECT public.record_shard_upload_result($1, true, $2, $3, null, null);`,
         [shardId, elapsedMs, bytes.byteLength],
         platform?.env
@@ -250,7 +250,7 @@ export const POST: RequestHandler = async ({ request, getClientAddress, url, pla
     });
 
     if (shardId) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `SELECT public.record_shard_upload_result($1, false, $2, 0, $3, $4);`,
         [shardId, elapsedMs, statusCode || null, retryAfter || null],
         platform?.env

@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 
@@ -46,7 +46,7 @@ export const GET = async ({ locals, platform, url }: any) => {
   if (!period) return json({ error: 'Janela inválida. Use 1h, 24h ou 7d.' }, { status: 400 });
   try {
     const payload = await withSingleFlightCache(store, flights, key, 60_000, async () => {
-      const { rows } = await executeYugabyteSql(SQL, [period.interval, period.step], platform?.env);
+      const { rows } = await executePostgresSql(SQL, [period.interval, period.step], platform?.env);
       const row = rows[0] || {};
       const minutes = key === '1h' ? 60 : key === '24h' ? 1440 : 10080;
       return {

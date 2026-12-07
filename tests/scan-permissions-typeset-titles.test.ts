@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 }))
+  executePostgresSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 }))
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresReadSession: vi.fn(async (_env: any, fn: (env: any) => Promise<any>) => fn(_env))
 }));
 
 vi.mock('$lib/server/session-cache', () => ({
@@ -20,8 +20,8 @@ import { POST as equipPost } from '../src/routes/api/shop/equip/+server';
 
 describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
   beforeEach(() => {
-    mocks.executeYugabyteSql.mockReset();
-    mocks.executeYugabyteSql.mockResolvedValue({ rows: [], rowCount: 0 });
+    mocks.executePostgresSql.mockReset();
+    mocks.executePostgresSql.mockResolvedValue({ rows: [], rowCount: 0 });
   });
 
   it('allows OWNER with Typer editorial role to claim Typeset and passes deadline to claimStage', async () => {
@@ -32,7 +32,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
     const nonTyperMember = evaluateStageClaim('MEMBER', [{ name: 'Tradutor' }], 'typeset');
     expect(nonTyperMember.canClaim).toBe(false);
 
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ result: { success: true, status: 'IN_PROGRESS' } }],
       rowCount: 1
     });
@@ -46,7 +46,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
     } as any);
 
     expect(res.success).toBe(true);
-    expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       expect.stringContaining('claim_scan_chapter_stage_ysql($1, $2, $3, $4::timestamptz, $5)'),
       expect.arrayContaining(['stage-1', 'user-owner', true]),
       expect.anything()
@@ -54,7 +54,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
   });
 
   it('enforces OWNER/MANAGER-only chapter deletion and maps SQL errors cleanly', async () => {
-    mocks.executeYugabyteSql.mockRejectedValueOnce(new Error('DELETE_FORBIDDEN'));
+    mocks.executePostgresSql.mockRejectedValueOnce(new Error('DELETE_FORBIDDEN'));
     const fdDenied = new FormData();
     fdDenied.set('production_chapter_id', 'chap-1');
     fdDenied.set('confirmation', '88');
@@ -65,7 +65,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
     } as any);
     expect(deniedRes.status).toBe(403);
 
-    mocks.executeYugabyteSql.mockResolvedValueOnce({
+    mocks.executePostgresSql.mockResolvedValueOnce({
       rows: [{ result: { success: true, chapter_number: 88 } }],
       rowCount: 1
     });
@@ -92,7 +92,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
       privacy_show_scans: true, privacy_scan_mode: 'PRIMARY', admin_hide_scan_badges: false
     };
 
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // member_inventory
       .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // freeShopTitles
       .mockResolvedValueOnce({ rows: [], rowCount: 0 }) // access_roles
@@ -136,7 +136,7 @@ describe('Scan Permissions, Typeset Claim, and Scan Titles', () => {
   });
 
   it('rejects equipping a Scan position title if member does not hold that active position', async () => {
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({ rows: [{ scan_id: 's1', role: 'MEMBER' }], rowCount: 1 })
       .mockResolvedValueOnce({ rows: [], rowCount: 0 });
 

@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   sendBrevoEmail: vi.fn(),
-  executeYugabyteSql: vi.fn(),
-  withYugabyteTransaction: vi.fn(),
+  executePostgresSql: vi.fn(),
+  withPostgresTransaction: vi.fn(),
   checkEmailChangeAbuse: vi.fn(),
   signEmailChangeToken: vi.fn(),
   verifyEmailChangeToken: vi.fn(),
@@ -12,9 +12,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteTransaction: mocks.withYugabyteTransaction
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresTransaction: mocks.withPostgresTransaction
 }));
 vi.mock('$lib/server/auth-abuse-limit', () => ({ checkEmailChangeAbuse: mocks.checkEmailChangeAbuse }));
 vi.mock('$lib/server/account-security', () => ({
@@ -31,7 +31,7 @@ vi.mock('$lib/server/account-security', () => ({
   applyEmailChange: mocks.applyEmailChange
 }));
 vi.mock('$lib/server/session-cache', () => ({ invalidateUserSession: mocks.invalidateUserSession }));
-vi.mock('$lib/server/yugabyte-auth', () => ({ clearAllAuthCookies: vi.fn() }));
+vi.mock('$lib/server/postgres-auth', () => ({ clearAllAuthCookies: vi.fn() }));
 vi.mock('$lib/server/notifications', () => ({ createNotification: vi.fn(async () => ({ notificationId: 'n1', emailQueued: false })) }));
 vi.mock('$lib/server/account-email-outbox', () => ({ maskEmail: (e: string) => { const i = e.lastIndexOf('@'); return i <= 0 ? '***' : `${e[0]}***@${e.slice(i + 1)}`; } }));
 vi.mock('$lib/server/media', () => ({ storeImage: vi.fn(), RateLimitError: class extends Error {} }));
@@ -83,7 +83,7 @@ async function redirectOf(promise: Promise<unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.checkEmailChangeAbuse.mockResolvedValue('allowed');
-  mocks.executeYugabyteSql.mockResolvedValue({
+  mocks.executePostgresSql.mockResolvedValue({
     rows: [{ current_email: 'old@example.com', fingerprint: 'fp', exists: false, password_ok: true }]
   });
   mocks.signEmailChangeToken.mockResolvedValue('token-1');

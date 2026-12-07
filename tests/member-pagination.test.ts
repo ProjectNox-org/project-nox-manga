@@ -4,8 +4,8 @@ import { MEMBER_PAGE_SIZE, pageNumber, pageLink } from '../src/lib/pagination';
 let sqlCalls: { sql: string; params: any[] }[] = [];
 let mockTotal = 125;
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: vi.fn(async (sql: string, params: any[]) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: vi.fn(async (sql: string, params: any[]) => {
     sqlCalls.push({ sql, params });
     if (sql.includes('count(*) OVER() AS full_count')) {
       const rows = [];

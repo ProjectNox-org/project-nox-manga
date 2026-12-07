@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export interface RatingSummary {
   average: number | null;
@@ -41,7 +41,7 @@ export async function getWorkRating(
       FROM public.work_ratings
       WHERE work_id = $1;
     `;
-    const res = await executeYugabyteSql<{
+    const res = await executePostgresSql<{
       avg_rating: string | null;
       total_count: number;
       user_rating: number | null;
@@ -101,7 +101,7 @@ export async function setWorkRating(
 
   await ensureWorkRatingsTable(platformEnv);
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.work_ratings (work_id, visitor_id, user_id, rating, updated_at)
      VALUES ($1, $2, $3, $4, now())
      ON CONFLICT (work_id, visitor_id)
@@ -128,7 +128,7 @@ export async function removeWorkRating(
 ): Promise<RatingSummary> {
   await ensureWorkRatingsTable(platformEnv);
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `DELETE FROM public.work_ratings
      WHERE work_id = $1 AND (visitor_id = $2 OR (user_id = $3 AND $3 IS NOT NULL));`,
     [workId, visitorId, userId || null],

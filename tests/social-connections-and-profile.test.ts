@@ -3,8 +3,8 @@ import { PGlite } from '@electric-sql/pglite';
 
 const pgliteHolder = vi.hoisted(() => ({ db: null as PGlite | null }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string, params: unknown[] = []) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string, params: unknown[] = []) => {
     return pgliteHolder.db!.query(sql, params);
   }
 }));
