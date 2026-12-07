@@ -201,7 +201,12 @@ export async function setMemberSiteRoleAndAudit(params: {
       }
 
       if (nextRole === 'USER') {
-        await client.query(`DELETE FROM public.access_roles WHERE user_id = $1::uuid;`, [targetUserId]);
+        await client.query(
+          `INSERT INTO public.access_roles (user_id, role, suspended)
+           VALUES ($1::uuid, 'USER', false)
+           ON CONFLICT (user_id) DO UPDATE SET role = 'USER';`,
+          [targetUserId]
+        );
         await client.query(`UPDATE public.members SET equipped_site_title_id = NULL WHERE id = $1::uuid;`, [
           targetUserId
         ]);
