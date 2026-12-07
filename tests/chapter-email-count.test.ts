@@ -1,12 +1,12 @@
 // T13: the chapter count helper is fail-closed. No database required.
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('../src/lib/server/yugabyte', () => ({ executeYugabyteSql: vi.fn() }));
+vi.mock('../src/lib/server/postgres', () => ({ executePostgresSql: vi.fn() }));
 
-import { executeYugabyteSql } from '../src/lib/server/yugabyte';
+import { executePostgresSql } from '../src/lib/server/postgres';
 import { countChapterEmailStates, countChapterEmailRelayHealth } from '../src/lib/server/notifications';
 
-const mock = vi.mocked(executeYugabyteSql);
+const mock = vi.mocked(executePostgresSql);
 
 describe('countChapterEmailStates', () => {
   it('rejects empty rows, malformed values, NULL and negatives', async () => {

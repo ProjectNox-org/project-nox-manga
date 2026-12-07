@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 import { chapterUrlSlug } from '$lib/chapter-identity';
 
 
@@ -26,7 +26,7 @@ export function firstPagePreloadHeader(pages: Array<{ media_id?: string | null }
 // Editorial reads never fall back to the legacy Supabase catalogue.
 export async function readerChapter(id: string, preview: boolean, platformEnv: any) {
   const query = async () => {
-    const result = await executeYugabyteSql(`
+    const result = await executePostgresSql(`
       SELECT c.id,c.number,c.display_number,c.canonical_chapter_key,c.chapter_order_key,
         c.chapter_kind,c.edition,c.language,c.title,c.work_id,c.published_at,
         json_build_object('id',w.id,'title',w.title,'slug',w.slug,'kind',w.kind,
@@ -65,7 +65,7 @@ export async function readerChapter(id: string, preview: boolean, platformEnv: a
 
 export async function readerContent(chapterId: string, workId: string, platformEnv: any) {
   const query = async () => {
-    const result = await executeYugabyteSql(`
+    const result = await executePostgresSql(`
       SELECT
         COALESCE((SELECT json_agg(p ORDER BY p.position) FROM
           (SELECT position,media_id,width,height FROM pages WHERE chapter_id=$1) p),'[]'::json) AS pages,
@@ -110,7 +110,7 @@ export async function readerPreviewTarget(workId: string, displayNumber: string 
   // A production-stage number is only a display label. Never resolve it via
   // numeric equality: YSQL considers 12.1 and 12.10 equal. A target id is
   // preferred; this fallback is intentionally an exact textual match.
-  const result = await executeYugabyteSql(
+  const result = await executePostgresSql(
     'SELECT id FROM chapters WHERE work_id=$1 AND display_number=$2::text ORDER BY chapter_order_key, canonical_chapter_key, id LIMIT 1',
     [workId, String(displayNumber).trim()],
     platformEnv,
@@ -119,7 +119,7 @@ export async function readerPreviewTarget(workId: string, displayNumber: string 
 }
 
 export async function readerPreviewWork(workId: string, platformEnv: any) {
-  const result = await executeYugabyteSql('SELECT id,title,slug,kind,published,content_rating FROM works WHERE id=$1 LIMIT 1', [workId], platformEnv);
+  const result = await executePostgresSql('SELECT id,title,slug,kind,published,content_rating FROM works WHERE id=$1 LIMIT 1', [workId], platformEnv);
   return { data: result.rows[0] || null };
 }
 
@@ -133,7 +133,7 @@ export async function resolveChapterIdByWorkAndSlug(
   const cleanChap = String(chapterSlug || '').trim().toLowerCase();
   if (!cleanWork || !cleanChap) return null;
 
-  const workRes = await executeYugabyteSql<{ id: string; slug: string }>(
+  const workRes = await executePostgresSql<{ id: string; slug: string }>(
     `SELECT id, slug FROM public.works WHERE slug = $1 LIMIT 1`,
     [cleanWork],
     platformEnv
@@ -141,7 +141,7 @@ export async function resolveChapterIdByWorkAndSlug(
   const work = workRes.rows[0];
   if (!work) return null;
 
-  const chapsRes = await executeYugabyteSql<any>(
+  const chapsRes = await executePostgresSql<any>(
     `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key,
             chapter_kind, edition, language, title, published_at
      FROM public.chapters
@@ -198,7 +198,7 @@ export async function isChapterSlugDuplicateInWork(
 ): Promise<boolean> {
   if (!workId || !chapter) return false;
   const targetBase = chapterUrlSlug(chapter, false);
-  const res = await executeYugabyteSql<any>(
+  const res = await executePostgresSql<any>(
     `SELECT id, number, display_number, chapter_kind, edition, language, title
      FROM public.chapters
      WHERE work_id = $1 AND ($2::boolean OR published_at IS NOT NULL)`,

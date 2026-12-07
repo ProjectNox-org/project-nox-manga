@@ -45,7 +45,6 @@
   "dependencies": {
     "@jsquash/webp": "^1.5.0",
     "@lucide/svelte": "latest",
-    "@types/pg": "^8.23.1",
     "fast-png": "^8.0.0",
     "fflate": "latest",
     "jpeg-js": "^0.4.4",
@@ -62,6 +61,7 @@
     "@sveltejs/kit": "latest",
     "@sveltejs/vite-plugin-svelte": "latest",
     "@types/node": "latest",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
     "eslint": "latest",
     "eslint-plugin-svelte": "latest",

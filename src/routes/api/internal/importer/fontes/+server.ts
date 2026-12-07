@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 
@@ -96,7 +96,7 @@ export const GET = async ({ locals, platform, url }: any) => {
   }
   try {
     const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, 'fontes', 60_000, async () => {
-      const list = await executeYugabyteSql(SQL, [], platform?.env);
+      const list = await executePostgresSql(SQL, [], platform?.env);
       const unassigned = list.rows?.[0]?.unassigned_summary || { blocked: 0, retry: 0 };
       const sources = (list.rows || []).map(({ unassigned_summary: _u, ...rest }: any) => rest);
       return { computedAt: new Date().toISOString(), sources, unassigned };

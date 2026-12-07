@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth, matchesETag } from '$lib/server/mihon';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 type MihonPagesPayload = {
   chapter: any;
@@ -14,7 +14,7 @@ const mihonPagesCache = new Map<string, { timestamp: number; data: MihonPagesPay
 const mihonPagesInFlight = new Map<string, Promise<MihonPagesPayload | null>>();
 
 async function fetchChapterPagesData(id: string, platformEnv?: any): Promise<MihonPagesPayload | null> {
-  const chRes = await executeYugabyteSql(
+  const chRes = await executePostgresSql(
     `SELECT c.id, c.number, c.display_number, c.canonical_chapter_key, c.chapter_order_key,
             c.chapter_kind, c.edition, c.language, c.title, c.published_at, c.created_at, c.work_id,
             w.title AS work_title, w.slug AS work_slug, w.content_rating, w.published AS work_published, w.updated_at AS work_updated_at,

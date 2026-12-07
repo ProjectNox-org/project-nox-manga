@@ -1,7 +1,7 @@
 import { json, error, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { revokeMedia, unrevokeMedia } from '$lib/server/media-revocation';
-import { invalidateMediaMetadataCache, executeYugabyteSql } from '$lib/server/yugabyte';
+import { invalidateMediaMetadataCache, executePostgresSql } from '$lib/server/postgres';
 
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
 
@@ -124,13 +124,13 @@ export const POST: RequestHandler = async ({ request, url, platform, cookies }) 
     if (!isUnrevoke) {
       try {
         if (targetAccessClass) {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.media SET status = $1, access_class = $2 WHERE id = $3;`,
             [targetStatus, targetAccessClass, id],
             platform?.env
           );
         } else {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.media SET status = $1 WHERE id = $2;`,
             [targetStatus, id],
             platform?.env
@@ -144,13 +144,13 @@ export const POST: RequestHandler = async ({ request, url, platform, cookies }) 
     } else {
       try {
         if (targetAccessClass) {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.media SET status = $1, access_class = $2 WHERE id = $3;`,
             ['ACTIVE', targetAccessClass, id],
             platform?.env
           );
         } else {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.media SET status = 'ACTIVE' WHERE id = $1;`,
             [id],
             platform?.env

@@ -3,8 +3,8 @@ import {
   getCachedMediaMetadata,
   setCachedMediaMetadata,
   invalidateMediaMetadataCache,
-  fetchMediaMetadataFromYugabyte
-} from '../src/lib/server/yugabyte';
+  fetchMediaMetadataFromPostgres
+} from '../src/lib/server/postgres';
 
 describe('Media Metadata In-Memory LRU Cache', () => {
   const testMediaId = '11111111-2222-4333-8444-555555555555';
@@ -39,7 +39,7 @@ describe('Media Metadata In-Memory LRU Cache', () => {
     expect(getCachedMediaMetadata(testMediaId)).toBeNull();
   });
 
-  it('returns cached entry from fetchMediaMetadataFromYugabyte without calling SQL', async () => {
+  it('returns cached entry from fetchMediaMetadataFromPostgres without calling SQL', async () => {
     const fakeRow = {
       id: testMediaId,
       provider: 'TELEGRAM',
@@ -49,8 +49,8 @@ describe('Media Metadata In-Memory LRU Cache', () => {
 
     setCachedMediaMetadata(testMediaId, fakeRow);
 
-    // fetchMediaMetadataFromYugabyte must return the cached entry immediately
-    const res = await fetchMediaMetadataFromYugabyte(testMediaId, {});
+    // fetchMediaMetadataFromPostgres must return the cached entry immediately
+    const res = await fetchMediaMetadataFromPostgres(testMediaId, {});
     expect(res).toEqual(fakeRow);
   });
 

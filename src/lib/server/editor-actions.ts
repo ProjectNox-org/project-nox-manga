@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { RESERVED_ADMIN_WORK_SLUGS } from '$lib/admin-urls';
 import { chapterUrlSlug } from '$lib/chapter-identity';
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 import { isSiteAdminRole } from '$lib/role-labels';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import { invalidateSiteSettings } from '$lib/server/site-settings-cache';
@@ -442,7 +442,7 @@ async function deleteShopItem(client: Client, d: Data) {
 }
 
 export async function runEditorAction(action: EditorAction, data: Data, actorId: string, platformEnv?: any, actorRole?: string) {
-  return withYugabyteTransaction(platformEnv, async (client: Client) => {
+  return withPostgresTransaction(platformEnv, async (client: Client) => {
     let result: Record<string, unknown>;
     if (action === 'work') result = await saveWork(client, data);
     else if (action === 'tag') result = await saveTag(client, data);
@@ -503,7 +503,7 @@ export function validateSettingValue(key: string, raw: unknown): { ok: true; val
 }
 
 export async function runOwnerAction(action: OwnerAction, data: Data, actorId: string, platformEnv?: any) {
-  const out = await withYugabyteTransaction(platformEnv, async (client: Client) => {
+  const out = await withPostgresTransaction(platformEnv, async (client: Client) => {
     const target: string | null = uuidOrNull(data.id);
     let res: { rowCount?: number | null };
     if (action === 'setting') {

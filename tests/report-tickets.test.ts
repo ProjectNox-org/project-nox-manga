@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: async () => ({ rows: [], rowCount: 0 }) }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: async () => ({ rows: [], rowCount: 0 }) }));
 
 import { attachmentTypeAllowed, canEditReportMessage, reportFilterSql } from '../src/lib/server/report-tickets';
 

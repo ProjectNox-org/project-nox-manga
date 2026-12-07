@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 // B-086: fields the heartbeat does not report stay null; a heartbeat without observedAt is not "alive now".
 const heartbeat = { adaptiveAdmission: { reason: 'cap 4', effectiveCap: 4 }, memoryPressure: { rssMiB: 512.4 }, liveness: {} };
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string) =>
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string) =>
     /importer_heartbeat/.test(sql) ? { rows: [{ value: JSON.stringify(heartbeat) }] } : { rows: [] },
-  withYugabyteReadSession: async (env: any, fn: any) => fn(env),
+  withPostgresReadSession: async (env: any, fn: any) => fn(env),
 }));
 
 import { loadSnapshot } from '../src/lib/server/importer-snapshot';

@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import {
   getScansDirectoryCache,
   setScansDirectoryCache,
@@ -25,7 +25,7 @@ export const load = async ({ locals, platform, setHeaders }: { locals?: any; pla
 
   try {
     const scans = await getOrFetchScansDirectory(async () => {
-      const result = await executeYugabyteSql<any>(`
+      const result = await executePostgresSql<any>(`
         SELECT
           scan.id, scan.name, scan.slug, scan.bio, scan.description, scan.display_preposition,
           scan.logo_id, scan.banner_id, to_jsonb(scan)->'banner_crop' AS banner_crop,

@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit';
-import { clearAllAuthCookies } from '$lib/server/yugabyte-auth';
+import { clearAllAuthCookies } from '$lib/server/postgres-auth';
 
 /**
  * Local-only escape hatch for a user whose session cannot be validated because

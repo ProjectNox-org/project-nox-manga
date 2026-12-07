@@ -17,13 +17,13 @@ const privateVaultState = { failWrites: false };
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: vi.fn(async (sql: string, params: unknown[] = []) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: vi.fn(async (sql: string, params: unknown[] = []) => {
     const res = await activeDb.query(sql, params as any[]);
     return { rows: res.rows as any[], rowCount: res.affectedRows ?? res.rows.length };
   }),
   invalidateReleasesCountCache: vi.fn(),
-  invalidateYugabyteLkgPrefix: vi.fn()
+  invalidatePostgresLkgPrefix: vi.fn()
 }));
 
 vi.mock('$lib/server/brevo', () => ({

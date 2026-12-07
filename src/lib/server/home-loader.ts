@@ -1,12 +1,12 @@
 import { isAdultWork, type HomeMode } from '$lib/adult-classification';
 import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
 import {
-  fetchHomeBundleFromYugabyte,
-  fetchHomeWorksFromYugabyte,
-  fetchMostReadFromYugabyte,
-  fetchRecentReleasesFromYugabyte,
-  executeYugabyteSql
-} from '$lib/server/yugabyte';
+  fetchHomeBundleFromPostgres,
+  fetchHomeWorksFromPostgres,
+  fetchMostReadFromPostgres,
+  fetchRecentReleasesFromPostgres,
+  executePostgresSql
+} from '$lib/server/postgres';
 import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { getTrendingWorks } from '$lib/server/trending';
@@ -46,7 +46,7 @@ async function fetchUserReadingFromYugabyte(
   platformEnv?: any
 ): Promise<{ data: any[] }> {
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT r.chapter_id, c.work_id, r.page, r.max_page, r.completed_at, r.updated_at,
               c.id AS chapter_catalog_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
               c.canonical_chapter_key, c.chapter_order_key, c.title AS chapter_title,
@@ -187,7 +187,7 @@ export async function loadHomePage(
 
   // Cold cache: fetch public bundle and personal reading from authoritative Yugabyte (in parallel)
   const [initialBundle, readingRes] = await Promise.all([
-    fetchHomeBundleFromYugabyte(platform?.env, mode),
+    fetchHomeBundleFromPostgres(platform?.env, mode),
     locals.user
       ? fetchUserReadingFromYugabyte(locals.user.id, mode, platform?.env)
       : Promise.resolve({ data: [] })
@@ -196,9 +196,9 @@ export async function loadHomePage(
   let bundle = initialBundle;
   if (!bundle || (!bundle.homeWorks?.length && !bundle.recentReleases?.length)) {
     const [homeWorks, mostRead, recentReleases] = await Promise.all([
-      fetchHomeWorksFromYugabyte(platform?.env, mode),
-      fetchMostReadFromYugabyte(platform?.env, mode),
-      fetchRecentReleasesFromYugabyte(15, 4, null, null, platform?.env, null, mode)
+      fetchHomeWorksFromPostgres(platform?.env, mode),
+      fetchMostReadFromPostgres(platform?.env, mode),
+      fetchRecentReleasesFromPostgres(15, 4, null, null, platform?.env, null, mode)
     ]);
     if (homeWorks?.length || recentReleases?.length || mostRead?.length) {
       bundle = { homeWorks, mostRead, recentReleases, isDegraded: false };
@@ -270,7 +270,7 @@ export async function loadHomePage(
       const workIds = Array.from(new Set(needsNextChapter.map((n) => n.wid)));
       let allNext: any[] = [];
       try {
-        const ybChapters = await executeYugabyteSql(
+        const ybChapters = await executePostgresSql(
           `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, work_id
            FROM public.chapters
            WHERE work_id = ANY($1::uuid[])

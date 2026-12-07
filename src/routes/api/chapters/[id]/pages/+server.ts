@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { readerChapter, readerContent } from '$lib/server/reader-editorial';
-import { withYugabyteReadSession, executeYugabyteSql } from '$lib/server/yugabyte';
+import { withPostgresReadSession, executePostgresSql } from '$lib/server/postgres';
 import { isInvalidUuidSqlError, resolveChapterRequestId } from '$lib/chapter-identity';
 import { isSiteStaffRole } from '$lib/role-labels';
 
@@ -15,7 +15,7 @@ export const GET = async ({ params, locals, cookies, platform, request }: any) =
   const rawPlatformEnv = (platform as any)?.env;
 
   const isStaff = isSiteStaffRole(locals.role);
-  return withYugabyteReadSession(rawPlatformEnv, async (platformEnv) => {
+  return withPostgresReadSession(rawPlatformEnv, async (platformEnv) => {
     let chapter: any;
     try {
       const res = await readerChapter(id, isStaff, platformEnv);
@@ -42,7 +42,7 @@ export const GET = async ({ params, locals, cookies, platform, request }: any) =
       let ageStatus = locals.sessionCache?.profile?.age_status || rawAgeCookie;
       if (!ageStatus && locals.user) {
         try {
-          const mem = await executeYugabyteSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platformEnv);
+          const mem = await executePostgresSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platformEnv);
           if (mem.rows[0]?.age_status) ageStatus = mem.rows[0].age_status;
         } catch {
           // Non-fatal age_status lookup

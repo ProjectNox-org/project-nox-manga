@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 import { evaluateSuspensionPermission } from '$lib/server/admin-rbac';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateUserSession } from '$lib/server/session-cache';
@@ -12,7 +12,7 @@ export const POST = async ({ locals, params, platform }: any) => {
   if (!locals.user) return json({ error: 'Faça login.' }, { status: 401 });
   if (!UUID_RE.test(params.id || '')) return json({ error: 'ID de membro inválido.' }, { status: 400 });
   try {
-    const out = await withYugabyteTransaction(platform?.env, async (client) => {
+    const out = await withPostgresTransaction(platform?.env, async (client) => {
       const target = await client.query(
         `SELECT ar.role FROM public.members m LEFT JOIN public.access_roles ar ON ar.user_id = m.id WHERE m.id = $1::uuid FOR UPDATE OF m`,
         [params.id]

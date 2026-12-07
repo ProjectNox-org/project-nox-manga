@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sql = vi.fn(async () => ({ rows: [{ result: { success: true, devolved_count: 0, events: [] } }] }));
 vi.mock('$env/dynamic/private', () => ({ env: { NOX_STORAGE_BRIDGE_TOKEN: 'secret-token-123' } }));
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: sql }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: sql }));
 vi.mock('$lib/server/scan-notifications', () => ({ createScanNotification: vi.fn() }));
 vi.mock('$lib/server/scan-pipeline-notifications', () => ({ findEligibleUsersForWorkflowStage: vi.fn(async () => []) }));
 

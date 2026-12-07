@@ -9,7 +9,7 @@ export interface SqlResponse<T = any> {
 }
 
 const DEFAULT_GATEWAY_URL = 'https://project-nox-importer-gateway.project-nox-awerkori.workers.dev';
-const QUERY_ABORTED = 'YUGABYTE_QUERY_ABORTED';
+const QUERY_ABORTED = 'POSTGRES_QUERY_ABORTED';
 
 function brokenConnectionError(err: any): boolean {
   const code = String(err?.code || '');
@@ -41,7 +41,7 @@ function attachClientErrorHandler(client: any): void {
   errorHandlerClients.add(client);
   client.on('error', (err: any) => {
     if (err?.message !== QUERY_ABORTED) {
-      console.warn('[YUGABYTE_CLIENT_WARN]', err?.message || err);
+      console.warn('[POSTGRES_CLIENT_WARN]', err?.message || err);
     }
   });
 }
@@ -101,7 +101,7 @@ export function setLkg<T>(key: string, data: T): void {
   }
 }
 
-export function invalidateYugabyteLkgPrefix(prefix: string): void {
+export function invalidatePostgresLkgPrefix(prefix: string): void {
   for (const key of lkgStore.keys()) {
     if (key.startsWith(prefix)) {
       lkgStore.delete(key);
@@ -130,7 +130,7 @@ export function getLkg<T>(key: string, maxAgeMs = 120_000): { data: T; ageSec: n
  * and single-flight deduplication to prevent cache stampedes under high concurrency.
  * Guarantees that transient database pauses or connection hiccups NEVER crash public SSR pages.
  */
-export async function withYugabyteLkg<T>(
+export async function withPostgresLkg<T>(
   op: string,
   fetcher: () => Promise<T>,
   fallbackDefault: T,
@@ -162,12 +162,12 @@ export async function withYugabyteLkg<T>(
       const lkg = getLkg<T>(op);
       if (lkg) {
         console.warn(
-          `[DATA_PLANE] DATA_SOURCE=YUGABYTE DATA_STATE=LKG op=${op} LKG_AGE_SEC=${lkg.ageSec} dur=${dur}ms error=${err?.message || err}`
+          `[DATA_PLANE] DATA_SOURCE=POSTGRES DATA_STATE=LKG op=${op} LKG_AGE_SEC=${lkg.ageSec} dur=${dur}ms error=${err?.message || err}`
         );
         return lkg.data;
       }
       console.error(
-        `[DATA_PLANE] DATA_SOURCE=YUGABYTE DATA_STATE=DEGRADED op=${op} dur=${dur}ms error=${err?.message || err}`
+        `[DATA_PLANE] DATA_SOURCE=POSTGRES DATA_STATE=DEGRADED op=${op} dur=${dur}ms error=${err?.message || err}`
       );
       return fallbackDefault;
     } finally {
@@ -183,13 +183,13 @@ export async function withYugabyteLkg<T>(
   return run;
 }
 
-const YUGABYTE_READ_SESSION_KEY = Symbol.for('nox.yugabyte.readSession');
+const POSTGRES_READ_SESSION_KEY = Symbol.for('nox.postgres.readSession');
 // The platform object may be reused by workerd and browser tests. Keep the
 // original environment alongside a request-scoped session wrapper so a later
 // request never inherits a session that was closed by the earlier one.
-const YUGABYTE_BASE_ENV_KEY = Symbol.for('nox.yugabyte.baseEnv');
+const POSTGRES_BASE_ENV_KEY = Symbol.for('nox.postgres.baseEnv');
 
-class YugabyteReadSession {
+class PostgresReadSession {
   private readonly maxConcurrency: number;
   private readonly connectionString: string;
   private readonly allClients = new Set<Client>();
@@ -212,7 +212,7 @@ class YugabyteReadSession {
 
   private async acquire(signal?: AbortSignal): Promise<{ client: Client; connectDur: number }> {
     if (this.closed) {
-      throw new Error('YUGABYTE_READ_SESSION_CLOSED');
+      throw new Error('POSTGRES_READ_SESSION_CLOSED');
     }
     if (signal?.aborted) {
       throw new Error(QUERY_ABORTED);
@@ -239,7 +239,7 @@ class YugabyteReadSession {
         if (this.closed) {
           await client.end().catch(() => {});
           this.activeOrCreating -= 1;
-          throw new Error('YUGABYTE_READ_SESSION_CLOSED');
+          throw new Error('POSTGRES_READ_SESSION_CLOSED');
         }
         if (signal?.aborted) {
           this.activeOrCreating -= 1;
@@ -331,7 +331,7 @@ class YugabyteReadSession {
           if (this.closed) {
             this.activeOrCreating = Math.max(0, this.activeOrCreating - 1);
             void client.end().catch(() => {});
-            waiter.reject(new Error('YUGABYTE_READ_SESSION_CLOSED'));
+            waiter.reject(new Error('POSTGRES_READ_SESSION_CLOSED'));
             return;
           }
           this.allClients.add(client);
@@ -368,7 +368,7 @@ class YugabyteReadSession {
       const res = await client.query(sql, params);
       const queryDur = Math.round(performance.now() - queryStart);
       if (queryDur > 500) {
-        console.warn(`[YUGABYTE_SLOW_QUERY] connect=${connectDur}ms query=${queryDur}ms`);
+        console.warn(`[POSTGRES_SLOW_QUERY] connect=${connectDur}ms query=${queryDur}ms`);
       }
       return {
         rows: res.rows || [],
@@ -389,7 +389,7 @@ class YugabyteReadSession {
     this.closed = true;
     while (this.waitQueue.length > 0) {
       const waiter = this.waitQueue.shift();
-      waiter?.reject(new Error('YUGABYTE_READ_SESSION_CLOSED'));
+      waiter?.reject(new Error('POSTGRES_READ_SESSION_CLOSED'));
     }
     this.idleClients.length = 0;
     const clients = Array.from(this.allClients);
@@ -403,29 +403,29 @@ class YugabyteReadSession {
  * over at most `maxConcurrency` reused Hyperdrive connections (default 1, max 2) instead of
  * opening dozens of simultaneous `pg.Client` connections against `max_connections = 13`.
  */
-export async function withYugabyteReadSession<T>(
+export async function withPostgresReadSession<T>(
   platformEnv: any,
   operation: (scopedEnv: any) => Promise<T>,
   maxConcurrency = 1
 ): Promise<T> {
-  const existingSession = platformEnv?.[YUGABYTE_READ_SESSION_KEY] as YugabyteReadSession | undefined;
+  const existingSession = platformEnv?.[POSTGRES_READ_SESSION_KEY] as PostgresReadSession | undefined;
   if (existingSession && !existingSession.isClosed()) {
     return operation(platformEnv);
   }
-  const baseEnv = platformEnv?.[YUGABYTE_BASE_ENV_KEY] ?? platformEnv;
+  const baseEnv = platformEnv?.[POSTGRES_BASE_ENV_KEY] ?? platformEnv;
   const connectionString = baseEnv?.HYPERDRIVE?.connectionString;
   if (!connectionString) {
     return operation(baseEnv);
   }
-  const session = new YugabyteReadSession(connectionString, maxConcurrency);
+  const session = new PostgresReadSession(connectionString, maxConcurrency);
   const scopedEnv = Object.create(baseEnv, {
-    [YUGABYTE_READ_SESSION_KEY]: {
+    [POSTGRES_READ_SESSION_KEY]: {
       value: session,
       enumerable: false,
       configurable: false,
       writable: false
     },
-    [YUGABYTE_BASE_ENV_KEY]: {
+    [POSTGRES_BASE_ENV_KEY]: {
       value: baseEnv,
       enumerable: false,
       configurable: false,
@@ -449,14 +449,14 @@ function getSharedPool(connStr: string): Pool {
     }
     sharedPool = new Pool({
       connectionString: connStr,
-      max: 8,
+      max: (() => { const raw = Number(process.env?.PG_POOL_MAX || 8); return Number.isFinite(raw) && raw >= 2 ? Math.min(15, Math.floor(raw)) : 8; })(),
       connectionTimeoutMillis: 5000,
       idleTimeoutMillis: 15000,
       // Without a query timeout a hung statement holds a pool slot forever.
       query_timeout: 8000
     });
     sharedPool.on('error', (err: any) => {
-      console.warn('[YUGABYTE_SHARED_POOL_WARN]', err?.message);
+      console.warn('[POSTGRES_SHARED_POOL_WARN]', err?.message);
     });
     sharedPoolConnStr = connStr;
   }
@@ -472,7 +472,7 @@ function getSharedPool(connStr: string): Pool {
  * cancels the socket after dispatch; for writes the outcome is unknown and must
  * not be retried.
  */
-export async function executeYugabyteSql<T = any>(
+export async function executePostgresSql<T = any>(
   query: string,
   params: any[] = [],
   platformEnv?: any,
@@ -487,12 +487,12 @@ export async function executeYugabyteSql<T = any>(
 
   const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
   const customTimeout = options?.queryTimeoutMs ? Math.min(45_000, Math.max(1000, Math.floor(options.queryTimeoutMs))) : null;
-  const activeSession = platformEnv?.[YUGABYTE_READ_SESSION_KEY] as YugabyteReadSession | undefined;
+  const activeSession = platformEnv?.[POSTGRES_READ_SESSION_KEY] as PostgresReadSession | undefined;
   if (activeSession) {
     if (activeSession.isClosed()) {
       // A response timeout may leave asynchronous work running. Never open a
       // fallback connection after its request-scoped session has been closed.
-      throw new Error('YUGABYTE_READ_SESSION_CLOSED');
+      throw new Error('POSTGRES_READ_SESSION_CLOSED');
     }
     if (!isNode || !customTimeout || customTimeout <= 8000) {
       return activeSession.query<T>(query, params, signal);
@@ -557,7 +557,7 @@ export async function executeYugabyteSql<T = any>(
         const res = await client.query(query, params);
         const queryDur = Math.round(performance.now() - queryStart);
         if (queryDur > 500) {
-          console.warn(`[YUGABYTE_SLOW_QUERY] query=${queryDur}ms`);
+          console.warn(`[POSTGRES_SLOW_QUERY] query=${queryDur}ms`);
         }
         return {
           rows: res.rows || [],
@@ -593,7 +593,7 @@ export async function executeYugabyteSql<T = any>(
         const res = await client.query(query, params);
         const queryDur = Math.round(performance.now() - queryStart);
         if (queryDur > 500) {
-          console.warn(`[YUGABYTE_SLOW_QUERY] connect=${connectDur}ms query=${queryDur}ms`);
+          console.warn(`[POSTGRES_SLOW_QUERY] connect=${connectDur}ms query=${queryDur}ms`);
         }
         return {
           rows: res.rows || [],
@@ -652,11 +652,11 @@ export async function executeYugabyteSql<T = any>(
 
 /**
  * Run a small authoritative operation in one Hyperdrive-backed YSQL
- * transaction.  Unlike executeYugabyteSql this deliberately does not fall
+ * transaction.  Unlike executePostgresSql this deliberately does not fall
  * back to the HTTP gateway: BEGIN/COMMIT semantics cannot be preserved across
  * independent gateway requests.
  */
-export async function withYugabyteTransaction<T>(
+export async function withPostgresTransaction<T>(
   platformEnv: any,
   operation: (client: Client) => Promise<T>
 ): Promise<T> {
@@ -664,7 +664,7 @@ export async function withYugabyteTransaction<T>(
   const connectionString =
     platformEnv?.HYPERDRIVE?.connectionString ||
     (isNode ? process.env?.DATABASE_URL : undefined);
-  if (!connectionString) throw new Error('YUGABYTE_TRANSACTION_UNAVAILABLE');
+  if (!connectionString) throw new Error('POSTGRES_TRANSACTION_UNAVAILABLE');
 
   const isTestEnv = typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
   if (isTestEnv) {
@@ -702,7 +702,7 @@ export async function withYugabyteTransaction<T>(
 // EXPLICIT, TYPED YUGABYTE PUBLIC READ HELPERS
 // ============================================================
 
-export interface YugabyteWork {
+export interface PostgresWork {
   id: string;
   slug: string;
   title: string;
@@ -725,7 +725,7 @@ export interface YugabyteWork {
   views_total: number;
 }
 
-export interface YugabyteChapter {
+export interface PostgresChapter {
   id: string;
   // Kept for clients which still consume the legacy numeric field. It is not
   // an identity and can be null for title-only specials.
@@ -742,14 +742,14 @@ export interface YugabyteChapter {
   work_id?: string;
 }
 
-export interface YugabyteTag {
+export interface PostgresTag {
   id: string;
   name: string;
   slug: string;
   kind: string;
 }
 
-export interface YugabyteReleaseRow {
+export interface PostgresReleaseRow {
   work_id: string;
   work_slug: string;
   work_title: string;
@@ -793,10 +793,10 @@ const HOME_MOST_READ_SELECT_COLUMNS = `
   (${workIsAdultSql('w')}) AS is_adult
 `;
 
-export interface YugabyteHomeBundle {
-  homeWorks: YugabyteWork[];
-  mostRead: YugabyteWork[];
-  recentReleases: YugabyteReleaseRow[];
+export interface PostgresHomeBundle {
+  homeWorks: PostgresWork[];
+  mostRead: PostgresWork[];
+  recentReleases: PostgresReleaseRow[];
   isDegraded?: boolean;
 }
 
@@ -804,29 +804,29 @@ export interface YugabyteHomeBundle {
  * Fetch authoritative home page bundle (Novas Obras, Mais Lidos, Recent Releases)
  * in a SINGLE round-trip query. Eliminates multiple parallel Client TLS handshakes in CF Workers.
  */
-export async function fetchHomeBundleFromYugabyte(
+export async function fetchHomeBundleFromPostgres(
   platformEnv?: any,
   mode: HomeMode = 'NORMAL'
-): Promise<YugabyteHomeBundle> {
+): Promise<PostgresHomeBundle> {
   // If unit test mocks are active on individual fetchers, respect them
   if (
-    typeof (fetchHomeWorksFromYugabyte as any).mock !== 'undefined' ||
-    typeof (fetchRecentReleasesFromYugabyte as any).mock !== 'undefined' ||
-    typeof (fetchMostReadFromYugabyte as any).mock !== 'undefined'
+    typeof (fetchHomeWorksFromPostgres as any).mock !== 'undefined' ||
+    typeof (fetchRecentReleasesFromPostgres as any).mock !== 'undefined' ||
+    typeof (fetchMostReadFromPostgres as any).mock !== 'undefined'
   ) {
     const [homeWorks, mostRead, recentReleases] = await Promise.all([
-      mode === 'NORMAL' ? fetchHomeWorksFromYugabyte(platformEnv) : fetchHomeWorksFromYugabyte(platformEnv, mode),
-      mode === 'NORMAL' ? fetchMostReadFromYugabyte(platformEnv) : fetchMostReadFromYugabyte(platformEnv, mode),
+      mode === 'NORMAL' ? fetchHomeWorksFromPostgres(platformEnv) : fetchHomeWorksFromPostgres(platformEnv, mode),
+      mode === 'NORMAL' ? fetchMostReadFromPostgres(platformEnv) : fetchMostReadFromPostgres(platformEnv, mode),
       mode === 'NORMAL'
-        ? fetchRecentReleasesFromYugabyte(15, 4, null, null, platformEnv)
-        : fetchRecentReleasesFromYugabyte(15, 4, null, null, platformEnv, null, mode)
+        ? fetchRecentReleasesFromPostgres(15, 4, null, null, platformEnv)
+        : fetchRecentReleasesFromPostgres(15, 4, null, null, platformEnv, null, mode)
     ]);
     return { homeWorks, mostRead, recentReleases };
   }
 
   const modeFilter = workModeSql(mode, 'w');
 
-  return withYugabyteLkg(
+  return withPostgresLkg(
     `home_bundle_${mode.toLowerCase()}`,
     async () => {
       const sql = `
@@ -878,16 +878,16 @@ export async function fetchHomeBundleFromYugabyte(
             ORDER BY lw.latest_published_at DESC, c.published_at DESC
           ) rr), '[]'::json) AS recent_releases;
       `;
-      const res = await executeYugabyteSql<{
-        home_works: YugabyteWork[];
-        most_read: YugabyteWork[];
-        recent_releases: YugabyteReleaseRow[];
+      const res = await executePostgresSql<{
+        home_works: PostgresWork[];
+        most_read: PostgresWork[];
+        recent_releases: PostgresReleaseRow[];
       }>(sql, [], platformEnv);
       const row = res.rows[0];
       return {
-        homeWorks: (row?.home_works || []) as YugabyteWork[],
-        mostRead: (row?.most_read || []) as YugabyteWork[],
-        recentReleases: (row?.recent_releases || []) as YugabyteReleaseRow[],
+        homeWorks: (row?.home_works || []) as PostgresWork[],
+        mostRead: (row?.most_read || []) as PostgresWork[],
+        recentReleases: (row?.recent_releases || []) as PostgresReleaseRow[],
         isDegraded: false
       };
     },
@@ -899,11 +899,11 @@ export async function fetchHomeBundleFromYugabyte(
 /**
  * Fetch top published works ordered by first_published_at (Novas Obras).
  */
-export async function fetchHomeWorksFromYugabyte(
+export async function fetchHomeWorksFromPostgres(
   platformEnv?: any,
   mode: HomeMode = 'NORMAL'
-): Promise<YugabyteWork[]> {
-  return withYugabyteLkg(
+): Promise<PostgresWork[]> {
+  return withPostgresLkg(
     `home_works_${mode.toLowerCase()}`,
     async () => {
       const sql = `
@@ -914,7 +914,7 @@ export async function fetchHomeWorksFromYugabyte(
         ORDER BY first_published_at DESC, id DESC
         LIMIT 24;
       `;
-      const res = await executeYugabyteSql<YugabyteWork>(sql, [], platformEnv);
+      const res = await executePostgresSql<PostgresWork>(sql, [], platformEnv);
       return res.rows;
     },
     [],
@@ -925,11 +925,11 @@ export async function fetchHomeWorksFromYugabyte(
 /**
  * Fetch top published works ordered by views_total (Mais Lidos).
  */
-export async function fetchMostReadFromYugabyte(
+export async function fetchMostReadFromPostgres(
   platformEnv?: any,
   mode: HomeMode = 'NORMAL'
-): Promise<YugabyteWork[]> {
-  return withYugabyteLkg(
+): Promise<PostgresWork[]> {
+  return withPostgresLkg(
     `home_most_read_${mode.toLowerCase()}`,
     async () => {
       const sql = `
@@ -940,7 +940,7 @@ export async function fetchMostReadFromYugabyte(
         ORDER BY w.views_total DESC
         LIMIT 24;
       `;
-      const res = await executeYugabyteSql<YugabyteWork>(sql, [], platformEnv);
+      const res = await executePostgresSql<PostgresWork>(sql, [], platformEnv);
       return res.rows;
     },
     [],
@@ -951,7 +951,7 @@ export async function fetchMostReadFromYugabyte(
 /**
  * Fetch recent releases with their latest chapters.
  */
-export async function fetchRecentReleasesFromYugabyte(
+export async function fetchRecentReleasesFromPostgres(
   limit = 15,
   chaptersPerWork = 4,
   cursorTime?: string | null,
@@ -959,10 +959,10 @@ export async function fetchRecentReleasesFromYugabyte(
   platformEnv?: any,
   kind?: string | null,
   mode?: HomeMode | null
-): Promise<YugabyteReleaseRow[]> {
+): Promise<PostgresReleaseRow[]> {
   const modeSuffix = mode ? `_${mode.toLowerCase()}` : '';
   const opKey = `recent_releases_${limit}_${chaptersPerWork}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}${modeSuffix}`;
-  return withYugabyteLkg(
+  return withPostgresLkg(
     opKey,
     async () => {
       // The publication transaction maintains this frontier. Use existing
@@ -1013,7 +1013,7 @@ export async function fetchRecentReleasesFromYugabyte(
         ORDER BY lw.latest_published_at DESC, c.published_at DESC;
       `;
 
-      const res = await executeYugabyteSql<YugabyteReleaseRow>(sql, params, platformEnv);
+      const res = await executePostgresSql<PostgresReleaseRow>(sql, params, platformEnv);
       return res.rows;
     },
     [],
@@ -1062,7 +1062,7 @@ export function invalidateReleasesCountCache(): void {
   cachedReleasesCounts.clear();
 }
 
-export async function fetchReleasesWorksCountFromYugabyte(platformEnv?: any, kind?: string | null): Promise<number> {
+export async function fetchReleasesWorksCountFromPostgres(platformEnv?: any, kind?: string | null): Promise<number> {
   const isAll = !kind || kind.toUpperCase() === 'ALL';
   const cacheKey = isAll ? '' : kind!.toUpperCase();
   const cachedCount = cachedReleasesCounts.get(cacheKey);
@@ -1075,7 +1075,7 @@ export async function fetchReleasesWorksCountFromYugabyte(platformEnv?: any, kin
     params.push(kind!.toUpperCase());
     kindClause = `AND UPPER(w.kind) = $1`;
   }
-  const res = await executeYugabyteSql<{ count: string }>(
+  const res = await executePostgresSql<{ count: string }>(
     `SELECT COUNT(*)::int AS count FROM works w WHERE w.latest_chapter_published_at IS NOT NULL AND w.published = true ${kindClause};`,
     params,
     platformEnv
@@ -1095,7 +1095,7 @@ export async function fetchReleasesWorksCountFromYugabyte(platformEnv?: any, kin
  * Fetch paginated releases grouped by work with latest chapters.
  * Guaranteed deterministic pagination: page 1 = newest releases, page 2 = earlier releases.
  */
-export async function fetchPaginatedReleasesFromYugabyte(
+export async function fetchPaginatedReleasesFromPostgres(
   page = 1,
   pageSize = 24,
   chaptersPerWork = 4,
@@ -1109,7 +1109,7 @@ export async function fetchPaginatedReleasesFromYugabyte(
 
   const opKey = `paginated_releases_${safePage}_${safePageSize}_${chaptersPerWork}_${kind || 'all'}`;
 
-  return withYugabyteLkg(
+  return withPostgresLkg(
     opKey,
     async () => {
       // Fetch page works and latest chapters in a single indexed query without expensive COUNT(*) OVER() scans
@@ -1121,7 +1121,7 @@ export async function fetchPaginatedReleasesFromYugabyte(
       }
 
       const [res, totalWorks] = await Promise.all([
-        executeYugabyteSql<YugabyteReleaseRow>(`
+        executePostgresSql<PostgresReleaseRow>(`
           WITH page_works AS (
             SELECT w.id AS work_id, w.slug AS work_slug, w.title AS work_title,
                    w.cover_id AS work_cover_id, w.kind AS work_kind,
@@ -1152,7 +1152,7 @@ export async function fetchPaginatedReleasesFromYugabyte(
           ) c ON true
           ORDER BY pw.latest_published_at DESC, pw.work_id DESC, c.published_at DESC NULLS LAST, c.id DESC NULLS LAST;
         `, paramsQuery, platformEnv),
-        fetchReleasesWorksCountFromYugabyte(platformEnv, kind)
+        fetchReleasesWorksCountFromPostgres(platformEnv, kind)
       ]);
 
       const totalPages = Math.max(1, Math.ceil(totalWorks / safePageSize));
@@ -1220,17 +1220,17 @@ export async function fetchPaginatedReleasesFromYugabyte(
  * Cursoring on the immutable chapter publication tuple keeps pagination
  * stable when several chapters share a publication timestamp.
  */
-export async function fetchRecentReleaseTimelineFromYugabyte(
+export async function fetchRecentReleaseTimelineFromPostgres(
   limit = 24,
   cursorTime?: string | null,
   cursorId?: string | null,
   platformEnv?: any,
   kind?: string | null,
   mode?: HomeMode | null
-): Promise<YugabyteReleaseRow[]> {
+): Promise<PostgresReleaseRow[]> {
   const modeSuffix = mode ? `_${mode.toLowerCase()}` : '';
   const opKey = `recent_release_timeline_${limit}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}${modeSuffix}`;
-  return withYugabyteLkg(
+  return withPostgresLkg(
     opKey,
     async () => {
       let cursorClause = '';
@@ -1269,7 +1269,7 @@ export async function fetchRecentReleaseTimelineFromYugabyte(
         LIMIT $1;
       `;
 
-      const res = await executeYugabyteSql<YugabyteReleaseRow>(sql, params, platformEnv);
+      const res = await executePostgresSql<PostgresReleaseRow>(sql, params, platformEnv);
       return res.rows;
     },
     [],
@@ -1280,19 +1280,19 @@ export async function fetchRecentReleaseTimelineFromYugabyte(
 /**
  * Fetch a single work by slug or id from Yugabyte.
  */
-export async function fetchWorkFromYugabyte(
+export async function fetchWorkFromPostgres(
   slugOrId: string,
   platformEnv?: any
-): Promise<YugabyteWork | null> {
+): Promise<PostgresWork | null> {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slugOrId);
-  return withYugabyteLkg(
+  return withPostgresLkg(
     `work_${slugOrId}`,
     async () => {
       const sql = isUuid
         ? `SELECT ${WORK_SELECT_COLUMNS} FROM works WHERE id = $1 AND published = true LIMIT 1;`
         : `SELECT ${WORK_SELECT_COLUMNS} FROM works WHERE slug = $1 AND published = true LIMIT 1;`;
 
-      const res = await executeYugabyteSql<YugabyteWork>(sql, [slugOrId], platformEnv);
+      const res = await executePostgresSql<PostgresWork>(sql, [slugOrId], platformEnv);
       return res.rows[0] || null;
     },
     null,
@@ -1301,9 +1301,9 @@ export async function fetchWorkFromYugabyte(
 }
 
 export interface FullWorkPageBundle {
-  work: YugabyteWork | null;
-  chapters: YugabyteChapter[];
-  tags: YugabyteTag[];
+  work: PostgresWork | null;
+  chapters: PostgresChapter[];
+  tags: PostgresTag[];
   rating: {
     average: number | null;
     count: number;
@@ -1316,7 +1316,7 @@ export interface FullWorkPageBundle {
  * Fetch the complete authoritative work bundle (work metadata, sorted chapters, tags, and rating)
  * in a SINGLE database round-trip query. Eliminates 4 separate client connections and TLS handshakes in CF Workers.
  */
-export async function fetchFullWorkPageFromYugabyte(
+export async function fetchFullWorkPageFromPostgres(
   slugOrId: string,
   visitorId?: string,
   userId?: string,
@@ -1327,7 +1327,7 @@ export async function fetchFullWorkPageFromYugabyte(
   const baseOpKey = `work_full_base_${slugOrId}_${preview}`;
 
   // 1. Fetch base bundle (cached for 180 s per isolate since d2f6537; editor changes reach the public page within that window)
-  const base = await withYugabyteLkg<FullWorkPageBundle | null>(
+  const base = await withPostgresLkg<FullWorkPageBundle | null>(
     baseOpKey,
     async () => {
       const targetCondition = isUuid ? 'w.id = $1::uuid' : 'w.slug = $1';
@@ -1379,10 +1379,10 @@ export async function fetchFullWorkPageFromYugabyte(
           (SELECT row_to_json(work_rating_agg.*) FROM work_rating_agg) as rating;
       `;
 
-      const res = await executeYugabyteSql<{
-        work: YugabyteWork | null;
-        chapters: YugabyteChapter[] | null;
-        tags: YugabyteTag[] | null;
+      const res = await executePostgresSql<{
+        work: PostgresWork | null;
+        chapters: PostgresChapter[] | null;
+        tags: PostgresTag[] | null;
         rating: any | null;
       }>(sql, [slugOrId], platformEnv);
 
@@ -1425,10 +1425,10 @@ export async function fetchFullWorkPageFromYugabyte(
   let personalUserRating: number | null = null;
   if ((visitorId || userId) && (base.rating?.count ?? 0) > 0) {
     try {
-      const uRes = await withYugabyteLkg(
+      const uRes = await withPostgresLkg(
         `work_user_rating_${base.work.id}_${userId || visitorId}`,
         () =>
-          executeYugabyteSql<{ rating: number }>(
+          executePostgresSql<{ rating: number }>(
             `SELECT rating FROM public.work_ratings WHERE work_id = $1::uuid AND (visitor_id = $2 OR (user_id = $3::uuid AND $3 IS NOT NULL)) LIMIT 1`,
             [base.work.id, visitorId || '', userId || null],
             platformEnv
@@ -1453,7 +1453,7 @@ export async function fetchFullWorkPageFromYugabyte(
   };
 }
 
-export interface YugabyteCatalogOptions {
+export interface PostgresCatalogOptions {
   q?: string;
   tag?: string;
   kind?: string;
@@ -1467,7 +1467,7 @@ export interface YugabyteCatalogOptions {
   includeTotal?: boolean;
 }
 
-export type YugabyteWorkSearchOptions = YugabyteCatalogOptions;
+export type PostgresWorkSearchOptions = PostgresCatalogOptions;
 
 let cachedPublishedCount: { timestamp: number; count: number } | null = null;
 const PUBLISHED_COUNT_TTL_MS = 600_000;
@@ -1476,14 +1476,14 @@ const PUBLISHED_COUNT_TTL_MS = 600_000;
  * Fetch total number of published works from authoritative YugabyteDB.
  * Cached in-memory with LKG fallback to avoid full table scans on every catalog page load.
  */
-export async function fetchPublishedWorksCountFromYugabyte(platformEnv?: any): Promise<number> {
+export async function fetchPublishedWorksCountFromPostgres(platformEnv?: any): Promise<number> {
   if (cachedPublishedCount && Date.now() - cachedPublishedCount.timestamp < PUBLISHED_COUNT_TTL_MS) {
     return cachedPublishedCount.count;
   }
-  return withYugabyteLkg(
+  return withPostgresLkg(
     'published_works_count',
     async () => {
-      const res = await executeYugabyteSql<{ count: string }>(
+      const res = await executePostgresSql<{ count: string }>(
         'SELECT COUNT(*)::int AS count FROM works WHERE published = true;',
         [],
         platformEnv
@@ -1499,7 +1499,7 @@ export async function fetchPublishedWorksCountFromYugabyte(platformEnv?: any): P
   );
 }
 
-let cachedAllTags: { timestamp: number; tags: YugabyteTag[] } | null = null;
+let cachedAllTags: { timestamp: number; tags: PostgresTag[] } | null = null;
 const ALL_TAGS_TTL_MS = 600_000;
 const CATALOG_TAGS_CACHE_URL = 'https://edge-cache.project-nox.internal/catalog-filter-tags-v2';
 // A fresh edge hit may also enter the five-minute LKG cache below. Limiting
@@ -1509,7 +1509,7 @@ const CATALOG_TAGS_EDGE_TTL_MS = 300_000;
 const CATALOG_TAGS_EDGE_TTL_S = CATALOG_TAGS_EDGE_TTL_MS / 1000;
 const CATALOG_TAG_MIN_WORKS = 10;
 
-async function readCatalogTagsEdge(): Promise<YugabyteTag[] | null> {
+async function readCatalogTagsEdge(): Promise<PostgresTag[] | null> {
   try {
     const cache = (globalThis as any).caches?.default;
     if (!cache) return null;
@@ -1530,7 +1530,7 @@ async function readCatalogTagsEdge(): Promise<YugabyteTag[] | null> {
   }
 }
 
-async function cacheCatalogTags(tags: YugabyteTag[]): Promise<void> {
+async function cacheCatalogTags(tags: PostgresTag[]): Promise<void> {
   const timestamp = Date.now();
   cachedAllTags = { timestamp, tags };
   try {
@@ -1546,11 +1546,11 @@ async function cacheCatalogTags(tags: YugabyteTag[]): Promise<void> {
   }
 }
 
-async function computeCatalogFilterTags(platformEnv?: any): Promise<YugabyteTag[]> {
+async function computeCatalogFilterTags(platformEnv?: any): Promise<PostgresTag[]> {
   const edgeTags = await readCatalogTagsEdge();
   if (edgeTags) return edgeTags;
   try {
-    const res = await executeYugabyteSql<YugabyteTag>(
+    const res = await executePostgresSql<PostgresTag>(
       `SELECT id, name, slug, kind FROM catalog_filter_tags ORDER BY name ASC;`,
       [],
       platformEnv
@@ -1563,7 +1563,7 @@ async function computeCatalogFilterTags(platformEnv?: any): Promise<YugabyteTag[
     /* fallback to dynamic aggregate if table missing */
   }
 
-  const res = await executeYugabyteSql<YugabyteTag>(
+  const res = await executePostgresSql<PostgresTag>(
     `SELECT t.id, t.name, t.slug, t.kind
        FROM tags t
        JOIN (SELECT tag_id FROM work_tags GROUP BY tag_id HAVING count(*) >= $1) used ON used.tag_id = t.id
@@ -1581,21 +1581,21 @@ async function computeCatalogFilterTags(platformEnv?: any): Promise<YugabyteTag[
  * Catalogue filter tags (fast indexed read from catalog_filter_tags, ~1.8ms).
  * Cached in-memory for 10 minutes with LKG fallback.
  */
-export async function fetchTagsFromYugabyte(platformEnv?: any): Promise<YugabyteTag[]> {
+export async function fetchTagsFromPostgres(platformEnv?: any): Promise<PostgresTag[]> {
   if (cachedAllTags && Date.now() - cachedAllTags.timestamp < ALL_TAGS_TTL_MS && cachedAllTags.tags.length > 0) {
     return cachedAllTags.tags;
   }
-  return withYugabyteLkg('all_tags', () => computeCatalogFilterTags(platformEnv), cachedAllTags?.tags || [], 300_000);
+  return withPostgresLkg('all_tags', () => computeCatalogFilterTags(platformEnv), cachedAllTags?.tags || [], 300_000);
 }
 
 /**
  * Authoritative catalog search and listing from YugabyteDB.
  * Handles both unfiltered catalog pagination and multi-facet filtering (search, tag, kind, status).
  */
-export async function fetchCatalogFromYugabyte(
-  options: YugabyteCatalogOptions = {},
+export async function fetchCatalogFromPostgres(
+  options: PostgresCatalogOptions = {},
   platformEnv?: any
-): Promise<{ works: YugabyteWork[]; total: number; hasMore: boolean; isDegraded?: boolean }> {
+): Promise<{ works: PostgresWork[]; total: number; hasMore: boolean; isDegraded?: boolean }> {
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const includeTotal = options.includeTotal !== false;
@@ -1636,19 +1636,19 @@ export async function fetchCatalogFromYugabyte(
 
   const cacheKey = `catalog_${isUnfiltered ? 'unfiltered' : `${q}_${kind}_${status}_${contentRating}_${tag}_${audienceMode || ''}`}_${sort}_${limit}_${offset}_${includeTotal ? 'total' : 'page'}`;
 
-  const pageResult = (rows: YugabyteWork[]): { works: YugabyteWork[]; total: number; hasMore: boolean } => {
+  const pageResult = (rows: PostgresWork[]): { works: PostgresWork[]; total: number; hasMore: boolean } => {
     const hasMore = !includeTotal && rows.length > limit;
     const works = hasMore ? rows.slice(0, limit) : rows;
     return { works, total: includeTotal ? 0 : offset + works.length, hasMore };
   };
 
-  return withYugabyteLkg<{ works: YugabyteWork[]; total: number; hasMore: boolean; isDegraded?: boolean }>(
+  return withPostgresLkg<{ works: PostgresWork[]; total: number; hasMore: boolean; isDegraded?: boolean }>(
     cacheKey,
     async () => {
       if (isUnfiltered) {
         // Fast path for unfiltered default catalog: avoid distributed window count scan
         const [worksRes, totalCount] = await Promise.all([
-          executeYugabyteSql<YugabyteWork>(
+          executePostgresSql<PostgresWork>(
             `SELECT ${WORK_SELECT_COLUMNS}
              FROM works
              WHERE published = true
@@ -1657,7 +1657,7 @@ export async function fetchCatalogFromYugabyte(
             [queryLimit, offset],
             platformEnv
           ),
-          includeTotal ? fetchPublishedWorksCountFromYugabyte(platformEnv) : Promise.resolve(0)
+          includeTotal ? fetchPublishedWorksCountFromPostgres(platformEnv) : Promise.resolve(0)
         ]);
         const page = pageResult(worksRes.rows);
         return { ...page, total: includeTotal ? totalCount : page.total };
@@ -1748,7 +1748,7 @@ export async function fetchCatalogFromYugabyte(
         ORDER BY paged.${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, paged.id ASC`;
 
         // 1. Try search_text first (fast indexed path)
-        let res = await executeYugabyteSql<YugabyteWork & { total_count: number }>(
+        let res = await executePostgresSql<PostgresWork & { total_count: number }>(
           buildIndexedSql(`search_text ILIKE $${qParamIdx}`),
           params,
           platformEnv
@@ -1758,7 +1758,7 @@ export async function fetchCatalogFromYugabyte(
         // q has no LIKE wildcards: a matching alias must occur in the joined
         // text. The EXISTS remains necessary to reject cross-alias matches.
         if (res.rows.length === 0) {
-          res = await executeYugabyteSql<YugabyteWork & { total_count: number }>(
+          res = await executePostgresSql<PostgresWork & { total_count: number }>(
             buildFallbackSql(`(
               title ILIKE $${qParamIdx} OR CASE
                 WHEN array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' ') ILIKE $${qParamIdx}
@@ -1831,7 +1831,7 @@ export async function fetchCatalogFromYugabyte(
            ORDER BY ${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, id ASC
            LIMIT $${limitIdx} OFFSET $${offsetIdx};`;
 
-      const res = await executeYugabyteSql<YugabyteWork & { total_count?: number }>(
+      const res = await executePostgresSql<PostgresWork & { total_count?: number }>(
         sql,
         params,
         platformEnv
@@ -1845,24 +1845,24 @@ export async function fetchCatalogFromYugabyte(
   );
 }
 
-/** Search the authoritative catalog, delegating to fetchCatalogFromYugabyte. */
-export async function searchWorksFromYugabyte(
+/** Search the authoritative catalog, delegating to fetchCatalogFromPostgres. */
+export async function searchWorksFromPostgres(
   search: string,
-  options: YugabyteWorkSearchOptions,
+  options: PostgresWorkSearchOptions,
   platformEnv?: any
-): Promise<{ works: YugabyteWork[]; total: number }> {
-  return fetchCatalogFromYugabyte({ ...options, q: search }, platformEnv);
+): Promise<{ works: PostgresWork[]; total: number }> {
+  return fetchCatalogFromPostgres({ ...options, q: search }, platformEnv);
 }
 
 /**
  * Fetch chapters for a given work from Yugabyte.
  */
-export async function fetchWorkChaptersFromYugabyte(
+export async function fetchWorkChaptersFromPostgres(
   workId: string,
   preview = false,
   platformEnv?: any
-): Promise<YugabyteChapter[]> {
-  return withYugabyteLkg(
+): Promise<PostgresChapter[]> {
+  return withPostgresLkg(
     `work_chapters_${workId}_${preview}`,
     async () => {
       const sql = preview
@@ -1875,7 +1875,7 @@ export async function fetchWorkChaptersFromYugabyte(
              FROM chapters WHERE work_id = $1 AND published_at IS NOT NULL
              ORDER BY chapter_order_key DESC, canonical_chapter_key DESC, id DESC;`;
 
-      const res = await executeYugabyteSql<YugabyteChapter>(sql, [workId], platformEnv);
+      const res = await executePostgresSql<PostgresChapter>(sql, [workId], platformEnv);
       return res.rows;
     },
     [],
@@ -1888,11 +1888,11 @@ export async function fetchWorkChaptersFromYugabyte(
  * work and its chapters. Tags must never silently fall back to the legacy
  * Supabase copy: imports persist work_tags in Yugabyte.
  */
-export async function fetchWorkTagsFromYugabyte(
+export async function fetchWorkTagsFromPostgres(
   workId: string,
   platformEnv?: any
-): Promise<YugabyteTag[]> {
-  return withYugabyteLkg(
+): Promise<PostgresTag[]> {
+  return withPostgresLkg(
     `work_tags_${workId}`,
     async () => {
       const sql = `
@@ -1902,7 +1902,7 @@ export async function fetchWorkTagsFromYugabyte(
         WHERE wt.work_id = $1
         ORDER BY t.kind ASC, t.name ASC;
       `;
-      const res = await executeYugabyteSql<YugabyteTag>(sql, [workId], platformEnv);
+      const res = await executePostgresSql<PostgresTag>(sql, [workId], platformEnv);
       return res.rows;
     },
     [],
@@ -1937,7 +1937,7 @@ export function setCachedMediaMetadata(mediaId: string, data: any): void {
 export function invalidateMediaMetadataCache(mediaId: string): void {
   mediaMetadataCache.delete(mediaId);
   try {
-    invalidateYugabyteLkgPrefix(`media_${mediaId}`);
+    invalidatePostgresLkgPrefix(`media_${mediaId}`);
   } catch {
     // Non-fatal cache invalidation error
   }
@@ -1998,7 +1998,7 @@ const MEDIA_METADATA_JOINS = `
  *   via PostgreSQL VOLATILE clock_timestamp() evaluation, NEVER returns stale LKG on failure, and
  *   fails closed (returns null) on connection/query error to prevent unauthorized delivery.
  */
-export async function fetchMediaMetadataFromYugabyte(
+export async function fetchMediaMetadataFromPostgres(
   mediaId: string,
   platformEnv?: any,
   options?: { forceFresh?: boolean; authoritative?: boolean }
@@ -2029,7 +2029,7 @@ export async function fetchMediaMetadataFromYugabyte(
       LIMIT 1;
     `;
     try {
-      const res = await executeYugabyteSql(sql, [mediaId], authoritativeEnv);
+      const res = await executePostgresSql(sql, [mediaId], authoritativeEnv);
       const row = res.rows[0] || null;
       if (row) {
         if (row.status !== 'ACTIVE' || row.storage_ready !== true) {
@@ -2048,7 +2048,7 @@ export async function fetchMediaMetadataFromYugabyte(
   }
 
   // 3. Conventional read mode:
-  return withYugabyteLkg(
+  return withPostgresLkg(
     `media_${mediaId}`,
     async () => {
       const sql = `
@@ -2058,7 +2058,7 @@ export async function fetchMediaMetadataFromYugabyte(
         WHERE m.id = $1
         LIMIT 1;
       `;
-      const res = await executeYugabyteSql(sql, [mediaId], platformEnv);
+      const res = await executePostgresSql(sql, [mediaId], platformEnv);
       const row = res.rows[0] || null;
       if (row) {
         if (row.status !== 'ACTIVE' || row.storage_ready !== true) {

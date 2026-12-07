@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql, invalidateReleasesCountCache, invalidateYugabyteLkgPrefix } from '$lib/server/yugabyte';
+import { executePostgresSql, invalidateReleasesCountCache, invalidatePostgresLkgPrefix } from '$lib/server/postgres';
 import { invalidateHomePublicCache } from '$lib/server/home-cache';
 import { invalidateLancamentosCache } from '$lib/server/lancamentos-cache';
 import { invalidateTrendingCache } from '$lib/server/trending';
@@ -29,7 +29,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   const isGlobal = ['ADMIN', 'STAFF_SITE'].includes(String(locals.role || ''));
 
   try {
-    const may = await executeYugabyteSql<{ ok: boolean }>(
+    const may = await executePostgresSql<{ ok: boolean }>(
       `SELECT (
          public.admin_scan_may_manage($1::uuid, $2::uuid)
          OR EXISTS (
@@ -65,7 +65,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
 
     const fn = action === 'unpublish' ? 'admin_unpublish_chapter' : 'admin_delete_chapter';
-    const res = await executeYugabyteSql<{ result: any }>(
+    const res = await executePostgresSql<{ result: any }>(
       `SELECT public.${fn}($1::uuid, $2::uuid, $3::text, $4::boolean) AS result`,
       [chapterId, locals.user.id, reason, isGlobal],
       env
@@ -87,15 +87,15 @@ export const POST = async ({ request, locals, platform }: any) => {
     invalidateLancamentosCache();
     invalidateReleasesCountCache();
     invalidateTrendingCache();
-    invalidateYugabyteLkgPrefix('work_chapters_');
-    invalidateYugabyteLkgPrefix('work_full_');
+    invalidatePostgresLkgPrefix('work_chapters_');
+    invalidatePostgresLkgPrefix('work_full_');
     invalidateObraAuxCache();
-    invalidateYugabyteLkgPrefix('home_bundle');
-    invalidateYugabyteLkgPrefix('home_works');
-    invalidateYugabyteLkgPrefix('home_most_read');
-    invalidateYugabyteLkgPrefix('recent_releases_');
-    invalidateYugabyteLkgPrefix('paginated_releases_');
-    invalidateYugabyteLkgPrefix('recent_release_timeline_');
+    invalidatePostgresLkgPrefix('home_bundle');
+    invalidatePostgresLkgPrefix('home_works');
+    invalidatePostgresLkgPrefix('home_most_read');
+    invalidatePostgresLkgPrefix('recent_releases_');
+    invalidatePostgresLkgPrefix('paginated_releases_');
+    invalidatePostgresLkgPrefix('recent_release_timeline_');
 
     const message =
       action === 'unpublish'

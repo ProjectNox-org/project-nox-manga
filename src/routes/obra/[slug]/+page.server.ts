@@ -1,7 +1,7 @@
 import { visitorKey } from '$lib/server/visitor';
 import { error, redirect } from '@sveltejs/kit';
 import { structuredDataScript, workStructuredData } from '$lib/seo';
-import { fetchFullWorkPageFromYugabyte, fetchWorkChaptersFromYugabyte, fetchWorkTagsFromYugabyte, executeYugabyteSql } from '$lib/server/yugabyte';
+import { fetchFullWorkPageFromPostgres, fetchWorkChaptersFromPostgres, fetchWorkTagsFromPostgres, executePostgresSql } from '$lib/server/postgres';
 import { getWorkRating } from '$lib/server/ratings';
 import { getObraAuxCache, setObraAuxCache, getOrFetchObraAux } from '$lib/server/obra-cache';
 import { sanitizeComments } from '$lib/comments';
@@ -35,7 +35,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
   let publicTags: any[] = [];
   let ratingRes: any = null;
 
-  const yugabyteBundle = await fetchFullWorkPageFromYugabyte(
+  const yugabyteBundle = await fetchFullWorkPageFromPostgres(
     params.slug,
     locals.user?.id || undefined,
     locals.user?.id,
@@ -56,17 +56,17 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
       const workSql = isTargetUuid
         ? `SELECT * FROM public.works WHERE published = true AND id = $1 LIMIT 1;`
         : `SELECT * FROM public.works WHERE published = true AND LOWER(slug) = LOWER($1) LIMIT 1;`;
-      const ybWorkRes = await executeYugabyteSql(workSql, [params.slug], platform?.env);
+      const ybWorkRes = await executePostgresSql(workSql, [params.slug], platform?.env);
       work = ybWorkRes.rows[0] || null;
     } catch (err: any) {
-      console.warn('[OBRA_YUGABYTE_WORK_LOOKUP_WARN]', err?.message || err);
+      console.warn('[OBRA_POSTGRES_WORK_LOOKUP_WARN]', err?.message || err);
     }
   }
 
   if (!work && !isTargetUuid) {
     // B-060: a slug changed in the editor keeps working; the audit entry of that save holds the previous slug.
     // shortcut: unindexed scan of audit_log (350 rows in production), only on this 404 path; index it if it grows past ~100k.
-    const moved = await executeYugabyteSql(
+    const moved = await executePostgresSql(
       `SELECT w.slug FROM public.audit_log al JOIN public.works w ON w.id = al.target_id
         WHERE al.action = 'work' AND al.metadata->>'previous_slug' = $1 AND w.published = true AND w.slug <> $1
         ORDER BY al.created_at DESC LIMIT 1`,
@@ -82,7 +82,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
 
   // Contadores dinamicos: o bundle acima pode vir de cache; views sempre frescas.
   try {
-    const freshViews = await executeYugabyteSql(
+    const freshViews = await executePostgresSql(
       `SELECT w.views_total AS work_views,
               COALESCE(json_object_agg(c.id, c.views_total), '{}'::json) AS chapter_views
          FROM public.works w
@@ -128,7 +128,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
       ageStatus = locals.sessionCache.profile.age_status;
     } else if (locals.user) {
       try {
-        const mem = await executeYugabyteSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env);
+        const mem = await executePostgresSql(`SELECT age_status FROM members WHERE id = $1 LIMIT 1;`, [locals.user.id], platform?.env);
         if (mem.rows[0]?.age_status) ageStatus = mem.rows[0].age_status;
       } catch {
         // Age status is a non-critical personalization read.
@@ -154,7 +154,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     : getOrFetchObraAux(work.id, async () => {
         try {
           const [auxRes, likesRes] = await Promise.all([
-            executeYugabyteSql(
+            executePostgresSql(
               `SELECT
                 COALESCE((SELECT json_agg(comment_row ORDER BY created_at DESC) FROM (
                   SELECT c.id, c.user_id, c.body, c.created_at, c.parent_id, c.removed,
@@ -199,7 +199,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
             ),
             work.published === true
               ? null
-              : executeYugabyteSql(`SELECT COUNT(*)::int AS count FROM likes WHERE work_id = $1;`, [work.id], platform?.env)
+              : executePostgresSql(`SELECT COUNT(*)::int AS count FROM likes WHERE work_id = $1;`, [work.id], platform?.env)
           ]);
 
           const aux = auxRes?.rows?.[0] || {};
@@ -229,7 +229,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     ? (async () => {
         try {
           const [preferenceRes, readRes] = await Promise.all([
-            executeYugabyteSql(
+            executePostgresSql(
               `SELECT
                  (SELECT row_to_json(library_row)
                     FROM (SELECT * FROM library WHERE user_id = $1 AND work_id = $2 LIMIT 1) library_row
@@ -238,7 +238,7 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
               [locals.user.id, work.id],
               platform?.env
             ),
-            executeYugabyteSql(
+            executePostgresSql(
               `SELECT r.chapter_id, r.page, r.completed_at
                FROM reading r
                JOIN chapters c ON c.id = r.chapter_id
@@ -262,15 +262,15 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
       })()
     : Promise.resolve({ library: null, hasLiked: false, progress: [] });
 
-  const hasYugabyteWorkBundle = Boolean(yugabyteBundle?.work);
+  const hasPostgresWorkBundle = Boolean(yugabyteBundle?.work);
 
-  const chaptersPromise = hasYugabyteWorkBundle
+  const chaptersPromise = hasPostgresWorkBundle
     ? Promise.resolve(chaptersList)
-    : fetchWorkChaptersFromYugabyte(work.id, preview, platform?.env);
+    : fetchWorkChaptersFromPostgres(work.id, preview, platform?.env);
 
-  const tagsPromise = hasYugabyteWorkBundle
+  const tagsPromise = hasPostgresWorkBundle
     ? Promise.resolve(publicTags)
-    : fetchWorkTagsFromYugabyte(work.id, platform?.env);
+    : fetchWorkTagsFromPostgres(work.id, platform?.env);
 
   const ratingPromise = ratingRes
     ? Promise.resolve(ratingRes)

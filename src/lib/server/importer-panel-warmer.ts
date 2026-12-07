@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { GAPS_SUMMARY_META_SQL, GAPS_SUMMARY_REFRESH_SQL } from '$lib/server/importer-gaps-sql';
 import { loadSnapshot } from '$lib/server/importer-snapshot';
 
@@ -48,10 +48,10 @@ export function ensureImporterPanelWarmerBooted(): void {
     if (gapsRunning) return;
     gapsRunning = true;
     try {
-      const { rows } = await executeYugabyteSql(GAPS_SUMMARY_META_SQL, [], detachedPlatform.env);
+      const { rows } = await executePostgresSql(GAPS_SUMMARY_META_SQL, [], detachedPlatform.env);
       const computedAt = rows?.[0]?.computed_at ? Date.parse(String(rows[0].computed_at)) : 0;
       if (!computedAt || Date.now() - computedAt > GAPS_STALE_MS) {
-        await executeYugabyteSql(GAPS_SUMMARY_REFRESH_SQL, [], detachedPlatform.env, undefined, {
+        await executePostgresSql(GAPS_SUMMARY_REFRESH_SQL, [], detachedPlatform.env, undefined, {
           queryTimeoutMs: 40_000,
         });
       }

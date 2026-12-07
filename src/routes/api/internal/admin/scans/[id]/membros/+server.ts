@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -8,7 +8,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const GET = async ({ locals, params, platform }: any) => {
   if (!locals.user || locals.role !== 'ADMIN') return json({ error: 'Apenas ADMIN global.' }, { status: 403 });
   if (!UUID_RE.test(params.id)) return json({ error: 'Scan inválida.' }, { status: 400 });
-  const { rows } = await executeYugabyteSql(
+  const { rows } = await executePostgresSql(
     `SELECT m.id, m.username, m.display_name, sm.role, sm.is_public, sm.hidden_by_admin, sm.created_at
      FROM public.scan_members sm JOIN public.members m ON m.id = sm.user_id
      WHERE sm.scan_id = $1

@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 import { isUuidString, normalizeScanSlug, RESERVED_SCAN_SLUGS } from '$lib/scan-url';
 
 export interface ResolvedScanRef {
@@ -23,7 +23,7 @@ export async function resolveUniqueScanSlug(
     const candidate = attempt === 0 ? base : `${base}-${attempt + 1}`;
     if (RESERVED_SCAN_SLUGS.has(candidate)) continue;
 
-    const conflict = await executeYugabyteSql<{ exists_flag: number }>(
+    const conflict = await executePostgresSql<{ exists_flag: number }>(
       `SELECT 1 AS exists_flag
        FROM public.scans
        WHERE slug = $1 AND ($2::uuid IS NULL OR id <> $2::uuid)
@@ -51,7 +51,7 @@ export async function resolveScanBySlugOrHistory(
   const clean = slug.trim().toLowerCase();
   if (!clean) return null;
 
-  const direct = await executeYugabyteSql<{ id: string; slug: string; name: string }>(
+  const direct = await executePostgresSql<{ id: string; slug: string; name: string }>(
     `SELECT id, slug, name FROM public.scans WHERE slug = $1 LIMIT 1`,
     [clean],
     platformEnv
@@ -60,7 +60,7 @@ export async function resolveScanBySlugOrHistory(
     return { ...direct.rows[0], redirectedFromHistory: false };
   }
 
-  const history = await executeYugabyteSql<{ id: string; slug: string; name: string }>(
+  const history = await executePostgresSql<{ id: string; slug: string; name: string }>(
     `SELECT s.id, s.slug, s.name
      FROM public.scan_slug_history h
      JOIN public.scans s ON s.id = h.scan_id
@@ -81,7 +81,7 @@ export async function resolveScanSlugById(
   platformEnv?: any
 ): Promise<{ id: string; slug: string } | null> {
   if (!isUuidString(scanId)) return null;
-  const res = await executeYugabyteSql<{ id: string; slug: string }>(
+  const res = await executePostgresSql<{ id: string; slug: string }>(
     `SELECT id, slug FROM public.scans WHERE id = $1 LIMIT 1`,
     [scanId!.trim()],
     platformEnv
@@ -96,7 +96,7 @@ export async function recordScanSlugHistory(
 ): Promise<void> {
   const clean = oldSlug?.trim().toLowerCase();
   if (!clean) return;
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.scan_slug_history (scan_id, old_slug)
      VALUES ($1, $2)
      ON CONFLICT (old_slug) DO NOTHING`,

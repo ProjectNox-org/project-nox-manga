@@ -5,8 +5,8 @@ const mocks = vi.hoisted(() => ({
   signals: [] as Array<AbortSignal | undefined>
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.execute
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.execute
 }));
 
 import { load } from '../src/routes/+layout.server';

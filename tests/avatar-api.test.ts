@@ -4,15 +4,15 @@ import { readFileSync } from 'node:fs';
 
 const mocks = vi.hoisted(() => ({
   storeImage: vi.fn(),
-  executeYugabyteSql: vi.fn()
+  executePostgresSql: vi.fn()
 }));
 
 vi.mock('$lib/server/db', () => ({
   member: () => 'member-1'
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql
 }));
 
 vi.mock('$lib/server/media', () => ({
@@ -25,7 +25,7 @@ import { POST } from '../src/routes/api/avatar/+server';
 describe('avatar upload', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.executeYugabyteSql.mockResolvedValue({ rowCount: 1, rows: [] });
+    mocks.executePostgresSql.mockResolvedValue({ rowCount: 1, rows: [] });
     mocks.storeImage.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', mime: 'image/gif' });
   });
 
@@ -49,7 +49,7 @@ describe('avatar upload', () => {
     const storedBytes = Buffer.from(await storedFile.arrayBuffer());
     expect(storedFile.type).toBe('image/gif');
     expect(createHash('sha256').update(storedBytes).digest('hex')).toBe(originalHash);
-    expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       `UPDATE public.members SET avatar_id = $1, avatar_crop = $2 WHERE id = $3`,
       ['11111111-1111-4111-8111-111111111111', JSON.stringify({ x: 0, y: 0, zoom: 1.75 }), 'member-1'],
       undefined

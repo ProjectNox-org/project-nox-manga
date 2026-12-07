@@ -13,16 +13,16 @@ vi.mock('$lib/server/session-cache', async (importOriginal) => {
   return { ...actual, resolveSessionData: mocks.resolveSessionData };
 });
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    withYugabyteReadSession: async (_env: any, cb: (env: any) => any) => cb(_env)
+    withPostgresReadSession: async (_env: any, cb: (env: any) => any) => cb(_env)
   };
 });
 
 import { handle } from '../src/hooks.server';
-import { signSessionJwt } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt } from '../src/lib/server/postgres-auth';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';

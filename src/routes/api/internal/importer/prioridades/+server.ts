@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { isSiteStaffRole } from '$lib/role-labels';
 import { computePriorityProgress } from '$lib/importer-priority';
@@ -99,7 +99,7 @@ export const GET = async ({ locals, platform }: any) => {
   }
   try {
     const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, 'prioridades', 10_000, async () => {
-      const { rows } = await executeYugabyteSql(SQL, [], platform?.env);
+      const { rows } = await executePostgresSql(SQL, [], platform?.env);
       const enriched = rows.map((r: any) => {
         if (!r.queue) return r;
         const ratePerMin = Number(r.global_ch_per_min || 0);

@@ -22,14 +22,14 @@ let port = 0;
 const captured: Array<{ path: string; body: any; headers: any }> = [];
 let reply = { status: 201, body: { messageId: 'local-stub' } };
 
-const { withYugabyteTransaction } = await import('../src/lib/server/yugabyte');
+const { withPostgresTransaction } = await import('../src/lib/server/postgres');
 const outbox = await import('../src/lib/server/account-email-outbox');
 
 suite('outbox to Brevo at the HTTP boundary (local HTTP stub)', () => {
   let pool: pg.Pool;
   const users = ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'];
   const enqueue = (userId: string, fp: string) =>
-    withYugabyteTransaction(env, (client) =>
+    withPostgresTransaction(env, (client) =>
       outbox.enqueueAccountEmailNotice(client, { userId, oldEmail: 'old@example.com', newEmail: 'new@example.com', fingerprint: fp })
     );
 

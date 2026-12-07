@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
+  executePostgresSql: vi.fn(),
   sendBrevoEmail: vi.fn(),
   sendSenderEmail: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: mocks.executeYugabyteSql }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: mocks.executePostgresSql }));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
 vi.mock('$lib/server/providers/sender', () => ({ sendSenderEmail: mocks.sendSenderEmail }));
 vi.mock('$lib/server/email-templates', () => ({
@@ -24,7 +24,7 @@ const scanId = 'bbbbbbbb-0000-4000-8000-000000000002';
 
 describe('notification email outbox routing', () => {
   beforeEach(() => {
-    mocks.executeYugabyteSql.mockReset();
+    mocks.executePostgresSql.mockReset();
     mocks.sendBrevoEmail.mockReset();
     mocks.sendSenderEmail.mockReset();
   });
@@ -32,7 +32,7 @@ describe('notification email outbox routing', () => {
   it('writes preserved scan pipeline emails to the YSQL outbox and dispatches via Sender (Rule I)', async () => {
     const queued: Record<string, any> = {};
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('FROM auth.users') || sql.includes('FROM public."user"')) {
         return { rows: [{ email: 'typer@example.test', name: 'Typer' }] };
       }
@@ -79,7 +79,7 @@ describe('notification email outbox routing', () => {
     );
 
     expect(created).toMatchObject({ notificationId: 'notification-1', emailQueued: true, outboxId: 'outbox-1' });
-    expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO public.scan_email_outbox_ysql'),
       expect.arrayContaining(['email:notification-1', 'STAGE_READY', 'sender']),
       expect.anything()
@@ -97,7 +97,7 @@ describe('notification email outbox routing', () => {
   });
 
   it('keeps reader NEW_CHAPTER in-app only with zero outbox writes and zero provider calls', async () => {
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('INSERT INTO public.notifications')) {
         return { rows: [{ id: 'notification-reader-1' }] };
       }
@@ -116,7 +116,7 @@ describe('notification email outbox routing', () => {
     );
 
     expect(created).toEqual({ notificationId: 'notification-reader-1', emailQueued: false, outboxId: undefined });
-    const sqlCalls = mocks.executeYugabyteSql.mock.calls.map((c) => String(c[0]));
+    const sqlCalls = mocks.executePostgresSql.mock.calls.map((c) => String(c[0]));
     expect(sqlCalls.some((s) => s.includes('scan_email_outbox_ysql'))).toBe(false);
     expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
     expect(mocks.sendSenderEmail).not.toHaveBeenCalled();

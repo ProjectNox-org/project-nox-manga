@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isSiteAdminRole } from '$lib/role-labels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -13,19 +13,19 @@ export const GET = async ({ locals, params, platform }: any) => {
   try {
     const env = platform?.env;
     const [member, bySource, awards] = await Promise.all([
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT m.id, m.username, m.display_name, COALESCE(m.xp, 0) AS xp, COALESCE(m.season_xp, 0) AS season_xp,
                 COALESCE(m.lifetime_xp, 0) AS lifetime_xp, m.is_test, COALESCE(ar.suspended, false) AS suspended
            FROM public.members m LEFT JOIN public.access_roles ar ON ar.user_id = m.id WHERE m.id = $1::uuid`,
         [params.id],
         env
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT source, count(*)::int AS count, sum(amount)::bigint AS total FROM public.xp_awards WHERE user_id = $1::uuid GROUP BY source ORDER BY source`,
         [params.id],
         env
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT a.id, a.source, a.amount, a.work_id, w.title AS work_title, a.chapter_id, a.ref_id, a.created_at
            FROM public.xp_awards a LEFT JOIN public.works w ON w.id = a.work_id
           WHERE a.user_id = $1::uuid ORDER BY a.created_at DESC, a.id DESC LIMIT 100`,

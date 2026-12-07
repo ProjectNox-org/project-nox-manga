@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: vi.fn(), withYugabyteReadSession: vi.fn() }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: vi.fn(), withPostgresReadSession: vi.fn() }));
 
 import { summarizeSourceHealth } from '../src/lib/server/importer-snapshot';
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import * as yugabyte from '../src/lib/server/yugabyte';
+import * as yugabyte from '../src/lib/server/postgres';
 import { findEligibleUsersForWorkflowStage } from '../src/lib/server/scan-pipeline-notifications';
 
 describe('RAW workflow stage role boundary (no Clean/Redraw substring leak)', () => {
@@ -28,7 +28,7 @@ describe('RAW workflow stage role boundary (no Clean/Redraw substring leak)', ()
       }
     ];
 
-    const spy = vi.spyOn(yugabyte, 'executeYugabyteSql');
+    const spy = vi.spyOn(yugabyte, 'executePostgresSql');
     try {
       spy.mockResolvedValueOnce({ rows: baseRows, rowCount: baseRows.length } as any);
       const strictRecipients = await findEligibleUsersForWorkflowStage('scan-1', 'wf-raw', 'raw');

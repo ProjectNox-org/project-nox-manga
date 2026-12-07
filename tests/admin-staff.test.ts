@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn()
+  executePostgresSql: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql
 }));
 
 import { load, actions } from '../src/routes/admin/staff/+page.server.js';
@@ -47,7 +47,7 @@ describe('/admin/staff PageServerLoad & Actions', () => {
       }
     ];
 
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: mockStaffRows, rowCount: 1 });
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: mockStaffRows, rowCount: 1 });
 
     const adminLocals = {
       user: { id: 'admin-uuid' },
@@ -76,7 +76,7 @@ describe('/admin/staff PageServerLoad & Actions', () => {
       }
     ];
 
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: mockStaffRows, rowCount: 1 });
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: mockStaffRows, rowCount: 1 });
 
     const adminLocals = {
       user: { id: 'admin-uuid' },

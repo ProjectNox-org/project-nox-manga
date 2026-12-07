@@ -5,7 +5,7 @@ import {
   adminAuxPanelFlights,
   withSingleFlightCache
 } from '$lib/server/admin-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteStaffRole } from '$lib/role-labels';
 
 export const load = async ({ locals, platform }: any) => {
@@ -20,13 +20,13 @@ export const load = async ({ locals, platform }: any) => {
     async () => {
       // A failed query must not look like an empty shop (owners_count 0 would turn archive into delete).
       const [itemsRes, inventoryCountsRes, purchasesRes] = await Promise.all([
-        executeYugabyteSql(`SELECT * FROM public.shop_items ORDER BY order_index ASC;`, [], platform?.env),
-        executeYugabyteSql(
+        executePostgresSql(`SELECT * FROM public.shop_items ORDER BY order_index ASC;`, [], platform?.env),
+        executePostgresSql(
           `SELECT item_id, count(*)::int AS cnt FROM public.member_inventory GROUP BY item_id;`,
           [],
           platform?.env
         ),
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT count(*)::int AS total,
                   count(*) FILTER (WHERE acquired_at >= now() - interval '7 days')::int AS last7d,
                   count(DISTINCT user_id)::int AS buyers

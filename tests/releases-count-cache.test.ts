@@ -23,7 +23,7 @@ describe('public release counts', () => {
   it('reuses a kind count across requests, normalizes case and refreshes after the existing TTL', async () => {
     vi.useFakeTimers();
     mock.query.mockResolvedValue({ rows: [{ count: '42' }], rowCount: 1 });
-    const { fetchReleasesWorksCountFromYugabyte: count } = await import('../src/lib/server/yugabyte');
+    const { fetchReleasesWorksCountFromPostgres: count } = await import('../src/lib/server/postgres');
     const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' } };
     expect(await count(env, 'manga')).toBe(42);
     expect(await count(env, 'MANGA')).toBe(42);
@@ -38,7 +38,7 @@ describe('public release counts', () => {
 
   it('does not cache failed queries or the existing empty-count fallback', async () => {
     mock.query.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ rows: [{ count: '0' }], rowCount: 1 }).mockResolvedValueOnce({ rows: [{ count: '7' }], rowCount: 1 });
-    const { fetchReleasesWorksCountFromYugabyte: count } = await import('../src/lib/server/yugabyte');
+    const { fetchReleasesWorksCountFromPostgres: count } = await import('../src/lib/server/postgres');
     const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' } };
     await expect(count(env, 'MANGA')).rejects.toThrow('unavailable');
     expect(await count(env, 'MANGA')).toBe(9430);

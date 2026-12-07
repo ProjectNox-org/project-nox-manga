@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteStaffRole } from '$lib/role-labels';
 
 export const GET = async ({ url, locals, platform }: any) => {
@@ -14,7 +14,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   }
 
   try {
-    const res = await executeYugabyteSql(`
+    const res = await executePostgresSql(`
       SELECT *
       FROM importer_chapter_manifest
       WHERE work_id = $1

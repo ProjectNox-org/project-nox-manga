@@ -755,7 +755,7 @@
               >
                 <div class="popover-item-content">
                   <span class="item-title">Dados Reais ({realPublishedItems.length})</span>
-                  <span class="item-desc">Registros oficiais da scan no YugabyteDB</span>
+                  <span class="item-desc">Registros oficiais da scan no banco de dados</span>
                 </div>
                 {#if fixtureMode === 'REAL'}
                   <Check size={14} class="check-selected-ico" />

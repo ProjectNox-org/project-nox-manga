@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth } from '$lib/server/mihon';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const GET = async ({ request, platform }: any) => {
   const auth = await verifyMihonAuth(request, platform?.env);
@@ -10,13 +10,13 @@ export const GET = async ({ request, platform }: any) => {
 
   const userId = auth.user.id;
   const [memberRes, unlockedRes, totalRes, pendingRes] = await Promise.all([
-    executeYugabyteSql<{ xp: number; season_xp: number; lifetime_xp: number }>(
+    executePostgresSql<{ xp: number; season_xp: number; lifetime_xp: number }>(
       `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp, COALESCE(lifetime_xp, 0)::int AS lifetime_xp
        FROM public.members WHERE id = $1 LIMIT 1;`,
       [userId],
       platform?.env
     ),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT ma.achievement_id, ma.unlocked_at, a.title, a.description, a.category, a.rarity, a.xp_reward
        FROM public.member_achievements ma
        JOIN public.achievements a ON a.id = ma.achievement_id
@@ -25,12 +25,12 @@ export const GET = async ({ request, platform }: any) => {
       [userId],
       platform?.env
     ),
-    executeYugabyteSql<{ cnt: number }>(
+    executePostgresSql<{ cnt: number }>(
       `SELECT count(*)::int AS cnt FROM public.achievements WHERE retired_at IS NULL;`,
       [],
       platform?.env
     ),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT e.id, e.achievement_id, a.title, e.xp, e.created_at
        FROM public.achievement_unlock_events e
        JOIN public.achievements a ON a.id = e.achievement_id

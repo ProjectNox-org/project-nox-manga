@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import {
   commitBatchChapterMedia,
   deleteTelegramObject,
@@ -16,13 +16,14 @@ import { openStagedZipLoader, type CentralZipEntry, type StagedPageRef } from '$
 import { invalidateHomePublicCache } from '$lib/server/home-cache';
 import { invalidateLancamentosCache } from '$lib/server/lancamentos-cache';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
+import { releaseStorageBudget, validateSafeStagingSubpath } from '$lib/server/storage-admission';
 
 const DEFAULT_STAGING_ROOT = '/srv/project-nox/private-storage/manual-uploads';
 const MAX_CONCURRENT_JOBS = 2;
 const CHAPTER_CONCURRENCY = 4;
 const PAGE_CONCURRENCY = 8;
 const MAX_GLOBAL_UPLOAD_INFLIGHT = 18;
-const STALE_STAGING_MS = 6 * 60 * 60 * 1000;
+const STALE_STAGING_MS = 24 * 60 * 60 * 1000;
 const CANCEL_CHECK_CACHE_MS = 2_500;
 const MAX_RATE_LIMIT_RETRIES = 5;
 
@@ -118,19 +119,34 @@ export async function cleanupJobStagingDir(stagingPath: string | null | undefine
 export async function purgeExpiredManualStagingDirs(): Promise<void> {
   const roots = [resolveManualUploadRootDir(), path.join(os.tmpdir(), 'nox-manual-uploads')];
   const cutoff = Date.now() - STALE_STAGING_MS;
+  const activeStatuses = new Set(['UPLOADING', 'PLANNING', 'AWAITING_CONFIRM', 'QUEUED', 'PROCESSING']);
   for (const root of roots) {
     const entries = await fsp.readdir(root, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const full = path.join(root, entry.name);
-      const stat = await fsp.stat(full).catch(() => null);
-      if (!stat || stat.mtimeMs > cutoff) continue;
-      const row = await executeYugabyteSql<{ status: string }>(
-        `SELECT status FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      let full: string;
+      try {
+        full = validateSafeStagingSubpath(root, entry.name);
+      } catch {
+        continue;
+      }
+      const stat = await fsp.lstat(full).catch(() => null);
+      if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || stat.mtimeMs > cutoff) continue;
+      // Fail-closed: if PostgreSQL cannot be queried, never infer abandonment.
+      const row = await executePostgresSql<{ status: string; last_at: string | null }>(
+        `SELECT status, COALESCE(finished_at, updated_at, created_at)::text AS last_at
+         FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
         [entry.name]
       ).catch(() => null);
-      const status = row?.rows?.[0]?.status;
-      if (!status || !['QUEUED', 'PROCESSING'].includes(status)) {
+      if (!row) continue;
+      const jobRow = row.rows?.[0];
+      if (!jobRow) {
+        await cleanupJobStagingDir(full);
+        continue;
+      }
+      if (activeStatuses.has(jobRow.status)) continue;
+      const lastAtMs = jobRow.last_at ? Date.parse(jobRow.last_at) : stat.mtimeMs;
+      if (!Number.isFinite(lastAtMs) || lastAtMs <= cutoff) {
         await cleanupJobStagingDir(full);
       }
     }
@@ -156,7 +172,7 @@ export function ensureManualUploadWorkerBooted(): void {
   if (bootedRecovery) return;
   bootedRecovery = true;
   void (async () => {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.manual_upload_jobs
        SET status = 'QUEUED', updated_at = now()
        WHERE status = 'PROCESSING'`
@@ -171,7 +187,7 @@ export function ensureManualUploadWorkerBooted(): void {
 
 async function pumpQueue(): Promise<void> {
   while (activeJobIds.size < MAX_CONCURRENT_JOBS) {
-    const claim = await withYugabyteTransaction(undefined, async (client) => {
+    const claim = await withPostgresTransaction(undefined, async (client) => {
       const res = await client.query(
         `SELECT * FROM public.manual_upload_jobs
          WHERE status = 'QUEUED'
@@ -227,7 +243,7 @@ async function isJobCanceled(jobId: string): Promise<boolean> {
   if (cached && now - cached.at < CANCEL_CHECK_CACHE_MS) {
     return cached.canceled;
   }
-  const res = await executeYugabyteSql<{ status: string }>(
+  const res = await executePostgresSql<{ status: string }>(
     `SELECT status FROM public.manual_upload_jobs WHERE id = $1::uuid LIMIT 1`,
     [jobId]
   ).catch(() => null);
@@ -277,21 +293,21 @@ async function uploadSliceWithRetry(options: {
 
 async function cleanupOrphanMediaIds(mediaIds: string[]): Promise<void> {
   if (!mediaIds.length) return;
-  await executeYugabyteSql(`DELETE FROM public.media_locations WHERE media_id = ANY($1::uuid[])`, [mediaIds]).catch(() => {});
-  await executeYugabyteSql(`DELETE FROM public.media_records WHERE id = ANY($1::uuid[])`, [mediaIds]).catch(() => {});
-  await executeYugabyteSql(`DELETE FROM public.media WHERE id = ANY($1::uuid[])`, [mediaIds]).catch(() => {});
+  await executePostgresSql(`DELETE FROM public.media_locations WHERE media_id = ANY($1::uuid[])`, [mediaIds]).catch(() => {});
+  await executePostgresSql(`DELETE FROM public.media_records WHERE id = ANY($1::uuid[])`, [mediaIds]).catch(() => {});
+  await executePostgresSql(`DELETE FROM public.media WHERE id = ANY($1::uuid[])`, [mediaIds]).catch(() => {});
 }
 
 async function runJob(job: ManualJobRow): Promise<void> {
   let loader: Awaited<ReturnType<typeof openStagedZipLoader>> | null = null;
   try {
-    const workCheck = await executeYugabyteSql<{ ok: boolean }>(
+    const workCheck = await executePostgresSql<{ ok: boolean }>(
       `SELECT (cover_id IS NOT NULL AND length(trim(synopsis)) > 0) AS ok
        FROM public.works WHERE id = $1::uuid LIMIT 1`,
       [job.work_id]
     );
     if (!workCheck.rows?.[0]?.ok) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.manual_upload_jobs
          SET status = 'FAILED', error_message = $2, finished_at = now(), updated_at = now()
          WHERE id = $1`,
@@ -309,7 +325,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
     const planMapRaw = JSON.parse(await fsp.readFile(planJsonPath, 'utf8')) as StagedChapterPlanFile[];
     const planByChapterId = new Map(planMapRaw.map((item) => [item.chapterRowId, item]));
 
-    const chRes = await executeYugabyteSql<{
+    const chRes = await executePostgresSql<{
       id: string;
       source_label: string;
       display_number: string | null;
@@ -334,7 +350,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
 
     await runPool(chapters, CHAPTER_CONCURRENCY, async (ch) => {
       if (await isJobCanceled(job.id)) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_job_chapters SET status = 'CANCELED', finished_at = now(), updated_at = now() WHERE id = $1`,
           [ch.id]
         );
@@ -342,11 +358,11 @@ async function runJob(job: ManualJobRow): Promise<void> {
       }
 
       if (ch.action === 'skip' || ch.action === 'conflict') {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_job_chapters SET status = 'SKIPPED', finished_at = now(), updated_at = now() WHERE id = $1`,
           [ch.id]
         );
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_jobs
            SET processed_chapters = processed_chapters + 1, skipped_chapters = skipped_chapters + 1, updated_at = now()
            WHERE id = $1`,
@@ -355,20 +371,20 @@ async function runJob(job: ManualJobRow): Promise<void> {
         return;
       }
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.manual_upload_job_chapters SET status = 'PROCESSING', started_at = now(), updated_at = now() WHERE id = $1`,
         [ch.id]
       );
 
       const staged = planByChapterId.get(ch.id);
       if (!staged || !staged.pages.length || !ch.canonical_chapter_key || !ch.chapter_order_key || !ch.display_number) {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_job_chapters
            SET status = 'FAILED', error_message = 'Metadados ou páginas do capítulo ausentes.', finished_at = now(), updated_at = now()
            WHERE id = $1`,
           [ch.id]
         );
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_jobs
            SET processed_chapters = processed_chapters + 1, failed_chapters = failed_chapters + 1, updated_at = now()
            WHERE id = $1`,
@@ -420,7 +436,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
             completedPages += 1;
             if (completedPages - lastReportedPages >= 8 || completedPages === stream!.length) {
               lastReportedPages = completedPages;
-              await executeYugabyteSql(
+              await executePostgresSql(
                 `UPDATE public.manual_upload_job_chapters SET processed_pages = GREATEST(processed_pages, $2), updated_at = now() WHERE id = $1`,
                 [ch.id, completedPages]
               ).catch(() => {});
@@ -434,7 +450,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
           throw new Error('Nenhuma página convertida para o capítulo.');
         }
 
-        const outcome = await withYugabyteTransaction(undefined, async (client) => {
+        const outcome = await withPostgresTransaction(undefined, async (client) => {
           const curRes = await client.query(
             `SELECT c.id, c.published_at,
                     COALESCE((SELECT COUNT(*)::int FROM public.pages p WHERE p.chapter_id = c.id), 0) AS page_count
@@ -590,13 +606,13 @@ async function runJob(job: ManualJobRow): Promise<void> {
           await Promise.allSettled(
             uploadedItems.map((it) => deleteTelegramObject(it.botReference, it.chatId, it.messageId))
           );
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.manual_upload_job_chapters
              SET status = 'SKIPPED', result_chapter_id = $2, finished_at = now(), updated_at = now()
              WHERE id = $1`,
             [ch.id, outcome.chapterId]
           );
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.manual_upload_jobs
              SET processed_chapters = processed_chapters + 1, skipped_chapters = skipped_chapters + 1, updated_at = now()
              WHERE id = $1`,
@@ -610,20 +626,20 @@ async function runJob(job: ManualJobRow): Promise<void> {
         await cleanupOrphanMediaIds(uploadedItems.map((i) => i.id));
         const rawMsg = (err as Error)?.message || '';
         if (rawMsg === 'JOB_CANCELED') {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.manual_upload_job_chapters SET status = 'CANCELED', finished_at = now(), updated_at = now() WHERE id = $1`,
             [ch.id]
           );
           return;
         }
         console.error('MANUAL_UPLOAD_CHAPTER_ERROR', ch.id, rawMsg);
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_job_chapters
            SET status = 'FAILED', error_message = $2, finished_at = now(), updated_at = now()
            WHERE id = $1`,
           [ch.id, sanitizeWorkerError(err, 'Erro interno ao processar capítulo.')]
         );
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.manual_upload_jobs
            SET processed_chapters = processed_chapters + 1, failed_chapters = failed_chapters + 1, updated_at = now()
            WHERE id = $1`,
@@ -634,7 +650,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
       }
     });
 
-    const summaryRes = await executeYugabyteSql<{
+    const summaryRes = await executePostgresSql<{
       status: string;
       failed_chapters: number;
       published_chapters: number;
@@ -656,13 +672,13 @@ async function runJob(job: ManualJobRow): Promise<void> {
             : 'COMPLETED';
 
     if (Number(summary?.published_chapters || 0) + Number(summary?.replaced_chapters || 0) > 0) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.works SET published = true, updated_at = now() WHERE id = $1::uuid`,
         [job.work_id]
       ).catch(() => {});
       if (Number(summary?.published_chapters || 0) > 0) {
         const pubCnt = Number(summary?.published_chapters || 0);
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key)
            SELECT l.user_id, 'chapter',
                   w.title || ': ' || $2::int || CASE WHEN $2::int = 1 THEN ' novo capítulo disponível.' ELSE ' novos capítulos disponíveis.' END,
@@ -677,7 +693,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
     }
 
     await flushPendingShardStats().catch(() => {});
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.manual_upload_jobs
        SET status = $2, finished_at = now(), updated_at = now()
        WHERE id = $1 AND status <> 'CANCELED'`,
@@ -689,7 +705,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
     invalidateObraAuxCache(job.work_id);
   } catch (fatal) {
     console.error('MANUAL_UPLOAD_JOB_ERROR', job.id, (fatal as Error)?.message || fatal);
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.manual_upload_jobs
        SET status = 'FAILED', error_message = $2, finished_at = now(), updated_at = now()
        WHERE id = $1 AND status <> 'CANCELED'`,
@@ -697,6 +713,7 @@ async function runJob(job: ManualJobRow): Promise<void> {
     ).catch(() => {});
   } finally {
     if (loader) await loader.close();
+    releaseStorageBudget(`manual-job:${job.id}`);
     await cleanupJobStagingDir(job.staging_path);
   }
 }

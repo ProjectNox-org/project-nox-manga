@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export interface RecipientIdentityFields {
   displayName?: string | null;
@@ -76,7 +76,7 @@ export async function resolveRecipientContact(
   let hasMemberColumns = false;
 
   try {
-    const authRes = await executeYugabyteSql<{
+    const authRes = await executePostgresSql<{
       email?: string | null;
       display_name?: string | null;
       username?: string | null;
@@ -119,7 +119,7 @@ export async function resolveRecipientContact(
 
   if (!email) {
     try {
-      const authFallback = await executeYugabyteSql<{ email?: string | null }>(
+      const authFallback = await executePostgresSql<{ email?: string | null }>(
         'SELECT email FROM auth.users WHERE id = $1 LIMIT 1',
         [userId],
         platformEnv
@@ -132,7 +132,7 @@ export async function resolveRecipientContact(
 
   if (!email) {
     try {
-      const legacyRes = await executeYugabyteSql<{
+      const legacyRes = await executePostgresSql<{
         email?: string | null;
         display_name?: string | null;
         username?: string | null;
@@ -167,7 +167,7 @@ export async function resolveRecipientContact(
 
   if (!hasMemberColumns && !name) {
     try {
-      const memRes = await executeYugabyteSql<{
+      const memRes = await executePostgresSql<{
         display_name?: string | null;
         username?: string | null;
       }>(

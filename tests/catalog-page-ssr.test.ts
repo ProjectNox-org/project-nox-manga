@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ fetchCatalog: vi.fn() }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchCatalogFromYugabyte: mocks.fetchCatalog
+vi.mock('$lib/server/postgres', () => ({
+  fetchCatalogFromPostgres: mocks.fetchCatalog
 }));
 
 vi.mock('$lib/server/resilience', () => ({

@@ -1,7 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import { MEMBER_PAGE_SIZE, pageNumber, pageLink } from '$lib/pagination';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const load = async ({ locals, params, url, platform }: any) => {
   if (!locals.user) redirect(303, '/entrar');
@@ -22,7 +22,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
   try {
     if (['biblioteca', 'favoritos'].includes(params.area)) {
       const isFav = params.area === 'favoritos';
-      const ybRes = await executeYugabyteSql(
+      const ybRes = await executePostgresSql(
         `SELECT l.user_id, l.work_id, l.status, l.favorite, l.following, l.updated_at,
                 to_jsonb(w.*) AS works,
                 count(*) OVER() AS full_count
@@ -39,7 +39,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
       libraryData = ybRes.rows || [];
       libraryCount = libraryData.length > 0 ? parseInt(libraryData[0].full_count || '0', 10) : 0;
     } else if (params.area === 'historico') {
-      const ybRes = await executeYugabyteSql(
+      const ybRes = await executePostgresSql(
         `SELECT r.user_id, r.chapter_id, c.work_id, r.page, r.max_page, r.completed_at, r.updated_at,
                 c.id AS chapter_catalog_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
                 c.canonical_chapter_key, c.chapter_order_key, c.title AS chapter_title,
@@ -60,7 +60,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
       historyData = ybRes.rows || [];
       historyCount = historyData.length > 0 ? parseInt(historyData[0].full_count || '0', 10) : 0;
     } else if (params.area === 'notificacoes') {
-      const ybRes = await executeYugabyteSql(
+      const ybRes = await executePostgresSql(
         `SELECT n.*, count(*) OVER() AS full_count
          FROM notifications n
          WHERE n.user_id = $1
@@ -88,7 +88,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
 
   if (area === 'perfil') {
     try {
-      const perfRes = await executeYugabyteSql(
+      const perfRes = await executePostgresSql(
         `SELECT 
           (SELECT count(*) FROM reading WHERE user_id = $1 AND completed_at IS NOT NULL) AS completed,
           (SELECT count(*) FROM library l JOIN works w ON w.id = l.work_id WHERE l.user_id = $1 AND w.published = true) AS library_total,
@@ -109,7 +109,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
   let unreadCount = 0;
   if (params.area === 'notificacoes') {
     try {
-      const unreadRes = await executeYugabyteSql<{ count: string }>(
+      const unreadRes = await executePostgresSql<{ count: string }>(
         `SELECT count(*)::int AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL;`,
         [locals.user.id],
         platform?.env

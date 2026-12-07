@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const heartbeatSchema = z.object({
   chapterId: z.string().uuid(),
@@ -20,7 +20,7 @@ export const POST = async ({ locals, request, platform }: any) => {
     return json({ error: 'Payload de leitura inválido.' }, { status: 400 });
   }
 
-  const res = await executeYugabyteSql<{ result: any }>(
+  const res = await executePostgresSql<{ result: any }>(
     `SELECT public.record_reading_heartbeat($1::uuid, $2::uuid, $3::text, $4::int, 'web') AS result;`,
     [locals.user.id, body.chapterId, body.sessionToken, body.page],
     platform?.env

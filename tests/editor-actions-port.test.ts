@@ -7,8 +7,8 @@ let dbEditorialVersion = 1;
 let shopExists = true;
 let workGone = false;
 let storedSlug = 't';
-vi.mock('$lib/server/yugabyte', () => ({
-  withYugabyteTransaction: async (_env: any, fn: any) =>
+vi.mock('$lib/server/postgres', () => ({
+  withPostgresTransaction: async (_env: any, fn: any) =>
     fn({
       query: async (sql: string, params: any[] = []) => {
         queries.push(sql);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const fetchCatalog = vi.hoisted(() => vi.fn());
-vi.mock('../src/lib/server/yugabyte', () => ({ fetchCatalogFromYugabyte: fetchCatalog }));
+vi.mock('../src/lib/server/postgres', () => ({ fetchCatalogFromPostgres: fetchCatalog }));
 import { load } from '../src/routes/catalogo/+page.server';
 
 function request(query: string) {

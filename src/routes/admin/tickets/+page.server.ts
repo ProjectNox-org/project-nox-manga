@@ -1,6 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import { decidePartnerRequest } from '$lib/server/scan-partner-review';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { parsePartnerRequestMeta } from '$lib/scans';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
@@ -116,7 +116,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         }
         params.push(REPORTS_PAGE + 1);
         query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
+        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
         rawReports = res.rows.slice(0, REPORTS_PAGE);
         const last = rawReports[rawReports.length - 1];
         reportsNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
@@ -149,7 +149,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           }
         }
         query += ` ORDER BY p.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
+        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
         rawScans = res.rows;
       }
 
@@ -209,7 +209,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         }
         params.push(REPORTS_PAGE + 1);
         query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
+        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
         rawModeration = res.rows.slice(0, REPORTS_PAGE);
         const last = rawModeration[rawModeration.length - 1];
         moderationNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
@@ -290,7 +290,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           query += ` AND (s.name ILIKE $${params.length} OR w.title ILIKE $${params.length} OR m.username ILIKE $${params.length} OR m.display_name ILIKE $${params.length})`;
         }
         query += ` ORDER BY r.created_at DESC LIMIT 100;`;
-        const res = await executeYugabyteSql(query, params, platform?.env).catch(failed);
+        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
         rawWorkRequests = res.rows || [];
 
         // Current links (what revoke / set responsible act on) and the latest link decisions as history.
@@ -301,13 +301,13 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
           linkWhere = ` WHERE s.name ILIKE $1 OR w.title ILIKE $1`;
         }
         const [linksRes, histRes] = await Promise.all([
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, ws.created_at, w.title AS work_title, w.slug AS work_slug, s.name AS scan_name, s.slug AS scan_slug
                FROM public.work_scans ws JOIN public.works w ON w.id = ws.work_id JOIN public.scans s ON s.id = ws.scan_id${linkWhere}
               ORDER BY w.title, ws.is_primary DESC, s.name LIMIT 200`,
             linkParams, platform?.env
           ).catch(failed),
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT a.id, a.action, a.created_at, a.metadata, w.title AS work_title, s.name AS scan_name, m.username AS actor_username
                FROM public.audit_log a
                LEFT JOIN public.works w ON w.id::text = a.metadata->>'work_id'
@@ -324,9 +324,9 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
       // 5. Overall counts for badges and stats
       const [allReportsRes, allScansRes, allWorkRequestsRes] = await Promise.all([
-        executeYugabyteSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed),
-        isAdmin ? executeYugabyteSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] }),
-        isSiteManager ? executeYugabyteSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] })
+        executePostgresSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed),
+        isAdmin ? executePostgresSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] }),
+        isSiteManager ? executePostgresSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] })
       ]);
 
       const allReportsMeta = allReportsRes.rows || [];
@@ -496,7 +496,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
       const parentCommentsMap = new Map<string, any>();
       if (parentCommentIds.length > 0) {
-        const parentRes = await executeYugabyteSql(
+        const parentRes = await executePostgresSql(
           `SELECT 
              c.id, c.body, c.removed, c.created_at,
              CASE WHEN m.id IS NOT NULL THEN json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name, 'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop) ELSE NULL END AS author
@@ -518,7 +518,7 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
 
       const suspendedMap = new Map<string, boolean>();
       if (userIdsToCheck.length > 0) {
-        const roleRes = await executeYugabyteSql(
+        const roleRes = await executePostgresSql(
           `SELECT user_id, suspended FROM public.access_roles WHERE user_id = ANY($1::uuid[]);`,
           [userIdsToCheck],
           platform?.env
@@ -644,7 +644,7 @@ export const actions: Actions = {
       return fail(400, { error: 'Status ou id inválidos.' });
     }
 
-    const repRes = await executeYugabyteSql(
+    const repRes = await executePostgresSql(
       `SELECT id, reporter_id, target_type, assigned_to, status, resolved_by, resolved_at, resolution_notes
          FROM public.reports WHERE id = $1 AND deleted_at IS NULL LIMIT 1;`,
       [reportId],
@@ -684,7 +684,7 @@ export const actions: Actions = {
 
     // Reopening (closed → open) clears the verdict on the row; the previous verdict stays in the audit event.
     const reopening = CLOSED_REPORT_STATUSES.includes(rep.status) && !CLOSED_REPORT_STATUSES.includes(newStatus);
-    const updated = await executeYugabyteSql(
+    const updated = await executePostgresSql(
       `UPDATE public.reports
        SET status = $1,
            resolution_notes = COALESCE($2, resolution_notes),
@@ -711,7 +711,7 @@ export const actions: Actions = {
     if (rep?.reporter_id && rep.status !== newStatus) {
       try {
         const statusLabel = newStatus === 'RESOLVIDO' ? 'resolvido' : newStatus === 'EM_ANALISE' ? 'em análise' : newStatus === 'REJEITADO' ? 'encerrado' : 'atualizado';
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key)
            VALUES ($1, 'report', $2, '/notificacoes', $3)
            ON CONFLICT DO NOTHING;`,
@@ -740,7 +740,7 @@ export const actions: Actions = {
       return fail(400, { error: 'Requisição inválida.' });
     }
 
-    const repsRes = await executeYugabyteSql(
+    const repsRes = await executePostgresSql(
       `SELECT id, reporter_id, assigned_to FROM public.reports WHERE id = ANY($1::uuid[]);`,
       [reportIds],
       platform?.env
@@ -775,7 +775,7 @@ export const actions: Actions = {
       assignedAt = new Date().toISOString();
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.reports
        SET status = $1,
            resolution_notes = COALESCE($2, resolution_notes),
@@ -797,7 +797,7 @@ export const actions: Actions = {
         const statusLabel = newStatus === 'RESOLVIDO' ? 'resolvido' : newStatus === 'EM_ANALISE' ? 'em análise' : newStatus === 'REJEITADO' ? 'encerrado' : 'atualizado';
         for (const r of reps) {
           if (r.reporter_id) {
-            await executeYugabyteSql(
+            await executePostgresSql(
               `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key)
                VALUES ($1, 'report', $2, '/notificacoes', $3)
                ON CONFLICT DO NOTHING;`,
@@ -823,7 +823,7 @@ export const actions: Actions = {
       return fail(400, { error: 'Prioridade ou ticket inválidos.' });
     }
     try {
-      const { rows } = await executeYugabyteSql(
+      const { rows } = await executePostgresSql(
         `UPDATE public.reports r SET priority = $1, updated_at = now()
            FROM (SELECT id, priority AS old FROM public.reports WHERE id = $2 AND deleted_at IS NULL FOR UPDATE) o
           WHERE r.id = o.id AND o.old IS DISTINCT FROM $1
@@ -852,14 +852,14 @@ export const actions: Actions = {
     const assigneeId = String(form.get('assigneeId') || '');
     if (!UUID_RE.test(reportId) || !UUID_RE.test(assigneeId)) return fail(400, { error: 'Ticket ou responsável inválidos.' });
 
-    const staff = await executeYugabyteSql(
+    const staff = await executePostgresSql(
       `SELECT 1 FROM public.access_roles WHERE user_id = $1 AND role = ANY($2::text[]) AND NOT COALESCE(suspended, false)`,
       [assigneeId, ['ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR']],
       platform?.env
     );
     if (!staff.rows[0]) return fail(400, { error: 'Essa pessoa não é Staff ativa do site.' });
 
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `UPDATE public.reports r
           SET assigned_to = $1, assigned_at = now(), updated_at = now(),
               status = CASE WHEN r.status = 'NOVO' THEN 'EM_ANALISE' ELSE r.status END
@@ -907,7 +907,7 @@ export const actions: Actions = {
     if (!body || body.length > REPORT_MESSAGE_MAX) {
       return fail(400, { error: `Escreva entre 1 e ${REPORT_MESSAGE_MAX} caracteres.` });
     }
-    const rep = await executeYugabyteSql(
+    const rep = await executePostgresSql(
       `SELECT reporter_id, target_type FROM public.reports WHERE id = $1 AND deleted_at IS NULL`,
       [reportId],
       platform?.env
@@ -918,7 +918,7 @@ export const actions: Actions = {
     }
     let messageId: string;
     try {
-      const ins = await executeYugabyteSql(
+      const ins = await executePostgresSql(
         `INSERT INTO public.report_messages (report_id, author_id, visibility, body) VALUES ($1, $2, $3, $4) RETURNING id;`,
         [reportId, locals.user.id, visibility, body],
         platform?.env
@@ -932,7 +932,7 @@ export const actions: Actions = {
     // Only public replies reach the reporter (in-app; this kind has no e-mail). Internal notes never leave the panel.
     if (visibility === 'PUBLIC' && rep.rows[0].reporter_id) {
       const preview = body.length > 200 ? body.slice(0, 199) + '…' : body;
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.notifications (user_id, kind, body, href, dedupe_key) VALUES ($1, 'report', $2, '/notificacoes', $3)
          ON CONFLICT DO NOTHING;`,
         [rep.rows[0].reporter_id, `A equipe respondeu ao seu relatório: ${preview}`, `report:${reportId}:msg:${messageId}`],
@@ -950,7 +950,7 @@ export const actions: Actions = {
     const body = String(form.get('body') || '').trim();
     if (!UUID_RE.test(messageId)) return fail(400, { error: 'Mensagem inválida.' });
     if (!body || body.length > REPORT_MESSAGE_MAX) return fail(400, { error: `Escreva entre 1 e ${REPORT_MESSAGE_MAX} caracteres.` });
-    const cur = await executeYugabyteSql(
+    const cur = await executePostgresSql(
       `SELECT m.report_id, m.author_id, m.body, m.created_at, m.deleted_at, r.status
          FROM public.report_messages m JOIN public.reports r ON r.id = m.report_id WHERE m.id = $1`,
       [messageId],
@@ -962,7 +962,7 @@ export const actions: Actions = {
       return fail(403, { error: 'Só quem escreveu pode editar, até 15 minutos depois e com o ticket aberto.' });
     }
     // The window is re-checked in the UPDATE so a request that crosses the deadline cannot slip through.
-    const upd = await executeYugabyteSql(
+    const upd = await executePostgresSql(
       `UPDATE public.report_messages SET body = $1, edited_at = now()
         WHERE id = $2 AND author_id = $3 AND deleted_at IS NULL AND created_at > now() - interval '15 minutes' RETURNING id;`,
       [body, messageId, locals.user.id],
@@ -983,7 +983,7 @@ export const actions: Actions = {
     if (!UUID_RE.test(messageId)) return fail(400, { error: 'Mensagem inválida.' });
     const isAdmin = isSiteAdminRole(locals.role);
     // Soft delete: authors remove their own messages, Líder/Moderador any; the text is kept in the audit event.
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `UPDATE public.report_messages m SET deleted_at = now(), deleted_by = $2
          FROM (SELECT id, body AS old_body FROM public.report_messages WHERE id = $1 FOR UPDATE) o
         WHERE m.id = o.id AND m.deleted_at IS NULL AND (m.author_id = $2 OR $3::boolean)
@@ -1017,7 +1017,7 @@ export const actions: Actions = {
     }
 
     // 1. Fetch current request to know candidate details & meta
-    const reqRes = await executeYugabyteSql(
+    const reqRes = await executePostgresSql(
       `SELECT * FROM public.scan_partner_requests WHERE id = $1 LIMIT 1;`,
       [requestId],
       platform?.env
@@ -1092,7 +1092,7 @@ export const actions: Actions = {
     if (!UUID_RE.test(attachmentId)) return fail(400, { error: 'Anexo inválido.' });
     if (form.get('confirm') !== 'EXCLUIR') return fail(400, { error: 'Confirme a exclusão digitando EXCLUIR.' });
     if (reason.length < 3 || reason.length > 500) return fail(400, { error: 'Explique o motivo (3 a 500 caracteres).' });
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `UPDATE public.report_attachments SET deleted_at = now(), deleted_by = $2
         WHERE id = $1 AND deleted_at IS NULL
       RETURNING report_id, original_filename, checksum, size;`,
@@ -1145,7 +1145,7 @@ export const actions: Actions = {
     try {
       // One transaction with row locks: two moderators deciding the same report serialize, and the
       // second sees the closed status (409) instead of overwriting the first verdict.
-      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+      outcome = await withPostgresTransaction(platform?.env, async (client): Promise<Outcome> => {
         let rep: any = null;
         if (reportId) {
           rep = (await client.query(
@@ -1310,7 +1310,7 @@ export const actions: Actions = {
     }
 
     if (ticketType === 'scan') {
-      const scanRes = await executeYugabyteSql(
+      const scanRes = await executePostgresSql(
         `SELECT id, assigned_to FROM public.scan_partner_requests WHERE id = $1 LIMIT 1;`,
         [ticketId],
         platform?.env
@@ -1324,7 +1324,7 @@ export const actions: Actions = {
 
       // The owner check is repeated inside the UPDATE: Postgres re-checks it on the locked row, so of two
       // operators claiming at once only one wins (B-037). ADMIN may take over a claimed ticket.
-      const claimed = await executeYugabyteSql(
+      const claimed = await executePostgresSql(
         `UPDATE public.scan_partner_requests SET assigned_to = $1, assigned_at = now()
          WHERE id = $2 AND (assigned_to IS NULL OR assigned_to = $1 OR $3::boolean);`,
         [locals.user.id, ticketId, isAdmin],
@@ -1335,7 +1335,7 @@ export const actions: Actions = {
       }
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_claim', $2, $3::jsonb);`,
           [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan' })],
           platform?.env
@@ -1348,7 +1348,7 @@ export const actions: Actions = {
       const ids = ticketId.split(',').map(s => s.trim()).filter(Boolean);
       if (ids.length === 0) return fail(400, { message: 'Nenhum ID de relatório fornecido.' });
 
-      const repsRes = await executeYugabyteSql(
+      const repsRes = await executePostgresSql(
         `SELECT id, assigned_to, status FROM public.reports WHERE id = ANY($1::uuid[]);`,
         [ids],
         platform?.env
@@ -1362,7 +1362,7 @@ export const actions: Actions = {
         return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
       }
 
-      const claimed = await executeYugabyteSql(
+      const claimed = await executePostgresSql(
         `UPDATE public.reports
          SET assigned_to = $1,
              assigned_at = now(),
@@ -1377,7 +1377,7 @@ export const actions: Actions = {
       }
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_claim', $2, $3::jsonb);`,
           [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids })],
           platform?.env
@@ -1405,7 +1405,7 @@ export const actions: Actions = {
     const isAdmin = isSiteAdminRole(locals.role); // Líder or Moderador
 
     if (ticketType === 'scan') {
-      const scanRes = await executeYugabyteSql(
+      const scanRes = await executePostgresSql(
         `SELECT id, assigned_to FROM public.scan_partner_requests WHERE id = $1 LIMIT 1;`,
         [ticketId],
         platform?.env
@@ -1417,14 +1417,14 @@ export const actions: Actions = {
         return fail(403, { message: 'Você não tem permissão para liberar o ticket de outro operador.' });
       }
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_partner_requests SET assigned_to = NULL, assigned_at = NULL WHERE id = $1;`,
         [ticketId],
         platform?.env
       );
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_release', $2, $3::jsonb);`,
           [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan' })],
           platform?.env
@@ -1437,7 +1437,7 @@ export const actions: Actions = {
       const ids = ticketId.split(',').map(s => s.trim()).filter(Boolean);
       if (ids.length === 0) return fail(400, { message: 'Nenhum ID de relatório fornecido.' });
 
-      const repsRes = await executeYugabyteSql(
+      const repsRes = await executePostgresSql(
         `SELECT id, assigned_to, status FROM public.reports WHERE id = ANY($1::uuid[]);`,
         [ids],
         platform?.env
@@ -1451,7 +1451,7 @@ export const actions: Actions = {
         return fail(403, { message: 'Você não tem permissão para liberar o ticket de outro operador.' });
       }
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.reports
          SET assigned_to = NULL,
              assigned_at = NULL,
@@ -1463,7 +1463,7 @@ export const actions: Actions = {
       );
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_release', $2, $3::jsonb);`,
           [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids })],
           platform?.env
@@ -1496,7 +1496,7 @@ export const actions: Actions = {
     }
 
     if (ticketType === 'scan') {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_partner_requests
          SET deleted_at = now(), deleted_by = $1, deletion_reason = $2
          WHERE id = $3;`,
@@ -1505,7 +1505,7 @@ export const actions: Actions = {
       );
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_delete', $2, $3::jsonb);`,
           [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan', reason })],
           platform?.env
@@ -1518,7 +1518,7 @@ export const actions: Actions = {
       const ids = ticketId.split(',').map(s => s.trim()).filter(Boolean);
       if (ids.length === 0) return fail(400, { message: 'Nenhum ID informado para exclusão.' });
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.reports
          SET deleted_at = now(), deleted_by = $1, deletion_reason = $2
          WHERE id = ANY($3::uuid[]);`,
@@ -1527,7 +1527,7 @@ export const actions: Actions = {
       );
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_delete', $2, $3::jsonb);`,
           [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids, reason })],
           platform?.env
@@ -1563,7 +1563,7 @@ export const actions: Actions = {
     type Outcome = { ok: true; req: any; isPrimary: boolean } | { ok: false; status: number; message: string };
     let outcome: Outcome;
     try {
-      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+      outcome = await withPostgresTransaction(platform?.env, async (client): Promise<Outcome> => {
         const head = (await client.query(`SELECT work_id FROM public.scan_project_requests WHERE id = $1::uuid`, [requestId])).rows[0];
         if (!head) return { ok: false, status: 404, message: 'Solicitação de obra não encontrada.' };
         await client.query(`SELECT pg_advisory_xact_lock(hashtext('work_scans:' || $1::text))`, [head.work_id]);
@@ -1678,7 +1678,7 @@ export const actions: Actions = {
     } | { ok: false; status: number; message: string };
     let outcome: Outcome;
     try {
-      outcome = await withYugabyteTransaction(platform?.env, async (client): Promise<Outcome> => {
+      outcome = await withPostgresTransaction(platform?.env, async (client): Promise<Outcome> => {
         await client.query(`SELECT pg_advisory_xact_lock(hashtext('work_scans:' || $1::text))`, [workId]);
         const link = (await client.query(
           `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, w.title, s.name AS scan_name

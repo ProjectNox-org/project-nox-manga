@@ -1,4 +1,4 @@
-import { invalidateMediaMetadataCache, executeYugabyteSql } from './yugabyte';
+import { invalidateMediaMetadataCache, executePostgresSql } from './postgres';
 
 export type RevocationPurgeState =
   | 'PURGE_REQUESTED'
@@ -1154,18 +1154,18 @@ export async function revokeMedia(
         options.platformEnv?.HYPERDRIVE ||
         options.platformEnv?.NOX_STORAGE_BRIDGE_TOKEN ||
         (typeof process !== 'undefined' && process.env?.NOX_STORAGE_BRIDGE_TOKEN) ||
-        (typeof process !== 'undefined' && (executeYugabyteSql as any)?._isMockFunction)
+        (typeof process !== 'undefined' && (executePostgresSql as any)?._isMockFunction)
       );
       if (hasDbConfig) {
         try {
           if (targetAccessClass) {
-            await executeYugabyteSql(
+            await executePostgresSql(
               `UPDATE public.media SET status = $1, access_class = $2 WHERE id = $3;`,
               [targetStatus, targetAccessClass, mediaId],
               options.platformEnv
             );
           } else {
-            await executeYugabyteSql(
+            await executePostgresSql(
               `UPDATE public.media SET status = $1 WHERE id = $2;`,
               [targetStatus, mediaId],
               options.platformEnv
@@ -1455,18 +1455,18 @@ export async function unrevokeMedia(
       options.platformEnv?.HYPERDRIVE ||
       options.platformEnv?.NOX_STORAGE_BRIDGE_TOKEN ||
       (typeof process !== 'undefined' && process.env?.NOX_STORAGE_BRIDGE_TOKEN) ||
-      (typeof process !== 'undefined' && (executeYugabyteSql as any)?._isMockFunction)
+      (typeof process !== 'undefined' && (executePostgresSql as any)?._isMockFunction)
     );
     if (hasDbConfig) {
       try {
         if (options.accessClass) {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.media SET status = $1, access_class = $2 WHERE id = $3;`,
             ['ACTIVE', options.accessClass, mediaId],
             options.platformEnv
           );
         } else {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.media SET status = 'ACTIVE' WHERE id = $1;`,
             [mediaId],
             options.platformEnv

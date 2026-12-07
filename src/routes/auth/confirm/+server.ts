@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { verifySessionJwtAny } from '$lib/server/yugabyte-auth';
+import { executePostgresSql } from '$lib/server/postgres';
+import { verifySessionJwtAny } from '$lib/server/postgres-auth';
 import { recoveryFingerprint } from '$lib/server/account-security';
 
 export const GET = async ({ url, cookies, platform }: any) => {
@@ -26,7 +26,7 @@ export const GET = async ({ url, cookies, platform }: any) => {
     if (verified && verified.sub && verified.type === type) {
       if (type === 'signup') {
         try {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE auth.users SET email_confirmed_at = now() WHERE id = $1 AND email_confirmed_at IS NULL;`,
             [verified.sub],
             platform?.env
@@ -42,7 +42,7 @@ export const GET = async ({ url, cookies, platform }: any) => {
 
       if (type === 'recovery') {
         try {
-          const userRes = await executeYugabyteSql(
+          const userRes = await executePostgresSql(
             `SELECT encrypted_password, updated_at FROM auth.users WHERE id = $1 LIMIT 1;`,
             [verified.sub],
             platform?.env

@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { withTimeout } from '$lib/server/resilience';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const startTime = Date.now();
 
@@ -27,7 +27,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }: any) => {
   // Bounded DB probe with 1000ms strict timeout against authoritative YugabyteDB
   try {
     const probeRes = await withTimeout(
-      executeYugabyteSql('SELECT id FROM works LIMIT 1;', [], platform?.env),
+      executePostgresSql('SELECT id FROM works LIMIT 1;', [], platform?.env),
       1000,
       null,
       'health_db_probe'

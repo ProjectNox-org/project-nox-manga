@@ -4,18 +4,18 @@ import { z } from 'zod';
 import { claimInvite } from '$lib/server/invites';
 import { createNotification } from '$lib/server/notifications';
 import {
-  authenticateWithYugabyte,
+  authenticateWithPostgres,
   parseLoginIdentifier,
-  registerWithYugabyte,
+  registerWithPostgres,
   resolveCanonicalLoginTarget,
   setAuthCookie,
   getAuthSecret,
   signSessionJwt,
   verifySessionJwtAny
-} from '$lib/server/yugabyte-auth';
+} from '$lib/server/postgres-auth';
 import { createSessionRow, decryptSecret, hashRecoveryCode, recoveryFingerprint, RECOVERY_FP_SQL } from '$lib/server/account-security';
 import { verifyTotp } from '$lib/server/totp';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { sendTransactionalEmail } from '$lib/server/email-service';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName } from '$lib/server/recipient-identity';
@@ -95,7 +95,7 @@ export const actions = {
     if (intent === 'verify_2fa') {
       const pending = cookies.get('nox-2fa-pending');
       if (!pending) return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
-      const payload = await (await import('$lib/server/yugabyte-auth')).verifySessionJwt(pending, getAuthSecret(platform?.env));
+      const payload = await (await import('$lib/server/postgres-auth')).verifySessionJwt(pending, getAuthSecret(platform?.env));
       if (!payload || (payload as any).type !== '2fa') return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
       const twoFaRate = await authRate('verify_2fa', String(payload.sub || ''));
       if (twoFaRate === 'limited') {
@@ -104,14 +104,14 @@ export const actions = {
       if (twoFaRate === 'unavailable') {
         return fail(503, { message: 'Não foi possível verificar a solicitação. Tente novamente mais tarde.' });
       }
-      const totp = (await executeYugabyteSql(`SELECT * FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL`, [payload.sub], platform?.env)).rows[0];
+      const totp = (await executePostgresSql(`SELECT * FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL`, [payload.sub], platform?.env)).rows[0];
       if (!totp || (totp.locked_until && new Date(totp.locked_until) > new Date())) return fail(400, { message: 'Autenticação em duas etapas bloqueada temporariamente.' });
       const code = String(f.get('code') || '');
       let step = null;
       try { step = verifyTotp(decryptSecret(totp.secret, platform?.env), code, { lastUsedStep: totp.last_used_step }); } catch { /* malformed stored secret */ }
       // Consume the TOTP step atomically so a replayed code cannot mint twice.
       if (step !== null) {
-        const claimed = await executeYugabyteSql(
+        const claimed = await executePostgresSql(
           `UPDATE public.member_totp SET last_used_step=$2, failed_attempts=0, locked_until=NULL
            WHERE user_id=$1 AND (last_used_step IS NULL OR last_used_step < $2) RETURNING user_id`,
           [payload.sub, step],
@@ -121,7 +121,7 @@ export const actions = {
       }
       let recovery = false;
       if (step === null && code) {
-        const claimed = await executeYugabyteSql(
+        const claimed = await executePostgresSql(
           `UPDATE public.member_recovery_codes SET used_at=now()
            WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL RETURNING code_hash`,
           [payload.sub, hashRecoveryCode(payload.sub, code)],
@@ -129,7 +129,7 @@ export const actions = {
         );
         recovery = Boolean(claimed.rows?.[0]);
         if (recovery) {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.member_totp SET failed_attempts=0, locked_until=NULL WHERE user_id=$1`,
             [payload.sub],
             platform?.env
@@ -137,10 +137,10 @@ export const actions = {
         }
       }
       if (step === null && !recovery) {
-        await executeYugabyteSql(`UPDATE public.member_totp SET failed_attempts=failed_attempts+1, locked_until=CASE WHEN failed_attempts+1 >= 5 THEN now()+interval '15 minutes' ELSE locked_until END WHERE user_id=$1`, [payload.sub], platform?.env);
+        await executePostgresSql(`UPDATE public.member_totp SET failed_attempts=failed_attempts+1, locked_until=CASE WHEN failed_attempts+1 >= 5 THEN now()+interval '15 minutes' ELSE locked_until END WHERE user_id=$1`, [payload.sub], platform?.env);
         return fail(400, { message: 'Código inválido.' });
       }
-      const user = (await executeYugabyteSql(`SELECT id,email,raw_user_meta_data,email_confirmed_at FROM auth.users WHERE id=$1`, [payload.sub], platform?.env)).rows[0];
+      const user = (await executePostgresSql(`SELECT id,email,raw_user_meta_data,email_confirmed_at FROM auth.users WHERE id=$1`, [payload.sub], platform?.env)).rows[0];
       if (!user) return fail(400, { message: 'A confirmação em duas etapas expirou. Entre novamente.' });
       const now = Math.floor(Date.now()/1000), exp = now + 60 * 60 * 24 * 30, sessionId = crypto.randomUUID();
       const token = await signSessionJwt({ aud:'authenticated', sub:user.id, email:user.email, role:'authenticated', exp, iat:now, session_id:sessionId, token_use:'session' }, getAuthSecret(platform?.env));
@@ -191,7 +191,7 @@ export const actions = {
                WHERE LOWER(m.username) = LOWER($1)
                LIMIT 1;`;
         const resendParam = parsedResend.kind === 'email' ? parsedResend.email : parsedResend.handle;
-        const userRes = await executeYugabyteSql(
+        const userRes = await executePostgresSql(
           resendQuerySql,
           [resendParam],
           platform?.env
@@ -265,7 +265,7 @@ export const actions = {
           };
         }
       } catch (ybErr: any) {
-        console.warn('[AUTH_RESEND_YUGABYTE_WARN]', ybErr?.code || ybErr?.name || 'db_error');
+        console.warn('[AUTH_RESEND_POSTGRES_WARN]', ybErr?.code || ybErr?.name || 'db_error');
         return fail(503, {
           unconfirmed: mode === 'entrar',
           email,
@@ -327,9 +327,9 @@ export const actions = {
       let authError: any = null;
 
       // 1. Authoritative direct YugabyteDB authentication (email or @handle)
-      const ybResult = await authenticateWithYugabyte(email, password, platform?.env);
+      const ybResult = await authenticateWithPostgres(email, password, platform?.env);
        if (ybResult.success && ybResult.session) {
-         const twoFactor = (await executeYugabyteSql(`SELECT 1 FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL LIMIT 1`, [ybResult.session.user.id], platform?.env)).rows[0];
+         const twoFactor = (await executePostgresSql(`SELECT 1 FROM public.member_totp WHERE user_id=$1 AND enabled_at IS NOT NULL LIMIT 1`, [ybResult.session.user.id], platform?.env)).rows[0];
          const isSecure = isSecureRequest(url);
          if (twoFactor) {
            const now = Math.floor(Date.now() / 1000);
@@ -399,7 +399,7 @@ export const actions = {
 
       // 1. Authoritative direct YugabyteDB registration
       const registrationData = { username: handleValidation.username };
-      const ybReg = await registerWithYugabyte(email, password, registrationData.username, displayName, platform?.env);
+      const ybReg = await registerWithPostgres(email, password, registrationData.username, displayName, platform?.env);
       if (ybReg.success && ybReg.user) {
         try {
           const secret = getAuthSecret(platform?.env);
@@ -458,7 +458,7 @@ export const actions = {
     }
     if (mode === 'recuperar') {
       try {
-        const userRes = await executeYugabyteSql(
+        const userRes = await executePostgresSql(
           `SELECT u.id, u.email, u.encrypted_password, u.updated_at,
                   NULLIF(BTRIM(m.display_name), '') AS display_name,
                   NULLIF(LTRIM(BTRIM(m.username), '@'), '') AS username,
@@ -515,7 +515,7 @@ export const actions = {
           });
         }
       } catch (ybRecErr) {
-        console.warn('[AUTH_RECOVERY_YUGABYTE_WARN]', ybRecErr);
+        console.warn('[AUTH_RECOVERY_POSTGRES_WARN]', ybRecErr);
       }
 
 
@@ -540,7 +540,7 @@ export const actions = {
 
       let outcome: 'ok' | 'expired';
       try {
-        outcome = await withYugabyteTransaction(platform?.env, async (client) => {
+        outcome = await withPostgresTransaction(platform?.env, async (client) => {
           const fp = String((payload as any).fp || '');
           if (!fp) return 'expired';
           const updated = await client.query(
@@ -557,7 +557,7 @@ export const actions = {
           return 'ok';
         });
       } catch (ybErr) {
-        console.error('[YUGABYTE_PASSWORD_UPDATE_ERROR]', ybErr);
+        console.error('[POSTGRES_PASSWORD_UPDATE_ERROR]', ybErr);
         return fail(503, { message: 'Não foi possível alterar a senha agora. Tente novamente em instantes.' });
       }
 

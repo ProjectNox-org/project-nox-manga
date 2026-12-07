@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 import { adminAuxPanelCache } from '$lib/server/admin-cache';
 import { findOverlap, SEASON_RULES_DEFAULT, SEASONS_LOCK_SQL, validateSeasonInput } from '$lib/server/seasons-admin';
 
@@ -11,7 +11,7 @@ export const POST = async ({ locals, request, platform }: any) => {
   const v = validateSeasonInput(body);
   if (!v.ok) return json({ error: v.error }, { status: 400 });
   try {
-    const out = await withYugabyteTransaction(platform?.env, async (client) => {
+    const out = await withPostgresTransaction(platform?.env, async (client) => {
       await client.query(SEASONS_LOCK_SQL);
       const clash = await findOverlap(client, v.value, null);
       if (clash) return { status: 409, body: { error: `O período se sobrepõe à temporada "${clash.name}".` } };

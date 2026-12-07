@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 const queries: string[] = [];
 let rows: Record<string, any[]> = {};
-vi.mock('$lib/server/yugabyte', () => ({
-  withYugabyteTransaction: async (_env: any, fn: any) =>
+vi.mock('$lib/server/postgres', () => ({
+  withPostgresTransaction: async (_env: any, fn: any) =>
     fn({
       query: async (sql: string) => {
         queries.push(sql);

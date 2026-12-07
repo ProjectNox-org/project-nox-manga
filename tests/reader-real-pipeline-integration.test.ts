@@ -18,13 +18,13 @@ vi.mock('$lib/server/storage-router', () => ({
   deduceMangaShardFromFileId: () => null
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchMediaMetadataFromYugabyte: vi.fn(async (id: string) => {
+vi.mock('$lib/server/postgres', () => ({
+  fetchMediaMetadataFromPostgres: vi.fn(async (id: string) => {
     mocks.sqlCallCount++;
     mocks.hyperdriveCallCount++;
     return mocks.mediaStore.get(id) || null;
   }),
-  executeYugabyteSql: vi.fn(async (sql: string, params: any[]) => {
+  executePostgresSql: vi.fn(async (sql: string, params: any[]) => {
     mocks.sqlCallCount++;
     mocks.hyperdriveCallCount++;
     if (sql.includes('SELECT age_status FROM members')) {
@@ -48,9 +48,9 @@ vi.mock('$lib/server/yugabyte', () => ({
     }
     return { rows: [], rowCount: 0 };
   }),
-  withYugabyteReadSession: vi.fn(async (_env, fn) => fn(_env)),
+  withPostgresReadSession: vi.fn(async (_env, fn) => fn(_env)),
   invalidateMediaMetadataCache: vi.fn(),
-  invalidateYugabyteLkgPrefix: vi.fn()
+  invalidatePostgresLkgPrefix: vi.fn()
 }));
 
 import { GET as getPublicMediaRoute } from '../src/routes/media/[id]/+server';

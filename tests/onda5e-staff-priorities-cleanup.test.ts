@@ -4,9 +4,9 @@ import path from 'node:path';
 
 const queryLog: { sql: string; params: any[] }[] = [];
 
-vi.mock('$lib/server/yugabyte', () => {
+vi.mock('$lib/server/postgres', () => {
   return {
-    executeYugabyteSql: vi.fn(async (sql: string, params: any[] = []) => {
+    executePostgresSql: vi.fn(async (sql: string, params: any[] = []) => {
       queryLog.push({ sql, params });
       // Return one COMPLETED row (no CANCELLED rows since SQL filters them)
       if (sql.includes('FROM public.importer_staff_requests r')) {

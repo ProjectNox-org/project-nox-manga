@@ -1,4 +1,4 @@
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateAdminStaffCache } from '$lib/server/admin-cache';
 import * as notificationsModule from '$lib/server/notifications';
@@ -155,7 +155,7 @@ export async function setMemberSiteRoleAndAudit(params: {
   const { actorId, actorRole, targetUserId, requestedRole, reason, platformEnv } = params;
 
   try {
-    const result = await withYugabyteTransaction(platformEnv, async (client) => {
+    const result = await withPostgresTransaction(platformEnv, async (client) => {
       const targetCheck = await client.query(
         `SELECT m.id, ar.role AS current_role, COALESCE(ar.suspended, false) AS suspended
          FROM public.members m
@@ -291,7 +291,7 @@ export async function setMemberSuspensionAndAudit(params: {
   platformEnv?: any;
 }): Promise<{ ok: true; suspended: boolean } | { ok: false; status: number; error: string }> {
   try {
-    const result = await withYugabyteTransaction(params.platformEnv, (client) => applyMemberSuspension(client, params));
+    const result = await withPostgresTransaction(params.platformEnv, (client) => applyMemberSuspension(client, params));
     if (result.ok) {
       invalidateMemberSuspension(params.targetUserId);
       const createNotif = (notificationsModule as any).createNotification;
@@ -398,7 +398,7 @@ export async function applyMemberSuspension(
 
 export async function loadRecentRoleAuditLogs(limit = 20, platformEnv?: any, memberId?: string) {
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT al.id, al.action, al.created_at, al.metadata,
               actor.username AS actor_username, actor.display_name AS actor_display_name,
               target.username AS target_username, target.display_name AS target_display_name

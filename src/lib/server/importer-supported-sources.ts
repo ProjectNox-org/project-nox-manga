@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 // Every source the Importer knows (importer_sources), with its public domain and one real work link (or the work id the
 // link must contain) taken from importer_work_mappings, so staff see what can be prioritized by link.
@@ -33,6 +33,6 @@ export function toSupportedSource(r: any): SupportedSource {
 }
 
 export async function loadSupportedSources(env: any): Promise<SupportedSource[]> {
-  const { rows } = await executeYugabyteSql(SQL, [], env);
+  const { rows } = await executePostgresSql(SQL, [], env);
   return rows.map(toSupportedSource).filter((s: SupportedSource) => s.host);
 }

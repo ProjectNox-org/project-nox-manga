@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 
 const snapshots = new Map<string, { timestamp: number; payload: any }>();
 const inFlight = new Map<string, Promise<any>>();
@@ -8,14 +8,14 @@ const ADMIN_STALE_TTL_MS = 180_000;
 
 
 const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform | undefined) => {
-  return await withYugabyteReadSession(
+  return await withPostgresReadSession(
     platform?.env,
     async (sessionEnv) => {
       // A failed query yields null (shown as "—") and is never cached; it used to become 0 (B02-023).
       let metricsFailed = false;
       const safeSql = async (sql: string, params: unknown[] = []): Promise<any[] | null> => {
         try {
-          const res = await executeYugabyteSql(sql, params, sessionEnv);
+          const res = await executePostgresSql(sql, params, sessionEnv);
           return res.rows || [];
         } catch (err: any) {
           metricsFailed = true;

@@ -6,17 +6,17 @@ vi.mock('$lib/server/reader-editorial', () => ({
   readerPreviewTarget: vi.fn(),
   readerPreviewWork: vi.fn()
 }));
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    fetchFullWorkPageFromYugabyte: vi.fn(async () => ({
+    fetchFullWorkPageFromPostgres: vi.fn(async () => ({
       work: { id: 'work', slug: 'story', title: 'Story', synopsis: '', aliases: [], published: true },
       chapters: [{ id: 'chapter', work_id: 'work', number: 64, published_at: '2026-09-07' }],
       tags: [],
       rating: { rating: 5, total_votes: 1 }
     })),
-    executeYugabyteSql: vi.fn(async (sql: string) => {
+    executePostgresSql: vi.fn(async (sql: string) => {
       if (sql.includes('FROM comments') && sql.includes('chapter_id IS NULL')) {
         return {
           rows: [
@@ -67,8 +67,8 @@ describe('moderated comments on public pages', () => {
   });
   it('parses stringified JSON auxiliary payload safely without crashing or losing scans', async () => {
     invalidateObraAuxCache();
-    const yugabyteModule = await import('../src/lib/server/yugabyte');
-    const sqlMock = vi.mocked(yugabyteModule.executeYugabyteSql);
+    const yugabyteModule = await import('../src/lib/server/postgres');
+    const sqlMock = vi.mocked(yugabyteModule.executePostgresSql);
     const prevImpl = sqlMock.getMockImplementation();
     sqlMock.mockImplementation(async (sql: string, params?: any[], env?: any) => {
       if (sql.includes('FROM comments') && sql.includes('chapter_id IS NULL')) {
@@ -100,8 +100,8 @@ describe('moderated comments on public pages', () => {
   });
   it('recovers gracefully when comments payload is malformed JSON without discarding metrics or scans', async () => {
     invalidateObraAuxCache();
-    const yugabyteModule = await import('../src/lib/server/yugabyte');
-    const sqlMock = vi.mocked(yugabyteModule.executeYugabyteSql);
+    const yugabyteModule = await import('../src/lib/server/postgres');
+    const sqlMock = vi.mocked(yugabyteModule.executePostgresSql);
     const prevImpl = sqlMock.getMockImplementation();
     sqlMock.mockImplementation(async (sql: string, params?: any[], env?: any) => {
       if (sql.includes('FROM comments') && sql.includes('chapter_id IS NULL')) {

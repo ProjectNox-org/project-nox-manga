@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 // B-005: a failed read must be named in unavailableParts instead of silently becoming zeros.
 const seen: string[] = [];
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string) => {
     seen.push(sql);
     if (/importer_lite_tasks/.test(sql) && /RETRY/.test(sql)) throw new Error('canceling statement due to statement timeout');
     if (/importer_heartbeat|importer_runtime_state|key\s*=/.test(sql)) return { rows: [] };
     return { rows: [] };
   },
-  withYugabyteReadSession: async (env: any, fn: any) => fn(env),
+  withPostgresReadSession: async (env: any, fn: any) => fn(env),
 }));
 
 import { loadSnapshot } from '../src/lib/server/importer-snapshot';

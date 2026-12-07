@@ -2,8 +2,9 @@ import { json, error } from '@sveltejs/kit';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { editor } from '$lib/server/db';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
-import { ensureJobStagingDir, ensureManualUploadWorkerBooted } from '$lib/server/manual-upload-worker';
+import { executePostgresSql } from '$lib/server/postgres';
+import { ensureJobStagingDir, ensureManualUploadWorkerBooted, resolveManualUploadRootDir } from '$lib/server/manual-upload-worker';
+import { releaseStorageBudget, reserveStorageBudget, StorageCapacityError } from '$lib/server/storage-admission';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_CHUNK_SIZE = 16 * 1024 * 1024;
@@ -24,7 +25,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   const workId = (url.searchParams.get('workId') || '').trim();
   if (!UUID_RE.test(workId)) error(400, 'workId inválido.');
 
-  const res = await executeYugabyteSql(
+  const res = await executePostgresSql(
     `SELECT ${JOB_PUBLIC_COLUMNS},
             COALESCE(
               (SELECT json_agg(
@@ -78,7 +79,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     error(400, 'Tamanho do arquivo fora do limite permitido (máx. 1 GB).');
   }
 
-  const workCheck = await executeYugabyteSql<{ id: string; cover_id: string | null; has_syn: boolean }>(
+  const workCheck = await executePostgresSql<{ id: string; cover_id: string | null; has_syn: boolean }>(
     `SELECT id, cover_id, (length(trim(coalesce(synopsis, ''))) > 0) AS has_syn
      FROM public.works WHERE id = $1::uuid LIMIT 1`,
     [workId],
@@ -90,7 +91,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     error(400, 'Preencha a capa e a sinopse da obra antes de importar capítulos.');
   }
 
-  const activeRes = await executeYugabyteSql<{ user_cnt: number; global_cnt: number }>(
+  const activeRes = await executePostgresSql<{ user_cnt: number; global_cnt: number }>(
     `SELECT
        COUNT(*) FILTER (WHERE created_by = $1::uuid)::int AS user_cnt,
        COUNT(*)::int AS global_cnt
@@ -108,15 +109,34 @@ export const POST = async ({ request, locals, platform }: any) => {
   }
 
   const jobId = crypto.randomUUID();
-  const dir = await ensureJobStagingDir(jobId);
+  const rootDir = resolveManualUploadRootDir();
+  try {
+    await reserveStorageBudget({
+      reservationId: `manual-job:${jobId}`,
+      rootDir,
+      compressedBytes: Math.trunc(sizeBytes)
+    });
+  } catch (err) {
+    if (err instanceof StorageCapacityError) {
+      error(507, err.message);
+    }
+    throw err;
+  }
 
-  await executeYugabyteSql(
-    `INSERT INTO public.manual_upload_jobs
-       (id, work_id, created_by, mode, conflict_mode, status, source_filename, source_size_bytes, uploaded_bytes, staging_path)
-     VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'UPLOADING', $6, $7, 0, $8)`,
-    [jobId, workId, userId, mode, conflictMode, path.basename(filename), Math.trunc(sizeBytes), dir],
-    platform?.env
-  );
+  try {
+    const dir = await ensureJobStagingDir(jobId);
+
+    await executePostgresSql(
+      `INSERT INTO public.manual_upload_jobs
+         (id, work_id, created_by, mode, conflict_mode, status, source_filename, source_size_bytes, uploaded_bytes, staging_path)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, 'UPLOADING', $6, $7, 0, $8)`,
+      [jobId, workId, userId, mode, conflictMode, path.basename(filename), Math.trunc(sizeBytes), dir],
+      platform?.env
+    );
+  } catch (err) {
+    releaseStorageBudget(`manual-job:${jobId}`);
+    throw err;
+  }
 
   return json({ jobId, chunkSize: DEFAULT_CHUNK_SIZE }, { status: 201 });
 };

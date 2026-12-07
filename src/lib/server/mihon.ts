@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export async function hashToken(token: string): Promise<string> {
   const buffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
@@ -72,7 +72,7 @@ export async function verifyMihonAuth(request: Request, platformEnv?: any): Prom
 
   // 2. Authoritative ACID database verification (guarantees global, multi-isolate, synchronous revocation without stale cache)
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT t.id, t.user_id, t.expires_at, t.revoked,
               m.id AS member_id, m.username, m.age_status, m.xp, m.is_test
        FROM public.mihon_tokens t
@@ -121,7 +121,7 @@ export async function generateMihonToken(userId: string, deviceName = 'Mihon App
   expiresDate.setDate(expiresDate.getDate() + 180); // 180 days validity
   const expiresAt = expiresDate.toISOString();
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.mihon_tokens (user_id, token_hash, token_type, device_name, expires_at)
      VALUES ($1, $2, 'access', $3, $4::timestamptz);`,
     [userId, hash, deviceName, expiresAt],

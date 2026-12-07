@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { fetchTagsFromYugabyte } from '$lib/server/yugabyte';
+import { fetchTagsFromPostgres } from '$lib/server/postgres';
 
 /**
  * The catalogue's filter list is deliberately loaded outside the SSR document.
@@ -8,7 +8,7 @@ import { fetchTagsFromYugabyte } from '$lib/server/yugabyte';
  * option nodes into every page response.
  */
 export const GET = async ({ platform, setHeaders }: any) => {
-  const tags = await fetchTagsFromYugabyte(platform?.env);
+  const tags = await fetchTagsFromPostgres(platform?.env);
   setHeaders({
     'cache-control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
   });

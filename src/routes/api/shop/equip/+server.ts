@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import {
   getLevelFromXp,
@@ -53,7 +53,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       effectiveSlot = curated.kind.toUpperCase();
       kind = curated.kind.toUpperCase();
     } else {
-      const itemRes = await executeYugabyteSql<{ kind: string }>(
+      const itemRes = await executePostgresSql<{ kind: string }>(
         `SELECT kind FROM public.shop_items WHERE id = $1 LIMIT 1;`,
         [baseItemId],
         platform?.env
@@ -75,7 +75,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   if (!isUnequip) {
     if (effectiveSlot === 'SITE_TITLE') {
-      const roleRes = await executeYugabyteSql<{ role: string; suspended: boolean }>(
+      const roleRes = await executePostgresSql<{ role: string; suspended: boolean }>(
         `SELECT role, suspended FROM public.access_roles WHERE user_id = $1 LIMIT 1;`,
         [userId],
         platform?.env
@@ -91,7 +91,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         : itemId;
       const positionId = posMarkerIdx > 5 ? itemId.slice(posMarkerIdx + 5) : null;
 
-      const scanRes = await executeYugabyteSql<{ scan_id: string; role: string }>(
+      const scanRes = await executePostgresSql<{ scan_id: string; role: string }>(
         `SELECT sm.scan_id, sm.role
          FROM public.scan_members sm
          JOIN public.scans s ON s.id = sm.scan_id
@@ -109,7 +109,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       }
 
       if (positionId) {
-        const posRes = await executeYugabyteSql<{ position_id: string }>(
+        const posRes = await executePostgresSql<{ position_id: string }>(
           `SELECT smp.position_id
            FROM public.scan_member_positions smp
            JOIN public.scan_positions sp ON sp.id = smp.position_id
@@ -130,7 +130,7 @@ export const POST = async ({ request, locals, platform }: any) => {
       }
     } else {
       const baseItemId = itemId.includes(':') ? itemId.split(':')[0] : itemId;
-      const invRes = await executeYugabyteSql(
+      const invRes = await executePostgresSql(
         `SELECT item_id FROM public.member_inventory WHERE user_id = $1 AND item_id = $2 LIMIT 1;`,
         [userId, baseItemId],
         platform?.env
@@ -141,12 +141,12 @@ export const POST = async ({ request, locals, platform }: any) => {
       if (!allowed) {
         // Check free / progression shop_items (price_xp = 0) respecting min_level
         const [freeRes, memberXpRes] = await Promise.all([
-          executeYugabyteSql<{ price_xp: number; min_level: number }>(
+          executePostgresSql<{ price_xp: number; min_level: number }>(
             `SELECT price_xp, COALESCE(min_level, 1) AS min_level FROM public.shop_items WHERE id = $1 LIMIT 1;`,
             [baseItemId],
             platform?.env
           ),
-          executeYugabyteSql<{ xp: number; season_xp: number; lifetime_xp: number }>(
+          executePostgresSql<{ xp: number; season_xp: number; lifetime_xp: number }>(
             `SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp, COALESCE(lifetime_xp, xp, 0)::int AS lifetime_xp
              FROM public.members WHERE id = $1 LIMIT 1;`,
             [userId],
@@ -175,7 +175,7 @@ export const POST = async ({ request, locals, platform }: any) => {
         if (!allowed && effectiveSlot === 'TITLE') {
           const hof = parseHallOfFameTitleId(baseItemId);
           if (hof) {
-            const hofRes = await executeYugabyteSql(
+            const hofRes = await executePostgresSql(
               `SELECT 1 FROM public.season_winners w JOIN public.seasons s ON s.id = w.season_id
                WHERE w.user_id = $1 AND w.place = $2 AND s.number = $3 LIMIT 1;`,
               [userId, hof.place, hof.season],
@@ -192,7 +192,7 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
   }
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `UPDATE public.members SET ${targetColumn} = $1 WHERE id = $2;`,
     [finalValue, userId],
     platform?.env
@@ -200,7 +200,7 @@ export const POST = async ({ request, locals, platform }: any) => {
 
   // Synchronize comment banner if equipping profile banner or comment banner
   if (effectiveSlot === 'PROFILE_BANNER' || effectiveSlot === 'COMMENT_BANNER') {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.members SET equipped_comment_banner_id = $1, equipped_banner_id = $1 WHERE id = $2;`,
       [finalValue, userId],
       platform?.env

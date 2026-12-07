@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
 import { adminLayoutCache, adminLayoutFlights, withSingleFlightCache } from '$lib/server/admin-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
 
 const ADMIN_LAYOUT_COUNTS_TTL_MS = 30_000;
@@ -20,7 +20,7 @@ export const load = async ({ locals, platform }: any) => {
   const canEdit = isSiteStaffRole(locals.role);
   const counts = await withSingleFlightCache(adminLayoutCache, adminLayoutFlights, cacheKey, ADMIN_LAYOUT_COUNTS_TTL_MS, async () => {
     const [reportsRes, scansRes, modRes, workReqsRes] = await Promise.all([
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT count(*)::int AS cnt
          FROM public.reports
          WHERE status IN ('NOVO', 'EM_ANALISE')
@@ -30,7 +30,7 @@ export const load = async ({ locals, platform }: any) => {
       ).catch(() => ({ rows: [{ cnt: 0 }] })),
 
       isAdmin
-        ? executeYugabyteSql(
+        ? executePostgresSql(
             `SELECT count(*)::int AS cnt
              FROM public.scan_partner_requests
              WHERE status = 'PENDING';`,
@@ -40,7 +40,7 @@ export const load = async ({ locals, platform }: any) => {
         : Promise.resolve({ rows: [{ cnt: 0 }] }),
 
       canModerate
-        ? executeYugabyteSql(
+        ? executePostgresSql(
             `SELECT count(*)::int AS cnt
              FROM public.reports
              WHERE status IN ('NOVO', 'EM_ANALISE')
@@ -51,7 +51,7 @@ export const load = async ({ locals, platform }: any) => {
         : Promise.resolve({ rows: [{ cnt: 0 }] }),
 
       isSiteManager
-        ? executeYugabyteSql(
+        ? executePostgresSql(
             `SELECT count(*)::int AS cnt
              FROM public.scan_project_requests
              WHERE status = 'PENDING';`,

@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
-import { executeYugabyteSql, withYugabyteTransaction } from './yugabyte';
-import { getAuthSecret, signSessionJwt, verifySessionJwt } from './yugabyte-auth';
+import { executePostgresSql, withPostgresTransaction } from './postgres';
+import { getAuthSecret, signSessionJwt, verifySessionJwt } from './postgres-auth';
 import { enqueueAccountEmailNotice } from './account-email-outbox';
 
 const key = (env?: any) => createHash('sha256').update(`nox-totp-v1:${getAuthSecret(env)}`).digest();
@@ -24,7 +24,7 @@ export function hashRecoveryCode(userId: string, code: string): string {
   return createHash('sha256').update(`${userId}:${normalize(code)}`).digest('hex');
 }
 export async function createSessionRow(userId: string, sessionId: string, expiresAt: number | Date, userAgent: string | null, ip: string | null, env?: any) {
-  const res = await executeYugabyteSql(
+  const res = await executePostgresSql(
     `INSERT INTO public.member_sessions (id,user_id,expires_at,user_agent,ip) VALUES ($1,$2,to_timestamp($3),$4,$5) ON CONFLICT (id) DO NOTHING RETURNING id`,
     [sessionId, userId, typeof expiresAt === 'number' ? expiresAt : expiresAt.getTime() / 1000, userAgent, ip],
     env
@@ -35,7 +35,7 @@ export async function createSessionRow(userId: string, sessionId: string, expire
 }
 export async function renewSessionExpiry(userId: string, sessionId: string, expiresAtSec: number, env?: any) {
   // Atomic predicate: a concurrent revocation must win and block renewal.
-  const res = await executeYugabyteSql(
+  const res = await executePostgresSql(
     `UPDATE public.member_sessions SET expires_at = to_timestamp($3), last_seen_at = now()
      WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL AND expires_at > now()
      RETURNING id`,
@@ -58,21 +58,21 @@ export function recoveryFingerprint(row: { encrypted_password?: string | null; u
   return Number.isNaN(parsed.getTime()) ? 'initial' : parsed.toISOString();
 }
 export async function listActiveSessions(userId: string, env?: any) {
-  return (await executeYugabyteSql(`SELECT id,created_at,last_seen_at,expires_at,user_agent,ip FROM public.member_sessions WHERE user_id=$1 AND revoked_at IS NULL AND expires_at > now() ORDER BY last_seen_at DESC`, [userId], env)).rows;
+  return (await executePostgresSql(`SELECT id,created_at,last_seen_at,expires_at,user_agent,ip FROM public.member_sessions WHERE user_id=$1 AND revoked_at IS NULL AND expires_at > now() ORDER BY last_seen_at DESC`, [userId], env)).rows;
 }
 export async function revokeSession(userId: string, sessionId: string, env?: any) {
-  return executeYugabyteSql(`UPDATE public.member_sessions SET revoked_at=now() WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, [userId, sessionId], env);
+  return executePostgresSql(`UPDATE public.member_sessions SET revoked_at=now() WHERE user_id=$1 AND id=$2 AND revoked_at IS NULL`, [userId, sessionId], env);
 }
 export async function revokeAllSessions(userId: string, exceptSessionId?: string, env?: any) {
-  return executeYugabyteSql(`UPDATE public.member_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL ${exceptSessionId ? 'AND id <> $2' : ''}`, exceptSessionId ? [userId, exceptSessionId] : [userId], env);
+  return executePostgresSql(`UPDATE public.member_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL ${exceptSessionId ? 'AND id <> $2' : ''}`, exceptSessionId ? [userId, exceptSessionId] : [userId], env);
 }
 export async function isSessionActive(userId: string, sessionId: string, env?: any): Promise<boolean | null> {
-  const row = (await executeYugabyteSql(`SELECT revoked_at IS NULL AND expires_at > now() AS active FROM public.member_sessions WHERE user_id=$1 AND id=$2`, [userId, sessionId], env)).rows[0];
+  const row = (await executePostgresSql(`SELECT revoked_at IS NULL AND expires_at > now() AS active FROM public.member_sessions WHERE user_id=$1 AND id=$2`, [userId, sessionId], env)).rows[0];
   return row ? Boolean(row.active) : null;
 }
 export async function touchSessionLastSeen(userId: string, sessionId: string, env?: any): Promise<void> {
   try {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.member_sessions
        SET last_seen_at = now()
        WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL AND expires_at > now()
@@ -95,7 +95,7 @@ export const EMAIL_CHANGE_UPDATE_SQL = `UPDATE auth.users SET email = $2, update
   RETURNING id`;
 export async function applyEmailChange({ userId, newEmail, oldEmail, fingerprint }: { userId: string; newEmail: string; oldEmail: string; fingerprint: string }, env?: any): Promise<boolean> {
   try {
-    return await withYugabyteTransaction(env, async (client) => {
+    return await withPostgresTransaction(env, async (client) => {
       const res = await client.query(EMAIL_CHANGE_UPDATE_SQL, [userId, newEmail, oldEmail, fingerprint]);
       if (res.rowCount !== 1) return false;
       // Email is an authentication factor: retire every existing session in the same commit.

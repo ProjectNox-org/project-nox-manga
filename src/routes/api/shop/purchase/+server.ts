@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { CURATED_COSMETIC_ITEMS, LEGACY_UNREFURBISHED_IDS } from '$lib/cosmetics-catalog';
 
 export const POST = async ({ request, locals, platform }: any) => {
@@ -20,7 +20,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   const userId = locals.user.id;
 
   // 1. Fetch item definition from YugabyteDB
-  const itemRes = await executeYugabyteSql<{
+  const itemRes = await executePostgresSql<{
     id: string;
     name: string;
     price_xp: number;
@@ -59,7 +59,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   }
 
   // 2. Check user balance and permanent level (spending XP or seasonal resets never de-level)
-  const memberRes = await executeYugabyteSql<{ id: string; xp: number; lifetime_xp: number }>(
+  const memberRes = await executePostgresSql<{ id: string; xp: number; lifetime_xp: number }>(
     `SELECT id, COALESCE(xp, 0) AS xp, COALESCE(lifetime_xp, xp, 0) AS lifetime_xp FROM members WHERE id = $1 LIMIT 1;`,
     [userId],
     platform?.env
@@ -87,7 +87,7 @@ export const POST = async ({ request, locals, platform }: any) => {
   // 3. Insert first so duplicate clicks never deduct XP twice.
   let purchase: { alreadyOwned: true; remainingXp: number } | { alreadyOwned: false; remainingXp: number };
   try {
-    purchase = await withYugabyteTransaction(platform?.env, async (client) => {
+    purchase = await withPostgresTransaction(platform?.env, async (client) => {
       const inventoryRes = await client.query(
         `INSERT INTO member_inventory (user_id, item_id, acquired_at, origin)
          VALUES ($1, $2, NOW(), 'SHOP')

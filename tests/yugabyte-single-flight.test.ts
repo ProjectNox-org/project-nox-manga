@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { invalidateYugabyteLkgPrefix, withYugabyteLkg } from '../src/lib/server/yugabyte';
+import { invalidatePostgresLkgPrefix, withPostgresLkg } from '../src/lib/server/postgres';
 
 describe('public Yugabyte request deduplication', () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -11,10 +11,10 @@ describe('public Yugabyte request deduplication', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => now);
     let resolve!: (value: string) => void;
     const fetcher = vi.fn(() => new Promise<string>((done) => { resolve = done; }));
-    const first = withYugabyteLkg('slow-public-flight-test', fetcher, 'fallback', 1_000);
+    const first = withPostgresLkg('slow-public-flight-test', fetcher, 'fallback', 1_000);
     await Promise.resolve();
     now += 5_000;
-    const second = withYugabyteLkg('slow-public-flight-test', fetcher, 'fallback', 1_000);
+    const second = withPostgresLkg('slow-public-flight-test', fetcher, 'fallback', 1_000);
     await Promise.resolve();
     expect(fetcher).toHaveBeenCalledTimes(1);
     resolve('ok');
@@ -30,14 +30,14 @@ describe('public Yugabyte request deduplication', () => {
     const fetcher = vi.fn()
       .mockImplementationOnce(() => new Promise<string>((done) => { resolveOld = done; }))
       .mockResolvedValueOnce('fresh');
-    const first = withYugabyteLkg('stuck-public-flight-test', fetcher, 'fallback', 60_000);
+    const first = withPostgresLkg('stuck-public-flight-test', fetcher, 'fallback', 60_000);
     await Promise.resolve();
     now += 15_001;
-    const second = withYugabyteLkg('stuck-public-flight-test', fetcher, 'fallback', 60_000);
+    const second = withPostgresLkg('stuck-public-flight-test', fetcher, 'fallback', 60_000);
     await expect(second).resolves.toBe('fresh');
     resolveOld('old');
     await expect(first).resolves.toBe('old');
-    await expect(withYugabyteLkg('stuck-public-flight-test', fetcher, 'fallback', 60_000)).resolves.toBe('fresh');
+    await expect(withPostgresLkg('stuck-public-flight-test', fetcher, 'fallback', 60_000)).resolves.toBe('fresh');
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
@@ -46,8 +46,8 @@ describe('public Yugabyte request deduplication', () => {
     vi.stubEnv('NODE_ENV', 'production');
     const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetcher = vi.fn().mockImplementationOnce(() => { throw new Error('offline'); }).mockResolvedValueOnce('recovered');
-    await expect(withYugabyteLkg('failed-public-flight-test', fetcher, 'fallback', 1_000)).resolves.toBe('fallback');
-    await expect(withYugabyteLkg('failed-public-flight-test', fetcher, 'fallback', 1_000)).resolves.toBe('recovered');
+    await expect(withPostgresLkg('failed-public-flight-test', fetcher, 'fallback', 1_000)).resolves.toBe('fallback');
+    await expect(withPostgresLkg('failed-public-flight-test', fetcher, 'fallback', 1_000)).resolves.toBe('recovered');
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(warning).toHaveBeenCalledOnce();
   });
@@ -59,13 +59,13 @@ describe('public Yugabyte request deduplication', () => {
     const fetcher = vi.fn()
       .mockImplementationOnce(() => new Promise<string>((done) => { resolveOld = done; }))
       .mockResolvedValueOnce('updated');
-    const first = withYugabyteLkg('invalidate-flight-test', fetcher, 'fallback', 60_000);
+    const first = withPostgresLkg('invalidate-flight-test', fetcher, 'fallback', 60_000);
     await Promise.resolve();
-    invalidateYugabyteLkgPrefix('invalidate-flight-');
-    await expect(withYugabyteLkg('invalidate-flight-test', fetcher, 'fallback', 60_000)).resolves.toBe('updated');
+    invalidatePostgresLkgPrefix('invalidate-flight-');
+    await expect(withPostgresLkg('invalidate-flight-test', fetcher, 'fallback', 60_000)).resolves.toBe('updated');
     resolveOld('old');
     await expect(first).resolves.toBe('old');
-    await expect(withYugabyteLkg('invalidate-flight-test', fetcher, 'fallback', 60_000)).resolves.toBe('updated');
+    await expect(withPostgresLkg('invalidate-flight-test', fetcher, 'fallback', 60_000)).resolves.toBe('updated');
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });

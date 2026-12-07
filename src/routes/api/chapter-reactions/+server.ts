@@ -1,6 +1,6 @@
 import { visitorKey } from '$lib/server/visitor';
 import { json, type RequestHandler } from '@sveltejs/kit';
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 
 const REACTION_COUNTS_TTL_MS = 30_000;
 const MAX_REACTION_CACHE_ENTRIES = 500;
@@ -14,7 +14,7 @@ export const GET: RequestHandler = async ({ url, locals, cookies, platform }: an
 
   const visitorId = visitorKey(locals.user?.id, cookies)!;
 
-  return withYugabyteReadSession(platform?.env, async (platformEnv) => {
+  return withPostgresReadSession(platform?.env, async (platformEnv) => {
     try {
     const now = Date.now();
     let counts: Record<string, number> | null = null;
@@ -25,13 +25,13 @@ export const GET: RequestHandler = async ({ url, locals, cookies, platform }: an
 
     const countsPromise = counts
       ? Promise.resolve(null)
-      : executeYugabyteSql(
+      : executePostgresSql(
           `SELECT emoji, count(*)::int AS cnt FROM public.chapter_reactions WHERE chapter_id = $1 GROUP BY emoji;`,
           [chapterId],
           platformEnv
         );
 
-    const userPromise = executeYugabyteSql(
+    const userPromise = executePostgresSql(
       `SELECT emoji FROM public.chapter_reactions WHERE chapter_id = $1 AND visitor_id = $2;`,
       [chapterId, visitorId],
       platformEnv
@@ -77,20 +77,20 @@ export const POST: RequestHandler = async ({ request, locals, cookies, platform 
   const platformEnv = platform?.env;
 
   try {
-    const existing = await executeYugabyteSql(
+    const existing = await executePostgresSql(
       `SELECT id FROM public.chapter_reactions WHERE chapter_id = $1 AND visitor_id = $2 AND emoji = $3 LIMIT 1;`,
       [chapterId, visitorId, emoji],
       platformEnv
     );
 
     if (existing.rows.length > 0) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `DELETE FROM public.chapter_reactions WHERE id = $1;`,
         [existing.rows[0].id],
         platformEnv
       );
     } else {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.chapter_reactions (id, chapter_id, visitor_id, emoji, created_at)
          VALUES (gen_random_uuid(), $1, $2, $3, now());`,
         [chapterId, visitorId, emoji],
@@ -102,12 +102,12 @@ export const POST: RequestHandler = async ({ request, locals, cookies, platform 
     reactionCountsCache.delete(chapterId);
 
     const [countsRes, userRes] = await Promise.all([
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT emoji, count(*)::int AS cnt FROM public.chapter_reactions WHERE chapter_id = $1 GROUP BY emoji;`,
         [chapterId],
         platformEnv
       ),
-      executeYugabyteSql(
+      executePostgresSql(
         `SELECT emoji FROM public.chapter_reactions WHERE chapter_id = $1 AND visitor_id = $2;`,
         [chapterId, visitorId],
         platformEnv

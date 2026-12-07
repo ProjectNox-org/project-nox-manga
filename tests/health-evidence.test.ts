@@ -2,17 +2,17 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   loadYsqlImporterHeartbeat: vi.fn(),
-  executeYugabyteSql: vi.fn(),
-  withYugabyteReadSession: vi.fn(async (_env: any, fn: any) => fn(_env))
+  executePostgresSql: vi.fn(),
+  withPostgresReadSession: vi.fn(async (_env: any, fn: any) => fn(_env))
 }));
 
 vi.mock('$lib/server/importer-snapshot', () => ({
   loadYsqlImporterHeartbeat: mocks.loadYsqlImporterHeartbeat
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteReadSession: mocks.withYugabyteReadSession
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresReadSession: mocks.withPostgresReadSession
 }));
 
 describe('health requires evidence', () => {
@@ -25,7 +25,7 @@ describe('health requires evidence', () => {
   it('does not report healthy components or zero errors when telemetry is missing', async () => {
     vi.resetModules();
     mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
-    mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+    mocks.executePostgresSql.mockResolvedValue({ rows: [] });
 
     const { load } = await import('../src/routes/admin/health/+page.server');
     const data = await load({
@@ -55,7 +55,7 @@ describe('health requires evidence', () => {
         active_jobs: 3
       }
     });
-    mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+    mocks.executePostgresSql.mockResolvedValue({ rows: [] });
 
     const { load } = await import('../src/routes/admin/health/+page.server');
     const data = await load({
@@ -70,7 +70,7 @@ describe('health requires evidence', () => {
   const loadWith = async (connRow: any, hb: any = null) => {
     vi.resetModules();
     mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(hb);
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) =>
+    mocks.executePostgresSql.mockImplementation(async (sql: string) =>
       sql.includes('max_connections') ? { rows: connRow ? [connRow] : [] } : { rows: [] },
     );
     const { load } = await import('../src/routes/admin/health/+page.server');
@@ -114,7 +114,7 @@ describe('health requires evidence', () => {
     mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
     const recent = new Date(Date.now() - 5 * 60000).toISOString();
     const old = new Date(Date.now() - 90 * 60000).toISOString();
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) =>
+    mocks.executePostgresSql.mockImplementation(async (sql: string) =>
       sql.includes('storage_shards')
         ? {
             rows: [
@@ -151,7 +151,7 @@ describe('health database saturation (B-045)', () => {
   it('uses the server max_connections instead of a fixed pool size', async () => {
     vi.resetModules();
     mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) =>
+    mocks.executePostgresSql.mockImplementation(async (sql: string) =>
       /pg_stat_activity/.test(sql) ? { rows: [{ total_conn: 13, active_conn: 2, max_conn: 30 }] } : { rows: [] }
     );
     const { load } = await import('../src/routes/admin/health/+page.server');
@@ -164,7 +164,7 @@ describe('health database saturation (B-045)', () => {
     vi.resetModules();
     vi.stubGlobal('fetch', vi.fn(async () => new Response('<html></html>', { status: 200, headers: { 'content-type': 'text/html' } })));
     mocks.loadYsqlImporterHeartbeat.mockResolvedValueOnce(null);
-    mocks.executeYugabyteSql.mockResolvedValue({ rows: [] });
+    mocks.executePostgresSql.mockResolvedValue({ rows: [] });
     const { load } = await import('../src/routes/admin/health/+page.server');
     const data = await load({ locals: { user: { id: 'admin' }, role: 'ADMIN' }, platform: { env: {} } } as any);
     expect(data.components.web.status).toBe('BOM');

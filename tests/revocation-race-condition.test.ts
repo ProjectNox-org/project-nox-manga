@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   download: vi.fn(),
-  fetchMediaMetadataFromYugabyte: vi.fn(),
-  executeYugabyteSql: vi.fn(),
+  fetchMediaMetadataFromPostgres: vi.fn(),
+  executePostgresSql: vi.fn(),
   extractFullAuthCookie: vi.fn(),
   decodeSessionJwt: vi.fn(),
   resolveSessionData: vi.fn(),
@@ -24,15 +24,15 @@ vi.mock('$lib/server/session-cache', () => ({
   resolveSessionData: mocks.resolveSessionData
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchMediaMetadataFromYugabyte: vi.fn(async (id: string, _env?: any, _options?: { forceFresh?: boolean }) => {
+vi.mock('$lib/server/postgres', () => ({
+  fetchMediaMetadataFromPostgres: vi.fn(async (id: string, _env?: any, _options?: { forceFresh?: boolean }) => {
     return mocks.mediaStore.get(id) || null;
   }),
-  executeYugabyteSql: mocks.executeYugabyteSql,
+  executePostgresSql: mocks.executePostgresSql,
   invalidateMediaMetadataCache: vi.fn((_id: string) => {
     // Invalidate local in-memory store if needed
   }),
-  invalidateYugabyteLkgPrefix: vi.fn()
+  invalidatePostgresLkgPrefix: vi.fn()
 }));
 
 import { GET as getPublicMediaRoute, HEAD as headPublicMediaRoute } from '../src/routes/media/[id]/+server';
@@ -110,7 +110,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     mocks.mediaStore.clear();
     mocks.extractFullAuthCookie.mockReturnValue(null);
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('SELECT status FROM public.media') || sql.includes('SELECT status FROM media')) {
         const id = params?.[0];
         const item = mocks.mediaStore.get(id);
@@ -207,7 +207,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     expect(data.revokedCount).toBe(1);
 
     // Verify DB update happened authoritatively
-    expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE public.media SET status = $1 WHERE id = $2;'),
       ['DELETED', testMediaId],
       expect.anything()
@@ -230,7 +230,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     });
 
     // Simulate SQL failure (database connection error, deadlock, etc.)
-    mocks.executeYugabyteSql.mockRejectedValueOnce(new Error('YSQL_CONNECTION_TIMEOUT'));
+    mocks.executePostgresSql.mockRejectedValueOnce(new Error('YSQL_CONNECTION_TIMEOUT'));
 
     const mockKv = createMockKv();
     const mockCache = createMockCache();
@@ -420,7 +420,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     expect(data.restoredCount).toBe(1);
 
     // Verify DB update happened authoritatively to ACTIVE
-    expect(mocks.executeYugabyteSql).toHaveBeenCalledWith(
+    expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       expect.stringContaining("UPDATE public.media SET status = 'ACTIVE' WHERE id = $1;"),
       [testMediaId],
       expect.anything()
@@ -653,7 +653,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     });
     mockCache._map.set(`https://projectnox.org/media/${testMediaId}`, cachedResponse);
 
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
 
     const res = await getPublicMediaRoute({
       params: { id: testMediaId },
@@ -674,7 +674,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     expect(res.headers.get('X-Media-Cache')).toBe('HIT');
 
     // ZERO SQL queries executed on Cache HIT!
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     expect(mocks.download).not.toHaveBeenCalled();
   });
 
@@ -2675,7 +2675,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     };
 
     // A. Adversarial call with action: 'purge' MUST reject with HTTP 400
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     try {
       await revokeMediaEndpoint({
         request: new Request('https://projectnox.org/api/internal/media/revoke', {
@@ -2709,14 +2709,14 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
 
     // Proves YSQL was NEVER mutated and status remains 'ACTIVE'
     expect(mocks.mediaStore.get(freshMediaId).status).toBe('ACTIVE');
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     // Proves KV was NEVER mutated
     expect(mockKv.put).not.toHaveBeenCalled();
     expect(mockKv.delete).not.toHaveBeenCalled();
     expect(await mockKv.get(`revoked:v1:${freshMediaId}`)).toBeNull();
 
     // B. Unknown action 'delete' MUST reject with HTTP 400
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     try {
       await revokeMediaEndpoint({
         request: new Request('https://projectnox.org/api/internal/media/revoke', {
@@ -2748,11 +2748,11 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     }
 
     expect(mocks.mediaStore.get(freshMediaId).status).toBe('ACTIVE');
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     expect(mockKv.put).not.toHaveBeenCalled();
 
     // C. Non-string action MUST reject with HTTP 400
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     try {
       await revokeMediaEndpoint({
         request: new Request('https://projectnox.org/api/internal/media/revoke', {
@@ -2783,11 +2783,11 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     }
 
     expect(mocks.mediaStore.get(freshMediaId).status).toBe('ACTIVE');
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     expect(mockKv.put).not.toHaveBeenCalled();
 
     // D. Legacy flow without action field remains fully supported (defaults to revoke and sets DELETED)
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     const legacyRes = await revokeMediaEndpoint({
       request: new Request('https://projectnox.org/api/internal/media/revoke', {
         method: 'POST',
@@ -2820,7 +2820,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     expect(mockKv.put).toHaveBeenCalled();
 
     // E. Calling with action: 'UNREVOKE' (uppercase) MUST restore media to ACTIVE
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     mockKv.put.mockClear();
     mockKv.delete.mockClear();
     const unrevokeRes = await revokeMediaEndpoint({
@@ -2855,7 +2855,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
 
     // F. Edge cases: empty string, whitespace string, null, and '  PURGE  ' MUST all reject with HTTP 400
     for (const invalidAction of ['', '   ', null, '  PURGE  ', 'RESTORE', 'PRIVATIZE']) {
-      mocks.executeYugabyteSql.mockClear();
+      mocks.executePostgresSql.mockClear();
       mockKv.put.mockClear();
       mockKv.delete.mockClear();
       try {
@@ -2887,7 +2887,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
         expect(err.status).toBe(400);
       }
       expect(mocks.mediaStore.get(freshMediaId).status).toBe('ACTIVE');
-      expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+      expect(mocks.executePostgresSql).not.toHaveBeenCalled();
       expect(mockKv.put).not.toHaveBeenCalled();
       expect(mockKv.delete).not.toHaveBeenCalled();
     }
@@ -2897,7 +2897,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     const batchId2 = '88888888-9999-4000-a000-cccccccc0002';
     mocks.mediaStore.set(batchId1, { id: batchId1, status: 'ACTIVE', access_class: 'PUBLIC' });
     mocks.mediaStore.set(batchId2, { id: batchId2, status: 'ACTIVE', access_class: 'PUBLIC' });
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     mockKv.put.mockClear();
     mockKv.delete.mockClear();
 
@@ -2932,11 +2932,11 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     // Proves NEITHER item in batch was modified to DELETED
     expect(mocks.mediaStore.get(batchId1).status).toBe('ACTIVE');
     expect(mocks.mediaStore.get(batchId2).status).toBe('ACTIVE');
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
     expect(mockKv.put).not.toHaveBeenCalled();
 
     // H. Calling with action: 'REVOKE' (uppercase) MUST revoke media and set DELETED
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     mockKv.put.mockClear();
     mockKv.delete.mockClear();
     const revokeUpperRes = await revokeMediaEndpoint({
@@ -2971,7 +2971,7 @@ describe('P0 — 1. Forensic Media Revocation Concurrency & Race Condition Proof
     expect(mockKv.put).toHaveBeenCalled();
 
     // I. Calling with action: '  unrevoke  ' (whitespace padded) MUST unrevoke media and set ACTIVE
-    mocks.executeYugabyteSql.mockClear();
+    mocks.executePostgresSql.mockClear();
     mockKv.put.mockClear();
     mockKv.delete.mockClear();
     const unrevokeTrimRes = await revokeMediaEndpoint({

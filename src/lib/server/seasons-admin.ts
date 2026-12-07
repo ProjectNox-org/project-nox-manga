@@ -1,7 +1,7 @@
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 import { adminAuxPanelCache } from '$lib/server/admin-cache';
 import { getLevelFromXp, hallOfFameTitle } from '$lib/levels';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 
 // M27: shared rules for the admin season screens. Times are stored as timestamptz; the panel shows them in
 // America/Sao_Paulo (the site's timezone) and accepts naive "YYYY-MM-DDTHH:mm" as Brasília time.
@@ -74,7 +74,7 @@ export function formatSaoPaulo(d: Date | string | null): string {
 }
 
 export async function areSeasonsInstalled(platformEnv?: any): Promise<boolean> {
-  const installed = await executeYugabyteSql(
+  const installed = await executePostgresSql(
     `SELECT to_regclass('public.seasons') IS NOT NULL AND to_regclass('public.season_winners') IS NOT NULL
             AND to_regclass('public.season_resets') IS NOT NULL AS ok;`,
     [],
@@ -98,7 +98,7 @@ export interface ExecuteSeasonResetOptions {
  * season_resets + audit_log, and activates/creates the next 6-month season.
  */
 export async function executeSeasonReset(opts: ExecuteSeasonResetOptions): Promise<{ status: number; body: any }> {
-  const out = await withYugabyteTransaction(opts.platformEnv, async (client) => {
+  const out = await withPostgresTransaction(opts.platformEnv, async (client) => {
     await client.query(SEASONS_LOCK_SQL);
     const activeSeasonRes = await client.query(
       `SELECT * FROM public.seasons WHERE is_active = true ORDER BY number DESC LIMIT 1 FOR UPDATE`

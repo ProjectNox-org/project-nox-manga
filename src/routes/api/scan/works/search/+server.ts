@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ locals, url, platform }) => {
@@ -17,7 +17,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   }
 
   // 2. Strict RBAC: only scan leadership (OWNER or ADMIN in scan_members) can search works to request
-  const permRes = await executeYugabyteSql<{ role: string }>(
+  const permRes = await executePostgresSql<{ role: string }>(
     `SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2`,
     [scanId, locals.user.id],
     platform?.env
@@ -97,7 +97,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
       LIMIT $4;
     `;
 
-    const res = await executeYugabyteSql<any>(
+    const res = await executePostgresSql<any>(
       query,
       [likePattern, scanId, prefixPattern, limit],
       platform?.env

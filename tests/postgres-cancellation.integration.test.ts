@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from 'pg';
-import { executeYugabyteSql, withYugabyteReadSession } from '../src/lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '../src/lib/server/postgres';
 
 function hasBinary(name: string): boolean {
   try {
@@ -64,17 +64,17 @@ describePg('isolated PostgreSQL cancellation', () => {
   });
   it('cancels pg_sleep and frees the single session slot', async () => {
     const env = { HYPERDRIVE: { connectionString: pgUrl } };
-    await withYugabyteReadSession(
+    await withPostgresReadSession(
       env,
       async (scoped) => {
         const controller = new AbortController();
-        const slow = executeYugabyteSql('SELECT pg_sleep(10)', [], scoped, controller.signal);
+        const slow = executePostgresSql('SELECT pg_sleep(10)', [], scoped, controller.signal);
         const timer = setTimeout(() => controller.abort(), 200);
         await expect(slow).rejects.toThrow();
         clearTimeout(timer);
 
         const started = Date.now();
-        const res = await executeYugabyteSql<{ ok: number }>('SELECT 1 AS ok', [], scoped);
+        const res = await executePostgresSql<{ ok: number }>('SELECT 1 AS ok', [], scoped);
         expect(res.rows[0]?.ok).toBe(1);
         expect(Date.now() - started).toBeLessThan(2_000);
       },
@@ -84,18 +84,18 @@ describePg('isolated PostgreSQL cancellation', () => {
 
   it('rejects a queued query on abort without running it', async () => {
     const env = { HYPERDRIVE: { connectionString: pgUrl } };
-    await withYugabyteReadSession(
+    await withPostgresReadSession(
       env,
       async (scoped) => {
-        const first = executeYugabyteSql('SELECT pg_sleep(1.5)', [], scoped);
+        const first = executePostgresSql('SELECT pg_sleep(1.5)', [], scoped);
         await new Promise((resolve) => setTimeout(resolve, 100));
 
         const controller = new AbortController();
         const started = Date.now();
-        const queued = executeYugabyteSql('SELECT pg_sleep(10)', [], scoped, controller.signal);
+        const queued = executePostgresSql('SELECT pg_sleep(10)', [], scoped, controller.signal);
         setTimeout(() => controller.abort(), 100);
 
-        await expect(queued).rejects.toThrow('YUGABYTE_QUERY_ABORTED');
+        await expect(queued).rejects.toThrow('POSTGRES_QUERY_ABORTED');
         expect(Date.now() - started).toBeLessThan(800);
         await first;
       },
@@ -116,10 +116,10 @@ describePg('isolated PostgreSQL cancellation', () => {
     const env = { HYPERDRIVE: { connectionString: pgUrl }, NOX_STORAGE_BRIDGE_TOKEN: 'test' };
     const controller = new AbortController();
 
-    const pending = withYugabyteReadSession(
+    const pending = withPostgresReadSession(
       env,
       (scoped) =>
-        executeYugabyteSql(
+        executePostgresSql(
           `WITH slept AS (SELECT pg_sleep(10)) UPDATE ${table} SET n = n + 1 FROM slept WHERE id = 1`,
           [],
           scoped,
@@ -155,9 +155,9 @@ describe('connection-stage cancellation', () => {
 
     const controller = new AbortController();
     const started = Date.now();
-    const pending = withYugabyteReadSession(
+    const pending = withPostgresReadSession(
       { HYPERDRIVE: { connectionString: `postgres://postgres@127.0.0.1:${port}/postgres` } },
-      (scoped) => executeYugabyteSql('SELECT 1', [], scoped, controller.signal),
+      (scoped) => executePostgresSql('SELECT 1', [], scoped, controller.signal),
       1
     );
     setTimeout(() => controller.abort(), 200);

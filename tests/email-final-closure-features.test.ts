@@ -1,21 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
-  withYugabyteTransaction: vi.fn(),
+  executePostgresSql: vi.fn(),
+  withPostgresTransaction: vi.fn(),
   sendSenderEmail: vi.fn(),
   sendSendPulseEmail: vi.fn(),
   sendBrevoEmail: vi.fn(),
   dispatchScanMentions: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteTransaction: mocks.withYugabyteTransaction,
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresTransaction: mocks.withPostgresTransaction,
   invalidateReleasesCountCache: vi.fn(),
-  invalidateYugabyteLkgPrefix: vi.fn(),
-  withYugabyteLkg: vi.fn(),
-  withYugabyteReadSession: vi.fn()
+  invalidatePostgresLkgPrefix: vi.fn(),
+  withPostgresLkg: vi.fn(),
+  withPostgresReadSession: vi.fn()
 }));
 vi.mock('$lib/server/providers/sender', () => ({
   sendSenderEmail: mocks.sendSenderEmail,
@@ -54,8 +54,8 @@ const MEMBER_B = '66666666-6666-4666-8666-666666666666';
 const REPORT_ID = '77777777-7777-4777-8777-777777777777';
 
 beforeEach(() => {
-  mocks.executeYugabyteSql.mockReset();
-  mocks.withYugabyteTransaction.mockReset();
+  mocks.executePostgresSql.mockReset();
+  mocks.withPostgresTransaction.mockReset();
   mocks.sendSenderEmail.mockReset();
   mocks.sendSendPulseEmail.mockReset();
   mocks.sendBrevoEmail.mockReset();
@@ -71,7 +71,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     const outboxInserts: any[] = [];
     const seenRoleQueries: string[] = [];
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('FROM public.access_roles WHERE role IN')) {
         seenRoleQueries.push(sql);
         if (sql.includes('STAFF_SITE')) return { rows: [{ user_id: ADMIN_ID }, { user_id: MOD_ID }, { user_id: STAFF_ID }] };
@@ -129,7 +129,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
 
   it('activates STAFF_ROLE_UPDATED (Sender) & ACCOUNT_STATUS_CHANGED (SendPulse)', async () => {
     const outboxRows: any[] = [];
-    mocks.withYugabyteTransaction.mockImplementation(async (_env: any, fn: any) =>
+    mocks.withPostgresTransaction.mockImplementation(async (_env: any, fn: any) =>
       fn({
         query: vi.fn(async (sql: string) => {
           if (sql.includes('FROM public.members m')) {
@@ -139,7 +139,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
         })
       })
     );
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('FROM auth.users') || sql.includes('FROM public."user"')) {
         return { rows: [{ email: 'promoted@gmail.com', name: 'Novo Staff' }] };
       }
@@ -181,7 +181,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     const insertedPosts: any[] = [];
     const scanOutbox: any[] = [];
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('SELECT role FROM public.scan_members')) {
         return { rows: [{ role: 'MEMBER' }] };
       }
@@ -244,7 +244,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     const nowMs = Date.UTC(2026, 11, 6, 18, 0, 0);
     const outbox: any[] = [];
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('FROM public.scan_chapter_stages scs') && sql.includes("scs.status IN ('CLAIMED', 'IN_PROGRESS', 'REWORK')")) {
         return {
           rows: [

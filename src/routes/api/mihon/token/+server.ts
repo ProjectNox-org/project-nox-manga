@@ -1,13 +1,13 @@
 import { json } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { generateMihonToken, invalidateMihonTokenCache, recordMihonTokenRevocation } from '$lib/server/mihon';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const GET = async ({ locals, platform }) => {
   const userId = member(locals);
 
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT id, device_name, created_at, expires_at 
        FROM public.mihon_tokens 
        WHERE user_id = $1 AND revoked = false 
@@ -58,7 +58,7 @@ export const DELETE = async ({ request, locals, platform }) => {
   }
 
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `UPDATE public.mihon_tokens SET revoked = true WHERE id = $1 AND user_id = $2 RETURNING token_hash;`,
       [tokenId, userId],
       platform?.env

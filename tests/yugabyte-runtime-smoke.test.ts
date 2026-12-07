@@ -27,15 +27,15 @@ vi.mock('pg', () => {
 });
 
 import {
-  fetchWorkFromYugabyte,
-  fetchWorkChaptersFromYugabyte,
-  fetchWorkTagsFromYugabyte,
-  fetchMediaMetadataFromYugabyte,
-  withYugabyteLkg,
+  fetchWorkFromPostgres,
+  fetchWorkChaptersFromPostgres,
+  fetchWorkTagsFromPostgres,
+  fetchMediaMetadataFromPostgres,
+  withPostgresLkg,
   setLkg,
   getLkg
-} from '../src/lib/server/yugabyte';
-import * as yugabyteModule from '../src/lib/server/yugabyte';
+} from '../src/lib/server/postgres';
+import * as yugabyteModule from '../src/lib/server/postgres';
 import { load as loadHome } from '../src/routes/+page.server';
 import { GET as getReleases } from '../src/routes/api/releases/+server';
 
@@ -46,7 +46,7 @@ describe('Yugabyte Authoritative Runtime & Architecture Smoke Tests', () => {
 
   it('strictly verifies NO hardcoded gateway secrets exist in yugabyte.ts', async () => {
     const fs = await import('fs');
-    const content = fs.readFileSync('src/lib/server/yugabyte.ts', 'utf-8');
+    const content = fs.readFileSync('src/lib/server/postgres.ts', 'utf-8');
     expect(content).not.toContain('DEFAULT_GATEWAY_TOKEN');
     expect(content).not.toMatch(/DEFAULT_GATEWAY_TOKEN\s*=\s*['"][0-9a-fA-F]{32,}['"]/);
   });
@@ -68,7 +68,7 @@ describe('Yugabyte Authoritative Runtime & Architecture Smoke Tests', () => {
     expect(cached?.ageSec).toBeGreaterThanOrEqual(0);
 
     // Call with error - should gracefully return LKG data without throwing 500
-    const result = await withYugabyteLkg(
+    const result = await withPostgresLkg(
       testKey,
       async () => {
         throw new Error('Yugabyte connection timeout');
@@ -107,9 +107,9 @@ describe('Yugabyte Authoritative Runtime & Architecture Smoke Tests', () => {
       }
     ];
 
-    vi.spyOn(yugabyteModule, 'fetchHomeWorksFromYugabyte').mockResolvedValue(mockWorks as any);
-    vi.spyOn(yugabyteModule, 'fetchMostReadFromYugabyte').mockResolvedValue(mockWorks as any);
-    vi.spyOn(yugabyteModule, 'fetchRecentReleasesFromYugabyte').mockResolvedValue(mockReleases as any);
+    vi.spyOn(yugabyteModule, 'fetchHomeWorksFromPostgres').mockResolvedValue(mockWorks as any);
+    vi.spyOn(yugabyteModule, 'fetchMostReadFromPostgres').mockResolvedValue(mockWorks as any);
+    vi.spyOn(yugabyteModule, 'fetchRecentReleasesFromPostgres').mockResolvedValue(mockReleases as any);
 
     // Mock locals.db as standard Supabase
     const mockDb = {
@@ -183,7 +183,7 @@ describe('Yugabyte Authoritative Runtime & Architecture Smoke Tests', () => {
       }
     ];
 
-    vi.spyOn(yugabyteModule, 'fetchRecentReleaseTimelineFromYugabyte').mockResolvedValue(mockReleases as any);
+    vi.spyOn(yugabyteModule, 'fetchRecentReleaseTimelineFromPostgres').mockResolvedValue(mockReleases as any);
 
     const response = await getReleases({
       url: new URL('https://manga.project-nox.test/api/releases?limit=1'),
@@ -202,16 +202,16 @@ describe('Yugabyte Authoritative Runtime & Architecture Smoke Tests', () => {
       HYPERDRIVE: { connectionString: 'postgresql://mock:5433/mock' }
     };
 
-    const work = await fetchWorkFromYugabyte('one-piece-ptbr', mockEnv);
+    const work = await fetchWorkFromPostgres('one-piece-ptbr', mockEnv);
     expect(work).toBeDefined();
 
-    const chapters = await fetchWorkChaptersFromYugabyte('test-id', false, mockEnv);
+    const chapters = await fetchWorkChaptersFromPostgres('test-id', false, mockEnv);
     expect(Array.isArray(chapters)).toBe(true);
 
-    const tags = await fetchWorkTagsFromYugabyte('test-id', mockEnv);
+    const tags = await fetchWorkTagsFromPostgres('test-id', mockEnv);
     expect(Array.isArray(tags)).toBe(true);
 
-    const media = await fetchMediaMetadataFromYugabyte('test-id', mockEnv);
+    const media = await fetchMediaMetadataFromPostgres('test-id', mockEnv);
     expect(media).toBeDefined();
   });
 });

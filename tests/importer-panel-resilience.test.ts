@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 const sqlCalls: Array<{ sql: string; params: unknown[] }> = [];
 let mockFailTaskCounts = false;
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string, params: unknown[] = []) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string, params: unknown[] = []) => {
     sqlCalls.push({ sql, params });
     if (mockFailTaskCounts && /importer_lite_tasks/.test(sql) && /blocked_24h/.test(sql)) {
       throw new Error('simulated statement timeout');
@@ -63,8 +63,8 @@ vi.mock('$lib/server/yugabyte', () => ({
     }
     return { rows: [] };
   },
-  withYugabyteReadSession: async (env: any, fn: any) => fn(env),
-  withYugabyteTransaction: async (env: any, fn: any) =>
+  withPostgresReadSession: async (env: any, fn: any) => fn(env),
+  withPostgresTransaction: async (env: any, fn: any) =>
     fn({
       query: async (sql: string, params: unknown[] = []) => {
         sqlCalls.push({ sql, params });

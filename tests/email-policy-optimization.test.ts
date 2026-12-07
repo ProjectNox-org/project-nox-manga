@@ -4,14 +4,14 @@ import { PGlite } from '@electric-sql/pglite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
+  executePostgresSql: vi.fn(),
   sendBrevoEmail: vi.fn(),
   sendSenderEmail: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  yugabyteQuery: mocks.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  yugabyteQuery: mocks.executePostgresSql
 }));
 
 vi.mock('$lib/server/brevo', () => ({
@@ -52,7 +52,7 @@ function setupNotificationMockDb(prefs: Record<string, boolean> = {
   const outbox: any[] = [];
   let seq = 0;
 
-  mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[] = []) => {
+  mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
     const q = String(sql);
     if (q.includes('FROM public.member_notification_preferences')) {
       return { rows: [prefs] };

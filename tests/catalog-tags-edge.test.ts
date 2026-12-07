@@ -31,8 +31,8 @@ describe('public catalog tag edge cache', () => {
   it('serves a valid cached result on a cold isolate without a SQL query', async () => {
     const match = vi.fn().mockResolvedValue(new Response(JSON.stringify({ timestamp: Date.now(), tags })));
     vi.stubGlobal('caches', { default: { match } });
-    const { fetchTagsFromYugabyte } = await import('../src/lib/server/yugabyte');
-    expect(await fetchTagsFromYugabyte(env)).toEqual(tags);
+    const { fetchTagsFromPostgres } = await import('../src/lib/server/postgres');
+    expect(await fetchTagsFromPostgres(env)).toEqual(tags);
     expect(match).toHaveBeenCalledTimes(1);
     expect(mock.query).not.toHaveBeenCalled();
   });
@@ -43,8 +43,8 @@ describe('public catalog tag edge cache', () => {
     const match = vi.fn().mockResolvedValue(new Response(JSON.stringify({ timestamp: Date.now() - 300_000, tags })));
     vi.stubGlobal('caches', { default: { match, put } });
     mock.query.mockResolvedValue({ rows: tags, rowCount: 1 });
-    const { fetchTagsFromYugabyte } = await import('../src/lib/server/yugabyte');
-    expect(await fetchTagsFromYugabyte(env)).toEqual(tags);
+    const { fetchTagsFromPostgres } = await import('../src/lib/server/postgres');
+    expect(await fetchTagsFromPostgres(env)).toEqual(tags);
     expect(mock.query).toHaveBeenCalledTimes(1);
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0][1].headers.get('cache-control')).toBe('public, max-age=300');
@@ -59,11 +59,11 @@ describe('public catalog tag edge cache', () => {
       put: vi.fn()
     } });
     mock.query.mockResolvedValue({ rows: tags, rowCount: 1 });
-    const { fetchTagsFromYugabyte } = await import('../src/lib/server/yugabyte');
-    expect(await fetchTagsFromYugabyte(env)).toEqual(tags);
+    const { fetchTagsFromPostgres } = await import('../src/lib/server/postgres');
+    expect(await fetchTagsFromPostgres(env)).toEqual(tags);
     expect(mock.query).not.toHaveBeenCalled();
     vi.advanceTimersByTime(301_001);
-    expect(await fetchTagsFromYugabyte(env)).toEqual(tags);
+    expect(await fetchTagsFromPostgres(env)).toEqual(tags);
     expect(mock.query).toHaveBeenCalledTimes(1);
   });
 
@@ -73,16 +73,16 @@ describe('public catalog tag edge cache', () => {
       put: vi.fn()
     } });
     mock.query.mockResolvedValue({ rows: tags, rowCount: 1 });
-    const { fetchTagsFromYugabyte } = await import('../src/lib/server/yugabyte');
-    expect(await fetchTagsFromYugabyte(env)).toEqual(tags);
+    const { fetchTagsFromPostgres } = await import('../src/lib/server/postgres');
+    expect(await fetchTagsFromPostgres(env)).toEqual(tags);
     expect(mock.query).toHaveBeenCalledTimes(1);
   });
 
   it('falls back to SQL when the edge cache throws', async () => {
     vi.stubGlobal('caches', { default: { match: vi.fn().mockRejectedValue(new Error('cache unavailable')), put: vi.fn().mockRejectedValue(new Error('cache unavailable')) } });
     mock.query.mockResolvedValue({ rows: tags, rowCount: 1 });
-    const { fetchTagsFromYugabyte } = await import('../src/lib/server/yugabyte');
-    expect(await fetchTagsFromYugabyte(env)).toEqual(tags);
+    const { fetchTagsFromPostgres } = await import('../src/lib/server/postgres');
+    expect(await fetchTagsFromPostgres(env)).toEqual(tags);
     expect(mock.query).toHaveBeenCalledTimes(1);
   });
 });

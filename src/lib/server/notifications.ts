@@ -9,7 +9,7 @@ import { inferLegacyOutboxRouting, resolveEmailRoute } from './email-router';
 import { generateEmailHtml } from './email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
 import { resolveRecipientContact } from './recipient-identity';
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export { canDispatchOutboxImmediately, scheduleImmediateOutboxTask };
 
@@ -185,7 +185,7 @@ async function resolveNotificationEligibility(
 
   let prefs: MemberNotifPrefs | null;
   try {
-    const res = await executeYugabyteSql<MemberNotifPrefs>(
+    const res = await executePostgresSql<MemberNotifPrefs>(
       `SELECT email_new_chapters, email_mentions, email_replies, email_activity,
               inapp_new_chapters, inapp_mentions, inapp_replies, inapp_activity
        FROM public.member_notification_preferences
@@ -296,7 +296,7 @@ export async function createNotification(
   // 3. Persistir em public.notifications via YugabyteDB
   let notificationId: string | null = null;
   try {
-    const notifRes = await executeYugabyteSql<{ id: string }>(
+    const notifRes = await executePostgresSql<{ id: string }>(
       `INSERT INTO public.notifications (
          id, user_id, actor_user_id, kind, type, title, body, href, dedupe_key, priority, scan_id, context, entity_type, entity_id, created_at
        ) VALUES (
@@ -326,7 +326,7 @@ export async function createNotification(
       notificationId = notifRes.rows[0].id;
     } else {
       // Deduped: fetch existing notification ID
-      const existRes = await executeYugabyteSql<{ id: string }>(
+      const existRes = await executePostgresSql<{ id: string }>(
         `SELECT id FROM public.notifications WHERE user_id = $1 AND dedupe_key = $2 LIMIT 1;`,
         [recipientUserId, cleanDedupeKey],
         platform?.env
@@ -346,7 +346,7 @@ export async function createNotification(
       : 'SYSTEM';
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.scan_notifications (id, scan_id, user_id, type, title, body, deep_link, created_at)
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, NOW());`,
         [scanId, recipientUserId, scanType, title, body, deepLink],
@@ -427,7 +427,7 @@ export async function createNotification(
         try {
         let outboxRes: { rows: Array<{ id: string }> };
         try {
-          outboxRes = await executeYugabyteSql<{ id: string }>(
+          outboxRes = await executePostgresSql<{ id: string }>(
             `INSERT INTO public.scan_email_outbox_ysql (
                scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key,
                event_type, provider, entity_type, entity_id, expires_at, metadata
@@ -457,7 +457,7 @@ export async function createNotification(
         } catch (colErr: any) {
           if (colErr?.code === '42703') {
             try {
-              outboxRes = await executeYugabyteSql<{ id: string }>(
+              outboxRes = await executePostgresSql<{ id: string }>(
                 `INSERT INTO public.scan_email_outbox_ysql (
                    scan_id, recipient_user_id, recipient_email, subject, html_body, text_body, priority, idempotency_key, event_type, provider
                  ) VALUES (
@@ -481,7 +481,7 @@ export async function createNotification(
               );
             } catch (midColErr: any) {
               if (midColErr?.code === '42703') {
-                outboxRes = await executeYugabyteSql<{ id: string }>(
+                outboxRes = await executePostgresSql<{ id: string }>(
                   `INSERT INTO public.scan_email_outbox_ysql (
                      scan_id, recipient_user_id, recipient_email, subject, html_body, priority, idempotency_key
                    ) VALUES (
@@ -565,7 +565,7 @@ export async function processPendingEmailOutbox(
 async function processYsqlScanEmailOutbox(limit: number, specificId: string | undefined, platformEnv: any) {
   const workerId = `scan-mailer_${Math.random().toString(36).slice(2, 8)}_${Date.now()}`;
   const claimed = specificId
-    ? await executeYugabyteSql<any>(
+    ? await executePostgresSql<any>(
         // Reprocessing a specific id must never re-claim an in-flight row: a
         // PROCESSING row may already have reached the provider, so re-sending it
         // would duplicate the e-mail. Only a due PENDING row is claimable here.
@@ -577,7 +577,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
         [specificId, workerId],
         platformEnv
       )
-    : await executeYugabyteSql<any>(
+    : await executePostgresSql<any>(
         `SELECT * FROM public.claim_scan_email_outbox_ysql($1,$2::uuid,$3,$4)`,
         [limit, null, 300, workerId],
         platformEnv
@@ -590,7 +590,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
   const shortCircuitedProviders = new Map<string, any>();
 
   const persistCancel = async (item: any, reason: string) => {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_email_outbox_ysql
           SET status='CANCELLED', delivery_status='SKIPPED', last_error=$2,
               send_started_at=NULL, lease_expires_at=NULL
@@ -608,7 +608,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
     });
 
     if (!routeCheck.sendEmail) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_email_outbox_ysql
             SET status='FAILED', delivery_status='BLOCKED', failure_class='PERMANENT_4XX',
                 last_error=$2, send_started_at=NULL, lease_expires_at=NULL
@@ -617,7 +617,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
         platformEnv
       ).catch(async (err: any) => {
         if (err?.code === '42703') {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.scan_email_outbox_ysql
                 SET status='FAILED', delivery_status='BLOCKED', last_error=$2,
                     send_started_at=NULL, lease_expires_at=NULL
@@ -640,7 +640,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
     }
 
     const requestKey = `${item.id}:${item.attempts || 1}`;
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_email_outbox_ysql
        SET send_started_at = now(), provider_request_key = $2, delivery_status = 'SENDING'
        WHERE id = $1`,
@@ -682,7 +682,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
     if (result.success) {
       const deliveryStatus = result.messageId ? 'ACCEPTED' : 'ACCEPTED_NO_ID';
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.scan_email_outbox_ysql
            SET status='SENT', delivery_status=$7, provider_message_id=$2,
                provider=$3, event_type=COALESCE(event_type, $4), provider_latency_ms=$5, enqueued_to_sent_ms=$6,
@@ -693,7 +693,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
         );
       } catch (colErr: any) {
         if (colErr?.code === '42703') {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.scan_email_outbox_ysql
              SET status='SENT', delivery_status=$3, provider_message_id=$2,
                  sent_at=now(), last_error=NULL, lease_expires_at=NULL
@@ -717,7 +717,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
       }
 
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.scan_email_outbox_ysql
            SET status=$2, delivery_status=$3, failure_class=$9, last_error=$4,
                scheduled_at=CASE WHEN $2 = 'PENDING' THEN now() + ($5::text || ' seconds')::interval ELSE scheduled_at END,
@@ -743,7 +743,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
         );
       } catch (colErr: any) {
         if (colErr?.code === '42703') {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `UPDATE public.scan_email_outbox_ysql
              SET status=$2, delivery_status=$3, last_error=$4,
                  scheduled_at=CASE WHEN $2 = 'PENDING' THEN now() + ($5::text || ' seconds')::interval ELSE scheduled_at END,
@@ -786,7 +786,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
     })
   );
   try {
-    await executeYugabyteSql(`SELECT public.purge_scan_email_outbox_ysql($1) AS removed`, [200], platformEnv);
+    await executePostgresSql(`SELECT public.purge_scan_email_outbox_ysql($1) AS removed`, [200], platformEnv);
   } catch (e) {
     console.warn('[SCAN_OUTBOX_PURGE_WARN]', e instanceof Error ? e.message : e);
   }
@@ -805,7 +805,7 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
 export async function reconcileUncertainEmailOutbox(limit = 10, platformEnv?: any) {
   try {
     const bounded = Math.max(1, Math.min(Number(limit) || 10, 100));
-    const rows = await executeYugabyteSql<any>(
+    const rows = await executePostgresSql<any>(
       `SELECT id, recipient_email, subject, send_started_at, provider, provider_message_id, scan_id, event_type, idempotency_key, created_at
          FROM public.scan_email_outbox_ysql
         WHERE status = 'DELIVERY_UNCERTAIN'
@@ -828,7 +828,7 @@ export async function reconcileUncertainEmailOutbox(limit = 10, platformEnv?: an
       const outcome = await reconcileOutboxItemWithProvider(row, platformEnv);
       if (outcome.action === 'reconciled_sent') {
         const deliveryStatus = outcome.delivered ? 'DELIVERED' : 'ACCEPTED';
-        await executeYugabyteSql(
+        await executePostgresSql(
           `UPDATE public.scan_email_outbox_ysql
               SET status = 'SENT',
                   delivery_status = $2,
@@ -862,7 +862,7 @@ export async function reconcileUncertainEmailOutbox(limit = 10, platformEnv?: an
  */
 export async function countFailedScanEmailOutbox(platformEnv?: any): Promise<{ failed: number; error: boolean }> {
   try {
-    const res = await executeYugabyteSql<{ failed: number | string }>(
+    const res = await executePostgresSql<{ failed: number | string }>(
       `SELECT count(*)::int AS failed FROM public.scan_email_outbox_ysql WHERE status = 'FAILED'`,
       [],
       platformEnv
@@ -885,7 +885,7 @@ export async function countChapterEmailStates(platformEnv?: any) {
     return Number.isFinite(n) && n >= 0 && Number.isInteger(n) ? n : Number.NaN; // negatives/fractions/NaN
   };
   try {
-    const res = await executeYugabyteSql<{ failed: unknown; no_address: unknown; pending: unknown; oldest_pending_seconds: unknown }>(
+    const res = await executePostgresSql<{ failed: unknown; no_address: unknown; pending: unknown; oldest_pending_seconds: unknown }>(
       `SELECT * FROM public.count_chapter_email_states_ysql()`, [], platformEnv);
     const row = res?.rows?.[0];
     const failed = count(row?.failed);
@@ -904,7 +904,7 @@ export async function countChapterEmailStates(platformEnv?: any) {
 /** Relay health exposes only ok / 5-char SQLSTATE / timestamp. */
 export async function countChapterEmailRelayHealth(platformEnv?: any) {
   try {
-    const res = await executeYugabyteSql<{ ok: boolean; last_sqlstate: string | null; since: string | null }>(
+    const res = await executePostgresSql<{ ok: boolean; last_sqlstate: string | null; since: string | null }>(
       `SELECT * FROM public.chapter_email_relay_health()`, [], platformEnv);
     const row = res?.rows?.[0];
     if (!row || typeof row.ok !== 'boolean') {
@@ -927,7 +927,7 @@ export async function countChapterEmailRelayHealth(platformEnv?: any) {
  */
 export async function getOutboxMetrics(platformEnv?: any) {
   try {
-    const res = await executeYugabyteSql(`SELECT * FROM public.get_scan_email_outbox_metrics();`, [], platformEnv);
+    const res = await executePostgresSql(`SELECT * FROM public.get_scan_email_outbox_metrics();`, [], platformEnv);
     return res.rows[0] || {};
   } catch {
     return {};
@@ -951,7 +951,7 @@ export function triggerImmediateOutboxDispatch() {
  */
 export async function getGlobalAdminUserIds(platformEnv?: any): Promise<string[]> {
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT DISTINCT user_id FROM public.access_roles WHERE role = 'ADMIN' AND suspended = false;`,
       [],
       platformEnv
@@ -968,7 +968,7 @@ export async function getGlobalAdminUserIds(platformEnv?: any): Promise<string[]
  */
 export async function getAdminAndModeratorUserIds(platformEnv?: any): Promise<string[]> {
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'MODERATOR') AND suspended = false;`,
       [],
       platformEnv
@@ -986,7 +986,7 @@ export async function getAdminAndModeratorUserIds(platformEnv?: any): Promise<st
  */
 export async function getStaffAndAdminUserIds(platformEnv?: any): Promise<string[]> {
   try {
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       `SELECT DISTINCT user_id FROM public.access_roles WHERE role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE', 'EDITOR') AND suspended = false;`,
       [],
       platformEnv

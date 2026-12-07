@@ -4,12 +4,12 @@ const { fetchCatalog, verifyAuth } = vi.hoisted(() => ({
   fetchCatalog: vi.fn(),
   verifyAuth: vi.fn()
 }));
-vi.mock('../src/lib/server/yugabyte', () => ({
-  fetchCatalogFromYugabyte: fetchCatalog,
-  executeYugabyteSql: vi.fn(),
-  fetchWorkFromYugabyte: vi.fn(),
-  fetchWorkTagsFromYugabyte: vi.fn(),
-  withYugabyteReadSession: (_env: any, fn: any) => fn(_env)
+vi.mock('../src/lib/server/postgres', () => ({
+  fetchCatalogFromPostgres: fetchCatalog,
+  executePostgresSql: vi.fn(),
+  fetchWorkFromPostgres: vi.fn(),
+  fetchWorkTagsFromPostgres: vi.fn(),
+  withPostgresReadSession: (_env: any, fn: any) => fn(_env)
 }));
 vi.mock('../src/lib/server/mihon', () => ({ verifyMihonAuth: verifyAuth }));
 

@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { resolveAdminChapter, resolveAdminWork } from '$lib/server/admin-urls';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { editor } from '$lib/server/db';
 import {
   buildChapterProvenance,
@@ -20,18 +20,18 @@ export const load = async ({ locals, params, platform, url }: any) => {
 
   const [pagesRes, allScansRes, workScansRes, chapterScansRes, chapterMappingsRes, sourcesRes] = await Promise.all([
     chapter
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT media_id, position, width, height FROM public.pages WHERE chapter_id = $1 ORDER BY position;`,
           [chapter.id],
           platformEnv
         )
       : Promise.resolve({ rows: [] }),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT id, name, slug, is_official, status FROM public.scans ORDER BY is_official DESC, name ASC;`,
       [],
       platformEnv
     ),
-    executeYugabyteSql(
+    executePostgresSql(
       `SELECT ws.scan_id, ws.is_primary,
               json_build_object('id', s.id, 'name', s.name, 'slug', s.slug, 'is_official', s.is_official) AS scans
        FROM public.work_scans ws
@@ -41,7 +41,7 @@ export const load = async ({ locals, params, platform, url }: any) => {
       platformEnv
     ),
     chapter
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT cs.scan_id,
                   json_build_object('id', s.id, 'name', s.name, 'slug', s.slug, 'is_official', s.is_official) AS scans
            FROM public.chapter_scans cs
@@ -52,7 +52,7 @@ export const load = async ({ locals, params, platform, url }: any) => {
         )
       : Promise.resolve({ rows: [] }),
     chapter
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT id, chapter_id, work_id, work_mapping_id, source, source_chapter_id, status, is_page_provider, created_at, updated_at
            FROM public.importer_chapter_mappings
            WHERE chapter_id = $1 AND work_id = $2;`,
@@ -61,7 +61,7 @@ export const load = async ({ locals, params, platform, url }: any) => {
         )
       : Promise.resolve({ rows: [] }),
     chapter
-      ? executeYugabyteSql(
+      ? executePostgresSql(
           `SELECT id, name, base_url, enabled, status FROM public.importer_sources;`,
           [],
           platformEnv

@@ -5,7 +5,7 @@ import {
   buildChapterDisambiguationMap,
   isAdminUuid,
 } from '$lib/admin-urls';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const WORK_SELECT = `id,slug,title,aliases,synopsis,description,author,artist,kind,status,year,age_rating,published,featured,cover_id,updated_at,created_at,content_rating,views_total,metadata_provenance,editorial_version`;
 
@@ -24,7 +24,7 @@ export async function resolveAdminWork(
 
   const cleanLower = clean.toLowerCase();
   if (!isAdminUuid(clean)) {
-    const bySlug = await executeYugabyteSql<Record<string, any>>(
+    const bySlug = await executePostgresSql<Record<string, any>>(
       `SELECT ${WORK_SELECT} FROM public.works WHERE lower(slug) = $1 LIMIT 1;`,
       [cleanLower],
       platformEnv,
@@ -38,7 +38,7 @@ export async function resolveAdminWork(
     }
 
     // Legacy renamed slug -> redirect using audit_log.previous_slug (works for both published & draft works)
-    const prev = await executeYugabyteSql<{ slug: string | null }>(
+    const prev = await executePostgresSql<{ slug: string | null }>(
       `SELECT w.slug
          FROM public.audit_log al
          JOIN public.works w ON w.id = al.target_id
@@ -57,7 +57,7 @@ export async function resolveAdminWork(
     error(404, 'Obra não encontrada');
   }
 
-  const byId = await executeYugabyteSql<Record<string, any>>(
+  const byId = await executePostgresSql<Record<string, any>>(
     `SELECT ${WORK_SELECT} FROM public.works WHERE id = $1::uuid LIMIT 1;`,
     [clean],
     platformEnv,
@@ -85,7 +85,7 @@ export async function resolveAdminChapter(
   const clean = String(param || '').trim();
   const allowRedirect = options.redirectNonCanonical !== false;
 
-  const chapsRes = await executeYugabyteSql<Record<string, any>>(
+  const chapsRes = await executePostgresSql<Record<string, any>>(
     `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title, published_at, created_at
        FROM public.chapters
       WHERE work_id = $1::uuid
@@ -110,7 +110,7 @@ export async function resolveAdminChapter(
       }
       return { isNew: false, chapter: byId, canonicalSlug: info?.slug ?? null, disambiguationMap };
     }
-    const redir = await executeYugabyteSql<{ new_id: string | null }>(
+    const redir = await executePostgresSql<{ new_id: string | null }>(
       `SELECT new_id::text AS new_id FROM public.chapter_redirects WHERE old_id = $1::uuid LIMIT 1;`,
       [clean],
       platformEnv,

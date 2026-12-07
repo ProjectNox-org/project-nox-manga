@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const sql = vi.fn(async () => ({ rows: [], rowCount: 0 }));
-vi.mock('$lib/server/yugabyte', async (orig) => ({ ...(await orig<any>()), executeYugabyteSql: sql }));
+vi.mock('$lib/server/postgres', async (orig) => ({ ...(await orig<any>()), executePostgresSql: sql }));
 const { POST } = await import('../src/routes/api/v1/[...path]/+server');
 
 const CH = '22222222-2222-4222-8222-222222222222';

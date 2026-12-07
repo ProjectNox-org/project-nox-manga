@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const CHAT_LEADER_ROLES = ['OWNER', 'ADMIN', 'MANAGER'] as const;
 export const VALID_WRITE_MODES = ['ALL', 'READ_ONLY', 'CUSTOM'] as const;
@@ -46,7 +46,7 @@ export async function assertScanChatManager(
   platformEnv?: any
 ): Promise<{ role: string } | null> {
   if (!scanId || !userId) return null;
-  const res = await executeYugabyteSql<{ role: string }>(
+  const res = await executePostgresSql<{ role: string }>(
     `SELECT role FROM public.scan_members
      WHERE scan_id = $1
        AND user_id = $2
@@ -77,7 +77,7 @@ export async function resolveUniqueChannelSlug(
   const base = slugifyChannelName(name) || `canal-${Date.now()}`;
   const params: any[] = excludeChannelId ? [scanId, `${base}%`, excludeChannelId] : [scanId, `${base}%`];
   const whereExclude = excludeChannelId ? ' AND id <> $3' : '';
-  const existing = await executeYugabyteSql<{ slug: string }>(
+  const existing = await executePostgresSql<{ slug: string }>(
     `SELECT slug FROM public.scan_channels WHERE scan_id = $1 AND slug LIKE $2${whereExclude}`,
     params,
     platformEnv
@@ -229,7 +229,7 @@ export async function ensureChatCategoryByName(
   const cleanName = rawName.trim().slice(0, 60);
   if (!cleanName || cleanName.toLowerCase() === 'sem categoria') return null;
 
-  const found = await executeYugabyteSql<{ id: string; name: string; display_order: number }>(
+  const found = await executePostgresSql<{ id: string; name: string; display_order: number }>(
     `SELECT id, name, display_order FROM public.scan_chat_categories
      WHERE scan_id = $1 AND lower(btrim(name)) = lower(btrim($2))
      LIMIT 1`,
@@ -238,14 +238,14 @@ export async function ensureChatCategoryByName(
   );
   if (found.rows[0]) return found.rows[0];
 
-  const orderRes = await executeYugabyteSql<{ next_order: number }>(
+  const orderRes = await executePostgresSql<{ next_order: number }>(
     `SELECT COALESCE(MAX(display_order), -10) + 10 AS next_order FROM public.scan_chat_categories WHERE scan_id = $1`,
     [scanId],
     platformEnv
   );
   const nextOrder = Number(orderRes.rows[0]?.next_order ?? 0);
 
-  const inserted = await executeYugabyteSql<{ id: string; name: string; display_order: number }>(
+  const inserted = await executePostgresSql<{ id: string; name: string; display_order: number }>(
     `INSERT INTO public.scan_chat_categories (scan_id, name, display_order, created_by)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (scan_id, lower(btrim(name))) DO UPDATE SET updated_at = now()

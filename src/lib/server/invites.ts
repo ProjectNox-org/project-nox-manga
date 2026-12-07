@@ -1,13 +1,13 @@
 import { error } from '@sveltejs/kit';
 import * as notificationsModule from './notifications';
-import { executeYugabyteSql } from './yugabyte';
+import { executePostgresSql } from './postgres';
 
 export async function inviteEditor(locals: App.Locals, email: string, platformEnv?: any) {
   if (locals.role !== 'ADMIN') error(403, 'Somente administradores');
   const targetEmail = String(email || '').trim().toLowerCase();
   if (!targetEmail) error(400, 'Informe um e-mail válido.');
 
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.editor_invites (created_by, email, created_at)
      VALUES ($1, $2, now())
      ON CONFLICT DO NOTHING;`,
@@ -17,7 +17,7 @@ export async function inviteEditor(locals: App.Locals, email: string, platformEn
 
   // If the invited user already has a platform account, notify immediately via Sender
   try {
-    const existing = await executeYugabyteSql<{ id: string }>(
+    const existing = await executePostgresSql<{ id: string }>(
       `SELECT id FROM auth.users WHERE LOWER(email) = LOWER($1) LIMIT 1;`,
       [targetEmail],
       platformEnv
@@ -50,18 +50,18 @@ export async function claimInvite(locals: App.Locals, platformEnv?: any) {
   if (!locals.user?.id || !locals.user?.email) return;
 
   try {
-    const inviteRes = await executeYugabyteSql(
+    const inviteRes = await executePostgresSql(
       `SELECT email FROM public.editor_invites WHERE LOWER(email) = LOWER($1) LIMIT 1;`,
       [locals.user.email],
       platformEnv
     );
     if (inviteRes.rows && inviteRes.rows.length > 0) {
-      const updated = await executeYugabyteSql<{ user_id: string }>(
+      const updated = await executePostgresSql<{ user_id: string }>(
         `UPDATE public.access_roles SET role = 'EDITOR' WHERE user_id = $1 AND role = 'USER' RETURNING user_id;`,
         [locals.user.id],
         platformEnv
       );
-      await executeYugabyteSql(
+      await executePostgresSql(
         `DELETE FROM public.editor_invites WHERE LOWER(email) = LOWER($1);`,
         [locals.user.email],
         platformEnv

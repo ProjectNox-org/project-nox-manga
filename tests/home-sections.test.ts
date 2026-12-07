@@ -6,9 +6,9 @@ const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
 
 describe('home sections', () => {
   it('Novas Obras orders by immutable first_published_at, never updated_at', () => {
-    const yb = read('src/lib/server/yugabyte.ts');
+    const yb = read('src/lib/server/postgres.ts');
     expect(yb).toContain('ORDER BY first_published_at DESC, id DESC');
-    const homeFetcher = yb.slice(yb.indexOf('export async function fetchHomeWorksFromYugabyte'), yb.indexOf('export async function fetchMostReadFromYugabyte'));
+    const homeFetcher = yb.slice(yb.indexOf('export async function fetchHomeWorksFromPostgres'), yb.indexOf('export async function fetchMostReadFromPostgres'));
     expect(homeFetcher).not.toContain('updated_at DESC');
   });
 

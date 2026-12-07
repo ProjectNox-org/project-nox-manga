@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { resolveBotDownloadClient } from '$lib/server/storage-router';
 import { readVaultBuffer } from '$lib/server/private-vault';
 import { extractArchiveImages, compareNaturalPath } from '$lib/server/archive-inspector';
@@ -70,7 +70,7 @@ async function downloadDeliverableBytes(file: any): Promise<Uint8Array> {
 
 export async function canAccessScan(platform: any, scanId: string, userId: string, isGlobalAdmin: boolean) {
   if (!scanId || !userId) return { allowed: false, role: null };
-  const member = await executeYugabyteSql<{ role: string }>(
+  const member = await executePostgresSql<{ role: string }>(
     `SELECT role FROM public.scan_members
      WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
      LIMIT 1`,
@@ -83,7 +83,7 @@ export async function canAccessScan(platform: any, scanId: string, userId: strin
 }
 
 async function resolveChapterAndScan(platform: any, chapterId: string) {
-  const chLookup = await executeYugabyteSql<any>(
+  const chLookup = await executePostgresSql<any>(
     `SELECT prod_ch.id, prod_ch.scan_id, prod_ch.work_id, prod_ch.chapter_number, prod_ch.chapter_label,
             prod_ch.target_chapter_id, work.title AS work_title
      FROM public.scan_production_chapters prod_ch
@@ -96,7 +96,7 @@ async function resolveChapterAndScan(platform: any, chapterId: string) {
   let chapter = chLookup.rows[0];
 
   if (!chapter) {
-    const pubChLookup = await executeYugabyteSql<any>(
+    const pubChLookup = await executePostgresSql<any>(
       `SELECT ch.id, cs.scan_id, ch.number AS chapter_number, ch.title AS chapter_label,
               ch.work_id, work.title AS work_title, ch.id AS target_chapter_id
        FROM public.chapters ch
@@ -143,7 +143,7 @@ async function _buildQcChapterManifest(platform: any, chapter: any, chapterId: s
   const workTitle = chapter.work_title || 'Obra';
   const chapterNumber = chapter.chapter_number ?? 1;
 
-  const fileLookup = await executeYugabyteSql<any>(
+  const fileLookup = await executePostgresSql<any>(
     `SELECT f.*, s.slug AS workflow_stage_slug
      FROM public.scan_production_files f
      LEFT JOIN public.scan_workflow_stages s ON s.id = f.stage_id
@@ -269,7 +269,7 @@ async function _buildQcChapterManifest(platform: any, chapter: any, chapterId: s
   }
 
   // Fallback to individual image deliverables if present
-  const individualFiles = await executeYugabyteSql<any>(
+  const individualFiles = await executePostgresSql<any>(
     `SELECT f.* FROM public.scan_production_files f
      WHERE f.production_chapter_id = $1 AND f.is_current = true
        AND (f.mime_type LIKE 'image/%' OR f.file_name ~* '\\.(png|jpg|jpeg|webp)$')`,
@@ -297,7 +297,7 @@ async function _buildQcChapterManifest(platform: any, chapter: any, chapterId: s
 
   // Fallback to public.pages if chapter already published
   if (chapter.target_chapter_id) {
-    const pubPagesLookup = await executeYugabyteSql<any>(
+    const pubPagesLookup = await executePostgresSql<any>(
       `SELECT p.position, p.media_id
        FROM public.pages p
        WHERE p.chapter_id = $1

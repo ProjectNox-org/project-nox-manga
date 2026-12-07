@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs';
 
 const pgliteHolder = vi.hoisted(() => ({ db: null as PGlite | null }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async (sql: string, params: any[] = []) => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async (sql: string, params: any[] = []) => {
     return pgliteHolder.db!.query(sql, params);
   },
-  withYugabyteTransaction: async (_env: any, fn: (client: any) => Promise<any>) => {
+  withPostgresTransaction: async (_env: any, fn: (client: any) => Promise<any>) => {
     const db = pgliteHolder.db!;
     await db.exec('BEGIN;');
     try {

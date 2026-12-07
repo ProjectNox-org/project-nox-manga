@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { deleteTelegramObject } from '$lib/server/storage-router';
 
 // B-084: deletes one media (row + Telegram object) only when it matches the scope and nothing references it.
@@ -31,7 +31,7 @@ export async function discardUnreferencedMedia(
   scope: { purpose: string; createdBy?: string; maxAgeHours?: number },
   platformEnv?: any
 ): Promise<boolean> {
-  const res = await executeYugabyteSql<{ bot_reference: string | null; channel_id: string | null; telegram_message_id: string | null }>(
+  const res = await executePostgresSql<{ bot_reference: string | null; channel_id: string | null; telegram_message_id: string | null }>(
     DISCARD_SQL,
     [id, scope.purpose, scope.createdBy ?? null, scope.maxAgeHours ?? null],
     platformEnv
@@ -43,7 +43,7 @@ export async function discardUnreferencedMedia(
       console.warn('discard_telegram_delete_failed', { mediaId: id, error: String(err?.message || err).slice(0, 160) })
     );
   }
-  await executeYugabyteSql(`DELETE FROM public.media_locations WHERE media_id = $1`, [id], platformEnv).catch(() => {});
-  await executeYugabyteSql(`DELETE FROM public.media_records WHERE id = $1`, [id], platformEnv).catch(() => {});
+  await executePostgresSql(`DELETE FROM public.media_locations WHERE media_id = $1`, [id], platformEnv).catch(() => {});
+  await executePostgresSql(`DELETE FROM public.media_records WHERE id = $1`, [id], platformEnv).catch(() => {});
   return true;
 }

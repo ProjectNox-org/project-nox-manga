@@ -1,5 +1,5 @@
 import { withTimeout } from '$lib/server/resilience';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { siteSettingsCache } from '$lib/server/site-settings-cache';
 import { registerLayoutCosmeticInvalidator } from '$lib/server/admin-cache';
 
@@ -71,7 +71,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
       const controller = new AbortController();
       const run: Promise<void> = (async () => {
         try {
-          const ybRes = await executeYugabyteSql(
+          const ybRes = await executePostgresSql(
             `SELECT id, kind, name, asset_url, style_data
              FROM shop_items
              WHERE kind IN ('AVATAR_FRAME', 'NAME_COLOR', 'COMMENT_BANNER', 'PROFILE_BANNER', 'BADGE');`,
@@ -106,7 +106,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
             };
           }
         } catch (err: any) {
-          console.warn('[LAYOUT_FRAMES_YUGABYTE_WARN]', err?.message || err);
+          console.warn('[LAYOUT_FRAMES_POSTGRES_WARN]', err?.message || err);
         }
       })();
       framesFlight = { promise: run, startedAt: now, waiters: 0, controller };
@@ -128,7 +128,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
       const controller = new AbortController();
       const run: Promise<void> = (async () => {
         try {
-          const ybSettings = await executeYugabyteSql(
+          const ybSettings = await executePostgresSql(
             `SELECT key, value FROM settings WHERE key IN ('site_name', 'description', 'contact', 'maintenance', 'registration_open');`,
             [],
             platform?.env,
@@ -142,7 +142,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
             siteSettingsCache.config = nextConfig;
           }
         } catch (err: any) {
-          console.warn('[LAYOUT_SETTINGS_YUGABYTE_WARN]', err?.message || err);
+          console.warn('[LAYOUT_SETTINGS_POSTGRES_WARN]', err?.message || err);
         }
       })();
       settingsFlightLocal = { promise: run, startedAt: now, waiters: 0, controller };
@@ -162,9 +162,9 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
     : (async () => {
         try {
           const [ybMem, ybNotif, ybScans] = await Promise.all([
-            executeYugabyteSql(`SELECT * FROM members WHERE id = $1 LIMIT 1;`, [locals.user!.id], platform?.env, userFallbackAbort.signal),
-            executeYugabyteSql(`SELECT count(*)::int AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL;`, [locals.user!.id], platform?.env, userFallbackAbort.signal),
-            executeYugabyteSql(
+            executePostgresSql(`SELECT * FROM members WHERE id = $1 LIMIT 1;`, [locals.user!.id], platform?.env, userFallbackAbort.signal),
+            executePostgresSql(`SELECT count(*)::int AS count FROM notifications WHERE user_id = $1 AND read_at IS NULL;`, [locals.user!.id], platform?.env, userFallbackAbort.signal),
+            executePostgresSql(
               `SELECT sm.role, sm.scan_id, s.id, s.name, s.slug, s.logo_id, s.status
                FROM scan_members sm
                JOIN scans s ON s.id = sm.scan_id
@@ -180,7 +180,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
             { data: ybScans.rows || [] }
           ];
         } catch (err: any) {
-          console.warn('[LAYOUT_USER_YUGABYTE_WARN]', err?.message || err);
+          console.warn('[LAYOUT_USER_POSTGRES_WARN]', err?.message || err);
           return [{ data: null }, { count: 0 }, { data: [] }];
         }
       })();

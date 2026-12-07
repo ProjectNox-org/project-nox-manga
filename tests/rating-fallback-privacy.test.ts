@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const sql = vi.hoisted(() => vi.fn());
-vi.mock('../src/lib/server/yugabyte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/lib/server/yugabyte')>()),
-  executeYugabyteSql: sql
+vi.mock('../src/lib/server/postgres', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lib/server/postgres')>()),
+  executePostgresSql: sql
 }));
 
 import { getWorkRating, setWorkRating } from '../src/lib/server/ratings';

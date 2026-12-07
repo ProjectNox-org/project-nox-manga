@@ -1,6 +1,6 @@
 import { error, fail } from '@sveltejs/kit';
 import { decidePartnerRequest } from '$lib/server/scan-partner-review';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { parsePartnerRequestMeta } from '$lib/scans';
 import { createNotification } from '$lib/server/notifications';
 import { invalidateScansDirectoryCache } from '$lib/server/scans-directory-cache';
@@ -22,9 +22,9 @@ async function partnerFollowUp(platform: any, adminId: string, id: string, actio
   const params: unknown[] = [id];
   if (sql.includes('$2') || sql.includes('$3')) params.push(adminId);
   if (sql.includes('$3')) params.push(text);
-  const { rows: [row] } = await executeYugabyteSql(sql, params, env);
+  const { rows: [row] } = await executePostgresSql(sql, params, env);
   if (!row) return fail(409, { message: 'A inscrição não está no estado esperado para esta ação (já avaliada, cancelada ou excluída). Nada foi alterado.' });
-  await executeYugabyteSql(
+  await executePostgresSql(
     `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, $2, $3, $4::jsonb)`,
     [adminId, action, id, JSON.stringify({ text, scan_name: row.scan_name, previous_reason: row.previous_reason ?? undefined })],
     env
@@ -58,7 +58,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         auditLogsRes,
         usersRes
       ] = await Promise.all([
-        executeYugabyteSql<any>(
+        executePostgresSql<any>(
           `SELECT scan.*,
              (SELECT count(*)::int FROM public.work_scans ws WHERE ws.scan_id = scan.id) AS works_count,
              (SELECT count(*)::int FROM public.chapter_scans cs WHERE cs.scan_id = scan.id) AS chapters_count,
@@ -79,7 +79,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
           platform?.env
         ).catch(() => ({ rows: [] })),
 
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT spr.*, to_jsonb(m.*) AS members,
                   (SELECT coalesce(json_agg(json_build_object('action', a.action, 'at', a.created_at, 'by', am.username, 'text', a.metadata->>'text') ORDER BY a.created_at), '[]')
                      FROM public.audit_log a LEFT JOIN public.members am ON am.id = a.actor_id
@@ -92,7 +92,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
           platform?.env
         ).catch(() => ({ rows: [] })),
 
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT spj.*,
                   to_jsonb(s.*) AS scans,
                   to_jsonb(w.*) AS works,
@@ -107,7 +107,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
           platform?.env
         ).catch(() => ({ rows: [] })),
 
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT sga.*, to_jsonb(m.*) AS admin
            FROM public.scan_global_audit_log sga
            LEFT JOIN public.members m ON m.id = sga.admin_id
@@ -117,7 +117,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
           platform?.env
         ).catch(() => ({ rows: [] })),
 
-        executeYugabyteSql(
+        executePostgresSql(
           `SELECT id, username, display_name, avatar_id, avatar_crop
            FROM public.members
            ORDER BY username ASC
@@ -176,7 +176,7 @@ export const actions: Actions = {
 
     const scanId = crypto.randomUUID();
     try {
-      const created = await withYugabyteTransaction(platform?.env, async (client) => {
+      const created = await withPostgresTransaction(platform?.env, async (client) => {
         const duplicate = await client.query<{ id: string }>(
           'SELECT id FROM public.scans WHERE slug = $1 FOR KEY SHARE',
           [slug]
@@ -241,7 +241,7 @@ export const actions: Actions = {
 
     let scanInfo: { name: string; prevStatus: string } | null;
     try {
-      scanInfo = await withYugabyteTransaction(platform?.env, async (db: any) => {
+      scanInfo = await withPostgresTransaction(platform?.env, async (db: any) => {
         const { rows: [prev] } = await db.query(`SELECT name, status FROM public.scans WHERE id = $1 FOR UPDATE`, [scanId]);
         if (!prev) return null;
         await db.query(`UPDATE public.scans SET status = $1, updated_at = now() WHERE id = $2`, [status, scanId]);
@@ -259,7 +259,7 @@ export const actions: Actions = {
 
     if (scanInfo.prevStatus !== status) {
       try {
-        const leaders = await executeYugabyteSql<{ user_id: string }>(
+        const leaders = await executePostgresSql<{ user_id: string }>(
           `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role IN ('OWNER', 'ADMIN') AND COALESCE(hidden_by_admin, false) = false`,
           [scanId],
           platform?.env
@@ -306,33 +306,33 @@ export const actions: Actions = {
     let previousOwnerIds: string[];
     let recoveredScanName: string;
     try {
-      const prevOwners = await executeYugabyteSql<{ user_id: string }>(
+      const prevOwners = await executePostgresSql<{ user_id: string }>(
         `SELECT user_id FROM public.scan_members WHERE scan_id = $1 AND role = 'OWNER'`,
         [scanId],
         platform?.env
       ).catch(() => ({ rows: [] as Array<{ user_id: string }> }));
       previousOwnerIds = (prevOwners.rows || []).map((r) => r.user_id).filter((id) => id && id !== newOwnerId);
 
-      const scanRow = await executeYugabyteSql<{ name: string }>(
+      const scanRow = await executePostgresSql<{ name: string }>(
         `SELECT name FROM public.scans WHERE id = $1 LIMIT 1`,
         [scanId],
         platform?.env
       ).catch(() => ({ rows: [] as Array<{ name: string }> }));
       recoveredScanName = scanRow.rows[0]?.name || 'Scan';
 
-      await executeYugabyteSql(
+      await executePostgresSql(
         `UPDATE public.scan_members SET role = 'MEMBER' WHERE scan_id = $1 AND role = 'OWNER';`,
         [scanId],
         platform?.env
       );
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.scan_members (scan_id, user_id, role)
          VALUES ($1, $2, 'OWNER')
          ON CONFLICT (scan_id, user_id) DO UPDATE SET role = 'OWNER';`,
         [scanId, newOwnerId],
         platform?.env
       );
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, reason, metadata)
          VALUES ($1, 'RECOVER_OWNERSHIP', $2, $3, $4::jsonb)`,
         [locals.user.id, scanId, reason, JSON.stringify({ new_owner_id: newOwnerId })],
@@ -390,7 +390,7 @@ export const actions: Actions = {
     if (!locals.user?.id) return fail(401, { message: 'Sessão administrativa inválida.' });
 
     try {
-      const result = await withYugabyteTransaction(platform?.env, async (client) => {
+      const result = await withPostgresTransaction(platform?.env, async (client) => {
         const scanResult = await client.query<{ name: string }>(
           'SELECT name FROM public.scans WHERE id = $1 FOR UPDATE',
           [scanId]
@@ -491,7 +491,7 @@ export const actions: Actions = {
     }
 
     // 1. Fetch current request to know candidate details & meta
-    const reqRes = await executeYugabyteSql(
+    const reqRes = await executePostgresSql(
       `SELECT * FROM public.scan_partner_requests WHERE id = $1 LIMIT 1;`,
       [requestId],
       platform?.env
@@ -604,13 +604,13 @@ export const actions: Actions = {
     if (description.length > 2000) return fail(400, { message: 'A descrição passa de 2000 caracteres.' });
     if (logoId && !UUID_RE.test(logoId)) return fail(400, { message: 'Logo inválido.' });
     const env = platform?.env;
-    const { rows: [before] } = await executeYugabyteSql(`SELECT description, logo_id FROM public.scans WHERE id = $1`, [scanId], env);
+    const { rows: [before] } = await executePostgresSql(`SELECT description, logo_id FROM public.scans WHERE id = $1`, [scanId], env);
     if (!before) return fail(404, { message: 'Scan não encontrada.' });
     if (logoId) {
-      const { rows: [media] } = await executeYugabyteSql(`SELECT storage_ready FROM public.media WHERE id = $1`, [logoId], env);
+      const { rows: [media] } = await executePostgresSql(`SELECT storage_ready FROM public.media WHERE id = $1`, [logoId], env);
       if (!media?.storage_ready) return fail(400, { message: 'O logo ainda não terminou de enviar. Tente de novo.' });
     }
-    await withYugabyteTransaction(env, async (db: any) => {
+    await withPostgresTransaction(env, async (db: any) => {
       await db.query(
         `UPDATE public.scans SET description = $2, logo_id = coalesce($3::uuid, logo_id), updated_at = now() WHERE id = $1`,
         [scanId, description, logoId]
@@ -640,7 +640,7 @@ export const actions: Actions = {
 
     try {
       if (actionType === 'APPROVE') {
-        const updateRes = await executeYugabyteSql<{
+        const updateRes = await executePostgresSql<{
           scan_id: string;
           work_id: string;
           requested_by: string | null;
@@ -655,7 +655,7 @@ export const actions: Actions = {
 
         const row = updateRes.rows[0];
         if (row?.work_id && row?.scan_id) {
-          await executeYugabyteSql(
+          await executePostgresSql(
             `INSERT INTO public.work_scans (work_id, scan_id, is_primary)
              VALUES ($1, $2, false)
              ON CONFLICT (work_id, scan_id) DO NOTHING;`,
@@ -663,7 +663,7 @@ export const actions: Actions = {
             platform?.env
           );
           if (row.requested_by) {
-            const info = await executeYugabyteSql<{ work_title: string | null; scan_name: string | null }>(
+            const info = await executePostgresSql<{ work_title: string | null; scan_name: string | null }>(
               `SELECT w.title AS work_title, s.name AS scan_name
                  FROM public.works w, public.scans s
                 WHERE w.id = $1 AND s.id = $2 LIMIT 1`,
@@ -686,7 +686,7 @@ export const actions: Actions = {
           }
         }
       } else {
-        const rejRes = await executeYugabyteSql<{
+        const rejRes = await executePostgresSql<{
           scan_id: string;
           work_id: string;
           requested_by: string | null;
@@ -700,7 +700,7 @@ export const actions: Actions = {
         );
         const row = rejRes.rows[0];
         if (row?.requested_by) {
-          const info = await executeYugabyteSql<{ work_title: string | null; scan_name: string | null }>(
+          const info = await executePostgresSql<{ work_title: string | null; scan_name: string | null }>(
             `SELECT w.title AS work_title, s.name AS scan_name
                FROM public.works w, public.scans s
               WHERE w.id = $1 AND s.id = $2 LIMIT 1`,

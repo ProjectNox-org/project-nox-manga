@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { executeYugabyteSql } = vi.hoisted(() => ({ executeYugabyteSql: vi.fn() }));
+const { executePostgresSql } = vi.hoisted(() => ({ executePostgresSql: vi.fn() }));
 
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql }));
 vi.mock('$lib/server/resilience', () => ({ withTimeout: (promise: Promise<unknown>) => promise }));
 
 import { enrichReadingRowsWithCatalog } from '../src/lib/server/reading-history';
 
 describe('enrichReadingRowsWithCatalog', () => {
-  beforeEach(() => executeYugabyteSql.mockReset());
+  beforeEach(() => executePostgresSql.mockReset());
 
   it('uses chapter and work columns already returned by the reading join without another query', async () => {
     const rows = await enrichReadingRowsWithCatalog(
@@ -34,7 +34,7 @@ describe('enrichReadingRowsWithCatalog', () => {
       null
     );
 
-    expect(executeYugabyteSql).not.toHaveBeenCalled();
+    expect(executePostgresSql).not.toHaveBeenCalled();
     expect(rows).toHaveLength(1);
     expect(rows[0].chapters).toMatchObject({
       id: 'chapter-1',
@@ -46,7 +46,7 @@ describe('enrichReadingRowsWithCatalog', () => {
 
   it('keeps the indexed chapter lookup for legacy rows without joined catalog data', async () => {
     const chapterId = '10000000-0000-4000-8000-000000000001';
-    executeYugabyteSql.mockResolvedValue({
+    executePostgresSql.mockResolvedValue({
       rows: [{
         id: chapterId,
         number: 3,
@@ -60,7 +60,7 @@ describe('enrichReadingRowsWithCatalog', () => {
 
     const rows = await enrichReadingRowsWithCatalog([{ chapter_id: chapterId, page: 2 }], null);
 
-    expect(executeYugabyteSql).toHaveBeenCalledTimes(1);
+    expect(executePostgresSql).toHaveBeenCalledTimes(1);
     expect(rows[0].chapters.works.slug).toBe('obra-legado');
   });
 });

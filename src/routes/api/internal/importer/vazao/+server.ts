@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { adminAuxPanelCache, adminAuxPanelFlights, withSingleFlightCache } from '$lib/server/admin-cache';
 import { SITE_STAFF_ROLES } from '$lib/role-labels';
 import { THROUGHPUT_WINDOWS, summarizeThroughput } from '$lib/importer-throughput';
@@ -85,7 +85,7 @@ export const GET = async ({ locals, platform, url }: any) => {
   try {
     // 30 s single-flight cache so auto-refresh and warmer keep sub-millisecond reads without DB churn
     const payload = await withSingleFlightCache(adminAuxPanelCache, adminAuxPanelFlights, `vazao:${key}|${obra}`, 30_000, async () => {
-      const { rows } = await executeYugabyteSql(SQL, [win.interval, win.step, obra], platform?.env);
+      const { rows } = await executePostgresSql(SQL, [win.interval, win.step, obra], platform?.env);
       return summarizeThroughput(key as keyof typeof THROUGHPUT_WINDOWS, rows[0] || {});
     });
     return json(payload);

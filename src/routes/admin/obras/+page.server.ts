@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { workIsAdultSql } from '$lib/server/adult-classification';
 
 const WORK_STATUSES = ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED', 'UNKNOWN'];
@@ -73,12 +73,12 @@ export const load = async ({ url, platform }: any) => {
         const params = [...baseParams, ...extra];
         const whereSql = [...baseClauses, ...(match ? [match] : [])].join(' AND ');
         const [countRes, dataRes] = await Promise.all([
-          executeYugabyteSql<{ cnt: number }>(
+          executePostgresSql<{ cnt: number }>(
             `SELECT COUNT(*)::int AS cnt FROM public.works w WHERE ${whereSql};`,
             params,
             platform?.env
           ),
-          executeYugabyteSql(
+          executePostgresSql(
             `SELECT w.id, w.slug, w.title, w.aliases, w.synopsis, w.description, w.author, w.artist, w.kind, w.status, w.year, w.age_rating, w.published, w.featured, w.cover_id, w.updated_at, w.created_at, w.content_rating, w.views_total
              FROM public.works w
              WHERE ${whereSql}

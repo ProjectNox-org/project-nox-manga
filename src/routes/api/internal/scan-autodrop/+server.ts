@@ -1,7 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { env } from '$env/dynamic/private';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { createScanNotification } from '$lib/server/scan-notifications';
 import { findEligibleUsersForWorkflowStage } from '$lib/server/scan-pipeline-notifications';
 
@@ -40,7 +40,7 @@ async function runAutoDrop(
   platform?: any,
   allowTestEmail = false
 ) {
-  const res = await executeYugabyteSql<{ result: any }>(
+  const res = await executePostgresSql<{ result: any }>(
     `SELECT public.process_expired_scan_stages_ysql($1::uuid, $2::boolean) AS result`,
     [scanId, onlyTestChapters],
     platform?.env
@@ -65,7 +65,7 @@ async function runAutoDrop(
   let notificationsDispatched = 0;
   for (const ev of events) {
     if (!scanSlugCache.has(ev.scan_id)) {
-      const slugRes = await executeYugabyteSql<{ slug: string | null }>(
+      const slugRes = await executePostgresSql<{ slug: string | null }>(
         'SELECT slug FROM public.scans WHERE id = $1 LIMIT 1',
         [ev.scan_id],
         platform?.env

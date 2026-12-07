@@ -48,7 +48,7 @@ vi.mock('$lib/server/admin-cache', () => ({
   adminAuxPanelCache: { clear: vi.fn() }
 }));
 
-vi.mock('$lib/server/yugabyte', () => {
+vi.mock('$lib/server/postgres', () => {
   const executeMockQuery = async (sql: string, params: any[] = []) => {
     const q = sql.replace(/\s+/g, ' ').trim();
 
@@ -200,8 +200,8 @@ vi.mock('$lib/server/yugabyte', () => {
   };
 
   return {
-    executeYugabyteSql: vi.fn(executeMockQuery),
-    withYugabyteTransaction: vi.fn(async (_env: any, fn: (client: any) => Promise<any>) => {
+    executePostgresSql: vi.fn(executeMockQuery),
+    withPostgresTransaction: vi.fn(async (_env: any, fn: (client: any) => Promise<any>) => {
       return fn({ query: executeMockQuery });
     })
   };

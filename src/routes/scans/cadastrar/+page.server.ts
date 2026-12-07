@@ -1,6 +1,6 @@
 import { fail } from '@sveltejs/kit';
 import { parsePartnerRequestMeta, type ScanPartnerRequestMeta } from '$lib/scans';
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 import { notifyAdminsForScanApplication } from '$lib/server/notifications';
 import { invalidateAdminScansCache, invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import type { PageServerLoad, Actions } from './$types';
@@ -16,10 +16,10 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
     };
   }
 
-  return withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+  return withPostgresReadSession(platform?.env, async (sessionEnv) => {
     let rawRequests: any[] = [];
     try {
-      const reqRes = await executeYugabyteSql<any>(
+      const reqRes = await executePostgresSql<any>(
         `SELECT *
          FROM public.scan_partner_requests
          WHERE user_id = $1 AND deleted_at IS NULL
@@ -45,7 +45,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
       userScans = locals.sessionCache.userScans;
     } else {
       try {
-        const memberRes = await executeYugabyteSql<any>(
+        const memberRes = await executePostgresSql<any>(
           `SELECT sm.role, s.id, s.name, s.slug, s.logo_id, s.status
            FROM public.scan_members sm
            JOIN public.scans s ON s.id = sm.scan_id
@@ -112,7 +112,7 @@ export const actions: Actions = {
     }
 
     try {
-      const checkRes = await executeYugabyteSql<{ slug_taken: boolean; has_pending: boolean }>(
+      const checkRes = await executePostgresSql<{ slug_taken: boolean; has_pending: boolean }>(
         `SELECT
            EXISTS (SELECT 1 FROM public.scans WHERE slug = $1) AS slug_taken,
            EXISTS (SELECT 1 FROM public.scan_partner_requests WHERE user_id = $2 AND status = 'PENDING' AND deleted_at IS NULL) AS has_pending`,
@@ -148,7 +148,7 @@ export const actions: Actions = {
 
     let requestId: string | null;
     try {
-      const insRes = await executeYugabyteSql<{ id: string }>(
+      const insRes = await executePostgresSql<{ id: string }>(
         `INSERT INTO public.scan_partner_requests
            (user_id, scan_name, scan_slug, description, discord, fluxer, website, sample_links, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING')
@@ -194,7 +194,7 @@ export const actions: Actions = {
     }
 
     try {
-      const delRes = await executeYugabyteSql(
+      const delRes = await executePostgresSql(
         `DELETE FROM public.scan_partner_requests WHERE id = $1 AND user_id = $2 AND status = 'PENDING'`,
         [requestId, locals.user.id],
         platform?.env

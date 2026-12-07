@@ -1,4 +1,4 @@
-import { fetchPaginatedReleasesFromYugabyte } from "$lib/server/yugabyte";
+import { fetchPaginatedReleasesFromPostgres } from "$lib/server/postgres";
 import {
   getOrRunLancamentosFlight,
   readLancamentosCache,
@@ -61,8 +61,8 @@ export const load = async ({ url, platform, setHeaders }: any) => {
   try {
     const result = await getOrRunLancamentosFlight(cacheKey, async (generation) => {
       // Pass cacheTtlMs=0 so we do not stack an inner LKG TTL on top of lancamentos-cache,
-      // while keeping LKG error fallback inside withYugabyteLkg.
-      const fresh = await fetchPaginatedReleasesFromYugabyte(
+      // while keeping LKG error fallback inside withPostgresLkg.
+      const fresh = await fetchPaginatedReleasesFromPostgres(
         currentPage,
         PAGE_SIZE,
         CHAPTERS_PER_WORK,

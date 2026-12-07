@@ -12,7 +12,7 @@ describe('global Scan deletion authorization contract', () => {
     const guard = "if (locals.role !== 'ADMIN') return fail(403, { message: 'Acesso negado. Apenas ADMIN global.' });";
     const actionStart = action.indexOf('hardDelete: async');
     const guardOffset = action.indexOf(guard, actionStart);
-    const dbOffset = action.indexOf("withYugabyteTransaction", actionStart);
+    const dbOffset = action.indexOf("withPostgresTransaction", actionStart);
 
     expect(actionStart).toBeGreaterThanOrEqual(0);
     expect(guardOffset).toBeGreaterThan(actionStart);

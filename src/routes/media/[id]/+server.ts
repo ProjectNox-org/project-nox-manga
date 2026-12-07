@@ -10,7 +10,7 @@ import {
 import { TelegramStorageError } from '$lib/server/telegram';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
 import { generateThumbnail } from '$lib/server/thumbnail';
-import { fetchMediaMetadataFromYugabyte, executeYugabyteSql, invalidateMediaMetadataCache } from '$lib/server/yugabyte';
+import { fetchMediaMetadataFromPostgres, executePostgresSql, invalidateMediaMetadataCache } from '$lib/server/postgres';
 import {
   MAX_COVER_THUMBNAIL_BYTES,
   persistCoverThumbnail,
@@ -360,7 +360,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   let media: any;
   let metadataLookupFailed = false;
   try {
-    media = await fetchMediaMetadataFromYugabyte(params.id, platform?.env, { forceFresh: true, authoritative: true });
+    media = await fetchMediaMetadataFromPostgres(params.id, platform?.env, { forceFresh: true, authoritative: true });
   } catch {
     metadataLookupFailed = true;
     media = null;
@@ -662,7 +662,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
       if (storageShardBotCache.has(shardId)) {
         botRef = storageShardBotCache.get(shardId)!;
       } else {
-        const shardRes = await executeYugabyteSql(
+        const shardRes = await executePostgresSql(
           'SELECT bot_reference FROM storage_shards WHERE id = $1 LIMIT 1;',
           [shardId],
           platform?.env
@@ -740,7 +740,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
     if (resolvedBotRef !== botRef && resolvedBotRef !== 'PRODUCTION_STORAGE' && resolvedBotRef !== 'MANGA_STORAGE_01_LEGACY') {
       // Self-heal DB mapping asynchronously/safely within request lifecycle
       try {
-        await executeYugabyteSql(
+        await executePostgresSql(
           'UPDATE media SET bot_reference = $1 WHERE id = $2;',
           [resolvedBotRef, media.id],
           platform?.env
@@ -835,7 +835,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
 
   if (!isRevoked) {
     try {
-      const freshMeta: any = await fetchMediaMetadataFromYugabyte(params.id, platform?.env, { forceFresh: true, authoritative: true });
+      const freshMeta: any = await fetchMediaMetadataFromPostgres(params.id, platform?.env, { forceFresh: true, authoritative: true });
       if (!freshMeta || freshMeta.storage_ready !== true || freshMeta.status !== 'ACTIVE') {
         isRevoked = true;
         invalidateMediaMetadataCache(params.id);

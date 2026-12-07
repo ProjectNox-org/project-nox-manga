@@ -49,7 +49,7 @@ describe('Scan YSQL CRUD inventory', () => {
     expect(sources).not.toMatch(/\b(?:locals|db|client|privileged)\.from\s*\(/);
     expect(sources).not.toMatch(/\.rpc\s*\(/);
     expect(sources).not.toMatch(/createClient\s*\(/);
-    expect(sources).toContain('executeYugabyteSql');
+    expect(sources).toContain('executePostgresSql');
   });
 
   it('does not route Scan server actions through the legacy DB client', () => {
@@ -69,6 +69,6 @@ describe('Scan YSQL CRUD inventory', () => {
     // metadata, chunk tracking, and authorization enforced in YSQL/PG18 above it.
     expect(source).toContain('PRIVATE_VAULT');
     expect(source).toContain('writeVaultBuffer');
-    expect(source).toContain('executeYugabyteSql');
+    expect(source).toContain('executePostgresSql');
   });
 });

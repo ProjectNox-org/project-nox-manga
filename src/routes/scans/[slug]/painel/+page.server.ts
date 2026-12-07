@@ -1,5 +1,5 @@
 import { error, redirect } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { buildScanWorkspaceUrl } from '$lib/scan-url';
 import type { PageServerLoad } from './$types';
 
@@ -8,7 +8,7 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
     throw redirect(303, `/entrar?redirect=/scans/${params.slug}/painel`);
   }
 
-  const scanResult = await executeYugabyteSql<{ id: string; name: string; slug: string }>(
+  const scanResult = await executePostgresSql<{ id: string; name: string; slug: string }>(
     `SELECT id, name, slug FROM public.scans WHERE slug = $1 LIMIT 1`,
     [params.slug],
     platform?.env
@@ -17,7 +17,7 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
 
   if (!scan) {
     // Check slug history for 301/308 redirection
-    const historyResult = await executeYugabyteSql<{ slug: string }>(
+    const historyResult = await executePostgresSql<{ slug: string }>(
       `SELECT current_scan.slug
        FROM public.scan_slug_history history
        JOIN public.scans current_scan ON current_scan.id = history.scan_id
@@ -42,7 +42,7 @@ export const load: PageServerLoad = async ({ locals, params, platform }) => {
     (locals.user.id === '732fbe87-5040-41fb-9983-0aedb2af44c8');
 
   if (!isGlobalStaff) {
-    const membershipResult = await executeYugabyteSql<{ role: string }>(
+    const membershipResult = await executePostgresSql<{ role: string }>(
       `SELECT role
        FROM public.scan_members
        WHERE scan_id = $1 AND user_id = $2

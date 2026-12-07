@@ -7,7 +7,7 @@ import {
 } from '$lib/server/storage-router';
 import { TelegramStorageError } from '$lib/server/telegram';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
-import { fetchMediaMetadataFromYugabyte, executeYugabyteSql, invalidateMediaMetadataCache } from '$lib/server/yugabyte';
+import { fetchMediaMetadataFromPostgres, executePostgresSql, invalidateMediaMetadataCache } from '$lib/server/postgres';
 import { classifyMediaAccess, purgeMediaVariants, isMediaRevoked } from '$lib/server/media-revocation';
 import { isSiteStaffRole } from '$lib/role-labels';
 
@@ -93,7 +93,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
 
   let media: any;
   try {
-    media = await fetchMediaMetadataFromYugabyte(params.id, platform?.env, { forceFresh: true, authoritative: true });
+    media = await fetchMediaMetadataFromPostgres(params.id, platform?.env, { forceFresh: true, authoritative: true });
   } catch {
     media = null;
   }
@@ -214,7 +214,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
     const shardId = media.storage_shard_id;
 
     if (shardId && (!botRef || botRef === 'primary')) {
-      const shardRes = await executeYugabyteSql(
+      const shardRes = await executePostgresSql(
         'SELECT bot_reference FROM storage_shards WHERE id = $1 LIMIT 1;',
         [shardId],
         platform?.env
@@ -253,7 +253,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
 
   if (!isRevoked) {
     try {
-      const freshMeta: any = await fetchMediaMetadataFromYugabyte(params.id, platform?.env, { forceFresh: true, authoritative: true });
+      const freshMeta: any = await fetchMediaMetadataFromPostgres(params.id, platform?.env, { forceFresh: true, authoritative: true });
       if (!freshMeta || freshMeta.storage_ready !== true || freshMeta.status !== 'ACTIVE') {
         isRevoked = true;
         invalidateMediaMetadataCache(params.id);

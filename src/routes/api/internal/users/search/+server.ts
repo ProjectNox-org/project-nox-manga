@@ -1,5 +1,5 @@
 import { json, error } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { getSiteRoleLabel, normalizeSiteRole } from '$lib/role-labels';
 
 export const GET = async ({ url, locals, platform }: any) => {
@@ -14,7 +14,7 @@ export const GET = async ({ url, locals, platform }: any) => {
   }
 
   const searchPattern = `%${cleanQ}%`;
-  const res = await executeYugabyteSql(`
+  const res = await executePostgresSql(`
     SELECT m.id, m.username, m.display_name, m.avatar_id, m.created_at, m.xp,
            ar.role, ar.suspended
     FROM members m

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { signSessionJwt, verifySessionJwt, getAuthSecret, setAuthCookie, AUTH_COOKIE_NAME, clearAllAuthCookies } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt, verifySessionJwt, getAuthSecret, setAuthCookie, AUTH_COOKIE_NAME, clearAllAuthCookies } from '../src/lib/server/postgres-auth';
 import { decodeSessionJwt, extractFullAuthCookie } from '../src/lib/server/session-cache';
 
 describe('yugabyte-auth JWT and cookie handling', () => {

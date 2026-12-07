@@ -1,6 +1,6 @@
 import { json, error } from '@sveltejs/kit';
 import { editor } from '$lib/server/db';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -9,7 +9,7 @@ export const GET = async ({ params, locals, platform }: any) => {
   const id = (params?.id || '').trim();
   if (!UUID_RE.test(id)) error(400, 'jobId inválido.');
 
-  const jobRes = await executeYugabyteSql(
+  const jobRes = await executePostgresSql(
     `SELECT id, work_id, created_by, mode, conflict_mode, status,
             source_filename, source_size_bytes, uploaded_bytes,
             total_chapters, processed_chapters, published_chapters, replaced_chapters,
@@ -23,7 +23,7 @@ export const GET = async ({ params, locals, platform }: any) => {
   const job = jobRes.rows?.[0];
   if (!job) error(404, 'Lote não encontrado.');
 
-  const chRes = await executeYugabyteSql(
+  const chRes = await executePostgresSql(
     `SELECT id, sort_index, source_label, source_kind, display_number, chapter_kind,
             title, page_count, processed_pages, plan_status, action, existing_chapter_id,
             result_chapter_id, status, error_message

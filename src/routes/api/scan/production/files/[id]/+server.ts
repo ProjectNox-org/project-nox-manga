@@ -1,12 +1,12 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { deleteTelegramObject, resolveBotDownloadClient } from '$lib/server/storage-router';
 import { buildVaultFileResponse, deleteVaultObject } from '$lib/server/private-vault';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 async function ysql<T>(platform: any, query: string, params: any[] = []) {
-  return executeYugabyteSql<T>(query, params, platform?.env);
+  return executePostgresSql<T>(query, params, platform?.env);
 }
 
 function logYsqlFailure(operation: string, error: any) {

@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isSiteAdminRole } from '$lib/role-labels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { toCsv } from '$lib/importer-activity';
 import { memberFilterSql, MEMBER_FIELDS_SQL } from '$lib/server/members-admin';
 
@@ -17,13 +17,13 @@ export const GET = async ({ locals, url, platform }: any) => {
   const where = memberFilterSql(params, q);
   params.push(EXPORT_MAX);
   try {
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `SELECT ${MEMBER_FIELDS_SQL} FROM public.members m LEFT JOIN public.access_roles ar ON ar.user_id = m.id
         WHERE true ${where} ORDER BY m.created_at DESC, m.id DESC LIMIT $${params.length}`,
       params,
       platform?.env
     );
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, 'members_export', NULL, $2::jsonb)`,
       [locals.user.id, JSON.stringify({ q, rows: rows.length, actor_role: locals.role })],
       platform?.env

@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isSiteAdminRole } from '$lib/role-labels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { toCsv } from '$lib/importer-activity';
 import { formatSaoPaulo, RANK_ORDER_SQL, RANK_XP_SQL } from '$lib/server/seasons-admin';
 
@@ -14,7 +14,7 @@ export const GET = async ({ locals, url, platform }: any) => {
   if (!locals.user || !isSiteAdminRole(locals.role)) return json({ error: 'Só Líder ou Moderador podem exportar o ranking.' }, { status: 403 });
   const env = platform?.env;
   try {
-    const seasonRes = await executeYugabyteSql(
+    const seasonRes = await executePostgresSql(
       `SELECT id, is_active FROM public.seasons WHERE ($1::text = '' AND is_active) OR id = $1 ORDER BY is_active DESC, number DESC LIMIT 1`,
       [(url.searchParams.get('temporada') || '').slice(0, 64)],
       env
@@ -22,7 +22,7 @@ export const GET = async ({ locals, url, platform }: any) => {
     const season = seasonRes.rows[0];
     if (!season) return json({ error: 'Temporada não encontrada.' }, { status: 404 });
     const { rows } = season.is_active
-      ? await executeYugabyteSql(
+      ? await executePostgresSql(
           `SELECT ROW_NUMBER() OVER (ORDER BY ${RANK_ORDER_SQL}) AS posicao, m.id, m.username, m.display_name,
                   ${RANK_XP_SQL} AS xp_temporada, COALESCE(ar.suspended, false) AS suspenso
              FROM public.members m LEFT JOIN public.access_roles ar ON ar.user_id = m.id
@@ -31,7 +31,7 @@ export const GET = async ({ locals, url, platform }: any) => {
           [EXPORT_MAX],
           env
         )
-      : await executeYugabyteSql(
+      : await executePostgresSql(
           `SELECT w.place AS posicao, w.user_id AS id, w.username, w.display_name, w.season_xp AS xp_temporada,
                   COALESCE(ar.suspended, false) AS suspenso
              FROM public.season_winners w LEFT JOIN public.access_roles ar ON ar.user_id = w.user_id
@@ -41,7 +41,7 @@ export const GET = async ({ locals, url, platform }: any) => {
         );
     const generated = formatSaoPaulo(new Date());
     const out = rows.map((r: any) => ({ ...r, temporada: season.id, gerado_em: generated }));
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1::uuid, 'ranking_export', NULL, $2::jsonb)`,
       [locals.user.id, JSON.stringify({ season_id: season.id, rows: out.length, actor_role: locals.role })],
       env

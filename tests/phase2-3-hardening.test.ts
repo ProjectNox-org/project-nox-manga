@@ -3,8 +3,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 const queryMock = vi.hoisted(() => vi.fn());
 const sendBrevoEmailMock = vi.hoisted(() => vi.fn());
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: queryMock,
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: queryMock,
   yugabyteQuery: queryMock
 }));
 

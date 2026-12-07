@@ -1,4 +1,4 @@
-import { executeYugabyteSql, withYugabyteReadSession } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 
 const HALL_CACHE_TTL_MS = 300_000; // 5 minutes
 let cachedHall: { timestamp: number; data: any } | null = null;
@@ -25,14 +25,14 @@ export const load = async ({ platform, setHeaders }: any) => {
 
   const run = (async () => {
     try {
-      return await withYugabyteReadSession(platform?.env, async (sessionEnv) => {
+      return await withPostgresReadSession(platform?.env, async (sessionEnv) => {
         const [allSeasonsRes, allWinnersRes] = await Promise.all([
-          executeYugabyteSql(`
+          executePostgresSql(`
             SELECT id, name, number, starts_at, ends_at, is_active, rules_text
             FROM seasons
             ORDER BY number DESC;
           `, [], sessionEnv).catch(() => ({ rows: [] })),
-          executeYugabyteSql(`
+          executePostgresSql(`
             SELECT *
             FROM season_winners
             ORDER BY place ASC;

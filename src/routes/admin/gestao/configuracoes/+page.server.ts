@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { PUBLIC_SETTING_KEYS } from '$lib/server/editor-actions';
 
 export const load = async ({ locals, platform }: any) => {
@@ -11,10 +11,10 @@ export const load = async ({ locals, platform }: any) => {
 
   const [settingsRes, poolsRes, shardsRes, historyRes] = await Promise.all([
     // Only the public keys: settings also stores the Importer state (importer_p0_cycle_state is ~84 MB in production).
-    executeYugabyteSql(`SELECT key, value FROM public.settings WHERE key = ANY($1::text[]);`, [[...PUBLIC_SETTING_KEYS]], platformEnv),
-    executeYugabyteSql(`SELECT * FROM public.storage_pools ORDER BY display_name ASC;`, [], platformEnv),
-    executeYugabyteSql(`SELECT * FROM public.storage_shards ORDER BY weight DESC, display_name ASC;`, [], platformEnv),
-    executeYugabyteSql(`SELECT a.id, a.created_at, a.metadata, m.username FROM public.audit_log a LEFT JOIN public.members m ON m.id = a.actor_id WHERE a.action = 'setting' AND a.metadata ? 'key' ORDER BY a.id DESC LIMIT 20;`, [], platformEnv)
+    executePostgresSql(`SELECT key, value FROM public.settings WHERE key = ANY($1::text[]);`, [[...PUBLIC_SETTING_KEYS]], platformEnv),
+    executePostgresSql(`SELECT * FROM public.storage_pools ORDER BY display_name ASC;`, [], platformEnv),
+    executePostgresSql(`SELECT * FROM public.storage_shards ORDER BY weight DESC, display_name ASC;`, [], platformEnv),
+    executePostgresSql(`SELECT a.id, a.created_at, a.metadata, m.username FROM public.audit_log a LEFT JOIN public.members m ON m.id = a.actor_id WHERE a.action = 'setting' AND a.metadata ? 'key' ORDER BY a.id DESC LIMIT 20;`, [], platformEnv)
   ]);
 
   const rawShards = shardsRes.rows || [];

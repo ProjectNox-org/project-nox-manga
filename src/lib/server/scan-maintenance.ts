@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export interface ScanMaintenanceFlags {
   pause_uploads: boolean;
@@ -23,7 +23,7 @@ export async function getScanMaintenanceFlags(
 ): Promise<ScanMaintenanceFlags | null> {
   if (!scanId) return null;
   try {
-    const res = await executeYugabyteSql<ScanMaintenanceFlags>(
+    const res = await executePostgresSql<ScanMaintenanceFlags>(
       `SELECT COALESCE(pause_uploads, false) AS pause_uploads,
               COALESCE(pause_recruitment, false) AS pause_recruitment,
               COALESCE(emergency_mode, false) AS emergency_mode,

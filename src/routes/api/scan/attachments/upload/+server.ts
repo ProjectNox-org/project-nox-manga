@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { writeVaultBuffer, deleteVaultObject } from '$lib/server/private-vault';
 import { validateAttachmentFile } from '$lib/server/archive-inspector';
 import {
@@ -36,7 +36,7 @@ export const POST = async ({ locals, request, platform }: any) => {
   if (!isGlobalAdmin) {
     const member =
       (
-        await executeYugabyteSql<{ role: string }>(
+        await executePostgresSql<{ role: string }>(
           `SELECT role FROM public.scan_members
            WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
            LIMIT 1`,
@@ -50,7 +50,7 @@ export const POST = async ({ locals, request, platform }: any) => {
     }
 
     if (contextType === 'SCAN_CHAT' && UUID.test(contextId)) {
-      const chRes = await executeYugabyteSql<any>(
+      const chRes = await executePostgresSql<any>(
         `SELECT * FROM public.scan_channels WHERE id = $1 AND scan_id = $2 LIMIT 1`,
         [contextId, scanId],
         platform?.env
@@ -61,14 +61,14 @@ export const POST = async ({ locals, request, platform }: any) => {
       }
       let cat: any = null;
       if (ch.inherit_category_permissions !== false && ch.category_id) {
-        const cr = await executeYugabyteSql<any>(
+        const cr = await executePostgresSql<any>(
           `SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1`,
           [ch.category_id, scanId],
           platform?.env
         ).catch(() => ({ rows: [] as any[] }));
         cat = cr.rows[0] || null;
       }
-      const posRes = await executeYugabyteSql<{ position_id: string }>(
+      const posRes = await executePostgresSql<{ position_id: string }>(
         `SELECT position_id FROM public.scan_member_positions
          WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
         [scanId, locals.user.id],
@@ -124,7 +124,7 @@ export const POST = async ({ locals, request, platform }: any) => {
   const written = await writeVaultBuffer(storageRef, bytes);
 
   try {
-    const attachmentResult = await executeYugabyteSql<any>(
+    const attachmentResult = await executePostgresSql<any>(
       `INSERT INTO public.scan_attachments
         (scan_id, context_type, context_id, uploaded_by, original_filename, safe_filename,
          mime_type, size, checksum, storage_reference, storage_provider)

@@ -3,14 +3,14 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  fetchCatalogFromYugabyte: vi.fn()
+  fetchCatalogFromPostgres: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    fetchCatalogFromYugabyte: mocks.fetchCatalogFromYugabyte
+    fetchCatalogFromPostgres: mocks.fetchCatalogFromPostgres
   };
 });
 
@@ -70,7 +70,7 @@ describe('GET /api/works SvelteKit endpoint schema and WorkShelf query parameter
   });
 
   it('returns valid WorkShelf JSON schema for sort=latest with include_total=false', async () => {
-    mocks.fetchCatalogFromYugabyte.mockResolvedValueOnce({
+    mocks.fetchCatalogFromPostgres.mockResolvedValueOnce({
       works: [
         {
           id: '11111111-1111-4111-8111-111111111111',
@@ -104,14 +104,14 @@ describe('GET /api/works SvelteKit endpoint schema and WorkShelf query parameter
     });
     expect(body.hasMore).toBe(true);
     expect('total' in body).toBe(false);
-    expect(mocks.fetchCatalogFromYugabyte).toHaveBeenCalledWith(
+    expect(mocks.fetchCatalogFromPostgres).toHaveBeenCalledWith(
       { q: undefined, sort: 'recentes', limit: 12, offset: 12, includeTotal: false },
       {}
     );
   });
 
   it('returns total when include_total=true and maps sort=popular to views', async () => {
-    mocks.fetchCatalogFromYugabyte.mockResolvedValueOnce({
+    mocks.fetchCatalogFromPostgres.mockResolvedValueOnce({
       works: [{ id: '33333333-3333-4333-8333-333333333333', slug: 'top-obra', title: 'Top Obra' }],
       total: 150,
       hasMore: true,
@@ -127,14 +127,14 @@ describe('GET /api/works SvelteKit endpoint schema and WorkShelf query parameter
     const body = await res.json();
     expect(body.total).toBe(150);
     expect(body.hasMore).toBe(true);
-    expect(mocks.fetchCatalogFromYugabyte).toHaveBeenCalledWith(
+    expect(mocks.fetchCatalogFromPostgres).toHaveBeenCalledWith(
       { q: undefined, sort: 'views', limit: 1, offset: 0, includeTotal: true },
       {}
     );
   });
 
   it('returns controlled HTTP 503 with private no-store when catalog query is degraded', async () => {
-    mocks.fetchCatalogFromYugabyte.mockResolvedValueOnce({
+    mocks.fetchCatalogFromPostgres.mockResolvedValueOnce({
       works: [],
       total: 0,
       hasMore: false,

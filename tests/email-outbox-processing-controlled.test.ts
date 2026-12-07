@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   sendBrevoEmail: vi.fn(),
   queryBrevoEvents: vi.fn(),
-  executeYugabyteSql: vi.fn()
+  executePostgresSql: vi.fn()
 }));
 
 vi.mock('$lib/server/brevo', () => ({
@@ -11,8 +11,8 @@ vi.mock('$lib/server/brevo', () => ({
   queryBrevoEvents: mocks.queryBrevoEvents
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql
 }));
 
 import {
@@ -24,7 +24,7 @@ describe('scheduled email outbox with a controlled local store', () => {
   beforeEach(() => {
     mocks.sendBrevoEmail.mockReset();
     mocks.queryBrevoEvents.mockReset();
-    mocks.executeYugabyteSql.mockReset();
+    mocks.executePostgresSql.mockReset();
   });
 
   it('moves a controlled PENDING item to SENT but leaves an uncertain item untouched for verified reconciliation', async () => {
@@ -51,7 +51,7 @@ describe('scheduled email outbox with a controlled local store', () => {
       }
     };
 
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('claim_scan_email_outbox_ysql')) {
         return { rows: [records.pending] };
       }
@@ -102,7 +102,7 @@ describe('scheduled email outbox with a controlled local store', () => {
     });
     expect(mocks.sendBrevoEmail).toHaveBeenCalledOnce();
     // No UPDATE was issued for the uncertain row.
-    const uncertainUpdates = mocks.executeYugabyteSql.mock.calls.filter(
+    const uncertainUpdates = mocks.executePostgresSql.mock.calls.filter(
       ([sql]) => typeof sql === 'string' && sql.includes('UPDATE public.scan_email_outbox_ysql') && sql.includes('RECONCILED_RETRY')
     );
     expect(uncertainUpdates).toHaveLength(0);

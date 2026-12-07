@@ -1,4 +1,4 @@
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { getLevelProgress, resolveRankingDisplay, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 
 const DEFAULT_SEASON = {
@@ -26,7 +26,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   const searchQuery = (url.searchParams.get('q') || '').trim();
 
   if (locals.user?.id) {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key)
        VALUES ($1, 'RANKING_VISITED', 'ranking_visit')
        ON CONFLICT (user_id, activity_type, dedupe_key) DO NOTHING;`,
@@ -41,14 +41,14 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   {
     // 1 & 2. Fetch active season and total non-test members in parallel
     const [seasonRes, countRes] = await Promise.all([
-      executeYugabyteSql(`
+      executePostgresSql(`
         SELECT id, name, number, starts_at, ends_at, is_active, rules_text
         FROM seasons
         WHERE is_active = true
         ORDER BY number DESC
         LIMIT 1;
       `, [], platform?.env).catch(() => ({ rows: [] })),
-      executeYugabyteSql<{ count: number }>(`
+      executePostgresSql<{ count: number }>(`
         SELECT COUNT(*)::int AS count
         FROM members
         WHERE is_test = false AND NOT EXISTS (SELECT 1 FROM access_roles ar WHERE ar.user_id = members.id AND ar.suspended);
@@ -66,7 +66,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   // 3. Fetch leaderboard members for current page with deterministic ordering (seasonal XP only)
   let rawMembers: any[];
   {
-    const pageRes = await executeYugabyteSql(`
+    const pageRes = await executePostgresSql(`
       SELECT id, username, display_name, xp, COALESCE(season_xp, 0) AS season_xp,
              COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
@@ -98,7 +98,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   if (currentPage === 1 && members.length > 0) {
     top3 = members.slice(0, 3);
   } else {
-    const top3Res = await executeYugabyteSql(`
+    const top3Res = await executePostgresSql(`
       SELECT id, username, display_name, xp, COALESCE(season_xp, 0) AS season_xp,
              COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,
              avatar_frame_id, name_color, created_at, equipped_badge_id
@@ -130,7 +130,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   let currentUserProgress = null;
 
   if (locals.user?.id) {
-    const userRes = await executeYugabyteSql(`
+    const userRes = await executePostgresSql(`
       WITH ranked AS (
         SELECT id, username, display_name, xp, COALESCE(lifetime_xp, xp) AS lifetime_xp,
                COALESCE(season_xp, 0) AS season_xp, avatar_id, avatar_crop,
@@ -156,7 +156,7 @@ export const load = async ({ locals, url, setHeaders, platform }: any) => {
   let searchResults: any[] = [];
   if (searchQuery && searchQuery.length >= 2) {
     const cleanQ = searchQuery.startsWith('@') ? searchQuery.slice(1) : searchQuery;
-    const searchRes = await executeYugabyteSql(`
+    const searchRes = await executePostgresSql(`
       WITH ranked AS (
         SELECT id, username, display_name, xp, COALESCE(season_xp, 0) AS season_xp,
                COALESCE(lifetime_xp, xp) AS lifetime_xp, avatar_id, avatar_crop,

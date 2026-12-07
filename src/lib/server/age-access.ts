@@ -1,5 +1,5 @@
 import type { AgeStatus } from '$lib/preferences';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 /**
  * Resolve o estado etário no servidor dando precedência ao perfil autenticado
@@ -17,7 +17,7 @@ export async function resolveServerAgeStatus(
 
   if (locals?.user?.id) {
     try {
-      const mem = await executeYugabyteSql<{ age_status?: string | null }>(
+      const mem = await executePostgresSql<{ age_status?: string | null }>(
         `SELECT age_status FROM members WHERE id = $1 LIMIT 1;`,
         [locals.user.id],
         platformEnv

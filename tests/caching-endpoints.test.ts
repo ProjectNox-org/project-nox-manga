@@ -23,9 +23,9 @@ describe('Chapter Reactions In-Memory Aggregate Caching', () => {
       return Promise.resolve({ rows: [] });
     });
 
-    vi.doMock('$lib/server/yugabyte', () => ({
-      executeYugabyteSql: mockSql,
-      withYugabyteReadSession: (_env: any, fn: any) => fn(_env)
+    vi.doMock('$lib/server/postgres', () => ({
+      executePostgresSql: mockSql,
+      withPostgresReadSession: (_env: any, fn: any) => fn(_env)
     }));
 
     const { GET } = await import('../src/routes/api/chapter-reactions/+server');

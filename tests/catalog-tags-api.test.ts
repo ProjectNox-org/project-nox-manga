@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ fetchTags: vi.fn() }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchTagsFromYugabyte: mocks.fetchTags
+vi.mock('$lib/server/postgres', () => ({
+  fetchTagsFromPostgres: mocks.fetchTags
 }));
 
 import { GET } from '../src/routes/api/catalog/tags/+server';

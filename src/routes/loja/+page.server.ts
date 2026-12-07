@@ -1,6 +1,6 @@
 import { CURATED_COSMETIC_ITEMS, LEGACY_UNREFURBISHED_IDS } from '$lib/cosmetics-catalog';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { publicShopCache } from '$lib/server/admin-cache';
 
 const SHOP_CACHE_TTL_MS = 300_000;
@@ -12,7 +12,7 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
   } else {
     let dbItems: any[];
     try {
-      const ybRes = await executeYugabyteSql(
+      const ybRes = await executePostgresSql(
         `SELECT * FROM shop_items ORDER BY order_index ASC;`,
         [],
         platform?.env
@@ -101,8 +101,8 @@ export const load = async ({ locals, setHeaders, platform }: any) => {
 
     try {
       const [invRes, memRes] = await Promise.all([
-        executeYugabyteSql(`SELECT item_id FROM member_inventory WHERE user_id = $1;`, [locals.user.id], platform?.env),
-        executeYugabyteSql(
+        executePostgresSql(`SELECT item_id FROM member_inventory WHERE user_id = $1;`, [locals.user.id], platform?.env),
+        executePostgresSql(
           `SELECT id, username, display_name, avatar_id, avatar_crop, banner_id, equipped_banner_id,
                   equipped_comment_banner_id, xp, season_xp, lifetime_xp, avatar_frame_id, name_color,
                   equipped_title_id, equipped_site_title_id, equipped_scan_title_id,

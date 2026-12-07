@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: async () => {
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: async () => {
     throw new Error('relation "importer_chapter_manifest" column secret_internal does not exist');
   },
 }));

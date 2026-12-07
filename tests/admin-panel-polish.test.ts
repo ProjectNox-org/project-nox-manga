@@ -20,7 +20,7 @@ describe('admin panel polish regressions', () => {
   it('renders definitive delete only for non-official Scans and keeps the server ADMIN guard', () => {
     expect(scansPage).toMatch(/\{#if !scan\.is_official\}[\s\S]*?hardDeleteModalScan = scan/);
     expect(scansServer).toMatch(/hardDelete:[\s\S]*?locals\.role !== 'ADMIN'/);
-    expect(scansServer).toContain('withYugabyteTransaction');
+    expect(scansServer).toContain('withPostgresTransaction');
     expect(scansServer).toContain('platform?.env');
     expect(scansServer).not.toContain("rpc('global_admin_hard_delete_scan'");
     expect(scansServer).toContain('SCAN_CONFIRMATION_INVALID');
@@ -28,7 +28,7 @@ describe('admin panel polish regressions', () => {
   });
 
   it('creates Scans in the same YSQL transaction used by deletion', () => {
-    expect(scansServer).toMatch(/createScan:[\s\S]*?withYugabyteTransaction/);
+    expect(scansServer).toMatch(/createScan:[\s\S]*?withPostgresTransaction/);
     expect(scansServer).toMatch(/createScan:[\s\S]*?INSERT INTO public\.scans/);
     expect(scansServer).toMatch(/createScan:[\s\S]*?INSERT INTO public\.scan_members/);
     expect(scansServer).toMatch(/createScan:[\s\S]*?SCAN_SLUG_EXISTS/);

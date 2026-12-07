@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import { clearAllAuthCookies } from '$lib/server/yugabyte-auth';
+import { clearAllAuthCookies } from '$lib/server/postgres-auth';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { revokeSession } from '$lib/server/account-security';
 

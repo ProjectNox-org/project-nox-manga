@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql, withYugabyteReadSession, invalidateYugabyteLkgPrefix } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession, invalidatePostgresLkgPrefix } from '$lib/server/postgres';
 import { invalidateHomePublicCache } from '$lib/server/home-cache';
 import { invalidateTrendingCache } from '$lib/server/trending';
 import { normalizeChapterUuid } from '$lib/chapter-identity';
@@ -17,7 +17,7 @@ let yugabyteTableEnsured = false;
 async function ensureYugabyteViewsTable(platformEnv?: any) {
   if (yugabyteTableEnsured) return;
   try {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `CREATE TABLE IF NOT EXISTS public.chapter_views (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         chapter_id uuid NOT NULL,
@@ -34,7 +34,7 @@ async function ensureYugabyteViewsTable(platformEnv?: any) {
     );
     yugabyteTableEnsured = true;
   } catch (err: any) {
-    console.warn('[YUGABYTE_VIEWS_TABLE_ENSURE]', err?.message || err);
+    console.warn('[POSTGRES_VIEWS_TABLE_ENSURE]', err?.message || err);
   }
 }
 
@@ -79,7 +79,7 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
   // 1. Authoritative recording in YugabyteDB in a SINGLE atomic CTE statement (1 round-trip instead of 5)
   try {
     const runSingleRoundTrip = async (sessionEnv: any) =>
-      executeYugabyteSql<{
+      executePostgresSql<{
         chapter_id: string | null;
         recent: boolean | null;
         chapter_views_total: number | null;
@@ -133,7 +133,7 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
         sessionEnv
       );
 
-    const res = await withYugabyteReadSession(
+    const res = await withPostgresReadSession(
       platform?.env,
       async (sessionEnv) => {
         try {
@@ -159,18 +159,18 @@ export const POST = async ({ params, locals, request, getClientAddress: _getClie
     }
   } catch (err: any) {
     dbError = err?.message || String(err);
-    console.warn('[VIEW_YUGABYTE_RECORD_ERROR]', dbError);
+    console.warn('[VIEW_POSTGRES_RECORD_ERROR]', dbError);
   }
 
   if (yugabyteCounted) {
     invalidateHomePublicCache();
     invalidateTrendingCache();
     // Bundles LKG da home ordenam/exibem views_total: nao podem sobreviver a uma view nova.
-    invalidateYugabyteLkgPrefix('home_bundle');
-    invalidateYugabyteLkgPrefix('home_works');
-    invalidateYugabyteLkgPrefix('home_most_read');
-    invalidateYugabyteLkgPrefix('recent_releases_');
-    invalidateYugabyteLkgPrefix('paginated_releases_');
+    invalidatePostgresLkgPrefix('home_bundle');
+    invalidatePostgresLkgPrefix('home_works');
+    invalidatePostgresLkgPrefix('home_most_read');
+    invalidatePostgresLkgPrefix('recent_releases_');
+    invalidatePostgresLkgPrefix('paginated_releases_');
     return json({
       counted: true,
       work_views: workViewsTotal,

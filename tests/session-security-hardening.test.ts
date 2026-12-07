@@ -10,11 +10,11 @@ const state = vi.hoisted(() => ({
   queries: [] as string[]
 }));
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    executeYugabyteSql: vi.fn(async (sql: string, params: any[]) => {
+    executePostgresSql: vi.fn(async (sql: string, params: any[]) => {
       state.queries.push(sql);
       if (state.failDb) throw new Error('connection refused');
 
@@ -61,7 +61,7 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
 });
 
 import { clearSessionCache, decodeSessionJwt, resolveSessionData } from '../src/lib/server/session-cache';
-import { signSessionJwt } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt } from '../src/lib/server/postgres-auth';
 import { createSessionRow, renewSessionExpiry } from '../src/lib/server/account-security';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';

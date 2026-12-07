@@ -25,9 +25,9 @@ describe('home view counters refresh', () => {
   it('view endpoint invalidates home cache and home LKG bundles when counted', () => {
     const view = read('src/routes/api/chapters/[id]/view/+server.ts');
     expect(view).toContain('invalidateHomePublicCache()');
-    expect(view).toContain("invalidateYugabyteLkgPrefix('home_bundle')");
-    expect(view).toContain("invalidateYugabyteLkgPrefix('home_most_read')");
-    expect(view).toContain("invalidateYugabyteLkgPrefix('recent_releases_')");
+    expect(view).toContain("invalidatePostgresLkgPrefix('home_bundle')");
+    expect(view).toContain("invalidatePostgresLkgPrefix('home_most_read')");
+    expect(view).toContain("invalidatePostgresLkgPrefix('recent_releases_')");
     const callIdx = view.indexOf('invalidateHomePublicCache()');
     const returnIdx = view.indexOf('if (yugabyteCounted)');
     expect(returnIdx).toBeGreaterThan(-1);

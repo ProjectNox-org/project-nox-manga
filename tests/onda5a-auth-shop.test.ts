@@ -4,18 +4,18 @@ import { readFileSync } from 'node:fs';
 process.env.AUTH_SECRET = 'onda5a-auth-shop-unit-test-secret-32chars';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn()
+  executePostgresSql: vi.fn()
 }));
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    executeYugabyteSql: mocks.executeYugabyteSql
+    executePostgresSql: mocks.executePostgresSql
   };
 });
 
-import { authenticateWithYugabyte, parseLoginIdentifier } from '../src/lib/server/yugabyte-auth';
+import { authenticateWithPostgres, parseLoginIdentifier } from '../src/lib/server/postgres-auth';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -48,11 +48,11 @@ describe('parseLoginIdentifier (Onda 5A)', () => {
   });
 });
 
-describe('authenticateWithYugabyte identifier routing', () => {
+describe('authenticateWithPostgres identifier routing', () => {
   it('queries members.username (never display_name) for @handle and plain handle', async () => {
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [] });
-    await authenticateWithYugabyte('@Alice_99', '1234567');
-    const [sql, params] = mocks.executeYugabyteSql.mock.calls[0];
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [] });
+    await authenticateWithPostgres('@Alice_99', '1234567');
+    const [sql, params] = mocks.executePostgresSql.mock.calls[0];
     expect(sql).toContain('FROM public.members m');
     expect(sql).toContain('LOWER(m.username) = LOWER($1)');
     expect(sql).not.toContain('display_name');
@@ -60,10 +60,10 @@ describe('authenticateWithYugabyte identifier routing', () => {
   });
 
   it('rejects display-name-like strings without touching SQL', async () => {
-    const res = await authenticateWithYugabyte('Alice Display Name', '1234567');
+    const res = await authenticateWithPostgres('Alice Display Name', '1234567');
     expect(res.success).toBe(false);
     expect(res.error?.message).not.toContain('10 caracteres');
-    expect(mocks.executeYugabyteSql).not.toHaveBeenCalled();
+    expect(mocks.executePostgresSql).not.toHaveBeenCalled();
   });
 });
 

@@ -30,9 +30,9 @@ vi.mock('$lib/server/reader-editorial', async (importOriginal) => {
   };
 });
 
-vi.mock('$lib/server/yugabyte', () => ({
-  withYugabyteReadSession: (_env: any, fn: any) => fn(_env),
-  executeYugabyteSql: vi.fn().mockResolvedValue({ rows: [] })
+vi.mock('$lib/server/postgres', () => ({
+  withPostgresReadSession: (_env: any, fn: any) => fn(_env),
+  executePostgresSql: vi.fn().mockResolvedValue({ rows: [] })
 }));
 
 import { GET } from '../src/routes/api/chapters/[id]/pages/+server';

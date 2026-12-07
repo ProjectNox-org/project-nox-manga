@@ -3,7 +3,7 @@ import {
   resolveSessionData,
   invalidateUserSession
 } from '../src/lib/server/session-cache';
-import { signSessionJwt } from '../src/lib/server/yugabyte-auth';
+import { signSessionJwt } from '../src/lib/server/postgres-auth';
 import { POST as actionPost } from '../src/routes/api/action/+server';
 
 const TEST_SECRET = 'test-secret-at-least-32-chars-long-1234567890';
@@ -12,8 +12,8 @@ process.env.AUTH_SECRET = TEST_SECRET;
 const userRoles = new Map<string, { role: string; suspended: boolean }>();
 let sqlQueryCount = 0;
 
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   const mockSql = vi.fn(async (sql: string, params: any[] = []) => {
     sqlQueryCount++;
     if (sql.includes('FROM public.members m') && sql.includes('LEFT JOIN public.access_roles')) {
@@ -56,8 +56,8 @@ vi.mock('$lib/server/yugabyte', async (importOriginal) => {
   });
   return {
     ...actual,
-    executeYugabyteSql: mockSql,
-    withYugabyteTransaction: vi.fn(async (_env: any, fn: (client: any) => Promise<any>) => {
+    executePostgresSql: mockSql,
+    withPostgresTransaction: vi.fn(async (_env: any, fn: (client: any) => Promise<any>) => {
       return fn({ query: (s: string, p?: any[]) => mockSql(s, p) });
     })
   };

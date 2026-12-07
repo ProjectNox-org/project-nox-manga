@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { isSiteAdminRole } from '$lib/role-labels';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 import { toCsv } from '$lib/importer-activity';
 import { reportFilterSql } from '$lib/server/report-tickets';
 
@@ -26,7 +26,7 @@ export const GET = async ({ locals, url, platform }: any) => {
   const where = reportFilterSql(params, status, type, q);
   params.push(EXPORT_MAX);
   try {
-    const { rows } = await executeYugabyteSql(
+    const { rows } = await executePostgresSql(
       `SELECT r.id, r.created_at, r.status, COALESCE(to_jsonb(r)->>'priority', 'NORMAL') AS priority, r.target_type,
               COALESCE(w.title, w2.title) AS work_title, ch.number AS chapter_number, r.reason, r.details,
               rep.username AS reporter, ass.username AS assigned, r.resolved_at, r.resolution_notes

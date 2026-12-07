@@ -1,5 +1,5 @@
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
-import { getAuthSecret } from '$lib/server/yugabyte-auth';
+import { withPostgresTransaction } from '$lib/server/postgres';
+import { getAuthSecret } from '$lib/server/postgres-auth';
 
 /**
  * Persistent abuse limits for security-sensitive account actions.
@@ -94,7 +94,7 @@ type Bucket = { scope: string; hash: string; limit: number };
 async function bump(windowStart: Date, buckets: Bucket[], env: any): Promise<number[]> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await withYugabyteTransaction(env, async (client) => {
+      return await withPostgresTransaction(env, async (client) => {
         // Ensure the row exists (ON CONFLICT DO NOTHING is supported by both
         // PostgreSQL and YSQL), then increment under its row lock.
         for (const bucket of buckets) {

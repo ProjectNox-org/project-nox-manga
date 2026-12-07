@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -27,7 +27,7 @@ export const POST = async ({ locals, request, platform }) => {
   }
 
   try {
-    const res = await executeYugabyteSql<{ result: { success: boolean; updated_count: number; unread_count: number } }>(
+    const res = await executePostgresSql<{ result: { success: boolean; updated_count: number; unread_count: number } }>(
       `SELECT public.mark_scan_notification_read_ysql($1::uuid, $2::uuid, $3::uuid) AS result`,
       [scanId, locals.user.id, markAll ? null : String(notificationId)],
       platform?.env

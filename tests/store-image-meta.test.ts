@@ -6,7 +6,7 @@ const TINY_PNG = new Uint8Array(encodePng({ width: 1, height: 1, data: new Uint8
 const upload = vi.hoisted(() => vi.fn(async () => ({ id: 'm1' })));
 vi.mock('$env/dynamic/private', () => ({ env: { TELEGRAM_BOT_TOKEN: 'test' } }));
 vi.mock('$lib/server/storage-router', () => ({ uploadToStorageSupremo: upload }));
-vi.mock('$lib/server/yugabyte', () => ({ executeYugabyteSql: vi.fn() }));
+vi.mock('$lib/server/postgres', () => ({ executePostgresSql: vi.fn() }));
 vi.mock('$lib/media-validation', () => ({
   inspectImage: () => ({ mime: 'image/png', width: 1, height: 1 })
 }));

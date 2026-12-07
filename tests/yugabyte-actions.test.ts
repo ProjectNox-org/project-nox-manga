@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn(),
+  executePostgresSql: vi.fn(),
   query: vi.fn(),
   connect: vi.fn().mockResolvedValue(undefined),
   end: vi.fn().mockResolvedValue(undefined)
@@ -12,11 +12,11 @@ vi.mock('pg', () => ({
     end = mocks.end;
   }
 }));
-vi.mock('$lib/server/yugabyte', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/lib/server/yugabyte')>();
+vi.mock('$lib/server/postgres', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/server/postgres')>();
   return {
     ...actual,
-    executeYugabyteSql: mocks.executeYugabyteSql
+    executePostgresSql: mocks.executePostgresSql
   };
 });
 import { POST as shopPurchasePost } from '../src/routes/api/shop/purchase/+server';
@@ -41,7 +41,7 @@ describe('YugabyteDB Native Actions Suite', () => {
   const purchasePlatform = { env: { HYPERDRIVE: { connectionString: 'postgres://test' } } };
 
   it('purchases shop item directly through YSQL, deducting XP and updating member_inventory', async () => {
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
       rows: [{ id: 'banner_aurora', name: 'Aurora', price_xp: 500, min_level: 1, is_active: true }],
       rowCount: 1
@@ -66,7 +66,7 @@ describe('YugabyteDB Native Actions Suite', () => {
   });
 
   it('returns an already-owned success without deducting XP', async () => {
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [{ id: 'banner_aurora', name: 'Aurora', price_xp: 500, min_level: 1, is_active: true }],
         rowCount: 1
@@ -88,7 +88,7 @@ describe('YugabyteDB Native Actions Suite', () => {
   });
 
   it('rolls back the inventory insert when XP becomes insufficient', async () => {
-    mocks.executeYugabyteSql
+    mocks.executePostgresSql
       .mockResolvedValueOnce({
         rows: [{ id: 'banner_aurora', name: 'Aurora', price_xp: 500, min_level: 1, is_active: true }],
         rowCount: 1
@@ -111,10 +111,10 @@ describe('YugabyteDB Native Actions Suite', () => {
 
   it('equips cosmetic item directly through YSQL into members table', async () => {
     // 1. SELECT member_inventory (owned)
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [{ item_id: 'frame_cosmic' }], rowCount: 1 } as any);
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [{ item_id: 'frame_cosmic' }], rowCount: 1 } as any);
 
     // 2. UPDATE members (avatar_frame_id)
-    mocks.executeYugabyteSql.mockResolvedValueOnce({ rows: [], rowCount: 1 } as any);
+    mocks.executePostgresSql.mockResolvedValueOnce({ rows: [], rowCount: 1 } as any);
 
     const req = new Request('https://projectnox.org/api/shop/equip', {
       method: 'POST',

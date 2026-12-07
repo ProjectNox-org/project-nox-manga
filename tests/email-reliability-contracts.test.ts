@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  executeYugabyteSql: vi.fn()
+  executePostgresSql: vi.fn()
 }));
 
 vi.mock('$env/dynamic/private', () => ({
@@ -22,9 +22,9 @@ vi.mock('$env/dynamic/private', () => ({
   }
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  executeYugabyteSql: mocks.executeYugabyteSql,
-  withYugabyteTransaction: vi.fn(async (_env: any, fn: any) => fn({ query: mocks.executeYugabyteSql }))
+vi.mock('$lib/server/postgres', () => ({
+  executePostgresSql: mocks.executePostgresSql,
+  withPostgresTransaction: vi.fn(async (_env: any, fn: any) => fn({ query: mocks.executePostgresSql }))
 }));
 
 import { clearSenderHealthCache, sendSenderEmail } from '../src/lib/server/providers/sender';
@@ -37,7 +37,7 @@ import { POST as webhookPost } from '../src/routes/api/webhooks/email/[provider]
 const ORIGINAL_FETCH = globalThis.fetch;
 
 beforeEach(() => {
-  mocks.executeYugabyteSql.mockReset();
+  mocks.executePostgresSql.mockReset();
   clearSenderHealthCache();
   clearSendPulseHealthCache();
   clearBrevoQuotaCache();
@@ -261,7 +261,7 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
 
   it('re-verifies recipient suspension, Admin RBAC, Scan membership and stage state at send time', async () => {
     // 1. Suspended recipient -> cancelled for TICKET_REPORT, exempt for ACCOUNT_STATUS_CHANGED
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM public.access_roles')) {
         return { rows: [{ role: 'STAFF_SITE', suspended: true }] };
       }
@@ -276,7 +276,7 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     ).toEqual({ eligible: true });
 
     // 2. Demoted staffer cannot receive confidential moderation ticket from backlog
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM public.access_roles')) {
         return { rows: [{ role: 'USER', suspended: false }] };
       }
@@ -287,7 +287,7 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     ).toEqual({ eligible: false, reason: 'recipient_no_longer_admin_or_moderator' });
 
     // 3. Removed Scan member cancelled for STAGE_READY, exempt for SCAN_MEMBER_REMOVED
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM public.access_roles')) {
         return { rows: [{ role: 'USER', suspended: false }] };
       }
@@ -307,7 +307,7 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
 
   it('authenticates webhooks via native HMAC-SHA256 signatures and enforces monotonic transitions', async () => {
     const calls: Array<{ sql: string; params: any[] }> = [];
-    mocks.executeYugabyteSql.mockImplementation(async (sql: string, params: any[]) => {
+    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       calls.push({ sql, params });
       return { rowCount: sql.includes('scan_email_outbox_ysql') ? 1 : 0, rows: [] };
     });

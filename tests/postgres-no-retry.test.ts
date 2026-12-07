@@ -25,7 +25,7 @@ vi.mock('pg', () => ({
     async end() {}
   }
 }));
-import { executeYugabyteSql, withYugabyteReadSession } from '../src/lib/server/yugabyte';
+import { executePostgresSql, withPostgresReadSession } from '../src/lib/server/postgres';
 
 describe('Yugabyte uncertain outcomes', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -34,7 +34,7 @@ describe('Yugabyte uncertain outcomes', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, rows: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' }, NOX_STORAGE_BRIDGE_TOKEN: 'test' };
-    await expect(withYugabyteReadSession(env, e => executeYugabyteSql('UPDATE counters SET n = n + 1', [], e))).rejects.toThrow('socket hang up');
+    await expect(withPostgresReadSession(env, e => executePostgresSql('UPDATE counters SET n = n + 1', [], e))).rejects.toThrow('socket hang up');
     expect(state.queries).toBe(1);
     expect(state.poolQueries).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
@@ -45,7 +45,7 @@ describe('Yugabyte uncertain outcomes', () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, rows: [] }) });
     vi.stubGlobal('fetch', fetchMock);
     const env = { HYPERDRIVE: { connectionString: 'postgres://test/db' }, NOX_STORAGE_BRIDGE_TOKEN: 'test' };
-    await expect(executeYugabyteSql('UPDATE counters SET n = n + 1', [], env)).rejects.toThrow('socket hang up');
+    await expect(executePostgresSql('UPDATE counters SET n = n + 1', [], env)).rejects.toThrow('socket hang up');
     expect(state.poolQueries).toBe(1);
     expect(state.poolConfig?.query_timeout).toBe(8000);
     expect(state.poolReleases).toEqual([true]);
@@ -54,7 +54,7 @@ describe('Yugabyte uncertain outcomes', () => {
   it('retains gateway execution when no Hyperdrive binding exists', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, rows: [{ value: 1 }], rowCount: 1 }) });
     vi.stubGlobal('fetch', fetchMock);
-    await expect(executeYugabyteSql('SELECT 1', [], { NOX_STORAGE_BRIDGE_TOKEN: 'test' })).resolves.toEqual({ rows: [{ value: 1 }], rowCount: 1 });
+    await expect(executePostgresSql('SELECT 1', [], { NOX_STORAGE_BRIDGE_TOKEN: 'test' })).resolves.toEqual({ rows: [{ value: 1 }], rowCount: 1 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

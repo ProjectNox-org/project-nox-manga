@@ -2,7 +2,7 @@ import { json, error } from '@sveltejs/kit';
 import { member } from '$lib/server/db';
 import { storeImage, RateLimitError } from '$lib/server/media';
 import { invalidateUserSession } from '$lib/server/session-cache';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 export const POST = async ({ request, locals, platform }: { request: Request; locals: App.Locals; platform?: any }) => {
   const userId = member(locals);
@@ -34,13 +34,13 @@ export const POST = async ({ request, locals, platform }: { request: Request; lo
   }
 
   try {
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.members SET banner_id = $1, banner_crop = $2 WHERE id = $3`,
       [image.id, JSON.stringify(crop), userId],
       platform?.env
     );
   } catch (ybProblem) {
-    console.error('API_BANNER_YUGABYTE_UPDATE_ERROR:', ybProblem);
+    console.error('API_BANNER_POSTGRES_UPDATE_ERROR:', ybProblem);
     error(500, 'Falha ao salvar banner no banco de dados.');
   }
 

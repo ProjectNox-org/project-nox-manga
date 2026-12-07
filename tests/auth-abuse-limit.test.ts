@@ -11,8 +11,8 @@ const state = {
   secret: 'unit-test-secret-32-characters-long'
 };
 
-vi.mock('$lib/server/yugabyte', () => ({
-  withYugabyteTransaction: async (_env: any, operation: any) => {
+vi.mock('$lib/server/postgres', () => ({
+  withPostgresTransaction: async (_env: any, operation: any) => {
     if (state.failOnce) {
       const failure = state.failOnce;
       state.failOnce = null;
@@ -31,7 +31,7 @@ vi.mock('$lib/server/yugabyte', () => ({
   }
 }));
 
-vi.mock('$lib/server/yugabyte-auth', () => ({
+vi.mock('$lib/server/postgres-auth', () => ({
   getAuthSecret: () => {
     if (!state.secret) throw new Error('AUTH_SECRET_MISSING');
     return state.secret;

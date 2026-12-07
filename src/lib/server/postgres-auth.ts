@@ -1,4 +1,4 @@
-import { executeYugabyteSql, withYugabyteTransaction } from './yugabyte';
+import { executePostgresSql, withPostgresTransaction } from './postgres';
 import { claimHandleForSignup, UsernameError } from './username-window';
 import type { Cookies } from '@sveltejs/kit';
 
@@ -268,7 +268,7 @@ export async function resolveCanonicalLoginTarget(
             WHERE LOWER(m.username) = LOWER($1)
             LIMIT 1;`;
     const param = parsed.kind === 'email' ? parsed.email : parsed.handle;
-    const res = await executeYugabyteSql(sql, [param], platformEnv);
+    const res = await executePostgresSql(sql, [param], platformEnv);
     const row = res?.rows?.[0];
     if (!row?.id || !row?.email) return null;
     return { userId: String(row.id), email: String(row.email) };
@@ -280,7 +280,7 @@ export async function resolveCanonicalLoginTarget(
 /**
  * Direct authoritative YugabyteDB password authentication by email or @handle
  */
-export async function authenticateWithYugabyte(
+export async function authenticateWithPostgres(
   identifier: string,
   pass: string,
   platformEnv?: any
@@ -311,7 +311,7 @@ export async function authenticateWithYugabyte(
            LIMIT 1;`;
     const lookupParam = parsed.kind === 'email' ? parsed.email : parsed.handle;
 
-    const res = await executeYugabyteSql(
+    const res = await executePostgresSql(
       lookupSql,
       [lookupParam, rawPassword],
       platformEnv
@@ -379,7 +379,7 @@ export async function authenticateWithYugabyte(
 
     return { success: true, session };
   } catch (err: any) {
-    console.error('[YUGABYTE_AUTH_ERROR]', err?.message || err);
+    console.error('[POSTGRES_AUTH_ERROR]', err?.message || err);
     return {
       success: false,
       error: { message: 'Não foi possível processar o login no momento. Tente novamente em instantes.', status: 500 }
@@ -448,7 +448,7 @@ export function clearAllAuthCookies(cookies: Cookies): void {
 /**
  * Direct authoritative YugabyteDB user registration
  */
-export async function registerWithYugabyte(
+export async function registerWithPostgres(
   email: string,
   pass: string,
   rawUsername: string,
@@ -472,7 +472,7 @@ export async function registerWithYugabyte(
   try {
     // auth.users + members + access_roles + ledger commit together, so a losing
     // concurrent signup never leaves an orphan auth user behind.
-    await withYugabyteTransaction(platformEnv, (client) =>
+    await withPostgresTransaction(platformEnv, (client) =>
       claimHandleForSignup(client as any, {
         userId,
         handle: username,
@@ -514,7 +514,7 @@ export async function registerWithYugabyte(
         error: { message: `O nome de usuário @${username} já está em uso.`, status: 400 }
       };
     }
-    console.error('[YUGABYTE_SIGNUP_ERROR]', err?.message || err);
+    console.error('[POSTGRES_SIGNUP_ERROR]', err?.message || err);
     return {
       success: false,
       error: { message: 'Não foi possível cadastrar no momento. Tente novamente.', status: 500 }

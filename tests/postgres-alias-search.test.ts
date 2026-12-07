@@ -20,7 +20,7 @@ vi.mock('pg', () => {
   return { Client: MockClient, Pool: MockPool };
 });
 
-import { fetchCatalogFromYugabyte, searchWorksFromYugabyte } from '../src/lib/server/yugabyte';
+import { fetchCatalogFromPostgres, searchWorksFromPostgres } from '../src/lib/server/postgres';
 import { GET as getWorks } from '../src/routes/api/v1/[...path]/+server';
 
 describe('Yugabyte alias search', () => {
@@ -32,7 +32,7 @@ describe('Yugabyte alias search', () => {
       rowCount: 1
     });
 
-    const result = await searchWorksFromYugabyte('나 혼자만 레벨업', {
+    const result = await searchWorksFromPostgres('나 혼자만 레벨업', {
       limit: 20, offset: 20, sort: 'titulo', kind: 'MANHWA', tag: 'action'
     }, { HYPERDRIVE: { connectionString: 'postgres://test' } });
 
@@ -52,7 +52,7 @@ describe('Yugabyte alias search', () => {
   });
 
   it('does not turn wildcard input into an unbounded match', async () => {
-    const result = await searchWorksFromYugabyte(' %_\\ ', { limit: 20, offset: 0 }, {});
+    const result = await searchWorksFromPostgres(' %_\\ ', { limit: 20, offset: 0 }, {});
     expect(result).toEqual({ works: [], total: 0, hasMore: false });
     expect(query).not.toHaveBeenCalled();
   });
@@ -66,7 +66,7 @@ describe('Yugabyte alias search', () => {
       rowCount: 2
     });
 
-    const result = await fetchCatalogFromYugabyte({ tag: 'action', limit: 1, offset: 0, includeTotal: false }, {
+    const result = await fetchCatalogFromPostgres({ tag: 'action', limit: 1, offset: 0, includeTotal: false }, {
       HYPERDRIVE: { connectionString: 'postgres://test' }
     });
 
@@ -81,7 +81,7 @@ describe('Yugabyte alias search', () => {
 
   it('does not issue a published-work count for an unfiltered page without a total', async () => {
     query.mockResolvedValue({ rows: [{ id: 'one' }, { id: 'two' }], rowCount: 2 });
-    const result = await fetchCatalogFromYugabyte({ limit: 1, includeTotal: false }, {
+    const result = await fetchCatalogFromPostgres({ limit: 1, includeTotal: false }, {
       HYPERDRIVE: { connectionString: 'postgres://test' }
     });
     expect(result).toEqual({ works: [{ id: 'one' }], total: 1, hasMore: true });
@@ -95,7 +95,7 @@ describe('Yugabyte alias search', () => {
       rowCount: 1
     });
 
-    const result = await searchWorksFromYugabyte('Viva o Amor!', {
+    const result = await searchWorksFromPostgres('Viva o Amor!', {
       limit: 20, offset: 0
     }, { HYPERDRIVE: { connectionString: 'postgres://test' } });
 

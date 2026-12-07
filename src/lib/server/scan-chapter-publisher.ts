@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import crypto from 'node:crypto';
 import jpeg from 'jpeg-js';
 import { decode as decodePng } from 'fast-png';
-import { executeYugabyteSql, invalidateReleasesCountCache, invalidateYugabyteLkgPrefix } from '$lib/server/yugabyte';
+import { executePostgresSql, invalidateReleasesCountCache, invalidatePostgresLkgPrefix } from '$lib/server/postgres';
 import { uploadToStorageSupremo, deleteTelegramObject } from '$lib/server/storage-router';
 import { readVaultBuffer } from '$lib/server/private-vault';
 import { resolveBotDownloadClient } from '$lib/server/storage-router';
@@ -274,14 +274,14 @@ export function invalidateAllPublicReaderCaches() {
   invalidateReleasesCountCache();
   invalidateTrendingCache();
   invalidateObraAuxCache();
-  invalidateYugabyteLkgPrefix('work_chapters_');
-  invalidateYugabyteLkgPrefix('work_full_');
-  invalidateYugabyteLkgPrefix('home_bundle');
-  invalidateYugabyteLkgPrefix('home_works');
-  invalidateYugabyteLkgPrefix('home_most_read');
-  invalidateYugabyteLkgPrefix('recent_releases_');
-  invalidateYugabyteLkgPrefix('paginated_releases_');
-  invalidateYugabyteLkgPrefix('recent_release_timeline_');
+  invalidatePostgresLkgPrefix('work_chapters_');
+  invalidatePostgresLkgPrefix('work_full_');
+  invalidatePostgresLkgPrefix('home_bundle');
+  invalidatePostgresLkgPrefix('home_works');
+  invalidatePostgresLkgPrefix('home_most_read');
+  invalidatePostgresLkgPrefix('recent_releases_');
+  invalidatePostgresLkgPrefix('paginated_releases_');
+  invalidatePostgresLkgPrefix('recent_release_timeline_');
 }
 
 export interface PublishWebpResult {
@@ -422,7 +422,7 @@ async function executePublishProductionChapterToWebp(options: {
   } = options;
 
   // Idempotency guard: if production chapter already published and has pages, return existing
-  const existingProdRes = await executeYugabyteSql<{
+  const existingProdRes = await executePostgresSql<{
     status: string;
     target_chapter_id: string | null;
     chapter_number: number;
@@ -435,7 +435,7 @@ async function executePublishProductionChapterToWebp(options: {
   if (!prodRow) throw new Error('PRODUCTION_CHAPTER_NOT_FOUND');
 
   if (prodRow.status === 'PUBLISHED' && prodRow.target_chapter_id) {
-    const existingPages = await executeYugabyteSql<{ media_id: string; canonical_chapter_key: string; display_number: string }>(
+    const existingPages = await executePostgresSql<{ media_id: string; canonical_chapter_key: string; display_number: string }>(
       `SELECT p.media_id, c.canonical_chapter_key, c.display_number
        FROM public.pages p
        JOIN public.chapters c ON c.id = p.chapter_id
@@ -498,7 +498,7 @@ async function executePublishProductionChapterToWebp(options: {
   let createdNewChapter = false;
   let chapterId: string | null = prodRow.target_chapter_id || null;
   if (!chapterId) {
-    const dupRes = await executeYugabyteSql<{ id: string }>(
+    const dupRes = await executePostgresSql<{ id: string }>(
       `SELECT id FROM public.chapters WHERE work_id = $1 AND (canonical_chapter_key = $2 OR number = $3) LIMIT 1`,
       [targetWorkId, canonicalKey, targetChapterNumber],
       platformEnv
@@ -511,7 +511,7 @@ async function executePublishProductionChapterToWebp(options: {
     } else {
       chapterId = crypto.randomUUID();
       createdNewChapter = true;
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.chapters (
            id, work_id, number, title, published_at, origin,
            is_fresh_release, canonical_chapter_key, display_number, chapter_order_key,
@@ -528,8 +528,8 @@ async function executePublishProductionChapterToWebp(options: {
   const rollback = async () => {
     for (const u of uploadedRecords) {
       try {
-        await executeYugabyteSql(`DELETE FROM public.pages WHERE chapter_id = $1 AND media_id = $2`, [chapterId, u.mediaId], platformEnv).catch(() => {});
-        const locRes = await executeYugabyteSql<{ bot_reference: string | null; channel_id: string | null; telegram_message_id: string | null }>(
+        await executePostgresSql(`DELETE FROM public.pages WHERE chapter_id = $1 AND media_id = $2`, [chapterId, u.mediaId], platformEnv).catch(() => {});
+        const locRes = await executePostgresSql<{ bot_reference: string | null; channel_id: string | null; telegram_message_id: string | null }>(
           `SELECT COALESCE(ml.bot_reference, m.bot_reference) AS bot_reference, ss.channel_id, ml.telegram_message_id
            FROM public.media m
            LEFT JOIN public.media_locations ml ON ml.media_id = m.id
@@ -542,17 +542,17 @@ async function executePublishProductionChapterToWebp(options: {
         if (loc?.bot_reference && loc?.channel_id && loc?.telegram_message_id) {
           await deleteTelegramObject(loc.bot_reference, loc.channel_id, loc.telegram_message_id).catch(() => {});
         }
-        await executeYugabyteSql(`DELETE FROM public.media_locations WHERE media_id = $1`, [u.mediaId], platformEnv).catch(() => {});
-        await executeYugabyteSql(`DELETE FROM public.media_records WHERE id = $1`, [u.mediaId], platformEnv).catch(() => {});
-        await executeYugabyteSql(`DELETE FROM public.media WHERE id = $1`, [u.mediaId], platformEnv).catch(() => {});
+        await executePostgresSql(`DELETE FROM public.media_locations WHERE media_id = $1`, [u.mediaId], platformEnv).catch(() => {});
+        await executePostgresSql(`DELETE FROM public.media_records WHERE id = $1`, [u.mediaId], platformEnv).catch(() => {});
+        await executePostgresSql(`DELETE FROM public.media WHERE id = $1`, [u.mediaId], platformEnv).catch(() => {});
       } catch {
         // best-effort rollback
       }
     }
     if (createdNewChapter && chapterId) {
-      await executeYugabyteSql(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
-      await executeYugabyteSql(`DELETE FROM public.chapter_scans WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
-      await executeYugabyteSql(`DELETE FROM public.chapters WHERE id = $1`, [chapterId], platformEnv).catch(() => {});
+      await executePostgresSql(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
+      await executePostgresSql(`DELETE FROM public.chapter_scans WHERE chapter_id = $1`, [chapterId], platformEnv).catch(() => {});
+      await executePostgresSql(`DELETE FROM public.chapters WHERE id = $1`, [chapterId], platformEnv).catch(() => {});
     }
   };
 
@@ -581,9 +581,9 @@ async function executePublishProductionChapterToWebp(options: {
     }
 
     // 5. Commit public.pages + chapter_scans + publish timestamp atomically
-    await executeYugabyteSql(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId], platformEnv);
+    await executePostgresSql(`DELETE FROM public.pages WHERE chapter_id = $1`, [chapterId], platformEnv);
     for (const rec of uploadedRecords) {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.pages (chapter_id, position, media_id, width, height)
          VALUES ($1, $2, $3, $4, $5)`,
         [chapterId, rec.position, rec.mediaId, rec.width, rec.height],
@@ -591,13 +591,13 @@ async function executePublishProductionChapterToWebp(options: {
       );
     }
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.chapter_scans (chapter_id, scan_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
       [chapterId, scanId],
       platformEnv
     );
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.chapters
        SET published_at = COALESCE(published_at, now()),
            title = COALESCE(NULLIF($2, ''), title),
@@ -610,7 +610,7 @@ async function executePublishProductionChapterToWebp(options: {
       platformEnv
     );
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_production_chapters
        SET status = 'PUBLISHED',
            current_stage_slug = 'publicado',
@@ -628,7 +628,7 @@ async function executePublishProductionChapterToWebp(options: {
       platformEnv
     );
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `UPDATE public.scan_chapter_stages
        SET status = CASE
              WHEN stage_id IN (SELECT id FROM public.scan_workflow_stages WHERE scan_id = scan_chapter_stages.scan_id AND slug = 'publicado')
@@ -641,14 +641,14 @@ async function executePublishProductionChapterToWebp(options: {
       platformEnv
     );
 
-    const actorRes = await executeYugabyteSql<{ display_name: string | null; username: string | null }>(
+    const actorRes = await executePostgresSql<{ display_name: string | null; username: string | null }>(
       `SELECT display_name, username FROM public.members WHERE id = $1 LIMIT 1`,
       [actorId],
       platformEnv
     );
     const actorName = actorRes.rows[0]?.display_name || actorRes.rows[0]?.username || 'Membro';
 
-    await executeYugabyteSql(
+    await executePostgresSql(
       `INSERT INTO public.scan_chapter_timeline (scan_id, production_chapter_id, event_type, user_id, user_name, details)
        VALUES ($1, $2, 'CHAPTER_PUBLISHED', $3, $4, $5::jsonb)`,
       [

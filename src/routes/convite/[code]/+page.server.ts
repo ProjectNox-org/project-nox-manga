@@ -1,6 +1,6 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
-import { executeYugabyteSql, withYugabyteTransaction } from '$lib/server/yugabyte';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 
 export const load: PageServerLoad = async ({ params, locals, platform }) => {
   const code = params.code?.trim();
@@ -8,7 +8,7 @@ export const load: PageServerLoad = async ({ params, locals, platform }) => {
     return { status: 'INVALID', invite: null, user: null };
   }
 
-  const inviteRes = await executeYugabyteSql(
+  const inviteRes = await executePostgresSql(
     `SELECT
       si.id,
       si.code,
@@ -50,7 +50,7 @@ export const load: PageServerLoad = async ({ params, locals, platform }) => {
 
   let positionNames: Array<{ id: string; name: string }> = [];
   if (posIds.length > 0) {
-    const posRes = await executeYugabyteSql<{ id: string; name: string }>(
+    const posRes = await executePostgresSql<{ id: string; name: string }>(
       `SELECT id, name FROM public.scan_positions WHERE scan_id = $1 AND id = ANY($2::uuid[]) ORDER BY display_order ASC`,
       [inviteRow.scan_id, posIds],
       platform?.env
@@ -64,7 +64,7 @@ export const load: PageServerLoad = async ({ params, locals, platform }) => {
 
   let alreadyMember = false;
   if (locals.user) {
-    const memberRes = await executeYugabyteSql(
+    const memberRes = await executePostgresSql(
       `SELECT role FROM scan_members
        WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
        LIMIT 1;`,
@@ -116,7 +116,7 @@ export const actions: Actions = {
     if (!code) return fail(400, { message: 'Código de convite inválido.' });
 
     try {
-      const claimOutcome = await withYugabyteTransaction(platform?.env, async (client) => {
+      const claimOutcome = await withPostgresTransaction(platform?.env, async (client) => {
         const inviteRes = await client.query(
           `SELECT si.*, s.status AS scan_status, s.slug AS scan_slug
            FROM public.scan_invites si

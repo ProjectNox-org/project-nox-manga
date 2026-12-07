@@ -7,7 +7,7 @@ import { inspectImage } from '$lib/media-validation';
 import { ensureChapterPageWebp, isChapterImagePurpose } from '$lib/server/manual-upload-webp';
 import { TelegramStorageError } from '$lib/server/telegram';
 import { uploadToStorageSupremo } from '$lib/server/storage-router';
-import { executeYugabyteSql } from '$lib/server/yugabyte';
+import { executePostgresSql } from '$lib/server/postgres';
 
 /** Thrown when Telegram returns 429 FloodWait. The caller must convert to a proper 429 Response. */
 export class RateLimitError extends Error {
@@ -134,7 +134,7 @@ export async function storeImage(
     await fsp.writeFile(path.join(rootDir, mediaId), bytes);
 
     try {
-      await executeYugabyteSql(
+      await executePostgresSql(
         `INSERT INTO public.media
           (id, provider, provider_key, mime, width, height, bytes, sha256, created_by,
            storage_ready, purpose, bot_reference, access_class, status, scan_id, chapter_id)

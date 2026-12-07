@@ -104,8 +104,8 @@ describe('Onda 5C Security Hardening: Job Routes IDOR & Info Exposure', () => {
       kickManualUploadWorker: vi.fn(),
       cleanupJobStagingDir: vi.fn(async () => {})
     }));
-    vi.doMock('$lib/server/yugabyte', () => ({
-      executeYugabyteSql: vi.fn(async (sql: string) => {
+    vi.doMock('$lib/server/postgres', () => ({
+      executePostgresSql: vi.fn(async (sql: string) => {
         queryCalls.push(sql);
         if (sql.includes('FROM public.manual_upload_jobs WHERE id')) {
           return {
@@ -124,7 +124,7 @@ describe('Onda 5C Security Hardening: Job Routes IDOR & Info Exposure', () => {
         }
         return { rows: [] };
       }),
-      withYugabyteTransaction: vi.fn(async (_env: any, cb: any) =>
+      withPostgresTransaction: vi.fn(async (_env: any, cb: any) =>
         cb({
           query: vi.fn(async (sql: string) => {
             if (sql.includes('SKIP LOCKED')) return { rows: [] };

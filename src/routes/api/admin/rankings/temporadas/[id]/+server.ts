@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { withYugabyteTransaction } from '$lib/server/yugabyte';
+import { withPostgresTransaction } from '$lib/server/postgres';
 import { adminAuxPanelCache } from '$lib/server/admin-cache';
 import { findOverlap, SEASON_STATUS_SQL, SEASONS_LOCK_SQL, validateSeasonInput } from '$lib/server/seasons-admin';
 
@@ -9,7 +9,7 @@ export const PATCH = async ({ locals, params, request, platform }: any) => {
   if (!locals.user || locals.role !== 'ADMIN') return json({ error: 'Só o Líder pode alterar temporadas.' }, { status: 403 });
   const body = await request.json().catch(() => null);
   try {
-    const out = await withYugabyteTransaction(platform?.env, async (client) => {
+    const out = await withPostgresTransaction(platform?.env, async (client) => {
       await client.query(SEASONS_LOCK_SQL);
       const cur = await client.query(
         `SELECT s.id, s.name, s.starts_at, s.ends_at, s.rules_text, ${SEASON_STATUS_SQL} AS status FROM public.seasons s WHERE s.id = $1`,

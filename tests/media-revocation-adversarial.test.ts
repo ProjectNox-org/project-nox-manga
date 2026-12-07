@@ -24,8 +24,8 @@ import {
 
 const mocks = vi.hoisted(() => ({
   download: vi.fn(),
-  fetchMediaMetadataFromYugabyte: vi.fn(),
-  executeYugabyteSql: vi.fn(),
+  fetchMediaMetadataFromPostgres: vi.fn(),
+  executePostgresSql: vi.fn(),
   extractFullAuthCookie: vi.fn(),
   decodeSessionJwt: vi.fn(),
   resolveSessionData: vi.fn(),
@@ -46,11 +46,11 @@ vi.mock('$lib/server/session-cache', () => ({
   resolveSessionData: mocks.resolveSessionData
 }));
 
-vi.mock('$lib/server/yugabyte', () => ({
-  fetchMediaMetadataFromYugabyte: mocks.fetchMediaMetadataFromYugabyte,
-  executeYugabyteSql: mocks.executeYugabyteSql,
+vi.mock('$lib/server/postgres', () => ({
+  fetchMediaMetadataFromPostgres: mocks.fetchMediaMetadataFromPostgres,
+  executePostgresSql: mocks.executePostgresSql,
   invalidateMediaMetadataCache: vi.fn(),
-  invalidateYugabyteLkgPrefix: vi.fn()
+  invalidatePostgresLkgPrefix: vi.fn()
 }));
 
 import { GET as getPublicMediaRoute } from '../src/routes/media/[id]/+server';
@@ -118,7 +118,7 @@ describe('Project Nox — Mandatory Adversarial Tests: Media Revocation & Cache 
     clearMemoryRevocationCache();
     mocks.mediaStore.clear();
 
-    mocks.fetchMediaMetadataFromYugabyte.mockImplementation(async (id: string) => {
+    mocks.fetchMediaMetadataFromPostgres.mockImplementation(async (id: string) => {
       return mocks.mediaStore.get(id) || null;
     });
 
@@ -3816,7 +3816,7 @@ describe('Project Nox — Mandatory Adversarial Tests: Media Revocation & Cache 
         })
       };
 
-      mocks.fetchMediaMetadataFromYugabyte.mockResolvedValueOnce({
+      mocks.fetchMediaMetadataFromPostgres.mockResolvedValueOnce({
         id: deletedMediaId,
         status: 'DELETED',
         storage_ready: false,
@@ -3845,7 +3845,7 @@ describe('Project Nox — Mandatory Adversarial Tests: Media Revocation & Cache 
 
       // 2. GET /media/[id] com mídia privada purga cache residual com requirePurgeDispatch
       const privateMediaId = 'bbbbbbbb-cccc-4bbb-8bbb-bbbbbbbbbbbb';
-      mocks.fetchMediaMetadataFromYugabyte.mockResolvedValueOnce({
+      mocks.fetchMediaMetadataFromPostgres.mockResolvedValueOnce({
         id: privateMediaId,
         status: 'ACTIVE',
         storage_ready: true,
@@ -3875,7 +3875,7 @@ describe('Project Nox — Mandatory Adversarial Tests: Media Revocation & Cache 
 
       // 3. GET /api/media/[id] com mídia DELETED dispara revokeMedia com requirePurgeDispatch
       const deletedApiMediaId = 'aaaaaaaa-9999-4aaa-8aaa-aaaaaaaaaaaa';
-      mocks.fetchMediaMetadataFromYugabyte.mockResolvedValueOnce({
+      mocks.fetchMediaMetadataFromPostgres.mockResolvedValueOnce({
         id: deletedApiMediaId,
         status: 'DELETED',
         storage_ready: false,
@@ -4116,7 +4116,7 @@ describe('Project Nox — Mandatory Adversarial Tests: Media Revocation & Cache 
         waitUntil: vi.fn((p: Promise<any>) => waitUntilTasks.push(p))
       };
 
-      mocks.fetchMediaMetadataFromYugabyte.mockResolvedValueOnce({
+      mocks.fetchMediaMetadataFromPostgres.mockResolvedValueOnce({
         id: deletedMediaId,
         status: 'DELETED',
         storage_ready: false,
@@ -4145,7 +4145,7 @@ describe('Project Nox — Mandatory Adversarial Tests: Media Revocation & Cache 
       expect(mockKv.put).toHaveBeenCalledTimes(0);
 
       // 2. GET /api/media/[id] com mídia DELETED
-      mocks.fetchMediaMetadataFromYugabyte.mockResolvedValueOnce({
+      mocks.fetchMediaMetadataFromPostgres.mockResolvedValueOnce({
         id: deletedMediaId,
         status: 'DELETED',
         storage_ready: false,
