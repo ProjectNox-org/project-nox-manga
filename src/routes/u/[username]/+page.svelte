@@ -27,6 +27,7 @@
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import { gifPerf } from '$lib/actions/gif-perf';
   import { getNameColorInfo } from '$lib/name-colors';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import AchievementIcon from '$lib/components/AchievementIcon.svelte';
@@ -268,6 +269,7 @@
             src="/media/{data.member.banner_id}"
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
+            use:gifPerf
             style={(data.member.banner_crop as any) ? `object-position: ${(data.member.banner_crop as any).x ?? 50}% ${(data.member.banner_crop as any).y ?? 50}%; transform: scale(${(data.member.banner_crop as any).zoom ?? 1});` : ''}
           />
         {:else if data.cosmetic_banner?.asset_url}
@@ -275,6 +277,7 @@
             src={data.cosmetic_banner.asset_url}
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
+            use:gifPerf
             style={getCosmeticImageStyle(data.cosmetic_banner.framing, 'cover')}
           />
         {:else if data.cosmetic_banner?.background}
@@ -1137,6 +1140,7 @@
     position: relative;
     background: #141724;
     overflow: hidden;
+    contain: layout paint;
   }
 
   .profile-banner-img {
@@ -1144,6 +1148,7 @@
     height: 100%;
     object-fit: cover;
     display: block;
+    contain: paint;
   }
 
   .banner-scrim {
@@ -1203,8 +1208,8 @@
     z-index: 2;
   }
 
-  .avatar-holder :global(.user-avatar-root) {
-    filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.55));
+  .avatar-holder :global(.avatar-inner) {
+    box-shadow: 0 12px 24px rgba(0, 0, 0, 0.55), 0 0 0 3px #0c101b;
   }
 
   .action-buttons {
@@ -2564,7 +2569,10 @@
     .avatar-holder :global(.user-avatar-root) {
       width: 80px !important;
       height: 80px !important;
-      filter: drop-shadow(0 10px 20px rgba(0, 0, 0, 0.5));
+    }
+
+    .avatar-holder :global(.avatar-inner) {
+      box-shadow: 0 10px 20px rgba(0, 0, 0, 0.5), 0 0 0 3px #0c101b;
     }
 
     .action-buttons {

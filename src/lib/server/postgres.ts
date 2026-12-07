@@ -1,6 +1,6 @@
 import { Client, Pool } from 'pg';
-import type { HomeMode } from '../adult-classification';
-import { workIsAdultSql, workModeSql } from './adult-classification';
+import { isAdultTag, type HomeMode } from '../adult-classification';
+import { workIsAdultSql, workIsNormalSql, workModeSql } from './adult-classification';
 import { enforceSieveSqlParams } from './data-sieve';
 
 export interface SqlResponse<T = any> {
@@ -1453,6 +1453,22 @@ export async function fetchFullWorkPageFromPostgres(
   };
 }
 
+export interface CatalogSuggestion {
+  id: string;
+  slug: string;
+  title: string;
+}
+
+export type CatalogSortOption =
+  | 'recentes'
+  | 'titulo'
+  | 'views'
+  | 'updated_at'
+  | 'first_published'
+  | 'pub_desc'
+  | 'pub_asc'
+  | 'relevancia';
+
 export interface PostgresCatalogOptions {
   q?: string;
   tag?: string;
@@ -1460,7 +1476,14 @@ export interface PostgresCatalogOptions {
   status?: string;
   contentRating?: string;
   audienceMode?: HomeMode;
-  sort?: 'recentes' | 'titulo' | 'views' | 'updated_at' | 'first_published';
+  includeAdult?: boolean;
+  sort?: CatalogSortOption;
+  year?: number;
+  yearMin?: number;
+  yearMax?: number;
+  chaptersRange?: 'curta' | 'media' | 'longa';
+  chaptersMin?: number;
+  chaptersMax?: number;
   limit?: number;
   offset?: number;
   /** Public SSR only needs a correct next-page signal, not a blocking exact count. */
@@ -1469,39 +1492,56 @@ export interface PostgresCatalogOptions {
 
 export type PostgresWorkSearchOptions = PostgresCatalogOptions;
 
-let cachedPublishedCount: { timestamp: number; count: number } | null = null;
+const cachedPublishedCountByScope: Record<'normal' | 'all', { timestamp: number; count: number } | null> = {
+  normal: null,
+  all: null
+};
 const PUBLISHED_COUNT_TTL_MS = 600_000;
 
 /**
  * Fetch total number of published works from authoritative YugabyteDB.
- * Cached in-memory with LKG fallback to avoid full table scans on every catalog page load.
+ * Cached in-memory per audience scope with LKG fallback to avoid full table scans.
  */
-export async function fetchPublishedWorksCountFromPostgres(platformEnv?: any): Promise<number> {
-  if (cachedPublishedCount && Date.now() - cachedPublishedCount.timestamp < PUBLISHED_COUNT_TTL_MS) {
-    return cachedPublishedCount.count;
+export async function fetchPublishedWorksCountFromPostgres(
+  platformEnv?: any,
+  includeAdult = false
+): Promise<number> {
+  const scope: 'normal' | 'all' = includeAdult ? 'all' : 'normal';
+  const current = cachedPublishedCountByScope[scope];
+  if (current && Date.now() - current.timestamp < PUBLISHED_COUNT_TTL_MS) {
+    return current.count;
   }
+  const whereClause = includeAdult
+    ? 'published = true'
+    : `published = true AND ${workIsNormalSql('works')}`;
   return withPostgresLkg(
-    'published_works_count',
+    `published_works_count_${scope}`,
     async () => {
       const res = await executePostgresSql<{ count: string }>(
-        'SELECT COUNT(*)::int AS count FROM works WHERE published = true;',
+        `SELECT COUNT(*)::int AS count FROM works WHERE ${whereClause};`,
         [],
         platformEnv
       );
       const count = parseInt(res.rows[0]?.count || '0', 10);
       if (count > 0) {
-        cachedPublishedCount = { timestamp: Date.now(), count };
+        cachedPublishedCountByScope[scope] = { timestamp: Date.now(), count };
       }
       return count || 9430;
     },
-    cachedPublishedCount?.count || 9430,
+    current?.count || 9430,
     300_000
   );
 }
 
-let cachedAllTags: { timestamp: number; tags: PostgresTag[] } | null = null;
+const cachedTagsByScope: Record<'normal' | 'all', { timestamp: number; tags: PostgresTag[] } | null> = {
+  normal: null,
+  all: null
+};
 const ALL_TAGS_TTL_MS = 600_000;
-const CATALOG_TAGS_CACHE_URL = 'https://edge-cache.project-nox.internal/catalog-filter-tags-v2';
+const CATALOG_TAGS_CACHE_URLS = {
+  normal: 'https://edge-cache.project-nox.internal/catalog-filter-tags-normal-v1',
+  all: 'https://edge-cache.project-nox.internal/catalog-filter-tags-v2'
+} as const;
 // A fresh edge hit may also enter the five-minute LKG cache below. Limiting
 // edge entries to five minutes keeps the combined lifetime within the existing
 // ten-minute in-memory freshness window.
@@ -1509,11 +1549,11 @@ const CATALOG_TAGS_EDGE_TTL_MS = 300_000;
 const CATALOG_TAGS_EDGE_TTL_S = CATALOG_TAGS_EDGE_TTL_MS / 1000;
 const CATALOG_TAG_MIN_WORKS = 10;
 
-async function readCatalogTagsEdge(): Promise<PostgresTag[] | null> {
+async function readCatalogTagsEdge(scope: 'normal' | 'all'): Promise<PostgresTag[] | null> {
   try {
     const cache = (globalThis as any).caches?.default;
     if (!cache) return null;
-    const response = await cache.match(CATALOG_TAGS_CACHE_URL);
+    const response = await cache.match(CATALOG_TAGS_CACHE_URLS[scope]);
     if (!response) return null;
     const entry = await response.json();
     const age = Date.now() - entry?.timestamp;
@@ -1523,20 +1563,21 @@ async function readCatalogTagsEdge(): Promise<PostgresTag[] | null> {
           typeof tag?.name === 'string' && typeof tag?.slug === 'string' && typeof tag?.kind === 'string')) {
       return null;
     }
-    cachedAllTags = { timestamp: entry.timestamp, tags: entry.tags };
-    return entry.tags;
+    const tags = scope === 'normal' ? entry.tags.filter((t: PostgresTag) => !isAdultTag(t)) : entry.tags;
+    cachedTagsByScope[scope] = { timestamp: entry.timestamp, tags };
+    return tags;
   } catch {
     return null;
   }
 }
 
-async function cacheCatalogTags(tags: PostgresTag[]): Promise<void> {
+async function cacheCatalogTags(tags: PostgresTag[], scope: 'normal' | 'all'): Promise<void> {
   const timestamp = Date.now();
-  cachedAllTags = { timestamp, tags };
+  cachedTagsByScope[scope] = { timestamp, tags };
   try {
     const cache = (globalThis as any).caches?.default;
     await cache?.put(
-      CATALOG_TAGS_CACHE_URL,
+      CATALOG_TAGS_CACHE_URLS[scope],
       new Response(JSON.stringify({ timestamp, tags }), {
         headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${CATALOG_TAGS_EDGE_TTL_S}` }
       })
@@ -1546,8 +1587,9 @@ async function cacheCatalogTags(tags: PostgresTag[]): Promise<void> {
   }
 }
 
-async function computeCatalogFilterTags(platformEnv?: any): Promise<PostgresTag[]> {
-  const edgeTags = await readCatalogTagsEdge();
+async function computeCatalogFilterTags(platformEnv?: any, includeAdult = false): Promise<PostgresTag[]> {
+  const scope: 'normal' | 'all' = includeAdult ? 'all' : 'normal';
+  const edgeTags = await readCatalogTagsEdge(scope);
   if (edgeTags) return edgeTags;
   try {
     const res = await executePostgresSql<PostgresTag>(
@@ -1556,46 +1598,145 @@ async function computeCatalogFilterTags(platformEnv?: any): Promise<PostgresTag[
       platformEnv
     );
     if (res.rows.length > 0) {
-      await cacheCatalogTags(res.rows);
-      return res.rows;
+      const filtered = includeAdult ? res.rows : res.rows.filter((t) => !isAdultTag(t));
+      await cacheCatalogTags(filtered, scope);
+      return filtered;
     }
   } catch {
     /* fallback to dynamic aggregate if table missing */
   }
 
+  const fallbackSql = includeAdult
+    ? `SELECT t.id, t.name, t.slug, t.kind
+         FROM tags t
+         JOIN (SELECT tag_id FROM work_tags GROUP BY tag_id HAVING count(*) >= $1) used ON used.tag_id = t.id
+        ORDER BY t.name ASC;`
+    : `SELECT t.id, t.name, t.slug, t.kind
+         FROM tags t
+         JOIN (
+           SELECT wt.tag_id
+             FROM work_tags wt
+             JOIN works w ON w.id = wt.work_id
+            WHERE w.published = true AND ${workIsNormalSql('w')}
+            GROUP BY wt.tag_id
+           HAVING count(*) >= $1
+         ) used ON used.tag_id = t.id
+        ORDER BY t.name ASC;`;
+
   const res = await executePostgresSql<PostgresTag>(
-    `SELECT t.id, t.name, t.slug, t.kind
-       FROM tags t
-       JOIN (SELECT tag_id FROM work_tags GROUP BY tag_id HAVING count(*) >= $1) used ON used.tag_id = t.id
-      ORDER BY t.name ASC;`,
+    fallbackSql,
     [CATALOG_TAG_MIN_WORKS],
     platformEnv
   );
-  if (res.rows.length > 0) {
-    await cacheCatalogTags(res.rows);
+  const filtered = includeAdult ? res.rows : res.rows.filter((t) => !isAdultTag(t));
+  if (filtered.length > 0) {
+    await cacheCatalogTags(filtered, scope);
   }
-  return res.rows;
+  return filtered;
 }
 
 /**
  * Catalogue filter tags (fast indexed read from catalog_filter_tags, ~1.8ms).
- * Cached in-memory for 10 minutes with LKG fallback.
+ * Excludes adult tags by default unless includeAdult is explicitly true.
+ * Cached in-memory per scope for 10 minutes with LKG fallback.
  */
-export async function fetchTagsFromPostgres(platformEnv?: any): Promise<PostgresTag[]> {
-  if (cachedAllTags && Date.now() - cachedAllTags.timestamp < ALL_TAGS_TTL_MS && cachedAllTags.tags.length > 0) {
-    return cachedAllTags.tags;
+export async function fetchTagsFromPostgres(platformEnv?: any, includeAdult = false): Promise<PostgresTag[]> {
+  const scope: 'normal' | 'all' = includeAdult ? 'all' : 'normal';
+  const cached = cachedTagsByScope[scope];
+  if (cached && Date.now() - cached.timestamp < ALL_TAGS_TTL_MS && cached.tags.length > 0) {
+    return cached.tags;
   }
-  return withPostgresLkg('all_tags', () => computeCatalogFilterTags(platformEnv), cachedAllTags?.tags || [], 300_000);
+  return withPostgresLkg(
+    `all_tags_${scope}`,
+    () => computeCatalogFilterTags(platformEnv, includeAdult),
+    cached?.tags || [],
+    300_000
+  );
+}
+
+/** Fold Latin diacritics and compatibility forms while keeping CJK/Hangul intact in NFC. */
+export function foldCatalogSearchText(value: string): string {
+  return String(value || '')
+    .normalize('NFKC')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
+    .toLowerCase();
+}
+
+function escapeSqlLikePattern(value: string): string {
+  return String(value || '').replace(/[\\%_]/g, '\\$&');
+}
+
+function parseCatalogInt(value: unknown, min: number, max: number): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = typeof value === 'number' ? value : Number.parseInt(String(value).trim(), 10);
+  if (!Number.isFinite(n)) return undefined;
+  const t = Math.trunc(n);
+  if (t < min || t > max) return undefined;
+  return t;
+}
+
+function resolveCatalogChapterBounds(options: PostgresCatalogOptions): { min?: number; max?: number } {
+  let min: number | undefined;
+  let max: number | undefined;
+  if (options.chaptersRange === 'curta') {
+    min = 1;
+    max = 20;
+  } else if (options.chaptersRange === 'media') {
+    min = 21;
+    max = 80;
+  } else if (options.chaptersRange === 'longa') {
+    min = 81;
+  }
+  const explicitMin = parseCatalogInt(options.chaptersMin, 0, 100_000);
+  const explicitMax = parseCatalogInt(options.chaptersMax, 0, 100_000);
+  if (explicitMin !== undefined) min = explicitMin;
+  if (explicitMax !== undefined) max = explicitMax;
+  return { min, max };
+}
+
+const CATALOG_SQL_NORM = (col: string): string =>
+  `btrim(regexp_replace(regexp_replace(translate(lower(COALESCE(${col}, '')), 'áàâãäåéèêëíìîïóòôõöøúùûüýÿçñ', 'aaaaaaeeeeiiiioooooouuuuyycn'), '[[:punct:]“”‘’«»—–…¡¿·•・。、「」『』【】！？]+', ' ', 'g'), '\\s+', ' ', 'g'))`;
+
+function normalizeCatalogQuery(rawInput: string) {
+  const rawClean = rawInput.trim().slice(0, 100).replace(/[%_\\]/g, '').replace(/\s+/g, ' ').trim();
+  if (!rawClean) {
+    return null;
+  }
+  const folded = foldCatalogSearchText(rawClean);
+  const punctNormalized = folded.replace(/[\p{P}\p{S}]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const tokens = (punctNormalized || folded).split(/\s+/).filter(Boolean).slice(0, 8);
+  const slugExact = folded.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const anchor = tokens.length > 1
+    ? tokens.reduce((longest, term) => (term.length > longest.length ? term : longest))
+    : (tokens[0] || folded);
+  return {
+    rawClean,
+    exactLower: rawClean.toLowerCase(),
+    folded,
+    normPhrase: punctNormalized || folded,
+    tokens,
+    slugExact,
+    anchor
+  };
 }
 
 /**
  * Authoritative catalog search and listing from YugabyteDB.
- * Handles both unfiltered catalog pagination and multi-facet filtering (search, tag, kind, status).
+ * Searches ONLY works.title, works.aliases, and works.slug (never synopsis/description/author/artist/tags).
+ * Excludes adult works by default unless audienceMode === 'ADULT' or includeAdult === true.
  */
 export async function fetchCatalogFromPostgres(
   options: PostgresCatalogOptions = {},
   platformEnv?: any
-): Promise<{ works: PostgresWork[]; total: number; hasMore: boolean; isDegraded?: boolean }> {
+): Promise<{
+  works: PostgresWork[];
+  total: number;
+  hasMore: boolean;
+  suggestions?: CatalogSuggestion[];
+  isDegraded?: boolean;
+}> {
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit ?? 20)));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const includeTotal = options.includeTotal !== false;
@@ -1608,69 +1749,109 @@ export async function fetchCatalogFromPostgres(
         ? 'views_total'
         : sort === 'first_published'
           ? 'first_published_at'
-          : 'updated_at';
-  const sortAsc = sort === 'titulo';
+          : sort === 'pub_desc' || sort === 'pub_asc'
+            ? 'year'
+            : 'updated_at';
+  const sortAsc = sort === 'titulo' || sort === 'pub_asc';
+  const sortDir = sortAsc ? 'ASC' : 'DESC';
+  const nullsClause = sortCol === 'year' ? ' NULLS LAST' : '';
 
   const rawQ = options.q !== undefined ? options.q.trim() : '';
-  const q = rawQ.slice(0, 100).replace(/[%_\\]/g, '').trim();
-  if (rawQ.length > 0 && q.length === 0) {
+  const parsedQ = rawQ ? normalizeCatalogQuery(rawQ) : null;
+  if (rawQ.length > 0 && !parsedQ) {
     return { works: [], total: 0, hasMore: false };
   }
-  // A phrase can make the Yugabyte trigram index produce thousands of false
-  // positives that must be rechecked. For multi-word input, first use its
-  // longest word to narrow the GIN scan, then validate the original phrase on
-  // those IDs. The latter is logically redundant (a phrase contains that word)
-  // and therefore cannot alter search results.
-  const searchTerms = q.match(/\S+/gu) || [];
-  const searchAnchor = searchTerms.length > 1
-    ? searchTerms.reduce((longest, term) => term.length > longest.length ? term : longest)
-    : '';
 
   const kind = (options.kind || '').trim().toUpperCase();
   const status = (options.status || '').trim().toUpperCase();
   const contentRating = (options.contentRating || '').trim().toUpperCase();
   const tag = (options.tag || '').trim().toLowerCase();
   const audienceMode = options.audienceMode;
+  const adultScope: 'ADULT' | 'NORMAL' | 'ALL' =
+    audienceMode === 'ADULT'
+      ? 'ADULT'
+      : audienceMode === 'NORMAL'
+        ? 'NORMAL'
+        : options.includeAdult === true
+          ? 'ALL'
+          : 'NORMAL';
 
-  const isUnfiltered = !q && !kind && !status && !contentRating && !tag && !audienceMode;
+  const year = parseCatalogInt(options.year, 1900, 2200);
+  const yearMin = parseCatalogInt(options.yearMin, 1900, 2200);
+  const yearMax = parseCatalogInt(options.yearMax, 1900, 2200);
+  const { min: chapMin, max: chapMax } = resolveCatalogChapterBounds(options);
 
-  const cacheKey = `catalog_${isUnfiltered ? 'unfiltered' : `${q}_${kind}_${status}_${contentRating}_${tag}_${audienceMode || ''}`}_${sort}_${limit}_${offset}_${includeTotal ? 'total' : 'page'}`;
+  const isUnfiltered =
+    !parsedQ &&
+    !kind &&
+    !status &&
+    !contentRating &&
+    !tag &&
+    !audienceMode &&
+    adultScope === 'NORMAL' &&
+    year === undefined &&
+    yearMin === undefined &&
+    yearMax === undefined &&
+    chapMin === undefined &&
+    chapMax === undefined;
 
-  const pageResult = (rows: PostgresWork[]): { works: PostgresWork[]; total: number; hasMore: boolean } => {
+  const cacheKey = `catalog_${adultScope}_${
+    isUnfiltered
+      ? 'unfiltered'
+      : `${parsedQ?.rawClean || ''}_${kind}_${status}_${contentRating}_${tag}_${year ?? ''}_${yearMin ?? ''}_${yearMax ?? ''}_${chapMin ?? ''}_${chapMax ?? ''}`
+  }_${sort}_${limit}_${offset}_${includeTotal ? 'total' : 'page'}`;
+
+  const pageResult = (
+    rows: PostgresWork[],
+    suggestions?: CatalogSuggestion[]
+  ): { works: PostgresWork[]; total: number; hasMore: boolean; suggestions?: CatalogSuggestion[] } => {
     const hasMore = !includeTotal && rows.length > limit;
     const works = hasMore ? rows.slice(0, limit) : rows;
-    return { works, total: includeTotal ? 0 : offset + works.length, hasMore };
+    return {
+      works,
+      total: includeTotal ? 0 : offset + works.length,
+      hasMore,
+      ...(suggestions && suggestions.length > 0 ? { suggestions } : {})
+    };
   };
 
-  return withPostgresLkg<{ works: PostgresWork[]; total: number; hasMore: boolean; isDegraded?: boolean }>(
+  return withPostgresLkg<{
+    works: PostgresWork[];
+    total: number;
+    hasMore: boolean;
+    suggestions?: CatalogSuggestion[];
+    isDegraded?: boolean;
+  }>(
     cacheKey,
     async () => {
       if (isUnfiltered) {
-        // Fast path for unfiltered default catalog: avoid distributed window count scan
         const [worksRes, totalCount] = await Promise.all([
           executePostgresSql<PostgresWork>(
             `SELECT ${WORK_SELECT_COLUMNS}
              FROM works
              WHERE published = true
-             ORDER BY ${sortCol} ${sortAsc ? 'ASC' : 'DESC'}
+               AND ${workIsNormalSql('works')}
+             ORDER BY ${sortCol} ${sortDir}${nullsClause}, id ASC
              LIMIT $1 OFFSET $2;`,
             [queryLimit, offset],
             platformEnv
           ),
-          includeTotal ? fetchPublishedWorksCountFromPostgres(platformEnv) : Promise.resolve(0)
+          includeTotal ? fetchPublishedWorksCountFromPostgres(platformEnv, false) : Promise.resolve(0)
         ]);
         const page = pageResult(worksRes.rows);
         return { ...page, total: includeTotal ? totalCount : page.total };
       }
 
-      // Filtered path
       const params: any[] = [];
       const where: string[] = ['published = true'];
 
-      if (q) {
-        params.push(`%${q}%`);
-        const qParamIdx = params.length;
+      if (adultScope === 'ADULT') {
+        where.push(workModeSql('ADULT', 'works'));
+      } else if (adultScope === 'NORMAL') {
+        where.push(workIsNormalSql('works'));
+      }
 
+      const appendFacetFilters = (useBatchedTagLookup: boolean) => {
         if (kind) {
           params.push(kind);
           where.push(`kind = $${params.length}`);
@@ -1683,41 +1864,151 @@ export async function fetchCatalogFromPostgres(
           params.push(contentRating);
           where.push(`content_rating = $${params.length}`);
         }
-        if (audienceMode) {
-          where.push(workModeSql(audienceMode, 'works'));
+        if (year !== undefined) {
+          params.push(year);
+          where.push(`year = $${params.length}`);
+        }
+        if (yearMin !== undefined) {
+          params.push(yearMin);
+          where.push(`year >= $${params.length}`);
+        }
+        if (yearMax !== undefined) {
+          params.push(yearMax);
+          where.push(`year <= $${params.length}`);
+        }
+        if (chapMin !== undefined && chapMax !== undefined) {
+          params.push(chapMin, chapMax);
+          where.push(
+            `(SELECT count(*)::int FROM public.chapters c WHERE c.work_id = works.id AND c.published_at IS NOT NULL) BETWEEN $${params.length - 1} AND $${params.length}`
+          );
+        } else if (chapMin !== undefined) {
+          params.push(chapMin);
+          where.push(
+            `(SELECT count(*)::int FROM public.chapters c WHERE c.work_id = works.id AND c.published_at IS NOT NULL) >= $${params.length}`
+          );
+        } else if (chapMax !== undefined) {
+          params.push(chapMax);
+          where.push(
+            `(SELECT count(*)::int FROM public.chapters c WHERE c.work_id = works.id AND c.published_at IS NOT NULL) <= $${params.length}`
+          );
         }
         if (tag) {
           params.push(tag);
-          where.push(`EXISTS (
-        SELECT 1 FROM work_tags wt JOIN tags t ON t.id=wt.tag_id
-        WHERE wt.work_id=works.id AND t.slug=$${params.length}
-      )`);
+          if (useBatchedTagLookup) {
+            where.push(`works.id = ANY(ARRAY(
+              SELECT wt.work_id FROM work_tags wt JOIN tags t ON t.id=wt.tag_id
+              WHERE t.slug=$${params.length}
+            ))`);
+          } else {
+            where.push(`EXISTS (
+              SELECT 1 FROM work_tags wt JOIN tags t ON t.id=wt.tag_id
+              WHERE wt.work_id=works.id AND t.slug=$${params.length}
+            )`);
+          }
         }
+      };
+
+      if (parsedQ) {
+        params.push(`%${parsedQ.rawClean}%`);
+        const qPatIdx = params.length;
+        params.push(parsedQ.exactLower);
+        const qExactIdx = params.length;
+        params.push(parsedQ.normPhrase);
+        const qNormIdx = params.length;
+        params.push(`${escapeSqlLikePattern(parsedQ.normPhrase)}%`);
+        const qNormPrefixIdx = params.length;
+
+        const tokIndices: number[] = [];
+        for (const tok of parsedQ.tokens) {
+          params.push(escapeSqlLikePattern(tok));
+          tokIndices.push(params.length);
+        }
+
+        let slugIdx: number | null = null;
+        if (parsedQ.slugExact) {
+          params.push(parsedQ.slugExact);
+          slugIdx = params.length;
+        }
+
+        appendFacetFilters(false);
 
         params.push(queryLimit);
         const limitIdx = params.length;
         params.push(offset);
         const offsetIdx = params.length;
-        // Anchor goes last: the fallback query does not use it and must be sent
-        // without it (pg rejects an unreferenced, untyped parameter).
-        if (searchAnchor) params.push(`%${searchAnchor}%`);
-        const anchorParamIdx = params.length;
 
-        // The trigram index can return thousands of candidates for a negative
-        // phrase. Keep its recheck narrow and fetch the wide catalog row only
-        // after sorting/paginating those candidate IDs.
-        const buildIndexedSql = (searchExpr: string) => `WITH ${searchAnchor ? `candidates AS MATERIALIZED (
+        // Anchor goes last for Stage-1 GIN probe (Stage-2 fallback strips it).
+        params.push(`%${escapeSqlLikePattern(parsedQ.anchor)}%`);
+        const anchorIdx = params.length;
+
+        const titleNorm = CATALOG_SQL_NORM('works.title');
+        const aliasNorm = CATALOG_SQL_NORM('_wa._a');
+
+        const titleTokenAnd = tokIndices.map((idx) => `${titleNorm} LIKE ('%' || $${idx} || '%')`).join(' AND ');
+        const aliasTokenAnd = tokIndices.map((idx) => `${aliasNorm} LIKE ('%' || $${idx} || '%')`).join(' AND ');
+        const slugCond = slugIdx
+          ? `works.slug = $${slugIdx} OR (${tokIndices.map((idx) => `replace(works.slug, '-', ' ') LIKE ('%' || $${idx} || '%')`).join(' AND ')})`
+          : '';
+
+        const titleAliasMatchExpr = `(
+          works.title ILIKE $${qPatIdx}
+          OR (${titleTokenAnd})
+          OR EXISTS (
+            SELECT 1 FROM unnest(COALESCE(works.aliases, ARRAY[]::text[])) AS _wa(_a)
+            WHERE _wa._a ILIKE $${qPatIdx} OR (${aliasTokenAnd})
+          )${slugCond ? ` OR ${slugCond}` : ''}
+        )`;
+
+        const titleWholeWordAnd = tokIndices
+          .map((idx) => `(' ' || ${titleNorm} || ' ') LIKE ('% ' || $${idx} || ' %')`)
+          .join(' AND ');
+        const aliasWholeWordAnd = tokIndices
+          .map((idx) => `(' ' || ${aliasNorm} || ' ') LIKE ('% ' || $${idx} || ' %')`)
+          .join(' AND ');
+
+        const tier0Cond = `lower(btrim(works.title)) = $${qExactIdx} OR ${titleNorm} = $${qNormIdx}${slugIdx ? ` OR works.slug = $${slugIdx}` : ''}`;
+        const tier1Cond = `EXISTS (
+          SELECT 1 FROM unnest(COALESCE(works.aliases, ARRAY[]::text[])) AS _wa(_a)
+          WHERE lower(btrim(_wa._a)) = $${qExactIdx} OR ${aliasNorm} = $${qNormIdx}
+        )`;
+        const tier2Cond = `${titleNorm} LIKE $${qNormPrefixIdx} OR EXISTS (
+          SELECT 1 FROM unnest(COALESCE(works.aliases, ARRAY[]::text[])) AS _wa(_a)
+          WHERE ${aliasNorm} LIKE $${qNormPrefixIdx}
+        )`;
+        const tier3Cond = `(${titleWholeWordAnd}) OR EXISTS (
+          SELECT 1 FROM unnest(COALESCE(works.aliases, ARRAY[]::text[])) AS _wa(_a)
+          WHERE ${aliasWholeWordAnd}
+        )`;
+
+        const relevanceExpr = `CASE
+          WHEN ${tier0Cond} THEN 0
+          WHEN ${tier1Cond} THEN 1
+          WHEN ${tier2Cond} THEN 2
+          WHEN ${tier3Cond} THEN 3
+          ELSE 4
+        END`;
+
+        const useRelevance = sort === 'recentes' || sort === 'relevancia';
+        const orderByClause = useRelevance
+          ? `relevance_rank ASC, ${sortCol} ${sortDir}${nullsClause}, id ASC`
+          : `${sortCol} ${sortDir}${nullsClause}, id ASC`;
+        const pagedOrderBy = useRelevance
+          ? `paged.relevance_rank ASC, paged.${sortCol} ${sortDir}${nullsClause}, paged.id ASC`
+          : `paged.${sortCol} ${sortDir}${nullsClause}, paged.id ASC`;
+
+        const buildIndexedSql = () => `WITH candidates AS MATERIALIZED (
           SELECT works.id, works.${sortCol}
           FROM works
-          WHERE ${[...where.slice(0, 1), `works.search_text ILIKE $${anchorParamIdx}`, ...where.slice(1)].join(' AND ')}
-        ), ` : ''}matched AS MATERIALIZED (
-          SELECT works.id, works.${sortCol}
-          FROM ${searchAnchor ? 'candidates JOIN works ON works.id = candidates.id' : 'works'}
-          WHERE ${searchAnchor ? searchExpr : [...where.slice(0, 1), searchExpr, ...where.slice(1)].join(' AND ')}
+          WHERE ${[...where.slice(0, 1), `(works.search_text ILIKE $${anchorIdx} OR works.search_text ILIKE $${qPatIdx})`, ...where.slice(1)].join(' AND ')}
+        ), matched AS MATERIALIZED (
+          SELECT works.id, works.${sortCol}, ${relevanceExpr} AS relevance_rank
+          FROM candidates
+          JOIN works ON works.id = candidates.id
+          WHERE ${titleAliasMatchExpr}
         ), paged AS MATERIALIZED (
-          SELECT id, ${sortCol}${includeTotal ? ', COUNT(*) OVER()::int AS total_count' : ''}
+          SELECT id, ${sortCol}, relevance_rank${includeTotal ? ', COUNT(*) OVER()::int AS total_count' : ''}
           FROM matched
-          ORDER BY ${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, id ASC
+          ORDER BY ${orderByClause}
           LIMIT $${limitIdx} OFFSET $${offsetIdx}
         )
         SELECT works.id, works.slug, works.title, works.aliases, works.synopsis, works.description, works.author, works.artist,
@@ -1725,19 +2016,17 @@ export async function fetchCatalogFromPostgres(
                works.updated_at, works.created_at, works.content_rating, works.views_total${includeTotal ? ', paged.total_count' : ''}
         FROM paged
         JOIN works ON works.id = paged.id
-        ORDER BY paged.${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, paged.id ASC`;
+        ORDER BY ${pagedOrderBy}`;
 
-        // Keep the alias/accent fallback from materializing the wide work row
-        // for every candidate. In particular, a negative search must not read
-        // synopsis/description while scanning the catalogue.
+        // Stage-2 fallback never reads works.search_text, author, or artist.
         const buildFallbackSql = (searchExpr: string) => `WITH matched AS MATERIALIZED (
-          SELECT works.id, works.${sortCol}
+          SELECT works.id, works.${sortCol}, ${relevanceExpr} AS relevance_rank
           FROM works
-          WHERE ${[...where.slice(0, 1), 'works.search_text IS NULL', searchExpr, ...where.slice(1)].join(' AND ')}
+          WHERE ${[...where, searchExpr].join(' AND ')}
         ), paged AS MATERIALIZED (
-          SELECT id, ${sortCol}${includeTotal ? ', COUNT(*) OVER()::int AS total_count' : ''}
+          SELECT id, ${sortCol}, relevance_rank${includeTotal ? ', COUNT(*) OVER()::int AS total_count' : ''}
           FROM matched
-          ORDER BY ${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, id ASC
+          ORDER BY ${orderByClause}
           LIMIT $${limitIdx} OFFSET $${offsetIdx}
         )
         SELECT works.id, works.slug, works.title, works.aliases, works.synopsis, works.description, works.author, works.artist,
@@ -1745,70 +2034,98 @@ export async function fetchCatalogFromPostgres(
                works.updated_at, works.created_at, works.content_rating, works.views_total${includeTotal ? ', paged.total_count' : ''}
         FROM paged
         JOIN works ON works.id = paged.id
-        ORDER BY paged.${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, paged.id ASC`;
+        ORDER BY ${pagedOrderBy}`;
 
-        // 1. Try search_text first (fast indexed path)
-        let res = await executePostgresSql<PostgresWork & { total_count: number }>(
-          buildIndexedSql(`search_text ILIKE $${qParamIdx}`),
+        let res = await executePostgresSql<PostgresWork & { total_count?: number }>(
+          buildIndexedSql(),
           params,
           platformEnv
         );
 
-        // 2. If 0 rows, fall back to alias and accent-insensitive scan.
-        // q has no LIKE wildcards: a matching alias must occur in the joined
-        // text. The EXISTS remains necessary to reject cross-alias matches.
         if (res.rows.length === 0) {
-          res = await executePostgresSql<PostgresWork & { total_count: number }>(
-            buildFallbackSql(`(
-              title ILIKE $${qParamIdx} OR CASE
-                WHEN array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' ') ILIKE $${qParamIdx}
-                THEN EXISTS (
-                  SELECT 1 FROM unnest(COALESCE(works.aliases, ARRAY[]::text[])) AS work_alias(alias_text)
-                  WHERE work_alias.alias_text ILIKE $${qParamIdx}
-                ) ELSE false END
-              OR translate(lower(concat_ws(' ', works.title, works.author, works.artist, array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' '))), 'áàâãäéèêëíìîïóòôõöúùûüçñ', 'aaaaaeeeeiiiiooooouuuucn') LIKE translate(lower($${qParamIdx}), 'áàâãäéèêëíìîïóòôõöúùûüçñ', 'aaaaaeeeeiiiiooooouuuucn')
-            )`),
-            searchAnchor ? params.slice(0, -1) : params,
+          res = await executePostgresSql<PostgresWork & { total_count?: number }>(
+            buildFallbackSql(titleAliasMatchExpr),
+            params.slice(0, -1),
             platformEnv
           );
         }
 
-        const page = pageResult(res.rows.map(({ total_count: _t, ...w }: any) => w));
-        return { ...page, total: includeTotal && res.rows.length > 0 ? Number(res.rows[0].total_count) : page.total };
+        let suggestions: CatalogSuggestion[] = [];
+        if (res.rows.length === 0 && parsedQ.rawClean.length >= 3) {
+          try {
+            const sugWhere: string[] = ['published = true'];
+            const head3 = escapeSqlLikePattern(parsedQ.normPhrase.slice(0, 3));
+            const tail3 = escapeSqlLikePattern(parsedQ.normPhrase.slice(-3));
+            const sugParams: any[] = [
+              parsedQ.normPhrase,
+              parsedQ.rawClean,
+              `%${head3}%`,
+              `%${tail3}%`
+            ];
+            if (adultScope === 'ADULT') {
+              sugWhere.push(workModeSql('ADULT', 'works'));
+            } else if (adultScope === 'NORMAL') {
+              sugWhere.push(workIsNormalSql('works'));
+            }
+            if (kind) {
+              sugParams.push(kind);
+              sugWhere.push(`kind = $${sugParams.length}`);
+            }
+            if (['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'].includes(status)) {
+              sugParams.push(status);
+              sugWhere.push(`status = $${sugParams.length}`);
+            }
+            const aliasesNorm = CATALOG_SQL_NORM("array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' ')");
+            const simExpr = `GREATEST(
+              word_similarity($1, ${titleNorm}),
+              similarity($1, ${titleNorm}),
+              word_similarity($1, ${aliasesNorm}),
+              similarity($1, ${aliasesNorm})
+            )`;
+            const sugSql = `
+              SELECT works.id, works.slug, works.title,
+                     ${simExpr} AS sim_score
+              FROM works
+              WHERE ${sugWhere.join(' AND ')}
+                AND (
+                  works.title % $2
+                  OR $2 <% works.title
+                  OR works.search_text % $1
+                  OR $1 <% works.search_text
+                  OR works.search_text ILIKE $3
+                  OR works.search_text ILIKE $4
+                )
+                AND ${simExpr} >= 0.35
+              ORDER BY sim_score DESC, works.views_total DESC NULLS LAST, works.id ASC
+              LIMIT 5;
+            `;
+            const sugRes = await executePostgresSql<CatalogSuggestion>(sugSql, sugParams, platformEnv);
+            suggestions = (sugRes.rows || []).map((r) => ({
+              id: r.id,
+              slug: r.slug,
+              title: r.title
+            }));
+          } catch {
+            suggestions = [];
+          }
+        }
+
+        const page = pageResult(res.rows.map(({ total_count: _t, ...w }: any) => w), suggestions);
+        return {
+          ...page,
+          total: includeTotal && res.rows.length > 0 ? Number(res.rows[0].total_count) : page.total
+        };
       }
 
-      // Filtered without q (e.g. tag, kind, status)
-      if (kind) {
-        params.push(kind);
-        where.push(`kind = $${params.length}`);
-      }
-      if (['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'].includes(status)) {
-        params.push(status);
-        where.push(`status = $${params.length}`);
-      }
-      if (contentRating) {
-        params.push(contentRating);
-        where.push(`content_rating = $${params.length}`);
-      }
-      if (audienceMode) {
-        where.push(workModeSql(audienceMode, 'works'));
-      }
-      if (tag) {
-        params.push(tag);
-        // The correlated EXISTS becomes a non-batched primary-key lookup per
-        // tag match in YugabyteDB. Materialize the tag IDs as one array so the
-        // matched CTE can use a batched lookup before fetching wide work rows.
-        where.push(`works.id = ANY(ARRAY(
-        SELECT wt.work_id FROM work_tags wt JOIN tags t ON t.id=wt.tag_id
-        WHERE t.slug=$${params.length}
-      ))`);
-      }
+      // Filtered without q (e.g. tag, kind, status, year, chapters, adult)
+      appendFacetFilters(true);
       params.push(queryLimit);
       const limitIdx = params.length;
       params.push(offset);
       const offsetIdx = params.length;
 
-      const sql = tag
+      const needsMaterializedStage = Boolean(tag || chapMin !== undefined || chapMax !== undefined);
+      const sql = needsMaterializedStage
         ? `WITH matched AS MATERIALIZED (
              SELECT works.id, works.${sortCol}
              FROM works
@@ -1816,7 +2133,7 @@ export async function fetchCatalogFromPostgres(
            ), paged AS MATERIALIZED (
              SELECT id, ${sortCol}${includeTotal ? ', COUNT(*) OVER()::int AS total_count' : ''}
              FROM matched
-             ORDER BY ${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, id ASC
+             ORDER BY ${sortCol} ${sortDir}${nullsClause}, id ASC
              LIMIT $${limitIdx} OFFSET $${offsetIdx}
            )
            SELECT works.id, works.slug, works.title, works.aliases, works.synopsis, works.description, works.author, works.artist,
@@ -1824,11 +2141,11 @@ export async function fetchCatalogFromPostgres(
                   works.updated_at, works.created_at, works.content_rating, works.views_total${includeTotal ? ', paged.total_count' : ''}
            FROM paged
            JOIN works ON works.id = paged.id
-           ORDER BY paged.${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, paged.id ASC`
+           ORDER BY paged.${sortCol} ${sortDir}${nullsClause}, paged.id ASC`
         : `SELECT ${WORK_SELECT_COLUMNS}${includeTotal ? ', COUNT(*) OVER()::int AS total_count' : ''}
            FROM works
            WHERE ${where.join(' AND ')}
-           ORDER BY ${sortCol} ${sortAsc ? 'ASC' : 'DESC'}, id ASC
+           ORDER BY ${sortCol} ${sortDir}${nullsClause}, id ASC
            LIMIT $${limitIdx} OFFSET $${offsetIdx};`;
 
       const res = await executePostgresSql<PostgresWork & { total_count?: number }>(

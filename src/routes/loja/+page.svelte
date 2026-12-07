@@ -49,6 +49,57 @@
 
   let busyItemId = $state<string | null>(null);
   let feedbackMessage = $state<{ type: 'success' | 'error'; text: string } | null>(null);
+  let toastSwipeX = $state(0);
+  let toastSwipeY = $state(0);
+  let toastDragging = $state(false);
+  let toastStartX = 0;
+  let toastStartY = 0;
+  let toastPointerId: number | null = null;
+
+  function dismissShopToast() {
+    toastSwipeX = 0;
+    toastSwipeY = 0;
+    toastDragging = false;
+    toastPointerId = null;
+    feedbackMessage = null;
+  }
+
+  function handleShopToastPointerDown(e: PointerEvent) {
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    toastPointerId = e.pointerId;
+    toastStartX = e.clientX;
+    toastStartY = e.clientY;
+    toastSwipeX = 0;
+    toastSwipeY = 0;
+    toastDragging = true;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  }
+
+  function handleShopToastPointerMove(e: PointerEvent) {
+    if (!toastDragging || e.pointerId !== toastPointerId) return;
+    toastSwipeX = e.clientX - toastStartX;
+    toastSwipeY = Math.min(0, e.clientY - toastStartY);
+  }
+
+  function handleShopToastPointerEnd(e: PointerEvent) {
+    if (!toastDragging || e.pointerId !== toastPointerId) return;
+    const dx = toastSwipeX;
+    const dy = toastSwipeY;
+    toastDragging = false;
+    toastPointerId = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    if (e.type === 'pointerup' && (dy <= -32 || Math.abs(dx) >= 56)) {
+      dismissShopToast();
+    } else {
+      toastSwipeX = 0;
+      toastSwipeY = 0;
+    }
+  }
   let selectedModalItem = $state<any | null>(null);
 
   // Live preview states in hero
@@ -200,6 +251,10 @@
   }
 
   function showToast(text: string, type: 'success' | 'error' = 'success') {
+    toastSwipeX = 0;
+    toastSwipeY = 0;
+    toastDragging = false;
+    toastPointerId = null;
     feedbackMessage = { text, type };
     setTimeout(() => {
       if (feedbackMessage?.text === text) feedbackMessage = null;
@@ -393,13 +448,33 @@
   <div class="shop-container">
     <!-- Feedback Toast -->
     {#if feedbackMessage}
-      <aside class="shop-toast {feedbackMessage.type}">
+      <aside
+        class="shop-toast {feedbackMessage.type}"
+        class:dragging={toastDragging}
+        role="status"
+        aria-live="polite"
+        onpointerdown={handleShopToastPointerDown}
+        onpointermove={handleShopToastPointerMove}
+        onpointerup={handleShopToastPointerEnd}
+        onpointercancel={handleShopToastPointerEnd}
+        style={toastSwipeX || toastSwipeY
+          ? `transform: translate3d(${toastSwipeX}px, ${toastSwipeY}px, 0); opacity: ${Math.max(0.2, 1 - Math.max(Math.abs(toastSwipeX) / 140, Math.abs(toastSwipeY) / 72))};`
+          : undefined}
+      >
         {#if feedbackMessage.type === 'success'}
           <CheckCircle2 size={18} />
         {:else}
           <AlertCircle size={18} />
         {/if}
         <span>{feedbackMessage.text}</span>
+        <button
+          type="button"
+          class="shop-toast-close"
+          onclick={dismissShopToast}
+          aria-label="Fechar aviso"
+        >
+          <X size={15} />
+        </button>
       </aside>
     {/if}
 
@@ -1436,13 +1511,52 @@
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    padding: 0.85rem 1.25rem;
+    padding: 0.8rem 0.95rem 0.8rem 1.15rem;
     border-radius: 12px;
     font-size: 0.92rem;
     font-weight: 600;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
     z-index: 100;
     backdrop-filter: blur(12px);
+    pointer-events: auto;
+    touch-action: none;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+  }
+
+  .shop-toast.dragging {
+    transition: none;
+  }
+
+  .shop-toast-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    margin-left: 0.2rem;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.18);
+    color: #ffffff;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease;
+  }
+
+  .shop-toast-close:hover,
+  .shop-toast-close:focus-visible {
+    background: rgba(0, 0, 0, 0.35);
+    outline: none;
+  }
+
+  @media (max-width: 768px) {
+    .shop-toast {
+      bottom: calc(82px + env(safe-area-inset-bottom));
+      right: 1rem;
+      left: 1rem;
+      justify-content: space-between;
+    }
   }
 
   .shop-toast.success {

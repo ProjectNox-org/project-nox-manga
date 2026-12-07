@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { ExistingChapter } from '$lib/batch-chapters';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
   import {
     FolderArchive,
     UploadCloud,
@@ -296,7 +297,16 @@
   }
 </script>
 
-<div class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="batch-title">
+<div
+  class="modal-backdrop"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="batch-title"
+  use:modalScrollLock={{ onClose }}
+  onclick={(e) => {
+    if (e.target === e.currentTarget) onClose();
+  }}
+>
   <div class="modal-card">
     <div class="modal-header">
       <div class="modal-title-cluster">
@@ -630,6 +640,7 @@
     justify-content: center;
     z-index: 1000;
     padding: 20px;
+    overscroll-behavior: contain;
   }
 
   .modal-card {
@@ -638,7 +649,7 @@
     border-radius: 20px;
     width: 100%;
     max-width: 780px;
-    max-height: 90vh;
+    max-height: min(92dvh, 860px);
     display: flex;
     flex-direction: column;
     box-shadow: 0 30px 80px rgba(0, 0, 0, 0.8), 0 0 40px rgba(181, 154, 245, 0.1);
@@ -693,6 +704,7 @@
   .modal-body {
     padding: 24px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     flex: 1;
   }
 

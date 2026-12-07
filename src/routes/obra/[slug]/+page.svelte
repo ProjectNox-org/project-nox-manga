@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { onMount, untrack } from 'svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     BookOpen,
     Heart,
@@ -13,6 +13,7 @@
     ChevronUp,
     Flag,
     Eye,
+    EyeOff,
     Users,
     Download,
     Loader2,
@@ -22,14 +23,26 @@
     Tag,
     Languages,
     SlidersHorizontal,
-    X
+    X,
+    CheckCheck,
+    ListChecks,
+    Trash2,
+    Square,
+    CheckSquare,
+    Edit3,
+    Ticket
   } from '@lucide/svelte';
   import { goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
   import { kindLabels, statusLabels, date } from '$lib/types';
-  import { resolveCoverUrl } from '$lib/covers';
+  import { resolveCoverUrl, coverVariantUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
-  import { chapterDisplayNumber, chapterIdentityLabel, chapterReaderHref } from '$lib/chapter-identity';
+  import {
+    chapterDisplayNumber,
+    chapterIdentityLabel,
+    chapterReaderHref,
+    compareChapterIdentity
+  } from '$lib/chapter-identity';
   import Comments from '$lib/components/Comments.svelte';
   import ReportModal from '$lib/components/ReportModal.svelte';
   import WorkRating from '$lib/components/WorkRating.svelte';
@@ -37,10 +50,13 @@
     getOfflineChapters,
     saveChapterOffline,
     removeOfflineChapter,
+    removeOfflineChapters,
     isOfflineSupported,
     registerDownloadController,
     unregisterDownloadController,
-    cancelChapterDownload
+    cancelChapterDownload,
+    syncOfflineEvents,
+    subscribeOfflineChanges
   } from '$lib/offline-storage';
 
   let { data } = $props();
@@ -48,6 +64,7 @@
   let decodedTitle = $derived(decodeHtmlEntities(data.work.title));
   let decodedSynopsis = $derived(decodeHtmlEntities(data.work.synopsis || data.work.description || ''));
   let obraCover = $derived(resolveCoverUrl(data.work.cover_id, data.work.slug, data.work.id));
+  let backdropCover = $derived(coverVariantUrl(data.work.cover_id, 325) || obraCover);
 
   let notice = $state(''),
     busy = $state(false),
@@ -144,11 +161,32 @@
           console.error('Falha ao carregar capítulos offline:', err);
         }
       })();
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        void syncOfflineEvents();
+      }
     }
+
+    const onOnline = () => {
+      void syncOfflineEvents();
+    };
+    window.addEventListener('online', onOnline);
+    const unsubscribeOffline = subscribeOfflineChanges(async () => {
+      if (!isOfflineSupported()) return;
+      try {
+        const offlineList = await getOfflineChapters();
+        const currentWorkOffline = offlineList.filter((oc) => oc.workId === data.work.id);
+        downloadedChapterIds.clear();
+        for (const chapter of currentWorkOffline) downloadedChapterIds.add(chapter.chapterId);
+      } catch {
+        // Offline IDB unavailable in this browser context
+      }
+    });
 
     return () => {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', onOnline);
+      unsubscribeOffline();
     };
   });
 
@@ -239,15 +277,15 @@
     }
   }
 
-  async function handleBatchDownload() {
+  async function runBatchDownloadQueue(targets: any[]) {
     if (batchDownloading) {
       handleCancelBatchDownload();
       return;
     }
-    if (!data.chapters.length) return;
-    const toDownload = data.chapters.filter((c) => !downloadedChapterIds.has(c.id));
+    if (!targets.length) return;
+    const toDownload = targets.filter((c) => !downloadedChapterIds.has(c.id));
     if (!toDownload.length) {
-      notice = 'Todos os capítulos já estão disponíveis offline!';
+      notice = 'Os capítulos selecionados já estão disponíveis offline!';
       return;
     }
 
@@ -280,8 +318,9 @@
               { title: data.work.title, slug: data.work.slug, cover_id: data.work.cover_id },
               payload.pages,
               (loaded, total) => {
-                const pct = Math.round((loaded / total) * 100);
-                downloadingChapterIds = { ...downloadingChapterIds, [chapter.id]: pct };
+                const pct = Math.max(0, Math.min(100, Math.round((loaded / total) * 100)));
+                const prev = downloadingChapterIds[chapter.id] ?? 0;
+                downloadingChapterIds = { ...downloadingChapterIds, [chapter.id]: Math.max(prev, pct) };
               },
               chapterController.signal
             );
@@ -336,6 +375,15 @@
     }
   }
 
+  async function handleBatchDownload() {
+    if (batchDownloading) {
+      handleCancelBatchDownload();
+      return;
+    }
+    if (!data.chapters.length) return;
+    await runBatchDownloadQueue(data.chapters);
+  }
+
   function formatViews(n: number = 0) {
     return new Intl.NumberFormat('pt-BR', { notation: 'compact', compactDisplay: 'short' }).format(n);
   }
@@ -361,7 +409,7 @@
     });
   });
 
-  let previewAliases = $derived(alternativeTitles.slice(0, 3));
+  let visibleAliases = $derived(aliasesExpanded ? alternativeTitles : alternativeTitles.slice(0, 3));
   let visibleTags = $derived(tagsExpanded ? data.tags.filter(Boolean) : data.tags.filter(Boolean).slice(0, 9));
 
   let legitimateAuthor = $derived.by(() => {
@@ -398,29 +446,288 @@
     search.trim() ? chapters : chapters.slice(0, visibleLimit)
   );
 
-  let readChapterIds = $derived(
-    new Set((data.progress || []).filter((p: any) => p?.completed_at).map((p: any) => p?.chapter_id))
-  );
-
-  let availableChapterHrefs = $derived(
-    new Map(
-      (data.chapters || [])
-        .map((c: any) => [c?.id, chapterReaderHref(c, '', data.work?.slug)] as const)
-        .filter((entry): entry is readonly [string, string] => Boolean(entry[0] && entry[1]))
-    )
-  );
-
-  let resumeHref = $derived.by(() => {
-    const progressMatch = (data.progress || [])
-      .map((p: any) => availableChapterHrefs.get(p?.chapter_id))
-      .find((href: string | undefined): href is string => Boolean(href));
-    if (progressMatch) return progressMatch;
-    for (let i = (data.chapters?.length || 0) - 1; i >= 0; i--) {
-      const href = chapterReaderHref(data.chapters[i], '', data.work?.slug);
-      if (href) return href;
-    }
-    return null;
+  // Reactive local progress synced with SSR data so manual read/unread updates immediately without F5
+  // eslint-disable-next-line svelte/prefer-writable-derived
+  let progressList = $state<any[]>(untrack(() => data.progress || []));
+  $effect(() => {
+    progressList = data.progress || [];
   });
+
+  let readChapterIds = $derived(
+    new Set(progressList.filter((p: any) => p?.completed_at).map((p: any) => p?.chapter_id))
+  );
+
+  let ascChapters = $derived(
+    [...(data.chapters || [])].sort(compareChapterIdentity)
+  );
+
+  let nextUnreadTarget = $derived.by(() => {
+    if (!ascChapters.length) return null;
+    let lastReadIdx = -1;
+    for (let i = ascChapters.length - 1; i >= 0; i--) {
+      if (readChapterIds.has(ascChapters[i].id)) {
+        lastReadIdx = i;
+        break;
+      }
+    }
+    if (lastReadIdx >= 0) {
+      for (let i = lastReadIdx + 1; i < ascChapters.length; i++) {
+        if (!readChapterIds.has(ascChapters[i].id)) return ascChapters[i];
+      }
+      for (let i = 0; i < lastReadIdx; i++) {
+        if (!readChapterIds.has(ascChapters[i].id)) return ascChapters[i];
+      }
+      return ascChapters[ascChapters.length - 1];
+    }
+
+    const inProgressIds = new Set(progressList.map((p: any) => p?.chapter_id).filter(Boolean));
+    for (const p of progressList) {
+      if (!p?.chapter_id || !inProgressIds.has(p.chapter_id)) continue;
+      const found = ascChapters.find((c) => c.id === p.chapter_id);
+      if (found) return found;
+    }
+    return ascChapters[0];
+  });
+
+  let resumeHref = $derived(
+    nextUnreadTarget ? chapterReaderHref(nextUnreadTarget, '', data.work?.slug) : null
+  );
+
+  let resumeLabel = $derived.by(() => {
+    if (!nextUnreadTarget || !progressList.length) return 'Começar a ler';
+    const allRead = ascChapters.length > 0 && ascChapters.every((c) => readChapterIds.has(c.id));
+    if (allRead) return 'Reler último';
+    if (readChapterIds.size > 0) return `Próximo não lido · Cap. ${chapterPresentationLabel(nextUnreadTarget)}`;
+    return 'Continuar leitura';
+  });
+
+  // Mihon-style multi-select state
+  let selectedChapterIds = new SvelteSet<string>();
+  let manualSelectionActive = $state(false);
+  let selectionMode = $derived(manualSelectionActive || selectedChapterIds.size > 0);
+  let lastSelectedAnchorId = $state<string | null>(null);
+  let selectionBusy = $state(false);
+
+  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  let longPressStartPos: { x: number; y: number } | null = null;
+  let suppressNextChapterClick = false;
+
+  let selectedChaptersList = $derived(
+    (data.chapters || []).filter((c: any) => selectedChapterIds.has(c.id))
+  );
+  let downloadableSelectedCount = $derived(
+    selectedChaptersList.filter((c: any) => !downloadedChapterIds.has(c.id)).length
+  );
+  let downloadedSelectedCount = $derived(
+    selectedChaptersList.filter((c: any) => downloadedChapterIds.has(c.id)).length
+  );
+
+  function toggleChapterSelection(chapterId: string) {
+    if (selectedChapterIds.has(chapterId)) {
+      selectedChapterIds.delete(chapterId);
+    } else {
+      selectedChapterIds.add(chapterId);
+    }
+    lastSelectedAnchorId = chapterId;
+  }
+
+  function selectContiguousRange(targetId: string) {
+    const list = chapters;
+    const anchorId = lastSelectedAnchorId || list.find((c: any) => selectedChapterIds.has(c.id))?.id;
+    if (!anchorId) {
+      selectedChapterIds.add(targetId);
+      lastSelectedAnchorId = targetId;
+      return;
+    }
+    const idxA = list.findIndex((c: any) => c.id === anchorId);
+    const idxB = list.findIndex((c: any) => c.id === targetId);
+    if (idxA === -1 || idxB === -1) {
+      selectedChapterIds.add(targetId);
+      lastSelectedAnchorId = targetId;
+      return;
+    }
+    const [start, end] = idxA <= idxB ? [idxA, idxB] : [idxB, idxA];
+    for (let i = start; i <= end; i++) {
+      selectedChapterIds.add(list[i].id);
+    }
+    lastSelectedAnchorId = targetId;
+  }
+
+  function selectRangeBetweenSelected() {
+    if (selectedChapterIds.size < 2) return;
+    const indices = chapters
+      .map((c: any, idx: number) => (selectedChapterIds.has(c.id) ? idx : -1))
+      .filter((idx: number) => idx >= 0);
+    if (indices.length < 2) return;
+    const min = Math.min(...indices);
+    const max = Math.max(...indices);
+    for (let i = min; i <= max; i++) {
+      selectedChapterIds.add(chapters[i].id);
+    }
+  }
+
+  function selectAllChapters() {
+    for (const c of chapters) {
+      selectedChapterIds.add(c.id);
+    }
+  }
+
+  function selectUnreadChapters() {
+    selectedChapterIds.clear();
+    manualSelectionActive = true;
+    for (const c of chapters) {
+      if (!readChapterIds.has(c.id)) {
+        selectedChapterIds.add(c.id);
+      }
+    }
+  }
+
+  function clearChapterSelection() {
+    selectedChapterIds.clear();
+    manualSelectionActive = false;
+    lastSelectedAnchorId = null;
+  }
+
+  function toggleSelectionModeToolbar() {
+    if (selectionMode) {
+      clearChapterSelection();
+    } else {
+      manualSelectionActive = true;
+    }
+  }
+
+  function handleChapterPointerDown(chapter: any, e: PointerEvent) {
+    if (e.pointerType !== 'touch') return;
+    if (longPressTimer) clearTimeout(longPressTimer);
+    longPressStartPos = { x: e.clientX, y: e.clientY };
+    longPressTimer = setTimeout(() => {
+      longPressTimer = null;
+      suppressNextChapterClick = true;
+      manualSelectionActive = true;
+      toggleChapterSelection(chapter.id);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(12);
+        } catch {
+          // Vibration API ignored cleanly
+        }
+      }
+    }, 450);
+  }
+
+  function handleChapterPointerMove(e: PointerEvent) {
+    if (!longPressTimer || !longPressStartPos) return;
+    const dist = Math.hypot(e.clientX - longPressStartPos.x, e.clientY - longPressStartPos.y);
+    if (dist > 8) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+      longPressStartPos = null;
+    }
+  }
+
+  function handleChapterPointerEnd() {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+    longPressStartPos = null;
+  }
+
+  function handleChapterCardClick(chapter: any, e: MouseEvent) {
+    if (suppressNextChapterClick) {
+      e.preventDefault();
+      suppressNextChapterClick = false;
+      return;
+    }
+    if (e.shiftKey) {
+      e.preventDefault();
+      manualSelectionActive = true;
+      selectContiguousRange(chapter.id);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      manualSelectionActive = true;
+      toggleChapterSelection(chapter.id);
+      return;
+    }
+    if (selectionMode) {
+      e.preventDefault();
+      toggleChapterSelection(chapter.id);
+    }
+  }
+
+  async function applyManualReadState(chapterIds: string[], markAsRead: boolean) {
+    if (!data.profile) {
+      goto('/entrar');
+      return;
+    }
+    const uniqueIds = Array.from(new Set(chapterIds.filter(Boolean)));
+    if (!uniqueIds.length || selectionBusy) return;
+
+    const prevSnapshot = [...progressList];
+    const nowIso = new Date().toISOString();
+    const idSet = new Set(uniqueIds);
+
+    if (markAsRead) {
+      const existingMap = new SvelteMap(progressList.map((p: any) => [p.chapter_id, p]));
+      for (const cid of uniqueIds) {
+        const existing = existingMap.get(cid);
+        existingMap.set(cid, {
+          ...(existing || { chapter_id: cid, page: 1 }),
+          completed_at: existing?.completed_at || nowIso
+        });
+      }
+      progressList = Array.from(existingMap.values());
+    } else {
+      progressList = progressList.filter((p: any) => !idSet.has(p.chapter_id));
+    }
+
+    selectionBusy = true;
+    try {
+      const actionName = markAsRead ? 'mark_chapters_read' : 'unmark_chapters_read';
+      for (let i = 0; i < uniqueIds.length; i += 400) {
+        const chunk = uniqueIds.slice(i, i + 400);
+        await action('member', actionName, {
+          chapterIds: chunk,
+          workId: data.work.id
+        });
+      }
+      notice =
+        uniqueIds.length === 1
+          ? markAsRead
+            ? 'Capítulo marcado como lido.'
+            : 'Capítulo marcado como não lido.'
+          : markAsRead
+            ? `${uniqueIds.length} capítulos marcados como lidos.`
+            : `${uniqueIds.length} capítulos marcados como não lidos.`;
+    } catch (e: any) {
+      progressList = prevSnapshot;
+      notice = e?.message || 'Não foi possível atualizar o status de leitura.';
+    } finally {
+      selectionBusy = false;
+    }
+  }
+
+  async function handleDownloadSelected() {
+    if (!selectedChaptersList.length) return;
+    await runBatchDownloadQueue(selectedChaptersList);
+  }
+
+  async function handleDeleteSelectedDownloads() {
+    const ids = selectedChaptersList
+      .filter((c: any) => downloadedChapterIds.has(c.id))
+      .map((c: any) => c.id);
+    if (!ids.length) return;
+    if (!confirm(`Remover ${ids.length} ${ids.length === 1 ? 'capítulo baixado' : 'capítulos baixados'} do dispositivo?`)) {
+      return;
+    }
+    const deleted = await removeOfflineChapters(ids);
+    for (const id of ids) {
+      downloadedChapterIds.delete(id);
+    }
+    notice = `${deleted} ${deleted === 1 ? 'download removido' : 'downloads removidos'} do dispositivo.`;
+  }
 
   let optimisticFavorite = $state<boolean | null>(null);
   let isFavorite = $derived(
@@ -573,7 +880,7 @@
 
 <!-- Cinematic Ambient Backdrop -->
 <div class="work-backdrop" aria-hidden="true">
-  <img src={obraCover} alt="" class="backdrop-img" decoding="async" />
+  <img src={backdropCover} alt="" class="backdrop-img" decoding="async" />
   <div class="backdrop-gradient"></div>
 </div>
 
@@ -701,6 +1008,23 @@
           </select>
         </div>
       </div>
+
+      {#if data.staffTools}
+        <div class="work-staff-shortcuts" role="region" aria-label="Atalhos da equipe">
+          <a href={data.staffTools.editHref} class="staff-shortcut-link">
+            <Edit3 size={14} />
+            <span>Editar no Painel</span>
+          </a>
+          <a
+            href={data.staffTools.ticketsHref}
+            class="staff-shortcut-link"
+            class:has-open-tickets={data.staffTools.openTicketCount > 0}
+          >
+            <Ticket size={14} />
+            <span>Ver Tickets ({data.staffTools.openTicketCount})</span>
+          </a>
+        </div>
+      {/if}
 
       <!-- Essential Metrics Inline (Clean, unbloated, high-contrast) -->
       <div class="work-metrics-inline" aria-label="Estatísticas da obra">
@@ -910,7 +1234,7 @@
         {/if}
       </div>
 
-      <!-- Subseção 4 (Row 2, Col 2): Títulos Alternativos (Prévia Compacta de 3) -->
+      <!-- Subseção 4 (Row 2, Col 2): Títulos Alternativos (Expansível In-Place) -->
       <div class="specs-subpanel" id="subpanel-aliases">
         <div class="subpanel-header">
           <Languages size={16} class="subpanel-icon" />
@@ -921,7 +1245,7 @@
         </div>
         {#if alternativeTitles.length}
           <ul class="aliases-editorial-list">
-            {#each previewAliases as alias, i (alias)}
+            {#each visibleAliases as alias, i (alias)}
               <li class="alias-editorial-row">
                 <span class="alias-index-num">#{i + 1}</span>
                 <span class="alias-text">{decodeHtmlEntities(alias)}</span>
@@ -943,35 +1267,6 @@
           <p class="empty-spec-text">Esta obra não possui outros títulos registrados.</p>
         {/if}
       </div>
-
-      <!-- Subseção 5: Painel Expansível de Largura Total -->
-      {#if aliasesExpanded && alternativeTitles.length > 3}
-        <div class="specs-aliases-drawer" id="aliases-expanded-drawer">
-          <div class="drawer-header">
-            <div class="drawer-title-wrap">
-              <Languages size={15} class="drawer-icon" />
-              <h4 class="drawer-title">Todos os {alternativeTitles.length} Títulos Alternativos</h4>
-            </div>
-            <button
-              type="button"
-              class="btn-drawer-close"
-              onclick={() => (aliasesExpanded = false)}
-              aria-label="Recolher lista de títulos alternativos"
-            >
-              <span>Recolher</span>
-              <ChevronUp size={14} />
-            </button>
-          </div>
-          <div class="drawer-aliases-grid">
-            {#each alternativeTitles as alias, i (alias)}
-              <div class="drawer-alias-item">
-                <span class="alias-index-num">#{i + 1}</span>
-                <span class="alias-text">{decodeHtmlEntities(alias)}</span>
-              </div>
-            {/each}
-          </div>
-        </div>
-      {/if}
     </div>
   </section>
 
@@ -987,7 +1282,7 @@
         {#if resumeHref}
           <a class="btn-read-primary" href={resumeHref}>
             <BookOpen size={18} />
-            <span>{data.progress.length ? 'Continuar leitura' : 'Começar a ler'}</span>
+            <span>{resumeLabel}</span>
           </a>
         {/if}
       </div>
@@ -1027,6 +1322,18 @@
 
           <button
             type="button"
+            class="btn-toolbar"
+            class:is-active={selectionMode}
+            onclick={toggleSelectionModeToolbar}
+            disabled={!data.chapters.length}
+            title="Selecionar múltiplos capítulos (ou segure um capítulo no celular / Ctrl+Clique)"
+          >
+            <ListChecks size={16} />
+            <span>{selectionMode ? 'Concluir' : 'Selecionar'}</span>
+          </button>
+
+          <button
+            type="button"
             class="btn-toolbar download-batch-btn"
             class:is-busy={batchDownloading}
             onclick={batchDownloading ? handleCancelBatchDownload : handleBatchDownload}
@@ -1046,19 +1353,77 @@
         </div>
       </div>
 
+      {#if selectionMode}
+        <div class="selection-quick-bar" role="region" aria-label="Opções de seleção de capítulos">
+          <span class="selection-count-badge">
+            {selectedChapterIds.size} {selectedChapterIds.size === 1 ? 'selecionado' : 'selecionados'}
+          </span>
+          <div class="selection-quick-pills">
+            <button type="button" class="btn-sel-pill" onclick={selectAllChapters}>
+              Selecionar todos
+            </button>
+            <button type="button" class="btn-sel-pill" onclick={selectUnreadChapters}>
+              Selecionar não lidos
+            </button>
+            {#if selectedChapterIds.size >= 2}
+              <button type="button" class="btn-sel-pill" onclick={selectRangeBetweenSelected}>
+                Intervalo
+              </button>
+            {/if}
+            <button type="button" class="btn-sel-pill is-clear" onclick={clearChapterSelection}>
+              Limpar seleção
+            </button>
+          </div>
+        </div>
+      {/if}
+
       <!-- Chapter Cards List -->
-      <div class="chapter-list-wrap" aria-live="polite">
+      <div class="chapter-list-wrap" role="list" aria-live="polite">
         {#each visibleChapters as chapter (chapter.id)}
           {@const isRead = readChapterIds.has(chapter.id)}
+          {@const isSelected = selectedChapterIds.has(chapter.id)}
           {@const isNew = chapter.published_at && Date.now() - new Date(chapter.published_at).getTime() < 7 * 24 * 60 * 60 * 1000}
           {@const isDownloaded = downloadedChapterIds.has(chapter.id)}
           {@const downloadProgress = downloadingChapterIds[chapter.id]}
 
           {@const chapterHref = chapterReaderHref(chapter, '', data.work?.slug)}
 
-          <div class="chapter-card" class:is-read={isRead}>
+          <div
+            class="chapter-card"
+            role="listitem"
+            class:is-read={isRead}
+            class:is-selected={isSelected}
+            onpointerdown={(e) => handleChapterPointerDown(chapter, e)}
+            onpointermove={handleChapterPointerMove}
+            onpointerup={handleChapterPointerEnd}
+            onpointercancel={handleChapterPointerEnd}
+          >
+            {#if selectionMode}
+              <button
+                type="button"
+                class="chapter-select-box"
+                class:checked={isSelected}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (e.shiftKey) selectContiguousRange(chapter.id);
+                  else toggleChapterSelection(chapter.id);
+                }}
+                aria-label="Selecionar capítulo {chapterPresentationLabel(chapter)}"
+                aria-pressed={isSelected}
+              >
+                {#if isSelected}
+                  <CheckSquare size={18} />
+                {:else}
+                  <Square size={18} />
+                {/if}
+              </button>
+            {/if}
             {#if chapterHref}
-              <a href={chapterHref} class="chapter-card-link">
+              <a
+                href={chapterHref}
+                class="chapter-card-link"
+                onclick={(e) => handleChapterCardClick(chapter, e)}
+              >
                 <span class="chapter-number-badge">
                   {chapterPresentationLabel(chapter)}
                 </span>
@@ -1108,6 +1473,29 @@
             {/if}
 
             <div class="chapter-actions-col">
+              <!-- Individual Manual Mark Read/Unread -->
+              <button
+                type="button"
+                class="btn-chapter-read-toggle"
+                class:is-read={isRead}
+                disabled={selectionBusy}
+                onclick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void applyManualReadState([chapter.id], !isRead);
+                }}
+                title={isRead ? 'Marcar como não lido' : 'Marcar como lido'}
+                aria-label={isRead
+                  ? `Marcar capítulo ${chapterPresentationLabel(chapter)} como não lido`
+                  : `Marcar capítulo ${chapterPresentationLabel(chapter)} como lido`}
+              >
+                {#if isRead}
+                  <EyeOff size={15} />
+                {:else}
+                  <CheckCheck size={15} />
+                {/if}
+              </button>
+
               <!-- Offline Download Button (with active download cancellation support) -->
               <button
                 type="button"
@@ -1200,6 +1588,60 @@
       }}
     />
   {/if}
+  {#if selectionMode && selectedChapterIds.size > 0}
+    <div class="floating-selection-bar" role="region" aria-label="Ações em lote para capítulos selecionados">
+      <div class="floating-sel-summary">
+        <span class="floating-sel-count">
+          {selectedChapterIds.size} {selectedChapterIds.size === 1 ? 'capítulo' : 'capítulos'}
+        </span>
+        <button type="button" class="btn-floating-close" onclick={clearChapterSelection} aria-label="Fechar seleção">
+          <X size={16} />
+        </button>
+      </div>
+      <div class="floating-sel-actions">
+        <button
+          type="button"
+          class="btn-sel-action"
+          disabled={batchDownloading || downloadableSelectedCount === 0}
+          onclick={handleDownloadSelected}
+        >
+          <Download size={15} />
+          <span>Baixar selecionados ({downloadableSelectedCount})</span>
+        </button>
+
+        {#if downloadedSelectedCount > 0}
+          <button
+            type="button"
+            class="btn-sel-action is-danger"
+            onclick={handleDeleteSelectedDownloads}
+          >
+            <Trash2 size={15} />
+            <span>Excluir downloads ({downloadedSelectedCount})</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class="btn-sel-action is-read"
+          disabled={selectionBusy}
+          onclick={() => void applyManualReadState(Array.from(selectedChapterIds), true)}
+        >
+          <CheckCheck size={15} />
+          <span>Marcar como lido</span>
+        </button>
+
+        <button
+          type="button"
+          class="btn-sel-action"
+          disabled={selectionBusy}
+          onclick={() => void applyManualReadState(Array.from(selectedChapterIds), false)}
+        >
+          <EyeOff size={15} />
+          <span>Marcar como não lido</span>
+        </button>
+      </div>
+    </div>
+  {/if}
 </main>
 
 <style>
@@ -1211,6 +1653,7 @@
     right: 0;
     height: 520px;
     overflow: hidden;
+    contain: layout paint;
     pointer-events: none;
     z-index: 0;
     opacity: 0.35;
@@ -1223,8 +1666,9 @@
     height: 100%;
     object-fit: cover;
     object-position: center 20%;
-    filter: blur(60px) brightness(0.35) saturate(1.3);
-    transform: scale(1.2);
+    filter: blur(28px) brightness(0.35) saturate(1.25);
+    transform: scale(1.12);
+    contain: paint;
   }
 
   .backdrop-gradient {
@@ -1704,6 +2148,7 @@
     border: 1px solid rgba(181, 154, 245, 0.12);
     border-radius: 12px;
     padding: 20px 22px;
+    min-width: 0;
     min-height: 0;
     height: 100%;
     box-sizing: border-box;
@@ -1951,7 +2396,7 @@
     transform: translateY(-1px);
   }
 
-  /* Alternative Titles List (Prominent, High Legibility) */
+  /* Alternative Titles List (Prominent, High Legibility, In-Place Expansion) */
   .aliases-editorial-list {
     display: flex;
     flex-direction: column;
@@ -1960,6 +2405,7 @@
     padding: 0;
     margin: 0;
     flex: 1;
+    min-width: 0;
   }
 
   .alias-editorial-row {
@@ -1970,6 +2416,7 @@
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid rgba(181, 154, 245, 0.08);
     border-radius: 8px;
+    min-width: 0;
   }
 
   .alias-index-num {
@@ -1978,6 +2425,7 @@
     color: #a78bfa;
     font-family: monospace;
     flex-shrink: 0;
+    user-select: none;
   }
 
   .alias-text {
@@ -1985,7 +2433,10 @@
     font-weight: 500;
     color: #f1f5f9;
     line-height: 1.45;
+    min-width: 0;
     word-break: break-word;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .btn-toggle-subpanel {
@@ -2008,102 +2459,6 @@
 
   .btn-toggle-subpanel:hover {
     color: #c4b5fd;
-  }
-
-  /* Full-width aliases drawer below the 2x2 grid */
-  .specs-aliases-drawer {
-    grid-column: 1 / -1;
-    grid-row: 3;
-    background: rgba(16, 14, 30, 0.75);
-    border: 1px solid rgba(181, 154, 245, 0.16);
-    border-radius: 12px;
-    padding: 18px 22px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    animation: drawerFadeIn 0.2s ease-out;
-  }
-
-  @keyframes drawerFadeIn {
-    from {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  .drawer-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding-bottom: 10px;
-    border-bottom: 1px solid rgba(181, 154, 245, 0.1);
-  }
-
-  .drawer-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  :global(.drawer-icon) {
-    color: #a78bfa;
-    flex-shrink: 0;
-  }
-
-  .drawer-title {
-    font-size: 0.84rem;
-    font-weight: 700;
-    color: #c4b5fd;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin: 0;
-  }
-
-  .btn-drawer-close {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 0.78rem;
-    font-weight: 600;
-    color: #a78bfa;
-    background: rgba(167, 139, 250, 0.1);
-    border: 1px solid rgba(167, 139, 250, 0.2);
-    padding: 4px 10px;
-    border-radius: 6px;
-    cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .btn-drawer-close:hover {
-    background: rgba(167, 139, 250, 0.2);
-    color: #ffffff;
-  }
-
-  .drawer-aliases-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 16px;
-  }
-
-  @media (min-width: 1200px) {
-    .drawer-aliases-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-
-  .drawer-alias-item {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    padding: 6px 10px;
-    background: rgba(255, 255, 255, 0.025);
-    border: 1px solid rgba(181, 154, 245, 0.08);
-    border-radius: 8px;
-    min-width: 0;
   }
 
   .empty-spec-text {
@@ -2251,6 +2606,203 @@
   .btn-toolbar:hover {
     background: rgba(181, 154, 245, 0.12);
     color: #ffffff;
+  }
+
+  .btn-toolbar.is-active {
+    background: rgba(167, 139, 250, 0.22);
+    border-color: rgba(167, 139, 250, 0.55);
+    color: #ffffff;
+  }
+
+  .selection-quick-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: rgba(20, 18, 36, 0.85);
+    border: 1px solid rgba(167, 139, 250, 0.3);
+    border-radius: 12px;
+  }
+
+  .selection-count-badge {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #e9d5ff;
+  }
+
+  .selection-quick-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .btn-sel-pill {
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    background: rgba(167, 139, 250, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.3);
+    color: #ddd6fe;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+
+  .btn-sel-pill:hover {
+    background: rgba(167, 139, 250, 0.28);
+    color: #ffffff;
+  }
+
+  .btn-sel-pill.is-clear {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #cbd5e1;
+  }
+
+  .chapter-card.is-selected {
+    border-color: rgba(167, 139, 250, 0.65);
+    background: rgba(167, 139, 250, 0.12);
+    opacity: 1;
+  }
+
+  .chapter-select-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    margin-right: 8px;
+    background: transparent;
+    border: none;
+    color: rgba(203, 213, 225, 0.7);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .chapter-select-box.checked {
+    color: #c4b5fd;
+  }
+
+  .btn-chapter-read-toggle {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(181, 154, 245, 0.12);
+    border-radius: 8px;
+    color: rgba(226, 232, 240, 0.65);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    box-sizing: border-box;
+  }
+
+  .btn-chapter-read-toggle:hover {
+    color: #ffffff;
+    background: rgba(167, 139, 250, 0.16);
+    border-color: rgba(167, 139, 250, 0.35);
+  }
+
+  .btn-chapter-read-toggle.is-read {
+    color: #34d399;
+    background: rgba(52, 211, 153, 0.1);
+    border-color: rgba(52, 211, 153, 0.3);
+  }
+
+  .floating-selection-bar {
+    position: fixed;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 20px;
+    z-index: 60;
+    width: min(780px, calc(100vw - 24px));
+    background: rgba(13, 15, 28, 0.96);
+    border: 1px solid rgba(167, 139, 250, 0.45);
+    border-radius: 16px;
+    padding: 12px 14px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(14px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .floating-sel-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .floating-sel-count {
+    font-size: 0.86rem;
+    font-weight: 800;
+    color: #f3e8ff;
+  }
+
+  .btn-floating-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+
+  .floating-sel-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .btn-sel-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(167, 139, 250, 0.3);
+    background: rgba(167, 139, 250, 0.14);
+    color: #f1f5f9;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-sel-action:hover:not(:disabled) {
+    background: rgba(167, 139, 250, 0.28);
+  }
+
+  .btn-sel-action:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-sel-action.is-read {
+    border-color: rgba(52, 211, 153, 0.4);
+    background: rgba(52, 211, 153, 0.14);
+    color: #a7f3d0;
+  }
+
+  .btn-sel-action.is-danger {
+    border-color: rgba(248, 113, 113, 0.4);
+    background: rgba(239, 68, 68, 0.14);
+    color: #fecaca;
+  }
+
+  @media (max-width: 900px) {
+    .floating-selection-bar {
+      bottom: calc(68px + env(safe-area-inset-bottom, 0px) + 12px);
+    }
   }
 
   .btn-toolbar.download-batch-btn.is-busy {
@@ -2609,16 +3161,6 @@
     #subpanel-aliases {
       order: 4;
     }
-
-    .specs-aliases-drawer {
-      order: 5;
-      padding: 14px;
-    }
-
-    .drawer-aliases-grid {
-      grid-template-columns: 1fr;
-      gap: 8px;
-    }
   }
 
   @media (max-width: 768px) {
@@ -2766,5 +3308,46 @@
     .actions-buttons-cluster {
       grid-template-columns: repeat(2, 1fr);
     }
+  }
+
+  .work-staff-shortcuts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .staff-shortcut-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted, #cbd5e1);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    text-decoration: none;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+
+  .staff-shortcut-link:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+
+  .staff-shortcut-link.has-open-tickets {
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  .staff-shortcut-link.has-open-tickets:hover {
+    color: #fef3c7;
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(245, 158, 11, 0.55);
   }
 </style>

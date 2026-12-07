@@ -5,6 +5,7 @@ import { generateEmailHtml } from '$lib/server/email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from '$lib/server/immediate-outbox';
 import { processPendingEmailOutbox } from '$lib/server/notifications';
 import { resolveRecipientContact } from '$lib/server/recipient-identity';
+import { canUserAccessChannel, resolveEffectiveChannelPermissions } from './scan-chat-admin';
 
 export type ScanNotificationType =
   | 'MENTION'
@@ -348,4 +349,230 @@ export async function createScanNotification(params: ScanNotificationParams) {
     }
   }
   return { notificationId: notification.notification_id, globalNotificationId, emailQueued, outboxId, deduped: false };
+}
+
+export interface SyncScanMessageNotificationsParams {
+  scanId: string;
+  messageId: string;
+  channelId?: string | null;
+  body: string;
+  isDeleted?: boolean;
+  platform?: any;
+}
+
+const REVOKED_CHAT_PREVIEW_FALLBACK = 'Conteúdo indisponível (acesso restrito).';
+const DELETED_CHAT_PREVIEW_FALLBACK = 'Mensagem removida';
+
+/**
+ * Synchronizes existing scan_notifications and mirrored global notifications
+ * when a Scan chat message is edited or deleted.
+ * Preserves notification id, read_at/is_read, and created_at, creates zero
+ * duplicates, queues zero emails, and masks snippets for revoked members/ACLs.
+ */
+export async function syncScanMessageNotificationPreviews(
+  params: SyncScanMessageNotificationsParams
+): Promise<{ updatedCount: number; maskedCount: number }> {
+  const scanId = String(params.scanId || '').trim();
+  const messageId = String(params.messageId || '').trim();
+  if (!scanId || !messageId) {
+    return { updatedCount: 0, maskedCount: 0 };
+  }
+
+  const platformEnv = params.platform?.env;
+  const rawBody = String(params.body || '').trim();
+  const nextBody = params.isDeleted
+    ? DELETED_CHAT_PREVIEW_FALLBACK
+    : rawBody.length > 200
+      ? `${rawBody.slice(0, 200)}...`
+      : rawBody;
+
+  const scanMatches = await executePostgresSql<{ id: string; user_id: string }>(
+    `SELECT id, user_id
+     FROM public.scan_notifications
+     WHERE scan_id = $1
+       AND type IN ('MENTION', 'ROLE_MENTION', 'REPLY_CHAT')
+       AND (
+         deep_link LIKE ('%messageId=' || $2 || '#%')
+         OR deep_link LIKE ('%messageId=' || $2 || '&%')
+         OR deep_link LIKE ('%messageId=' || $2)
+       )`,
+    [scanId, messageId],
+    platformEnv
+  ).catch(() => ({ rows: [] as Array<{ id: string; user_id: string }> }));
+
+  let globalMatches: Array<{ id: string; user_id: string }> = [];
+  const scanNotifIds = scanMatches.rows.map((r) => String(r.id)).filter(Boolean);
+  try {
+    const globalRes = await executePostgresSql<{ id: string; user_id: string }>(
+      `SELECT id, user_id
+       FROM public.notifications
+       WHERE scan_id = $1
+         AND (
+           (cardinality($3::text[]) > 0 AND entity_type = 'SCAN' AND entity_id = ANY($3::text[]))
+           OR (
+             href LIKE ('%messageId=' || $2 || '#%')
+             OR href LIKE ('%messageId=' || $2 || '&%')
+             OR href LIKE ('%messageId=' || $2)
+           )
+         )`,
+      [scanId, messageId, scanNotifIds],
+      platformEnv
+    );
+    globalMatches = globalRes.rows || [];
+  } catch (err: any) {
+    if (err?.code !== '42P01' && err?.code !== '42703') {
+      console.error('[SCAN_NOTIF_SYNC_GLOBAL_LOOKUP_FAILED]', {
+        message: String(err?.message || err).slice(0, 200)
+      });
+    }
+  }
+
+  const recipientIds = Array.from(
+    new Set([
+      ...scanMatches.rows.map((r) => String(r.user_id)),
+      ...globalMatches.map((r) => String(r.user_id))
+    ].filter(Boolean))
+  );
+
+  if (recipientIds.length === 0) {
+    return { updatedCount: 0, maskedCount: 0 };
+  }
+
+  const applyBodyUpdate = async (targetUserIds: string[], bodyValue: string): Promise<number> => {
+    if (targetUserIds.length === 0) return 0;
+    const updScan = await executePostgresSql<{ id: string }>(
+      `UPDATE public.scan_notifications
+       SET body = $3
+       WHERE scan_id = $1
+         AND user_id = ANY($4::uuid[])
+         AND type IN ('MENTION', 'ROLE_MENTION', 'REPLY_CHAT')
+         AND (
+           deep_link LIKE ('%messageId=' || $2 || '#%')
+           OR deep_link LIKE ('%messageId=' || $2 || '&%')
+           OR deep_link LIKE ('%messageId=' || $2)
+         )
+       RETURNING id`,
+      [scanId, messageId, bodyValue, targetUserIds],
+      platformEnv
+    ).catch(() => ({ rows: [] as Array<{ id: string }>, rowCount: 0 }));
+
+    const updatedIds = updScan.rows.map((r) => String(r.id)).filter(Boolean);
+    const idsForGlobal = updatedIds.length > 0 ? updatedIds : scanNotifIds;
+    let updGlobalCount = 0;
+    try {
+      const updGlobal = await executePostgresSql(
+        `UPDATE public.notifications
+         SET body = $3
+         WHERE scan_id = $1
+           AND user_id = ANY($4::uuid[])
+           AND (
+             (cardinality($5::text[]) > 0 AND entity_type = 'SCAN' AND entity_id = ANY($5::text[]))
+             OR (
+               href LIKE ('%messageId=' || $2 || '#%')
+               OR href LIKE ('%messageId=' || $2 || '&%')
+               OR href LIKE ('%messageId=' || $2)
+             )
+           )`,
+        [scanId, messageId, bodyValue, targetUserIds, idsForGlobal],
+        platformEnv
+      );
+      updGlobalCount = Number(updGlobal.rowCount ?? 0);
+    } catch (err: any) {
+      if (err?.code !== '42P01' && err?.code !== '42703') {
+        console.error('[SCAN_NOTIF_SYNC_GLOBAL_UPDATE_FAILED]', {
+          message: String(err?.message || err).slice(0, 200)
+        });
+      }
+    }
+
+    return Math.max(updatedIds.length, updGlobalCount);
+  };
+
+  if (params.isDeleted) {
+    const maskedCount = await applyBodyUpdate(recipientIds, DELETED_CHAT_PREVIEW_FALLBACK);
+    return { updatedCount: 0, maskedCount };
+  }
+
+  // Verify active Scan membership + current private channel ACL so revoked users never receive edited private text.
+  const memberRolesRes = await executePostgresSql<{ user_id: string; role: string }>(
+    `SELECT user_id, role
+     FROM public.scan_members
+     WHERE scan_id = $1
+       AND user_id = ANY($2::uuid[])
+       AND COALESCE(hidden_by_admin, false) = false`,
+    [scanId, recipientIds],
+    platformEnv
+  ).catch(() => ({ rows: [] as Array<{ user_id: string; role: string }> }));
+  const roleByUserId = new Map(memberRolesRes.rows.map((r) => [String(r.user_id), String(r.role)]));
+
+  let effectivePermissions: ReturnType<typeof resolveEffectiveChannelPermissions> | null = null;
+  const positionsByUserId = new Map<string, Set<string>>();
+  if (params.channelId) {
+    const chRes = await executePostgresSql<any>(
+      `SELECT is_private, allowed_roles, allowed_position_ids, allowed_user_ids, denied_user_ids,
+              inherit_category_permissions, category_id
+       FROM public.scan_channels
+       WHERE id = $1 AND scan_id = $2
+       LIMIT 1`,
+      [params.channelId, scanId],
+      platformEnv
+    ).catch(() => ({ rows: [] as any[] }));
+    const chRow = chRes.rows[0] || null;
+    if (chRow) {
+      let catRow: any = null;
+      if (chRow.inherit_category_permissions !== false && chRow.category_id) {
+        const catRes = await executePostgresSql<any>(
+          'SELECT * FROM public.scan_chat_categories WHERE id = $1 AND scan_id = $2 LIMIT 1',
+          [chRow.category_id, scanId],
+          platformEnv
+        ).catch(() => ({ rows: [] as any[] }));
+        catRow = catRes.rows[0] || null;
+      }
+      effectivePermissions = resolveEffectiveChannelPermissions(chRow, catRow);
+    }
+
+    const posRes = await executePostgresSql<{ user_id: string; position_id: string }>(
+      `SELECT user_id, position_id
+       FROM public.scan_member_positions
+       WHERE scan_id = $1
+         AND user_id = ANY($2::uuid[])
+         AND COALESCE(hidden_by_admin, false) = false`,
+      [scanId, recipientIds],
+      platformEnv
+    ).catch(() => ({ rows: [] as Array<{ user_id: string; position_id: string }> }));
+    for (const row of posRes.rows) {
+      const uid = String(row.user_id);
+      let set = positionsByUserId.get(uid);
+      if (!set) {
+        set = new Set<string>();
+        positionsByUserId.set(uid, set);
+      }
+      set.add(String(row.position_id));
+    }
+  }
+
+  const authorizedIds: string[] = [];
+  const revokedIds: string[] = [];
+  for (const uid of recipientIds) {
+    const role = roleByUserId.get(uid);
+    if (!role) {
+      revokedIds.push(uid);
+      continue;
+    }
+    if (
+      effectivePermissions &&
+      !canUserAccessChannel(effectivePermissions, role, positionsByUserId.get(uid) || new Set<string>(), uid)
+    ) {
+      revokedIds.push(uid);
+      continue;
+    }
+    authorizedIds.push(uid);
+  }
+
+  const [updatedCount, maskedCount] = await Promise.all([
+    applyBodyUpdate(authorizedIds, nextBody),
+    applyBodyUpdate(revokedIds, REVOKED_CHAT_PREVIEW_FALLBACK)
+  ]);
+
+  return { updatedCount, maskedCount };
 }

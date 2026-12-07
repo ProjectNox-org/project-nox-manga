@@ -523,7 +523,7 @@ describe('Zero Waste Cloudflare Optimizations', () => {
   it('uses stable canonical image URLs in ReaderPage without cache-busting timestamp queries', () => {
     const readerPageSource = readFileSync('src/lib/components/ReaderPage.svelte', 'utf8');
     expect(readerPageSource).not.toContain('&_t=');
-    expect(readerPageSource).toContain('page.blobUrl || `${mediaBaseUrl}/media/${page.media_id}`');
+    expect(readerPageSource).toContain('!ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`');
   });
 
   it('invalidates in-memory Mihon authentication cache upon token revocation in /api/mihon/token', () => {

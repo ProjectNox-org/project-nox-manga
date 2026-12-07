@@ -1,8 +1,64 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { X } from '@lucide/svelte';
   import { rewardToastQueue, type ActiveXpToast } from '$lib/reward-toast-queue';
 
   let toast = $state<ActiveXpToast | null>(null);
+  let swipeX = $state(0);
+  let swipeY = $state(0);
+  let isDragging = $state(false);
+  let startX = 0;
+  let startY = 0;
+  let activePointerId: number | null = null;
+
+  function resetSwipe() {
+    swipeX = 0;
+    swipeY = 0;
+    isDragging = false;
+    activePointerId = null;
+  }
+
+  function dismissToast() {
+    resetSwipe();
+    rewardToastQueue.dismissCurrent('purple');
+  }
+
+  function handlePointerDown(e: PointerEvent) {
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    activePointerId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    swipeX = 0;
+    swipeY = 0;
+    isDragging = true;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  }
+
+  function handlePointerMove(e: PointerEvent) {
+    if (!isDragging || e.pointerId !== activePointerId) return;
+    swipeX = e.clientX - startX;
+    swipeY = Math.min(0, e.clientY - startY);
+  }
+
+  function handlePointerEnd(e: PointerEvent) {
+    if (!isDragging || e.pointerId !== activePointerId) return;
+    const dx = swipeX;
+    const dy = swipeY;
+    isDragging = false;
+    activePointerId = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    if (e.type === 'pointerup' && (dy <= -34 || Math.abs(dx) >= 56)) {
+      dismissToast();
+    } else {
+      swipeX = 0;
+      swipeY = 0;
+    }
+  }
 
   export function triggerXpReward(amount: number, title: string) {
     rewardToastQueue.enqueueXp(amount, title);
@@ -26,7 +82,11 @@
 
   onMount(() => {
     unsub = rewardToastQueue.subscribe((snap) => {
-      toast = snap.phase === 'xp_purple' ? snap.activeXp : null;
+      const next = snap.phase === 'xp_purple' ? snap.activeXp : null;
+      if (next?.id !== toast?.id) {
+        resetSwipe();
+      }
+      toast = next;
     });
 
     if (typeof window !== 'undefined') {
@@ -56,15 +116,38 @@
       aria-atomic="true"
       data-testid="xp-progression-toast"
     >
-      <div class="xp-toast-card" role="status">
-        <div class="xp-glow-backdrop" aria-hidden="true"></div>
-        <div class="xp-toast-content">
-          <div class="xp-badge-wrap">
-            <span class="xp-sparkle" aria-hidden="true">✦</span>
-            <span class="xp-amount">+{toast.amount} XP</span>
+      <div
+        class="xp-toast-swipe-wrap"
+        class:dragging={isDragging}
+        style={swipeX || swipeY
+          ? `transform: translate3d(${swipeX}px, ${swipeY}px, 0); opacity: ${Math.max(0.2, 1 - Math.max(Math.abs(swipeX) / 140, Math.abs(swipeY) / 72))};`
+          : undefined}
+      >
+        <div
+          class="xp-toast-card"
+          role="status"
+          onpointerdown={handlePointerDown}
+          onpointermove={handlePointerMove}
+          onpointerup={handlePointerEnd}
+          onpointercancel={handlePointerEnd}
+        >
+          <div class="xp-glow-backdrop" aria-hidden="true"></div>
+          <div class="xp-toast-content">
+            <div class="xp-badge-wrap">
+              <span class="xp-sparkle" aria-hidden="true">✦</span>
+              <span class="xp-amount">+{toast.amount} XP</span>
+            </div>
+            <div class="xp-divider" aria-hidden="true"></div>
+            <span class="xp-toast-desc">{toast.title}</span>
           </div>
-          <div class="xp-divider" aria-hidden="true"></div>
-          <span class="xp-toast-desc">{toast.title}</span>
+          <button
+            type="button"
+            class="xp-toast-close"
+            onclick={dismissToast}
+            aria-label="Fechar notificação de XP"
+          >
+            <X size={13} />
+          </button>
         </div>
       </div>
     </div>
@@ -87,14 +170,26 @@
     max-width: min(400px, calc(100vw - 32px));
   }
 
+  .xp-toast-swipe-wrap {
+    max-width: 100%;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+  }
+
+  .xp-toast-swipe-wrap.dragging {
+    transition: none;
+  }
+
   .xp-toast-card {
     position: relative;
     display: inline-flex;
     align-items: center;
+    gap: 8px;
+    pointer-events: auto;
+    touch-action: none;
     background: linear-gradient(135deg, #1b0e38 0%, #371369 100%);
     border: 1px solid rgba(168, 85, 247, 0.85);
     border-radius: 9999px;
-    padding: 9px 16px 9px 11px;
+    padding: 9px 11px 9px 11px;
     box-shadow:
       0 14px 34px rgba(0, 0, 0, 0.78),
       0 0 26px rgba(139, 92, 246, 0.42),
@@ -103,6 +198,29 @@
     -webkit-backdrop-filter: blur(14px);
     animation: xpNaturalFloatFade 3.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     max-width: 100%;
+  }
+
+  .xp-toast-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid rgba(216, 180, 254, 0.26);
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e9d5ff;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .xp-toast-close:hover,
+  .xp-toast-close:focus-visible {
+    background: rgba(216, 180, 254, 0.24);
+    color: #ffffff;
+    outline: none;
   }
 
   .xp-glow-backdrop {

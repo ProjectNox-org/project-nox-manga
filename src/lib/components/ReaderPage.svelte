@@ -1,3 +1,45 @@
+<script module lang="ts">
+  type ObserverCallback = (entry: IntersectionObserverEntry) => void;
+
+  const preloadCallbacks = new WeakMap<Element, ObserverCallback>();
+  const visibleCallbacks = new WeakMap<Element, ObserverCallback>();
+
+  let sharedPreloadObserver: IntersectionObserver | null = null;
+  let sharedVisibleObserver: IntersectionObserver | null = null;
+
+  function getSharedPreloadObserver(): IntersectionObserver | null {
+    if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return null;
+    if (!sharedPreloadObserver) {
+      sharedPreloadObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const cb = preloadCallbacks.get(entry.target);
+            if (cb) cb(entry);
+          }
+        },
+        { rootMargin: '1400px 0px' }
+      );
+    }
+    return sharedPreloadObserver;
+  }
+
+  function getSharedVisibleObserver(): IntersectionObserver | null {
+    if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return null;
+    if (!sharedVisibleObserver) {
+      sharedVisibleObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const cb = visibleCallbacks.get(entry.target);
+            if (cb) cb(entry);
+          }
+        },
+        { rootMargin: '0px', threshold: [0.05, 0.25, 0.5] }
+      );
+    }
+    return sharedVisibleObserver;
+  }
+</script>
+
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { purgeMediaFromClientCache } from '$lib/client/sw-purge';
@@ -17,40 +59,49 @@
     visibleNow = false;
   let near = $state(false),
     broken = $state(false),
+    ignoreBlob = $state(false),
     retry = $state(0);
 
-  let preloadObserver: IntersectionObserver | null = null;
-  let visibleObserver: IntersectionObserver | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const imageSrc = $derived(
+    !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`
+  );
+
   onMount(() => {
-    preloadObserver = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries)
-          if (e.isIntersecting) {
-            near = true;
-            preloadObserver?.disconnect();
-          }
-      },
-      { rootMargin: '600px' }
-    );
-    preloadObserver.observe(root);
-    visibleObserver = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          visibleNow = e.isIntersecting;
-          onSeen(page.position, visibleNow);
+    const pObs = getSharedPreloadObserver();
+    const vObs = getSharedVisibleObserver();
+
+    if (pObs && root) {
+      preloadCallbacks.set(root, (entry) => {
+        if (entry.isIntersecting) {
+          near = true;
+          preloadCallbacks.delete(root);
+          pObs.unobserve(root);
         }
-      },
-      { threshold: [0.05, 0.25, 0.5] }
-    );
-    visibleObserver.observe(root);
+      });
+      pObs.observe(root);
+    } else {
+      near = true;
+    }
+
+    if (vObs && root) {
+      visibleCallbacks.set(root, (entry) => {
+        visibleNow = entry.isIntersecting;
+        onSeen(page.position, visibleNow);
+      });
+      vObs.observe(root);
+    }
   });
 
   onDestroy(() => {
     if (retryTimer) clearTimeout(retryTimer);
-    preloadObserver?.disconnect();
-    visibleObserver?.disconnect();
+    if (root) {
+      preloadCallbacks.delete(root);
+      visibleCallbacks.delete(root);
+      sharedPreloadObserver?.unobserve(root);
+      sharedVisibleObserver?.unobserve(root);
+    }
   });
 
   function setupPageImg(node: HTMLImageElement, _currentRetry?: number) {
@@ -80,7 +131,7 @@
     return {
       update(newRetry: number) {
         if (!loaded && !broken && newRetry > 0) {
-          const canonical = page.blobUrl || `${mediaBaseUrl}/media/${page.media_id}`;
+          const canonical = !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`;
           node.src = '';
           node.src = canonical;
         }
@@ -101,7 +152,7 @@
 >
   {#if (eager || near) && !broken}<img
       use:setupPageImg={retry}
-      src={page.blobUrl || `${mediaBaseUrl}/media/${page.media_id}`}
+      src={imageSrc}
       alt="Página {page.position}"
       width={page.width || 800}
       height={page.height || 1200}
@@ -112,8 +163,9 @@
       <p>Não foi possível carregar a página {page.position}.</p>
       <button
         class="button secondary"
-        onclick={() => {
-          page.blobUrl = undefined;
+        onclick={(e) => {
+          e.stopPropagation();
+          ignoreBlob = true;
           loaded = false;
           retry++;
           broken = false;

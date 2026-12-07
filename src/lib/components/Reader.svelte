@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { browser } from '$app/environment';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -44,6 +44,7 @@
   import {
     loadReaderSettings,
     saveReaderSettings,
+    subscribeReaderSettings,
     type ReaderSettings
   } from '$lib/reader-settings';
   import type { PageData } from '../../routes/ler/[id]/$types';
@@ -66,8 +67,10 @@
           : (data.chapter?.work_id ? `/obra/${data.chapter.work_id}` : '/catalogo'))
   );
 
-  // Settings State
-  let readerSettings = $state<ReaderSettings>(loadReaderSettings());
+  // Settings State (seeded from SSR cookie when available to prevent hydration flash)
+  let readerSettings = $state<ReaderSettings>(
+    untrack(() => loadReaderSettings((data as any)?.readerSettings ?? null))
+  );
   let showSettingsModal = $state(false);
 
   // Reader UI State
@@ -85,7 +88,7 @@
   let maxSeenPage = $state(1);
 
   // =========================================================================
-  // INTELLIGENT AGGRESSIVE ADAPTIVE PRELOADER (TURBO ENGINE V5)
+  // INTELLIGENT ADAPTIVE PRELOADER (TURBO ENGINE V5)
   // =========================================================================
   let preloadedCount = $state(0);
   let preloadProgressPct = $state(0);
@@ -93,9 +96,13 @@
   let turboFinished = $state(false);
   const preloadedUrls = new SvelteSet<string>();
   const inFlightDownloads = new SvelteMap<string, Promise<void>>();
+  const DECODED_IMAGE_WINDOW = 16;
+  const decodedImageCache = new SvelteMap<string, HTMLImageElement>();
   const createdBlobUrls: string[] = [];
   let activePreloadWorkers = 0;
   let preloadAbortController: AbortController | null = null;
+  let priorityTargetPage: number | null = null;
+  let nextChapterPrefetchedId: string | null = null;
 
   // Real telemetry timestamps for load benchmarking
   let turboStartTime = 0;
@@ -121,66 +128,100 @@
     };
   }
 
-  function getAdaptiveConcurrency(): number {
-    if (typeof window === 'undefined') return 2;
-    if (readerSettings.preloadMode === 'eco') return 2;
-
+  function getNetworkProfile() {
+    if (typeof navigator === 'undefined') {
+      return { saveData: false, effectiveType: '4g', cores: 4, ram: 4 };
+    }
     const nav = navigator as any;
     const connection = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
-    const isSaveData = connection?.saveData;
-    const isSlowConn = connection?.effectiveType === 'slow-2g' || connection?.effectiveType === '2g';
-    const isMediumConn = connection?.effectiveType === '3g';
-    const isMobile = typeof window !== 'undefined' && window.matchMedia?.('(max-width: 768px)').matches;
-    const cores = nav?.hardwareConcurrency || 4;
-    const ram = nav?.deviceMemory || 4;
+    return {
+      saveData: Boolean(connection?.saveData),
+      effectiveType: String(connection?.effectiveType || '4g'),
+      cores: Number(nav?.hardwareConcurrency) || 4,
+      ram: Number(nav?.deviceMemory) || 4
+    };
+  }
 
-    if (isSaveData || isSlowConn) return 1;
-    if (isMediumConn) return 2;
+  function getAdaptiveConcurrency(): number {
+    if (typeof window === 'undefined') return 2;
+    const { saveData, effectiveType, cores, ram } = getNetworkProfile();
+    if (saveData || effectiveType === 'slow-2g' || effectiveType === '2g') return 2;
+    if (readerSettings.preloadMode === 'eco') return 2;
+    if (effectiveType === '3g' || ram <= 2) return 2;
+
+    const isMobile = Boolean(window.matchMedia?.('(max-width: 768px)').matches);
     if (isMobile) {
-      // Modern mobile devices: 4 parallel streams; slower mobile: 3
       return cores <= 4 || ram <= 3 ? 3 : 4;
     }
-    // High-performance Desktop: 6 to 8 parallel streams
-    if (cores >= 8) return 8;
-    if (cores >= 4) return 6;
+    if (cores >= 8 || ram >= 8) return 6;
     return 4;
   }
 
   // Reactive Priority Queue
   let pendingQueue: Array<{ page: any; priority: number }> = [];
+  const queuedMediaIds = new SvelteSet<string>();
 
-  function calculatePagePriority(pagePos: number, currentPos: number): number {
-    // 1. Current active page: highest priority (0)
+  function calculatePagePriority(pagePos: number, currentPos: number, targetPos: number | null = priorityTargetPage): number {
+    if (targetPos !== null && pagePos === targetPos) return 0;
     if (pagePos === currentPos) return 0;
-    // 2. Next 1 to 4 upcoming pages: priority 1..4
-    if (pagePos > currentPos && pagePos <= currentPos + 4) {
+    if (targetPos !== null && pagePos > targetPos && pagePos <= targetPos + 3) {
+      return 1 + (pagePos - targetPos);
+    }
+    if (pagePos > currentPos && pagePos <= currentPos + 5) {
       return pagePos - currentPos;
     }
-    // 3. Subsequent forward pages in reading sequence: priority 5, 6, 7...
-    if (pagePos > currentPos) {
-      return 5 + (pagePos - currentPos);
+    if (pagePos === currentPos - 1) {
+      return 6;
     }
-    // 4. Previous pages not yet downloaded: lowest priority
+    if (pagePos > currentPos + 5) {
+      return 10 + (pagePos - currentPos);
+    }
     return 5000 + (currentPos - pagePos);
   }
 
-  export function reorderTurboQueue(currentPos: number) {
+  export function reorderTurboQueue(currentPos: number, targetPos: number | null = priorityTargetPage) {
     if (!pendingQueue.length) return;
     for (const item of pendingQueue) {
-      item.priority = calculatePagePriority(item.page.position, currentPos);
+      item.priority = calculatePagePriority(item.page.position, currentPos, targetPos);
     }
     pendingQueue.sort((a, b) => a.priority - b.priority);
   }
 
-  // Re-rank queue whenever active viewing page updates
-  $effect(() => {
-    const cur = current;
-    reorderTurboQueue(cur);
-  });
+  function trackDecodedImage(mediaId: string, img: HTMLImageElement) {
+    if (decodedImageCache.has(mediaId)) {
+      decodedImageCache.delete(mediaId);
+    }
+    decodedImageCache.set(mediaId, img);
+    while (decodedImageCache.size > DECODED_IMAGE_WINDOW) {
+      const oldest = decodedImageCache.keys().next().value;
+      if (!oldest) break;
+      decodedImageCache.delete(oldest);
+    }
+  }
 
-  async function streamPreloadPage(page: any, signal: AbortSignal, retryCount = 0): Promise<void> {
-    if (signal.aborted || !page?.media_id) return;
-    const mediaId = page.media_id;
+  function recordPreloadedPage(mediaId: string) {
+    preloadedUrls.add(mediaId);
+    preloadedCount = preloadedUrls.size;
+    const total = Math.max(1, data.pages?.length || 1);
+    preloadProgressPct = Math.min(100, Math.round((preloadedCount / total) * 100));
+
+    const now = performance.now();
+    if (preloadedCount === 1 && !turboTimeToFirstPage && turboStartTime > 0) {
+      turboTimeToFirstPage = Math.round(now - turboStartTime);
+    }
+    if (preloadedCount >= Math.min(5, total) && !turboTimeToFirst5Pages && turboStartTime > 0) {
+      turboTimeToFirst5Pages = Math.round(now - turboStartTime);
+    }
+    if (preloadedCount >= total && !turboTimeToComplete && turboStartTime > 0) {
+      turboTimeToComplete = Math.round(now - turboStartTime);
+      turboFinished = true;
+    }
+    updateTurboTelemetry();
+  }
+
+  async function streamPreloadPage(pageItem: any, signal: AbortSignal, retryCount = 0): Promise<void> {
+    if (signal.aborted || !pageItem?.media_id) return;
+    const mediaId = pageItem.media_id;
     const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
     const mediaUrl = `${mediaBaseUrl}/media/${mediaId}`;
 
@@ -199,9 +240,7 @@
       try {
         const cached = await caches.match(mediaUrl);
         if (cached && cached.ok) {
-          preloadedUrls.add(mediaId);
-          preloadedCount = preloadedUrls.size;
-          updateTurboTelemetry();
+          recordPreloadedPage(mediaId);
           return;
         }
       } catch {
@@ -211,17 +250,17 @@
 
     const downloadPromise = (async () => {
       try {
-        if (page.blobUrl) {
-          preloadedUrls.add(mediaId);
-          preloadedCount = preloadedUrls.size;
-          preloadProgressPct = Math.min(100, Math.round((preloadedCount / data.pages.length) * 100));
+        if (pageItem.blobUrl) {
+          recordPreloadedPage(mediaId);
           return;
         }
 
-        const isNearViewport = Math.abs(page.position - current) <= 2;
+        const isPriorityDecode =
+          Math.abs(pageItem.position - current) <= 5 ||
+          (priorityTargetPage !== null && Math.abs(pageItem.position - priorityTargetPage) <= 3);
 
-        if (!isNearViewport) {
-          const fetchTimeout = AbortSignal.timeout(10000);
+        if (!isPriorityDecode) {
+          const fetchTimeout = AbortSignal.timeout(12000);
           const fetchSignal = (AbortSignal as any).any ? (AbortSignal as any).any([signal, fetchTimeout]) : signal;
           const res = await fetch(mediaUrl, {
             signal: fetchSignal,
@@ -238,9 +277,20 @@
             img.decoding = 'async';
             let settled = false;
 
+            const onAbort = () => {
+              if (!settled) {
+                settled = true;
+                clearTimeout(timer);
+                img.src = '';
+                resolve();
+              }
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+
             const timer = setTimeout(() => {
               if (!settled) {
                 settled = true;
+                signal.removeEventListener('abort', onAbort);
                 resolve();
               }
             }, 10000);
@@ -249,6 +299,8 @@
               if (settled) return;
               settled = true;
               clearTimeout(timer);
+              signal.removeEventListener('abort', onAbort);
+              trackDecodedImage(mediaId, img);
               if ('decode' in img) {
                 img.decode().then(() => resolve()).catch(() => resolve());
               } else {
@@ -261,6 +313,7 @@
               if (settled) return;
               settled = true;
               clearTimeout(timer);
+              signal.removeEventListener('abort', onAbort);
               reject(new Error('Image decode error'));
             };
             img.src = mediaUrl;
@@ -270,27 +323,14 @@
           });
         }
 
-        preloadedUrls.add(mediaId);
-        preloadedCount = preloadedUrls.size;
-        preloadProgressPct = Math.min(100, Math.round((preloadedCount / data.pages.length) * 100));
-
-        const now = performance.now();
-        if (preloadedCount === 1 && !turboTimeToFirstPage) {
-          turboTimeToFirstPage = Math.round(now - turboStartTime);
+        if (!signal.aborted) {
+          recordPreloadedPage(mediaId);
         }
-        if (preloadedCount === Math.min(5, data.pages.length) && !turboTimeToFirst5Pages) {
-          turboTimeToFirst5Pages = Math.round(now - turboStartTime);
-        }
-        if (preloadedCount >= data.pages.length && !turboTimeToComplete) {
-          turboTimeToComplete = Math.round(now - turboStartTime);
-          turboFinished = true;
-        }
-        updateTurboTelemetry();
       } catch {
         if (signal.aborted) return;
         if (retryCount < 1) {
           await new Promise((r) => setTimeout(r, 400));
-          return streamPreloadPage(page, signal, retryCount + 1);
+          return streamPreloadPage(pageItem, signal, retryCount + 1);
         }
       } finally {
         inFlightDownloads.delete(mediaId);
@@ -302,30 +342,123 @@
     return downloadPromise;
   }
 
-  function updateSlidingWindowPreload(curPos: number) {
+  function enqueueChapterPages(curPos: number, targetPos: number | null = priorityTargetPage) {
     if (typeof window === 'undefined' || !data.pages?.length) return;
     const isEco = readerSettings.preloadMode === 'eco';
-    const nav = typeof navigator !== 'undefined' ? (navigator as any) : null;
-    const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
-    const isSlow = conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g';
-    // Adaptive sliding window: 1 page ahead for slow/saveData/eco; 2 pages ahead for normal
-    const windowAhead = (isSlow || isEco) ? 1 : 2;
+    const anchor = targetPos ?? curPos;
 
-    const pagesToQueue = data.pages.filter(
-      (p: any) => p.position > curPos && p.position <= curPos + windowAhead && !preloadedUrls.has(p.media_id)
-    );
+    for (const p of data.pages) {
+      if (!p?.media_id || preloadedUrls.has(p.media_id) || queuedMediaIds.has(p.media_id)) continue;
+      if (isEco) {
+        const withinEco = p.position >= anchor - 1 && p.position <= anchor + 3;
+        if (!withinEco) continue;
+      }
+      queuedMediaIds.add(p.media_id);
+      pendingQueue.push({
+        page: p,
+        priority: calculatePagePriority(p.position, curPos, targetPos)
+      });
+    }
+    pendingQueue.sort((a, b) => a.priority - b.priority);
+  }
 
-    if (!pagesToQueue.length) return;
+  function pumpPrefetchQueue() {
+    if (typeof window === 'undefined' || !data.pages?.length) return;
+    if (!preloadAbortController || preloadAbortController.signal.aborted) {
+      preloadAbortController = new AbortController();
+    }
+    const signal = preloadAbortController.signal;
+    const maxConcurrency = getAdaptiveConcurrency();
 
-    if (!preloadAbortController) {
+    if (pendingQueue.length > 0) {
+      turboActive = true;
+    }
+
+    while (activePreloadWorkers < maxConcurrency && pendingQueue.length > 0 && !signal.aborted) {
+      const nextItem = pendingQueue.shift();
+      if (!nextItem) break;
+      const mediaId = nextItem.page?.media_id;
+      if (mediaId) queuedMediaIds.delete(mediaId);
+      if (!mediaId || preloadedUrls.has(mediaId)) continue;
+
+      activePreloadWorkers++;
+      updateTurboTelemetry();
+
+      void streamPreloadPage(nextItem.page, signal).finally(() => {
+        activePreloadWorkers = Math.max(0, activePreloadWorkers - 1);
+        if (!signal.aborted) {
+          pumpPrefetchQueue();
+        }
+        if (activePreloadWorkers === 0 && pendingQueue.length === 0) {
+          turboActive = false;
+          updateTurboTelemetry();
+        }
+      });
+    }
+  }
+
+  async function maybePrefetchNextChapter(curPos: number) {
+    if (typeof window === 'undefined' || data.preview || !data.next?.id || !data.pages?.length) return;
+    if (nextChapterPrefetchedId === data.next.id) return;
+    if (readerSettings.preloadMode === 'eco') return;
+
+    const { saveData, effectiveType } = getNetworkProfile();
+    if (saveData || effectiveType === 'slow-2g' || effectiveType === '2g') return;
+
+    const ratio = curPos / Math.max(1, data.pages.length);
+    if (ratio < 0.75) return;
+
+    const targetChapterId = data.next.id;
+    nextChapterPrefetchedId = targetChapterId;
+    if (!preloadAbortController || preloadAbortController.signal.aborted) {
       preloadAbortController = new AbortController();
     }
     const signal = preloadAbortController.signal;
 
-    turboActive = true;
-    for (const p of pagesToQueue) {
-      void streamPreloadPage(p, signal);
+    try {
+      // Metadata & first-2-page image warm-up only; never calls /view or /api/action.
+      const res = await fetch(`/api/chapters/${encodeURIComponent(targetChapterId)}/pages`, {
+        signal,
+        credentials: 'same-origin',
+        priority: 'low' as any
+      });
+      if (!res.ok || signal.aborted) return;
+      const payload = (await res.json().catch(() => null)) as { pages?: Array<{ media_id?: string; url?: string }> } | null;
+      const nextPages = Array.isArray(payload?.pages) ? payload.pages.slice(0, 2) : [];
+      const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
+      await Promise.all(
+        nextPages.map(async (np) => {
+          if (signal.aborted) return;
+          const url = np?.url || (np?.media_id ? `${mediaBaseUrl}/media/${np.media_id}` : '');
+          if (!url) return;
+          try {
+            const imgRes = await fetch(url, { signal, cache: 'force-cache', priority: 'low' as any });
+            if (imgRes.ok) await imgRes.arrayBuffer();
+          } catch {
+            // Non-blocking next-chapter prefetch
+          }
+        })
+      );
+    } catch {
+      if (!signal.aborted) {
+        nextChapterPrefetchedId = null;
+      }
     }
+  }
+
+  function prioritizePrefetchTarget(targetPos: number) {
+    priorityTargetPage = targetPos;
+    enqueueChapterPages(current, targetPos);
+    reorderTurboQueue(current, targetPos);
+    pumpPrefetchQueue();
+  }
+
+  function updateSlidingWindowPreload(curPos: number) {
+    if (typeof window === 'undefined' || !data.pages?.length) return;
+    enqueueChapterPages(curPos, priorityTargetPage);
+    reorderTurboQueue(curPos, priorityTargetPage);
+    pumpPrefetchQueue();
+    void maybePrefetchNextChapter(curPos);
   }
 
   function startTurboPreloader() {
@@ -333,6 +466,16 @@
     turboStartTime = performance.now();
     updateSlidingWindowPreload(current);
   }
+
+  // Re-rank queue & check next-chapter prefetch whenever active viewing page updates
+  $effect(() => {
+    const cur = current;
+    if (!browser) return;
+    if (priorityTargetPage === cur) {
+      priorityTargetPage = null;
+    }
+    updateSlidingWindowPreload(cur);
+  });
 
   // =========================================================================
   // REINVENTED CHAPTER REACTIONS ("VIBE DO CAPÍTULO")
@@ -586,13 +729,30 @@
     }
   }
 
+  let seekingGuardUntil = 0;
+
   async function completeChapter() {
     if (completionClaimInFlight || xpAwardConfirmed || data.preview) return;
     completionClaimInFlight = true;
     void trackChapterView();
 
+    const totalPages = data.pages?.length || 1;
     try {
-      const totalPages = data.pages?.length || 1;
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`nox_prog_${data.chapter.id}`, String(totalPages));
+      }
+    } catch {
+      // Non-blocking localStorage
+    }
+
+    // Anonymous visitors must never hit /api/action (prevents 401 console/network noise)
+    if (!isAuthenticated) {
+      xpAwardConfirmed = true;
+      completionClaimInFlight = false;
+      return;
+    }
+
+    try {
       let res = (await action('member', 'read_page', {
         work_id: data.chapter.work_id,
         chapter_id: data.chapter.id,
@@ -682,36 +842,64 @@
     }
   }
 
-  function handleSeen(page: number, isVis: boolean) {
+  function handleSeen(pagePos: number, isVis: boolean) {
+    if (readerSettings.mode === 'paginated') {
+      if (!isVis || pagePos !== current) return;
+      if (pagePos > maxSeenPage) maxSeenPage = pagePos;
+      recordViewOnce();
+      debouncedSaveProgress(current);
+      if (data.pages?.length && current >= data.pages.length && !xpAwardConfirmed && Date.now() > seekingGuardUntil) {
+        if (current > lastSavedPage) void flushSaveProgress(current);
+        void completeChapter();
+      }
+      return;
+    }
+
     if (isVis) {
-      visible.add(page);
-      if (page > maxSeenPage) maxSeenPage = page;
+      visible.add(pagePos);
+      if (pagePos > maxSeenPage) maxSeenPage = pagePos;
       recordViewOnce();
     } else {
-      visible.delete(page);
+      visible.delete(pagePos);
     }
     const arr = Array.from(visible).sort((a, b) => a - b);
-    if (data.pages?.length && maxSeenPage >= data.pages.length && !xpAwardConfirmed) {
-      if (arr.length) current = arr[0];
-      if (current > lastSavedPage) void flushSaveProgress(current);
-      void completeChapter();
-    } else if (arr.length) {
+    if (arr.length) {
       current = arr[0];
       debouncedSaveProgress(current);
-      updateSlidingWindowPreload(current);
+    }
+    if (
+      data.pages?.length &&
+      maxSeenPage >= data.pages.length &&
+      !xpAwardConfirmed &&
+      Date.now() > seekingGuardUntil
+    ) {
+      if (current > lastSavedPage) void flushSaveProgress(current);
+      void completeChapter();
     }
   }
 
   // =========================================================================
-  // PAGINATED NAVIGATION
+  // PAGINATED NAVIGATION & HORIZONTAL SWIPE
   // =========================================================================
+  function goToPaginatedPage(targetPage: number, fromSeek = false) {
+    const total = data.pages?.length || 1;
+    const clamped = Math.max(1, Math.min(total, targetPage));
+    current = clamped;
+    if (clamped > maxSeenPage) maxSeenPage = clamped;
+    recordViewOnce();
+    prioritizePrefetchTarget(clamped);
+    debouncedSaveProgress(clamped);
+    if (!fromSeek && clamped >= total && !xpAwardConfirmed) {
+      void completeChapter();
+    }
+    if (browser) {
+      window.scrollTo(0, 0);
+    }
+  }
+
   function nextPaginatedPage() {
     if (current < data.pages.length) {
-      current++;
-      handleSeen(current, true);
-      if (current === data.pages.length) {
-        void completeChapter();
-      }
+      goToPaginatedPage(current + 1);
     } else {
       void completeChapter();
       if (nextHref) {
@@ -722,16 +910,80 @@
 
   function prevPaginatedPage() {
     if (current > 1) {
-      current--;
-      handleSeen(current, true);
+      goToPaginatedPage(current - 1);
     } else if (prevHref) {
       goto(prevHref);
     }
   }
 
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartTime = 0;
+  let multiTouchGesture = false;
+
+  function handlePaginatedTouchStart(e: TouchEvent) {
+    if (readerSettings.mode !== 'paginated') return;
+    if (e.touches.length > 1) {
+      multiTouchGesture = true;
+      return;
+    }
+    multiTouchGesture = false;
+    const t = e.touches[0];
+    touchStartX = t.clientX;
+    touchStartY = t.clientY;
+    touchStartTime = performance.now();
+  }
+
+  function handlePaginatedTouchEnd(e: TouchEvent) {
+    if (readerSettings.mode !== 'paginated' || multiTouchGesture) {
+      multiTouchGesture = false;
+      return;
+    }
+    if (e.touches.length > 0 || e.changedTouches.length !== 1) return;
+    const viewportScale = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1;
+    if (viewportScale > 1.05) return;
+
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest('.nox-progress-system') ||
+      target?.closest('.settings-sheet') ||
+      target?.closest('.chapters-drawer-panel') ||
+      target?.closest('.paginated-footer-controls') ||
+      target?.closest('button') ||
+      target?.closest('a')
+    ) {
+      return;
+    }
+
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    const dt = performance.now() - touchStartTime;
+
+    if (dt > 600 || Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+
+    if (readerSettings.pagedDirection === 'rtl') {
+      if (dx > 0) nextPaginatedPage();
+      else prevPaginatedPage();
+    } else {
+      if (dx < 0) nextPaginatedPage();
+      else prevPaginatedPage();
+    }
+  }
+
   function handleCanvasClick(e: MouseEvent) {
     const target = e.target as HTMLElement;
-    if (target.closest('button') || target.closest('a') || target.closest('input') || target.closest('.settings-sheet') || target.closest('.drawer-panel')) {
+    if (
+      target.closest('button') ||
+      target.closest('a') ||
+      target.closest('input') ||
+      target.closest('.settings-sheet') ||
+      target.closest('.drawer-panel') ||
+      target.closest('.chapters-drawer-panel') ||
+      target.closest('.nox-progress-system') ||
+      target.closest('.nox-progress-rail') ||
+      target.closest('.paginated-footer-controls')
+    ) {
       return;
     }
 
@@ -813,12 +1065,34 @@
       }
     });
 
+    // Subscribe to cross-tab settings updates
+    const unsubscribeSettingsSync = subscribeReaderSettings((next) => {
+      const prevMode = readerSettings.mode;
+      readerSettings = next;
+      if (next.mode === 'paginated' && prevMode !== 'paginated') {
+        visible.clear();
+      }
+      invalidateScrollHeightCache();
+    });
+
     // Load reactions
     loadReactions(data.chapter.id);
 
-    // Initial Progress
-    if (data.progress?.page && data.progress.page > 1) {
+    // Initial Progress + scroll-to-resume in webtoon mode
+    if (data.progress?.page && data.progress.page > 1 && data.pages?.length) {
       current = Math.min(data.progress.page, data.pages.length);
+      if (readerSettings.mode === 'webtoon') {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (cancelled) return;
+            const targetEl = document.getElementById(`pagina-${current}`);
+            if (targetEl) {
+              const y = targetEl.getBoundingClientRect().top + window.scrollY - 64;
+              window.scrollTo(0, Math.max(0, y));
+            }
+          });
+        });
+      }
     }
 
     // Start Turbo Preloader
@@ -826,6 +1100,24 @@
 
     // Keydown handler
     const handleKeydown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        target?.closest('[contenteditable]')
+      ) {
+        if (e.key === 'Escape') {
+          showSettingsModal = false;
+          showChaptersDrawer = false;
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
       if (showSettingsModal || showChaptersDrawer) {
         if (e.key === 'Escape') {
           showSettingsModal = false;
@@ -834,27 +1126,32 @@
         return;
       }
 
-      if (e.key === 'ArrowRight' || e.key === 'KeyD') {
+      const keyLower = e.key.toLowerCase();
+      if (e.key === 'ArrowRight' || e.code === 'KeyD' || keyLower === 'd') {
         if (readerSettings.mode === 'paginated') {
+          e.preventDefault();
           if (readerSettings.pagedDirection === 'rtl') {
             prevPaginatedPage();
           } else {
             nextPaginatedPage();
           }
         }
-      } else if (e.key === 'ArrowLeft' || e.key === 'KeyA') {
+      } else if (e.key === 'ArrowLeft' || e.code === 'KeyA' || keyLower === 'a') {
         if (readerSettings.mode === 'paginated') {
+          e.preventDefault();
           if (readerSettings.pagedDirection === 'rtl') {
             nextPaginatedPage();
           } else {
             prevPaginatedPage();
           }
         }
-      } else if (e.key === 'KeyM') {
+      } else if (e.code === 'KeyM' || keyLower === 'm') {
+        e.preventDefault();
         showSettingsModal = !showSettingsModal;
       }
     };
     window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('resize', invalidateScrollHeightCache, { passive: true });
 
     // Dedicated observer on conclusion section to guarantee completion detection
     let endObserver: IntersectionObserver | null = null;
@@ -863,7 +1160,7 @@
       endObserver = new IntersectionObserver(
         (entries) => {
           for (const e of entries) {
-            if (e.isIntersecting && !xpAwardConfirmed && !completionClaimInFlight) {
+            if (e.isIntersecting && !xpAwardConfirmed && !completionClaimInFlight && Date.now() > seekingGuardUntil) {
               maxSeenPage = data.pages?.length || maxSeenPage;
               void completeChapter();
             }
@@ -929,19 +1226,26 @@
 
     return () => {
       cancelled = true;
+      unsubscribeSettingsSync();
       window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('resize', invalidateScrollHeightCache);
       window.removeEventListener('scroll', markReaderActive);
       window.removeEventListener('wheel', markReaderActive);
       window.removeEventListener('pointermove', markReaderActive);
       window.removeEventListener('keydown', markReaderActive);
       window.removeEventListener('touchstart', markReaderActive);
       if (hbInterval) clearInterval(hbInterval);
+      if (scrollRafId !== null) {
+        cancelAnimationFrame(scrollRafId);
+        scrollRafId = null;
+      }
       endObserver?.disconnect();
       if (unsubscribeOfflineSync) {
         unsubscribeOfflineSync();
         unsubscribeOfflineSync = null;
       }
       preloadAbortController?.abort();
+      decodedImageCache.clear();
       if (hideTimer) clearTimeout(hideTimer);
     };
   });
@@ -951,6 +1255,11 @@
     // browser-only cleanup and progress flushing must never run on the server.
     if (!browser) return;
     preloadAbortController?.abort();
+    decodedImageCache.clear();
+    if (scrollRafId !== null) {
+      cancelAnimationFrame(scrollRafId);
+      scrollRafId = null;
+    }
     for (const bUrl of createdBlobUrls) {
       try {
         URL.revokeObjectURL(bUrl);
@@ -967,25 +1276,48 @@
     }
   });
 
-  function handleReaderScroll() {
-    if (readerSettings.autoHideControls && uiVisible && !showSettingsModal && !showChaptersDrawer) {
-      resetHideTimer();
+  let scrollRafId: number | null = null;
+  let cachedDocHeight = 0;
+  let cachedDocHeightAt = 0;
+
+  function invalidateScrollHeightCache() {
+    cachedDocHeight = 0;
+    cachedDocHeightAt = 0;
+  }
+
+  function getCachedScrollHeight(): number {
+    const now = performance.now();
+    if (!cachedDocHeight || now - cachedDocHeightAt > 500) {
+      cachedDocHeight = document.documentElement.scrollHeight;
+      cachedDocHeightAt = now;
     }
-    {
+    return cachedDocHeight;
+  }
+
+  function handleReaderScroll() {
+    if (scrollRafId !== null) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = null;
+      if (readerSettings.autoHideControls && uiVisible && !showSettingsModal && !showChaptersDrawer) {
+        resetHideTimer();
+      }
       const scrollPos = window.scrollY + window.innerHeight;
-      const docHeight = document.documentElement.scrollHeight;
+      const docHeight = getCachedScrollHeight();
       if (docHeight > 0 && scrollPos >= docHeight - 200) {
         void trackChapterView();
       }
-    }
-    if (readerSettings.mode === 'webtoon' && !xpAwardConfirmed && !completionClaimInFlight) {
-      const scrollPos = window.scrollY + window.innerHeight;
-      const docHeight = document.documentElement.scrollHeight;
-      if (scrollPos >= docHeight - 800) {
-        maxSeenPage = data.pages?.length || maxSeenPage;
-        void completeChapter();
+      if (
+        readerSettings.mode === 'webtoon' &&
+        !xpAwardConfirmed &&
+        !completionClaimInFlight &&
+        Date.now() > seekingGuardUntil
+      ) {
+        if (docHeight > 0 && scrollPos >= docHeight - 800) {
+          maxSeenPage = data.pages?.length || maxSeenPage;
+          void completeChapter();
+        }
       }
-    }
+    });
   }
 </script>
 
@@ -1093,13 +1425,47 @@
 
       <div class="header-meta-divider"></div>
 
-      <!-- Page Counter (Clean minimal pill) -->
+      <!-- Page Counter (Clean minimal pill + discrete paginated steppers on desktop) -->
       <div class="reading-meta-cluster">
+        {#if readerSettings.mode === 'paginated'}
+          <button
+            type="button"
+            class="header-page-step-btn"
+            onclick={(e) => {
+              e.stopPropagation();
+              if (readerSettings.pagedDirection === 'rtl') nextPaginatedPage();
+              else prevPaginatedPage();
+            }}
+            disabled={readerSettings.pagedDirection === 'rtl' ? current >= data.pages.length && !nextHref : current <= 1 && !prevHref}
+            aria-label={readerSettings.pagedDirection === 'rtl' ? 'Próxima página' : 'Página anterior'}
+            title={readerSettings.pagedDirection === 'rtl' ? 'Próxima página' : 'Página anterior'}
+          >
+            <ChevronLeft size={15} />
+          </button>
+        {/if}
+
         <div class="page-counter-pill" title="Página atual / Total">
           <span class="current-page-num">{current}</span>
           <span class="page-sep">/</span>
           <span class="total-pages-num">{data.pages.length}</span>
         </div>
+
+        {#if readerSettings.mode === 'paginated'}
+          <button
+            type="button"
+            class="header-page-step-btn"
+            onclick={(e) => {
+              e.stopPropagation();
+              if (readerSettings.pagedDirection === 'rtl') prevPaginatedPage();
+              else nextPaginatedPage();
+            }}
+            disabled={readerSettings.pagedDirection === 'rtl' ? current <= 1 && !prevHref : current >= data.pages.length && !nextHref}
+            aria-label={readerSettings.pagedDirection === 'rtl' ? 'Página anterior' : 'Próxima página'}
+            title={readerSettings.pagedDirection === 'rtl' ? 'Página anterior' : 'Próxima página'}
+          >
+            <ChevronRight size={15} />
+          </button>
+        {/if}
       </div>
     </div>
 
@@ -1188,16 +1554,28 @@
   {#if readerSettings.progressPosition !== 'off'}
     <ReadingProgressBar
       mode={readerSettings.mode}
+      pagedDirection={readerSettings.pagedDirection}
       currentPage={current}
       totalPages={data.pages.length}
       position={readerSettings.progressPosition}
       display={readerSettings.progressDisplay}
       uiVisible={uiVisible}
-      onPageJump={(p) => {
-        current = p;
-        if (readerSettings.mode === 'webtoon') {
-          const el = document.getElementById(`pagina-${p}`);
-          if (el) el.scrollIntoView({ behavior: 'smooth' });
+      onPageJump={(p, opts) => {
+        if (opts?.fromSeek) {
+          seekingGuardUntil = Date.now() + 800;
+        }
+        prioritizePrefetchTarget(p);
+        if (readerSettings.mode === 'paginated') {
+          goToPaginatedPage(p, Boolean(opts?.fromSeek));
+        } else {
+          current = p;
+          if (!opts?.fromSeek) {
+            const el = document.getElementById(`pagina-${p}`);
+            if (el) {
+              const y = el.getBoundingClientRect().top + window.scrollY - 64;
+              window.scrollTo(0, Math.max(0, y));
+            }
+          }
         }
       }}
     />
@@ -1224,55 +1602,52 @@
         {/each}
       </div>
     {:else}
-      <!-- MODE 2: MODO PAGINADO -->
+      <!-- MODE 2: MODO PAGINADO (NO OVERLAID ARROWS; SWIPE + EDGE CLICK + DISCRETE FOOTER) -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
         class="paginated-stage"
         style={readerSettings.fit === 'full' ? 'max-width: 100%;' : `max-width: ${readerSettings.width}px;`}
+        ontouchstart={handlePaginatedTouchStart}
+        ontouchend={handlePaginatedTouchEnd}
       >
         {#if data.pages[current - 1]}
-          <div class="paginated-page-wrap">
-            <ReaderPage
-              page={data.pages[current - 1]}
-              onSeen={handleSeen}
-              eager={true}
-              mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
-            />
-          </div>
+          {#key data.pages[current - 1].position}
+            <div class="paginated-page-wrap">
+              <ReaderPage
+                page={data.pages[current - 1]}
+                onSeen={handleSeen}
+                eager={true}
+                mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
+              />
+            </div>
+          {/key}
         {/if}
 
-        <!-- Paged Controls Navigation Overlay -->
-        <div class="paginated-nav-overlay" class:ui-hidden={!uiVisible}>
+        <nav class="paginated-footer-controls" aria-label="Navegação de páginas">
           <button
             type="button"
-            class="paginated-arrow-btn left"
-            onclick={(e) => {
-              e.stopPropagation();
-              if (readerSettings.pagedDirection === 'rtl') {
-                nextPaginatedPage();
-              } else {
-                prevPaginatedPage();
-              }
-            }}
-            aria-label="Página anterior"
+            class="paginated-foot-btn"
+            onclick={() => prevPaginatedPage()}
+            disabled={current <= 1 && !prevHref}
           >
-            <ChevronLeft size={28} />
+            <ChevronLeft size={16} />
+            <span>{current <= 1 && prevHref ? 'Cap. Anterior' : 'Página Anterior'}</span>
           </button>
+
+          <span class="paginated-foot-indicator">
+            {current} / {data.pages.length}
+          </span>
+
           <button
             type="button"
-            class="paginated-arrow-btn right"
-            onclick={(e) => {
-              e.stopPropagation();
-              if (readerSettings.pagedDirection === 'rtl') {
-                prevPaginatedPage();
-              } else {
-                nextPaginatedPage();
-              }
-            }}
-            aria-label="Próxima página"
+            class="paginated-foot-btn"
+            onclick={() => nextPaginatedPage()}
+            disabled={current >= data.pages.length && !nextHref}
           >
-            <ChevronRight size={28} />
+            <span>{current >= data.pages.length && nextHref ? 'Próx. Capítulo' : 'Próxima Página'}</span>
+            <ChevronRight size={16} />
           </button>
-        </div>
+        </nav>
       </div>
     {/if}
   </main>
@@ -1580,14 +1955,29 @@
       currentPage={current}
       onClose={() => (showSettingsModal = false)}
       onUpdate={(s) => {
+        const prevMode = readerSettings.mode;
+        const prevPreload = readerSettings.preloadMode;
         readerSettings = s;
         saveReaderSettings(s);
+        if (s.mode !== prevMode) {
+          visible.clear();
+          invalidateScrollHeightCache();
+        }
+        if (s.preloadMode !== prevPreload) {
+          updateSlidingWindowPreload(current);
+        }
       }}
       onJumpPage={(p) => {
-        current = p;
-        if (readerSettings.mode === 'webtoon') {
+        prioritizePrefetchTarget(p);
+        if (readerSettings.mode === 'paginated') {
+          goToPaginatedPage(p, true);
+        } else {
+          current = p;
           const el = document.getElementById(`pagina-${p}`);
-          if (el) el.scrollIntoView({ behavior: 'smooth' });
+          if (el) {
+            const y = el.getBoundingClientRect().top + window.scrollY - 64;
+            window.scrollTo(0, Math.max(0, y));
+          }
         }
       }}
     />
@@ -1644,18 +2034,16 @@
     left: 0;
     right: 0;
     height: 62px;
-    background: rgba(7, 8, 14, 0.88);
-    backdrop-filter: blur(24px) saturate(180%);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    background: rgba(7, 8, 14, 0.96);
     border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
     z-index: 80;
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 0 20px;
     padding-top: env(safe-area-inset-top, 0px);
-    transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
   }
 
   .reader-glass-header.ui-hidden {
@@ -1823,7 +2211,31 @@
   .reading-meta-cluster {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+  }
+
+  .header-page-step-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+
+  .header-page-step-btn:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.2);
+    color: #ffffff;
+  }
+
+  .header-page-step-btn:disabled {
+    opacity: 0.3;
+    cursor: default;
   }
 
   .page-counter-pill {
@@ -2043,7 +2455,7 @@
     to { transform: rotate(360deg); }
   }
 
-  /* Responsive header */
+  /* Responsive header (breakpoint 900px; 640px rules consolidated at bottom) */
   @media (max-width: 900px) {
     .btn-back-text,
     .action-btn-text,
@@ -2060,26 +2472,6 @@
 
     .header-center-col {
       gap: 8px;
-    }
-  }
-
-  @media (max-width: 640px) {
-    .reader-glass-header {
-      height: 58px;
-      padding: 0 12px;
-    }
-
-    .header-left-col {
-      max-width: 42%;
-      gap: 8px;
-    }
-
-    .header-work-title {
-      font-size: 12px;
-    }
-
-    .chapter-nav-cluster {
-      display: none;
     }
   }
 
@@ -2114,50 +2506,62 @@
     margin: 0 auto;
     min-height: calc(100vh - 56px);
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
     position: relative;
+    gap: 12px;
+    padding-bottom: 16px;
+    touch-action: pan-y pinch-zoom;
   }
 
   .paginated-page-wrap {
     width: 100%;
   }
 
-  .paginated-nav-overlay {
-    position: fixed;
-    inset: 56px 0 0 0;
-    pointer-events: none;
+  .paginated-footer-controls {
+    width: 100%;
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    padding: 0 16px;
-    transition: opacity 0.25s ease;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    box-sizing: border-box;
   }
 
-  .paginated-nav-overlay.ui-hidden {
-    opacity: 0;
-  }
-
-  .paginated-arrow-btn {
-    pointer-events: auto;
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    background: rgba(6, 7, 12, 0.7);
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    color: #ffffff;
-    display: flex;
+  .paginated-foot-btn {
+    display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 6px;
+    min-height: 38px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #e2e8f0;
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-    transition: all 0.2s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
   }
 
-  .paginated-arrow-btn:hover {
-    background: rgba(168, 85, 247, 0.4);
-    border-color: #a855f7;
-    transform: scale(1.1);
+  .paginated-foot-btn:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.18);
+    border-color: rgba(168, 85, 247, 0.4);
+    color: #ffffff;
+  }
+
+  .paginated-foot-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .paginated-foot-indicator {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
   }
 
   /* --------------------------------------------------------------------------
@@ -2752,7 +3156,7 @@
     z-index: 100;
   }
 
-  /* Mobile responsiveness */
+  /* Consolidated mobile responsiveness (max-width: 640px) */
   @media (max-width: 640px) {
     .reader-glass-header {
       height: 48px;
@@ -2760,7 +3164,7 @@
     }
 
     .header-left-col {
-      max-width: 50%;
+      max-width: 48%;
       gap: 8px;
     }
 
@@ -2768,11 +3172,19 @@
       font-size: 12px;
     }
 
+    .chapter-nav-cluster {
+      display: none;
+    }
+
     .page-counter-pill {
       font-size: 11px;
       padding: 0 8px;
       height: 28px;
       min-width: 50px;
+    }
+
+    .header-page-step-btn {
+      display: none;
     }
 
     .btn-glass-back,
@@ -2785,30 +3197,13 @@
       display: none;
     }
 
+    .paginated-foot-btn {
+      padding: 8px 10px;
+      font-size: 11.5px;
+    }
+
     .compact-completion-card {
       padding: 14px 16px;
-    }
-
-    .next-chapter-core {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 12px;
-    }
-
-    .btn-primary-next {
-      width: 100%;
-      justify-content: center;
-      padding: 12px 18px;
-    }
-
-    .secondary-nav-row {
-      flex-direction: column;
-      width: 100%;
-    }
-
-    .nav-sub-btn {
-      width: 100%;
-      justify-content: center;
     }
 
     .report-left {

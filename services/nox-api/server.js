@@ -1,6 +1,7 @@
 import mediaRoutes from './media.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
 import pg from 'pg';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 
@@ -9,6 +10,20 @@ const API_POOL_MAX = Math.max(2, Math.min(8, Number(process.env.PG_POOL_MAX || 5
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: API_POOL_MAX, idleTimeoutMillis: 30000 });
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 await app.register(cookie, { secret: process.env.COOKIE_SECRET });
+await app.register(rateLimit, {
+  global: true,
+  max: 10000,
+  timeWindow: '1 minute',
+  keyGenerator: (req) => {
+    const peer = String(req.ip || '').trim();
+    const isLoopback = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1' || peer.startsWith('127.');
+    if (isLoopback) {
+      const cfIp = String(req.headers?.['cf-connecting-ip'] || '').split(',')[0].trim();
+      if (cfIp) return cfIp;
+    }
+    return peer || 'desconhecido';
+  },
+});
 await import('./seguranca.js').then((m) => m.default(app));
 
 const COOKIE = 'nox-auth-token';

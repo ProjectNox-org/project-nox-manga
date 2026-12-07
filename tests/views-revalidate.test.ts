@@ -15,8 +15,8 @@ describe('contadores de visualizacao frescos', () => {
     expect(obraPage).toContain("document.visibilityState === 'visible'");
   });
 
-  it('usa um unico URL por midia para nao baixar a mesma capa duas vezes', () => {
-    expect(covers).toContain('return `/media/${trimmed}?v=3`');
+  it('usa URLs canonicas versionadas com largura por variante para evitar downloads duplicados', () => {
+    expect(covers).toContain('coverVariantUrl');
     expect(covers).not.toContain('size=${size}');
   });
 });

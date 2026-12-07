@@ -15,6 +15,7 @@ it('does not break the reader when browser storage is denied', () => {
 });
 it('keeps preferences when storage is available', () => {
   const values = new Map<string, string>();
+  vi.stubGlobal('window', {});
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) || null,
     setItem: (key: string, value: string) => values.set(key, value)

@@ -7,7 +7,7 @@
     RefreshCw
   } from '@lucide/svelte';
   import { isAdultWork, type HomeMode } from '$lib/adult-classification';
-  import { relativeTime } from '$lib/types';
+  import { kindLabels, relativeTime } from '$lib/types';
   import { page } from '$app/state';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
@@ -144,7 +144,7 @@
                 <a href="/obra/{rel.workSlug}" class="work-link" title={titleDecoded}>
                   {titleDecoded}
                 </a>
-                <span class="kind-tag">{rel.kind}</span>
+                <span class="kind-tag">{kindLabels[rel.kind] || rel.kind || 'Mangá'}</span>
               </div>
 
               <!-- Relative Update Time -->
@@ -298,19 +298,20 @@
     display: flex;
     align-items: center;
     gap: 1rem;
-    padding: 0.85rem 1.1rem;
-    background: #0d101d;
+    padding: 0.85rem 1.05rem;
+    background: #0d101a;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-    min-height: 108px;
+    min-height: 112px;
     width: 100%;
+    min-width: 0;
     box-sizing: border-box;
   }
 
   .release-row-card:hover {
     background: rgba(18, 22, 36, 0.95);
-    border-color: rgba(167, 139, 250, 0.35);
+    border-color: rgba(181, 154, 245, 0.38);
     box-shadow:
       0 10px 28px -6px rgba(0, 0, 0, 0.75),
       0 0 16px -2px rgba(124, 58, 237, 0.18);
@@ -325,12 +326,12 @@
 
   .thumb-wrap {
     position: relative;
-    width: 66px;
-    height: 92px;
-    aspect-ratio: 66 / 92;
+    width: 68px;
+    height: auto;
+    aspect-ratio: 5 / 7;
     border-radius: 9px;
     overflow: hidden;
-    background: #111422;
+    background: #0f111c;
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
   }
@@ -353,11 +354,12 @@
     left: 4px;
     background: #dc2626;
     color: #ffffff;
-    font-size: 8px;
-    font-weight: 850;
-    padding: 1px 4px;
-    border-radius: 3px;
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 5px;
+    border-radius: 4px;
     letter-spacing: 0.04em;
+    box-shadow: 0 2px 8px rgba(220, 38, 38, 0.55);
     z-index: 2;
   }
 
@@ -400,20 +402,21 @@
   }
 
   .work-link:hover {
-    color: #a78bfa;
+    color: #b59af5;
   }
 
   .kind-tag {
-    font-size: 0.65rem;
-    font-weight: 800;
-    letter-spacing: 0.05em;
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
-    color: #d8b4fe;
-    background: rgba(181, 154, 245, 0.12);
-    border: 1px solid rgba(181, 154, 245, 0.25);
-    padding: 1px 5px;
-    border-radius: 4px;
+    color: #dfc28d;
+    background: rgba(223, 194, 141, 0.1);
+    border: 1px solid rgba(223, 194, 141, 0.3);
+    padding: 2px 6px;
+    border-radius: 5px;
     flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .timestamp-box {
@@ -521,9 +524,9 @@
 
     .thumb-wrap {
       width: 72px;
-      height: 104px;
+      height: auto;
       min-width: 72px;
-      aspect-ratio: 72 / 104;
+      aspect-ratio: 5 / 7;
       border-radius: 10px;
     }
 
@@ -544,8 +547,10 @@
     }
 
     .work-link {
-      font-size: 1rem;
-      font-weight: 800;
+      flex: 1 1 140px;
+      min-width: 0;
+      font-size: 0.96rem;
+      font-weight: 750;
       line-height: 1.32;
       white-space: normal;
       display: -webkit-box;
@@ -554,10 +559,11 @@
       -webkit-box-orient: vertical;
       overflow: hidden;
       word-break: break-word;
+      overflow-wrap: anywhere;
     }
 
     .kind-tag {
-      font-size: 0.68rem;
+      font-size: 10px;
       padding: 2px 6px;
     }
 
@@ -582,9 +588,9 @@
 
   @media (max-width: 380px) {
     .thumb-wrap {
-      width: 66px;
-      height: 94px;
-      min-width: 66px;
+      width: 64px;
+      height: auto;
+      min-width: 64px;
     }
 
     .work-link {

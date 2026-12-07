@@ -4211,6 +4211,8 @@ export const actions: Actions = {
           deepLink: editDeepLink,
           contextType: 'CHAT',
           mentionsData: editMentionsData,
+          isEdit: true,
+          skipEmail: true,
           platform
         });
       }
@@ -4231,7 +4233,7 @@ export const actions: Actions = {
     const paramsList: any[] = scanId ? [messageId, locals.user.id, scanId] : [messageId, locals.user.id];
     const scanScopeClause = scanId ? ' AND message.scan_id = $3' : '';
 
-    const result = await executePostgresSql(
+    const result = await executePostgresSql<{ scan_id: string; channel_id: string }>(
       `UPDATE public.scan_messages message
        SET deleted_at = now(), content = '[mensagem removida]'
        WHERE message.id = $1
@@ -4243,11 +4245,27 @@ export const actions: Actions = {
              AND caller.user_id = $2
              AND COALESCE(caller.hidden_by_admin, false) = false
              AND (message.user_id = $2 OR caller.role IN ('OWNER', 'ADMIN', 'MANAGER'))
-         )`,
+         )
+       RETURNING message.scan_id, message.channel_id`,
       paramsList,
       platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Mensagem inexistente ou sem permissão.' });
+    const deletedRow = result.rows[0];
+    if (deletedRow?.scan_id) {
+      await import('$lib/server/scan-notifications')
+        .then((mod) =>
+          mod.syncScanMessageNotificationPreviews?.({
+            scanId: deletedRow.scan_id,
+            messageId,
+            channelId: deletedRow.channel_id,
+            body: 'Mensagem removida',
+            isDeleted: true,
+            platform
+          })
+        )
+        .catch(() => {});
+    }
     const data = { deleted: true };
     return { success: true, messageDeleted: true, data };
   },

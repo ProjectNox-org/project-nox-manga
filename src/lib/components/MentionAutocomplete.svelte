@@ -43,26 +43,27 @@
 
   // Highlight query match in text
   function getHighlightedParts(text: string, query: string): Array<{ text: string; isMatch: boolean }> {
-    if (!text) return [];
-    if (!query) return [{ text, isMatch: false }];
+    const normalized = (text || '').normalize('NFC');
+    if (!normalized) return [];
+    if (!query) return [{ text: normalized, isMatch: false }];
 
-    const foldedText = foldAccents(text);
+    const foldedText = foldAccents(normalized);
     const foldedQuery = foldAccents(query);
     const startIdx = foldedText.indexOf(foldedQuery);
 
     if (startIdx === -1) {
-      return [{ text, isMatch: false }];
+      return [{ text: normalized, isMatch: false }];
     }
 
-    const endIdx = startIdx + query.length;
+    const endIdx = Math.min(normalized.length, startIdx + foldedQuery.length);
     const parts: Array<{ text: string; isMatch: boolean }> = [];
 
     if (startIdx > 0) {
-      parts.push({ text: text.slice(0, startIdx), isMatch: false });
+      parts.push({ text: normalized.slice(0, startIdx), isMatch: false });
     }
-    parts.push({ text: text.slice(startIdx, endIdx), isMatch: true });
-    if (endIdx < text.length) {
-      parts.push({ text: text.slice(endIdx), isMatch: false });
+    parts.push({ text: normalized.slice(startIdx, endIdx), isMatch: true });
+    if (endIdx < normalized.length) {
+      parts.push({ text: normalized.slice(endIdx), isMatch: false });
     }
 
     return parts;
@@ -199,7 +200,7 @@
   }
 
   export function selectCandidate(cand: any) {
-    if (!cand) return;
+    if (!cand || !showMenu) return;
     const text = value;
     const cursor = textareaEl?.selectionStart ?? text.length;
     const textBeforeCursor = text.slice(0, cursor);
@@ -212,7 +213,7 @@
       const insertText = `@${username} `;
       value = before + insertText + after;
 
-      // Track structured metadata
+      // Track structured metadata with immutable user identity and profile permalink
       const existingIdx = trackedMentions.findIndex(t => t.id === cand.id);
       if (existingIdx === -1) {
         trackedMentions = [...trackedMentions, {
@@ -221,7 +222,8 @@
           target_user_id: cand.type === 'user' ? cand.id : null,
           target_role_id: cand.type === 'position' ? cand.id : null,
           label: `@${username}`,
-          username
+          username,
+          profileUrl: cand.profileUrl || (cand.type === 'user' && username ? `/u/${encodeURIComponent(username)}` : null)
         }];
       }
       ontrackedchange(trackedMentions);
@@ -309,7 +311,7 @@
             <div class="cand-info">
               <div class="cand-display-row">
                 <span class="cand-display-name">
-                  {#each getHighlightedParts(cand.display_name || cand.username || '', currentQuery) as part}
+                  {#each getHighlightedParts(cand.display_name || cand.username || '', currentQuery) as part, partIdx (`dn-${partIdx}`)}
                     {#if part.isMatch}
                       <mark class="mention-query-highlight">{part.text}</mark>
                     {:else}
@@ -320,7 +322,7 @@
               </div>
               <div class="cand-handle-row">
                 <span class="cand-username">
-                  {#each getHighlightedParts('@' + (cand.username || cand.label.replace(/^@/, '')), currentQuery) as part}
+                  {#each getHighlightedParts('@' + (cand.username || cand.label.replace(/^@/, '')), currentQuery) as part, partIdx (`un-${partIdx}`)}
                     {#if part.isMatch}
                       <mark class="mention-query-highlight">{part.text}</mark>
                     {:else}
@@ -543,9 +545,9 @@
 
   @media (max-width: 640px) {
     .mention-autocomplete-menu {
-      max-width: 100%;
-      left: 4px;
-      right: 4px;
+      max-width: calc(100vw - 24px);
+      left: 0;
+      right: 0;
     }
 
     .mention-candidate-item {

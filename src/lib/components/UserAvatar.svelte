@@ -1,6 +1,7 @@
 <script lang="ts">
   import { avatarCropStyle } from '$lib/avatar';
   import { getFrameConfig } from '$lib/frame-config';
+  import { gifPerf } from '$lib/actions/gif-perf';
   type AvatarUser = {
     id?: string | null;
     avatar_id?: string | null;
@@ -367,6 +368,7 @@
         style={cropStyle}
         loading={loading}
         use:handleImgError
+        use:gifPerf
       />
     {:else}
       <span class="avatar-fallback" style="font-size: {Math.max(12, Math.round(size * 0.42))}px;">
@@ -390,6 +392,7 @@
         alt=""
         class="avatar-custom-frame-asset"
         style="object-fit: {resolvedFrameFit};"
+        use:gifPerf
       />
     </div>
   {:else if parsedFrameId}
@@ -426,7 +429,7 @@
         </svg>
       {:else if resolvedFrameKey === 'katana'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-katana" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-katana-base" stroke="#e2e8f0" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #e2e8f0)"/>
+          <circle cx="50" cy="50" r="39" class="ring-katana-base" stroke="#e2e8f0" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-katana-pulse" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M50,4 Q70,25 96,50" stroke="#e2e8f0" stroke-width="2.5" fill="none"/>
           <path d="M50,96 Q30,75 4,50" stroke="#e2e8f0" stroke-width="2.5" fill="none"/>
@@ -435,7 +438,7 @@
 
       {:else if resolvedFrameKey === 'infdragon'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-infdragon" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-infdragon-base" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #ef4444)"/>
+          <circle cx="50" cy="50" r="39" class="ring-infdragon-base" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-infdragon-pulse" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M25,28 Q10,5 28,2" stroke="#ef4444" stroke-width="3.5" fill="none" stroke-linecap="round"/>
           <path d="M75,28 Q90,5 72,2" stroke="#ef4444" stroke-width="3.5" fill="none" stroke-linecap="round"/>
@@ -444,10 +447,10 @@
 
       {:else if resolvedFrameKey === 'clockwork'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-clockwork" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-clockwork-base" stroke="#f59e0b" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #f59e0b)"/>
+          <circle cx="50" cy="50" r="39" class="ring-clockwork-base" stroke="#f59e0b" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-clockwork-pulse" stroke="#78350f" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-clockwork">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#78350f" filter="drop-shadow(0 0 4px #78350f)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#78350f"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#78350f"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#f59e0b"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#f59e0b"/>
@@ -456,10 +459,10 @@
 
       {:else if resolvedFrameKey === 'leviathan'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-leviathan" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-leviathan-base" stroke="#06b6d4" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #06b6d4)"/>
+          <circle cx="50" cy="50" r="39" class="ring-leviathan-base" stroke="#06b6d4" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-leviathan-pulse" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-leviathan">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#0284c7" filter="drop-shadow(0 0 4px #0284c7)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#0284c7"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#0284c7"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#06b6d4"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#06b6d4"/>
@@ -468,10 +471,10 @@
 
       {:else if resolvedFrameKey === 'alchemouroboros'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-alchemouroboros" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-alchemouroboros-base" stroke="#10b981" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #10b981)"/>
+          <circle cx="50" cy="50" r="39" class="ring-alchemouroboros-base" stroke="#10b981" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-alchemouroboros-pulse" stroke="#6366f1" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-alchemouroboros">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#6366f1" filter="drop-shadow(0 0 4px #6366f1)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#6366f1"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#6366f1"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#10b981"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#10b981"/>
@@ -480,7 +483,7 @@
 
       {:else if resolvedFrameKey === 'halodivinus'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-halodivinus" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-halodivinus-base" stroke="#fbbf24" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #fbbf24)"/>
+          <circle cx="50" cy="50" r="39" class="ring-halodivinus-base" stroke="#fbbf24" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-halodivinus-pulse" stroke="#ffffff" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <polygon points="50,4 58,16 68,8 64,24 36,24 32,8 42,16" fill="#fbbf24" stroke="#ffffff" stroke-width="1"/>
           <circle cx="50" cy="94" r="3.5" fill="#ffffff"/>
@@ -488,10 +491,10 @@
 
       {:else if resolvedFrameKey === 'blackrose'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-blackrose" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-blackrose-base" stroke="#9f1239" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #9f1239)"/>
+          <circle cx="50" cy="50" r="39" class="ring-blackrose-base" stroke="#9f1239" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-blackrose-pulse" stroke="#1e1b4b" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-blackrose">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#1e1b4b" filter="drop-shadow(0 0 4px #1e1b4b)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#1e1b4b"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#1e1b4b"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#9f1239"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#9f1239"/>
@@ -500,10 +503,10 @@
 
       {:else if resolvedFrameKey === 'nanotech'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-nanotech" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-nanotech-base" stroke="#0284c7" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #0284c7)"/>
+          <circle cx="50" cy="50" r="39" class="ring-nanotech-base" stroke="#0284c7" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-nanotech-pulse" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-nanotech">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#38bdf8"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#0284c7"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#0284c7"/>
@@ -512,10 +515,10 @@
 
       {:else if resolvedFrameKey === 'stormconductor'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-stormconductor" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-stormconductor-base" stroke="#818cf8" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #818cf8)"/>
+          <circle cx="50" cy="50" r="39" class="ring-stormconductor-base" stroke="#818cf8" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-stormconductor-pulse" stroke="#c084fc" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-stormconductor">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#c084fc" filter="drop-shadow(0 0 4px #c084fc)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#c084fc"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#c084fc"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#818cf8"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#818cf8"/>
@@ -524,10 +527,10 @@
 
       {:else if resolvedFrameKey === 'amethystcluster'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-amethystcluster" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-amethystcluster-base" stroke="#a855f7" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #a855f7)"/>
+          <circle cx="50" cy="50" r="39" class="ring-amethystcluster-base" stroke="#a855f7" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-amethystcluster-pulse" stroke="#7c3aed" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-amethystcluster">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#7c3aed" filter="drop-shadow(0 0 4px #7c3aed)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#7c3aed"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#7c3aed"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#a855f7"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#a855f7"/>
@@ -536,28 +539,28 @@
 
       {:else if resolvedFrameKey === 'vampirelord'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-vampirelord" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-vampirelord-base" stroke="#881337" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #881337)"/>
+          <circle cx="50" cy="50" r="39" class="ring-vampirelord-base" stroke="#881337" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-vampirelord-pulse" stroke="#e11d48" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M12,45 C2,25 25,15 45,35" stroke="#881337" stroke-width="2" fill="none" opacity="0.9"/>
           <path d="M88,45 C98,25 75,15 55,35" stroke="#881337" stroke-width="2" fill="none" opacity="0.9"/>
-          <circle cx="50" cy="8" r="3.5" fill="#e11d48" filter="drop-shadow(0 0 6px #e11d48)"/>
+          <circle cx="50" cy="8" r="3.5" fill="#e11d48"/>
         </svg>
 
       {:else if resolvedFrameKey === 'solarphoenix'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-solarphoenix" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-solarphoenix-base" stroke="#f97316" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #f97316)"/>
+          <circle cx="50" cy="50" r="39" class="ring-solarphoenix-base" stroke="#f97316" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-solarphoenix-pulse" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M12,45 C2,25 25,15 45,35" stroke="#f97316" stroke-width="2" fill="none" opacity="0.9"/>
           <path d="M88,45 C98,25 75,15 55,35" stroke="#f97316" stroke-width="2" fill="none" opacity="0.9"/>
-          <circle cx="50" cy="8" r="3.5" fill="#fbbf24" filter="drop-shadow(0 0 6px #fbbf24)"/>
+          <circle cx="50" cy="8" r="3.5" fill="#fbbf24"/>
         </svg>
 
       {:else if resolvedFrameKey === 'cyberoverdrive'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-cyberoverdrive" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-cyberoverdrive-base" stroke="#10b981" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #10b981)"/>
+          <circle cx="50" cy="50" r="39" class="ring-cyberoverdrive-base" stroke="#10b981" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-cyberoverdrive-pulse" stroke="#06b6d4" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-cyberoverdrive">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4" filter="drop-shadow(0 0 4px #06b6d4)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#06b6d4"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#10b981"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#10b981"/>
@@ -566,10 +569,10 @@
 
       {:else if resolvedFrameKey === 'runicring'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-runicring" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-runicring-base" stroke="#38bdf8" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #38bdf8)"/>
+          <circle cx="50" cy="50" r="39" class="ring-runicring-base" stroke="#38bdf8" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-runicring-pulse" stroke="#6366f1" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-runicring">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#6366f1" filter="drop-shadow(0 0 4px #6366f1)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#6366f1"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#6366f1"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#38bdf8"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#38bdf8"/>
@@ -578,10 +581,10 @@
 
       {:else if resolvedFrameKey === 'frostglacier'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-frostglacier" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-frostglacier-base" stroke="#38bdf8" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #38bdf8)"/>
+          <circle cx="50" cy="50" r="39" class="ring-frostglacier-base" stroke="#38bdf8" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-frostglacier-pulse" stroke="#e0f2fe" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-frostglacier">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#e0f2fe" filter="drop-shadow(0 0 4px #e0f2fe)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#e0f2fe"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#e0f2fe"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#38bdf8"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#38bdf8"/>
@@ -590,10 +593,10 @@
 
       {:else if resolvedFrameKey === 'tribalshaman'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-tribalshaman" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-tribalshaman-base" stroke="#ea580c" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #ea580c)"/>
+          <circle cx="50" cy="50" r="39" class="ring-tribalshaman-base" stroke="#ea580c" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-tribalshaman-pulse" stroke="#eab308" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-tribalshaman">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#eab308" filter="drop-shadow(0 0 4px #eab308)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#eab308"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#eab308"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#ea580c"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#ea580c"/>
@@ -602,10 +605,10 @@
 
       {:else if resolvedFrameKey === 'andromeda'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-andromeda" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-andromeda-base" stroke="#c084fc" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #c084fc)"/>
+          <circle cx="50" cy="50" r="39" class="ring-andromeda-base" stroke="#c084fc" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-andromeda-pulse" stroke="#ec4899" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-andromeda">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#ec4899" filter="drop-shadow(0 0 4px #ec4899)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#ec4899"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#ec4899"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#c084fc"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#c084fc"/>
@@ -614,19 +617,19 @@
 
       {:else if resolvedFrameKey === 'sixseraph'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-sixseraph" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-sixseraph-base" stroke="#fbbf24" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #fbbf24)"/>
+          <circle cx="50" cy="50" r="39" class="ring-sixseraph-base" stroke="#fbbf24" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-sixseraph-pulse" stroke="#ffffff" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M12,45 C2,25 25,15 45,35" stroke="#fbbf24" stroke-width="2" fill="none" opacity="0.9"/>
           <path d="M88,45 C98,25 75,15 55,35" stroke="#fbbf24" stroke-width="2" fill="none" opacity="0.9"/>
-          <circle cx="50" cy="8" r="3.5" fill="#ffffff" filter="drop-shadow(0 0 6px #ffffff)"/>
+          <circle cx="50" cy="8" r="3.5" fill="#ffffff"/>
         </svg>
 
       {:else if resolvedFrameKey === 'valkspear'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-valkspear" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-valkspear-base" stroke="#94a3b8" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #94a3b8)"/>
+          <circle cx="50" cy="50" r="39" class="ring-valkspear-base" stroke="#94a3b8" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-valkspear-pulse" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-valkspear">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#38bdf8"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#94a3b8"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#94a3b8"/>
@@ -635,10 +638,10 @@
 
       {:else if resolvedFrameKey === 'astrolabe'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-astrolabe" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-astrolabe-base" stroke="#d97706" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #d97706)"/>
+          <circle cx="50" cy="50" r="39" class="ring-astrolabe-base" stroke="#d97706" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-astrolabe-pulse" stroke="#fde047" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-astrolabe">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#fde047" filter="drop-shadow(0 0 4px #fde047)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#fde047"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#fde047"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#d97706"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#d97706"/>
@@ -647,10 +650,10 @@
 
       {:else if resolvedFrameKey === 'dragonouroboros'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-dragonouroboros" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-dragonouroboros-base" stroke="#059669" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #059669)"/>
+          <circle cx="50" cy="50" r="39" class="ring-dragonouroboros-base" stroke="#059669" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-dragonouroboros-pulse" stroke="#10b981" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-dragonouroboros">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#10b981" filter="drop-shadow(0 0 4px #10b981)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#10b981"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#10b981"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#059669"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#059669"/>
@@ -659,10 +662,10 @@
 
       {:else if resolvedFrameKey === 'blacksun'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-blacksun" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-blacksun-base" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #ef4444)"/>
+          <circle cx="50" cy="50" r="39" class="ring-blacksun-base" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-blacksun-pulse" stroke="#171717" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-blacksun">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#171717" filter="drop-shadow(0 0 4px #171717)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#171717"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#171717"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#ef4444"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#ef4444"/>
@@ -671,10 +674,10 @@
 
       {:else if resolvedFrameKey === 'toxichazard'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-toxichazard" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-toxichazard-base" stroke="#84cc16" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #84cc16)"/>
+          <circle cx="50" cy="50" r="39" class="ring-toxichazard-base" stroke="#84cc16" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-toxichazard-pulse" stroke="#eab308" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-toxichazard">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#eab308" filter="drop-shadow(0 0 4px #eab308)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#eab308"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#eab308"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#84cc16"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#84cc16"/>
@@ -683,10 +686,10 @@
 
       {:else if resolvedFrameKey === 'eldritch'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-eldritch" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-eldritch-base" stroke="#701a75" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #701a75)"/>
+          <circle cx="50" cy="50" r="39" class="ring-eldritch-base" stroke="#701a75" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-eldritch-pulse" stroke="#a21caf" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-eldritch">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#a21caf" filter="drop-shadow(0 0 4px #a21caf)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#a21caf"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#a21caf"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#701a75"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#701a75"/>
@@ -695,7 +698,7 @@
 
       {:else if resolvedFrameKey === 'imperialmonarch'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-imperialmonarch" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-imperialmonarch-base" stroke="#eab308" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #eab308)"/>
+          <circle cx="50" cy="50" r="39" class="ring-imperialmonarch-base" stroke="#eab308" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-imperialmonarch-pulse" stroke="#fef08a" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <polygon points="50,4 58,16 68,8 64,24 36,24 32,8 42,16" fill="#eab308" stroke="#fef08a" stroke-width="1"/>
           <circle cx="50" cy="94" r="3.5" fill="#fef08a"/>
@@ -703,10 +706,10 @@
 
       {:else if resolvedFrameKey === 'enchantedflora'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-enchantedflora" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-enchantedflora-base" stroke="#ec4899" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #ec4899)"/>
+          <circle cx="50" cy="50" r="39" class="ring-enchantedflora-base" stroke="#ec4899" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-enchantedflora-pulse" stroke="#10b981" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-enchantedflora">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#10b981" filter="drop-shadow(0 0 4px #10b981)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#10b981"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#10b981"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#ec4899"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#ec4899"/>
@@ -715,10 +718,10 @@
 
       {:else if resolvedFrameKey === 'meteorring'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-meteorring" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-meteorring-base" stroke="#f97316" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #f97316)"/>
+          <circle cx="50" cy="50" r="39" class="ring-meteorring-base" stroke="#f97316" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-meteorring-pulse" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-meteorring">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#dc2626" filter="drop-shadow(0 0 4px #dc2626)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#dc2626"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#dc2626"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#f97316"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#f97316"/>
@@ -727,10 +730,10 @@
 
       {:else if resolvedFrameKey === 'bindingchains'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-bindingchains" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-bindingchains-base" stroke="#8b5cf6" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #8b5cf6)"/>
+          <circle cx="50" cy="50" r="39" class="ring-bindingchains-base" stroke="#8b5cf6" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-bindingchains-pulse" stroke="#c084fc" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-bindingchains">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#c084fc" filter="drop-shadow(0 0 4px #c084fc)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#c084fc"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#c084fc"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#8b5cf6"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#8b5cf6"/>
@@ -739,10 +742,10 @@
 
       {:else if resolvedFrameKey === 'stargate'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-stargate" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-stargate-base" stroke="#0ea5e9" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #0ea5e9)"/>
+          <circle cx="50" cy="50" r="39" class="ring-stargate-base" stroke="#0ea5e9" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-stargate-pulse" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-stargate">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#38bdf8"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#0ea5e9"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#0ea5e9"/>
@@ -751,10 +754,10 @@
 
       {:else if resolvedFrameKey === 'prismrefraction'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-prismrefraction" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-prismrefraction-base" stroke="#ec4899" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #ec4899)"/>
+          <circle cx="50" cy="50" r="39" class="ring-prismrefraction-base" stroke="#ec4899" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-prismrefraction-pulse" stroke="#06b6d4" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-prismrefraction">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4" filter="drop-shadow(0 0 4px #06b6d4)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#06b6d4"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#ec4899"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#ec4899"/>
@@ -763,10 +766,10 @@
 
       {:else if resolvedFrameKey === 'darkmatter'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-darkmatter" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-darkmatter-base" stroke="#581c87" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #581c87)"/>
+          <circle cx="50" cy="50" r="39" class="ring-darkmatter-base" stroke="#581c87" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-darkmatter-pulse" stroke="#9333ea" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-darkmatter">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#9333ea" filter="drop-shadow(0 0 4px #9333ea)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#9333ea"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#9333ea"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#581c87"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#581c87"/>
@@ -775,10 +778,10 @@
 
       {:else if resolvedFrameKey === 'spartanaegis'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-spartanaegis" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-spartanaegis-base" stroke="#b45309" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #b45309)"/>
+          <circle cx="50" cy="50" r="39" class="ring-spartanaegis-base" stroke="#b45309" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-spartanaegis-pulse" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-spartanaegis">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#f59e0b" filter="drop-shadow(0 0 4px #f59e0b)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#f59e0b"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#f59e0b"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#b45309"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#b45309"/>
@@ -787,10 +790,10 @@
 
       {:else if resolvedFrameKey === 'bloodmoon'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-bloodmoon" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-bloodmoon-base" stroke="#991b1b" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #991b1b)"/>
+          <circle cx="50" cy="50" r="39" class="ring-bloodmoon-base" stroke="#991b1b" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-bloodmoon-pulse" stroke="#f43f5e" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-bloodmoon">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#f43f5e" filter="drop-shadow(0 0 4px #f43f5e)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#f43f5e"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#f43f5e"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#991b1b"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#991b1b"/>
@@ -799,10 +802,10 @@
 
       {:else if resolvedFrameKey === 'graillight'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-graillight" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-graillight-base" stroke="#facc15" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #facc15)"/>
+          <circle cx="50" cy="50" r="39" class="ring-graillight-base" stroke="#facc15" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-graillight-pulse" stroke="#ffffff" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-graillight">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#ffffff" filter="drop-shadow(0 0 4px #ffffff)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#ffffff"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#ffffff"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#facc15"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#facc15"/>
@@ -811,10 +814,10 @@
 
       {:else if resolvedFrameKey === 'sentineldone'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-sentineldone" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-sentineldone-base" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #ef4444)"/>
+          <circle cx="50" cy="50" r="39" class="ring-sentineldone-base" stroke="#ef4444" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-sentineldone-pulse" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-sentineldone">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#0284c7" filter="drop-shadow(0 0 4px #0284c7)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#0284c7"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#0284c7"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#ef4444"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#ef4444"/>
@@ -823,10 +826,10 @@
 
       {:else if resolvedFrameKey === 'zenlotus'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-zenlotus" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-zenlotus-base" stroke="#f472b6" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #f472b6)"/>
+          <circle cx="50" cy="50" r="39" class="ring-zenlotus-base" stroke="#f472b6" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-zenlotus-pulse" stroke="#c084fc" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-zenlotus">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#c084fc" filter="drop-shadow(0 0 4px #c084fc)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#c084fc"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#c084fc"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#f472b6"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#f472b6"/>
@@ -835,10 +838,10 @@
 
       {:else if resolvedFrameKey === 'arachneweb'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-arachneweb" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-arachneweb-base" stroke="#cbd5e1" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #cbd5e1)"/>
+          <circle cx="50" cy="50" r="39" class="ring-arachneweb-base" stroke="#cbd5e1" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-arachneweb-pulse" stroke="#64748b" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-arachneweb">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#64748b" filter="drop-shadow(0 0 4px #64748b)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#64748b"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#64748b"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#cbd5e1"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#cbd5e1"/>
@@ -847,10 +850,10 @@
 
       {:else if resolvedFrameKey === 'hellchains'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-hellchains" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-hellchains-base" stroke="#dc2626" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #dc2626)"/>
+          <circle cx="50" cy="50" r="39" class="ring-hellchains-base" stroke="#dc2626" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-hellchains-pulse" stroke="#f97316" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-hellchains">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#f97316" filter="drop-shadow(0 0 4px #f97316)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#f97316"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#f97316"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#dc2626"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#dc2626"/>
@@ -859,10 +862,10 @@
 
       {:else if resolvedFrameKey === 'supernovaring'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-supernovaring" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-supernovaring-base" stroke="#fbbf24" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #fbbf24)"/>
+          <circle cx="50" cy="50" r="39" class="ring-supernovaring-base" stroke="#fbbf24" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-supernovaring-pulse" stroke="#f43f5e" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-supernovaring">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#f43f5e" filter="drop-shadow(0 0 4px #f43f5e)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#f43f5e"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#f43f5e"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#fbbf24"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#fbbf24"/>
@@ -871,10 +874,10 @@
 
       {:else if resolvedFrameKey === 'timeweaver'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-timeweaver" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-timeweaver-base" stroke="#d97706" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #d97706)"/>
+          <circle cx="50" cy="50" r="39" class="ring-timeweaver-base" stroke="#d97706" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-timeweaver-pulse" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-timeweaver">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#38bdf8"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#d97706"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#d97706"/>
@@ -883,10 +886,10 @@
 
       {:else if resolvedFrameKey === 'desertmirage'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-desertmirage" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-desertmirage-base" stroke="#eab308" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #eab308)"/>
+          <circle cx="50" cy="50" r="39" class="ring-desertmirage-base" stroke="#eab308" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-desertmirage-pulse" stroke="#06b6d4" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-desertmirage">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4" filter="drop-shadow(0 0 4px #06b6d4)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#06b6d4"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#eab308"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#eab308"/>
@@ -895,10 +898,10 @@
 
       {:else if resolvedFrameKey === 'krakenabyss'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-krakenabyss" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-krakenabyss-base" stroke="#0284c7" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #0284c7)"/>
+          <circle cx="50" cy="50" r="39" class="ring-krakenabyss-base" stroke="#0284c7" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-krakenabyss-pulse" stroke="#06b6d4" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-krakenabyss">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4" filter="drop-shadow(0 0 4px #06b6d4)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#06b6d4"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#0284c7"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#0284c7"/>
@@ -907,10 +910,10 @@
 
       {:else if resolvedFrameKey === 'teslaglobe'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-teslaglobe" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-teslaglobe-base" stroke="#a855f7" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #a855f7)"/>
+          <circle cx="50" cy="50" r="39" class="ring-teslaglobe-base" stroke="#a855f7" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-teslaglobe-pulse" stroke="#38bdf8" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-teslaglobe">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8" filter="drop-shadow(0 0 4px #38bdf8)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#38bdf8"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#38bdf8"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#a855f7"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#a855f7"/>
@@ -919,10 +922,10 @@
 
       {:else if resolvedFrameKey === 'archangelfeather'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-archangelfeather" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-archangelfeather-base" stroke="#e2e8f0" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #e2e8f0)"/>
+          <circle cx="50" cy="50" r="39" class="ring-archangelfeather-base" stroke="#e2e8f0" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-archangelfeather-pulse" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-archangelfeather">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#fbbf24" filter="drop-shadow(0 0 4px #fbbf24)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#fbbf24"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#fbbf24"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#e2e8f0"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#e2e8f0"/>
@@ -931,7 +934,7 @@
 
       {:else if resolvedFrameKey === 'demonhorns'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-demonhorns" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-demonhorns-base" stroke="#b91c1c" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #b91c1c)"/>
+          <circle cx="50" cy="50" r="39" class="ring-demonhorns-base" stroke="#b91c1c" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-demonhorns-pulse" stroke="#7f1d1d" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M25,28 Q10,5 28,2" stroke="#b91c1c" stroke-width="3.5" fill="none" stroke-linecap="round"/>
           <path d="M75,28 Q90,5 72,2" stroke="#b91c1c" stroke-width="3.5" fill="none" stroke-linecap="round"/>
@@ -940,10 +943,10 @@
 
       {:else if resolvedFrameKey === 'motherboard'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-motherboard" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-motherboard-base" stroke="#10b981" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #10b981)"/>
+          <circle cx="50" cy="50" r="39" class="ring-motherboard-base" stroke="#10b981" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-motherboard-pulse" stroke="#06b6d4" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-motherboard">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4" filter="drop-shadow(0 0 4px #06b6d4)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#06b6d4"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#06b6d4"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#10b981"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#10b981"/>
@@ -952,10 +955,10 @@
 
       {:else if resolvedFrameKey === 'galaxyvortex'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-galaxyvortex" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-galaxyvortex-base" stroke="#8b5cf6" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #8b5cf6)"/>
+          <circle cx="50" cy="50" r="39" class="ring-galaxyvortex-base" stroke="#8b5cf6" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-galaxyvortex-pulse" stroke="#ec4899" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-galaxyvortex">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#ec4899" filter="drop-shadow(0 0 4px #ec4899)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#ec4899"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#ec4899"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#8b5cf6"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#8b5cf6"/>
@@ -964,19 +967,19 @@
 
       {:else if resolvedFrameKey === 'fairywings'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-fairywings" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-fairywings-base" stroke="#34d399" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #34d399)"/>
+          <circle cx="50" cy="50" r="39" class="ring-fairywings-base" stroke="#34d399" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-fairywings-pulse" stroke="#f472b6" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <path d="M12,45 C2,25 25,15 45,35" stroke="#34d399" stroke-width="2" fill="none" opacity="0.9"/>
           <path d="M88,45 C98,25 75,15 55,35" stroke="#34d399" stroke-width="2" fill="none" opacity="0.9"/>
-          <circle cx="50" cy="8" r="3.5" fill="#f472b6" filter="drop-shadow(0 0 6px #f472b6)"/>
+          <circle cx="50" cy="8" r="3.5" fill="#f472b6"/>
         </svg>
 
       {:else if resolvedFrameKey === 'sovereignwyrm'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-sovereignwyrm" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-sovereignwyrm-base" stroke="#eab308" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #eab308)"/>
+          <circle cx="50" cy="50" r="39" class="ring-sovereignwyrm-base" stroke="#eab308" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-sovereignwyrm-pulse" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-sovereignwyrm">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#dc2626" filter="drop-shadow(0 0 4px #dc2626)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#dc2626"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#dc2626"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#eab308"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#eab308"/>
@@ -985,10 +988,10 @@
 
       {:else if resolvedFrameKey === 'noxsingularity'}
         <svg viewBox="0 0 100 100" class="frame-svg frame-svg-noxsingularity" aria-hidden="true">
-          <circle cx="50" cy="50" r="39" class="ring-noxsingularity-base" stroke="#8b5cf6" stroke-width="2.5" fill="none" opacity="0.85" filter="drop-shadow(0 0 6px #8b5cf6)"/>
+          <circle cx="50" cy="50" r="39" class="ring-noxsingularity-base" stroke="#8b5cf6" stroke-width="2.5" fill="none" opacity="0.85"/>
           <circle cx="50" cy="50" r="42" class="ring-noxsingularity-pulse" stroke="#3b82f6" stroke-width="1.2" stroke-dasharray="6,4" fill="none" opacity="0.9"/>
           <g class="nodes-noxsingularity">
-            <polygon points="50,4 53,9 50,14 47,9" fill="#3b82f6" filter="drop-shadow(0 0 4px #3b82f6)"/>
+            <polygon points="50,4 53,9 50,14 47,9" fill="#3b82f6"/>
             <polygon points="50,86 53,91 50,96 47,91" fill="#3b82f6"/>
             <polygon points="4,50 9,53 14,50 9,47" fill="#8b5cf6"/>
             <polygon points="86,50 91,53 96,50 91,47" fill="#8b5cf6"/>
@@ -1407,7 +1410,7 @@
           <path d="M76,16 A3.2,3.2 0 0,0 76,22.4 A3.2,3.2 0 0,1 76,16 Z" class="moon-phase" />
           <path d="M93.5,46.8 A3.2,3.2 0 0,1 93.5,53.2 Z" class="moon-phase" />
           <circle cx="76" cy="80" r="3.2" class="moon-phase" />
-          <circle cx="50" cy="93.5" r="4.2" class="moon-phase full" filter="drop-shadow(0 0 6px var(--frame-glow, #ffffff))" />
+          <circle cx="50" cy="93.5" r="4.2" class="moon-phase full" />
           <circle cx="24" cy="80" r="3.2" class="moon-phase" />
           <path d="M6.5,46.8 A3.2,3.2 0 0,0 6.5,53.2 Z" class="moon-phase" />
           <path d="M24,16 A3.2,3.2 0 0,1 24,22.4 A3.2,3.2 0 0,0 24,16 Z" class="moon-phase" />
@@ -1429,7 +1432,7 @@
         <svg viewBox="0 0 100 100" class="frame-svg" aria-hidden="true">
           <circle cx="50" cy="50" r="38.5" class="frame-base-ring" />
           <!-- Holy chalice at top -->
-          <path d="M42,4 Q50,15 58,4 L55,14 L50,14 L50,18 L54,20 L46,20 L50,18 L50,14 L45,14 Z" class="grail-cup" fill="var(--frame-primary, #eab308)" stroke="var(--frame-secondary, #fef08a)" stroke-width="0.8" filter="drop-shadow(0 0 8px var(--frame-glow, #eab308))" />
+          <path d="M42,4 Q50,15 58,4 L55,14 L50,14 L50,18 L54,20 L46,20 L50,18 L50,14 L45,14 Z" class="grail-cup" fill="var(--frame-primary, #eab308)" stroke="var(--frame-secondary, #fef08a)" stroke-width="0.8" />
           <circle cx="50" cy="2" r="2" class="frame-mote" />
           <line x1="50" y1="0" x2="50" y2="3" stroke="var(--frame-secondary, #fef08a)" stroke-width="1.5" />
           <line x1="38" y1="2" x2="41" y2="5" stroke="var(--frame-secondary, #fef08a)" stroke-width="1.2" />
@@ -1498,8 +1501,8 @@
             <line x1="30" y1="65" x2="30" y2="90" stroke="var(--frame-secondary, #86efac)" stroke-width="1.8" stroke-dasharray="2 3" />
             <line x1="70" y1="60" x2="70" y2="88" stroke="var(--frame-secondary, #86efac)" stroke-width="1.8" stroke-dasharray="2 3" />
           </g>
-          <circle cx="20" cy="48" r="2" fill="var(--frame-secondary, #86efac)" filter="drop-shadow(0 0 4px #22c55e)" />
-          <circle cx="80" cy="58" r="2" fill="var(--frame-secondary, #86efac)" filter="drop-shadow(0 0 4px #22c55e)" />
+          <circle cx="20" cy="48" r="2" fill="var(--frame-secondary, #86efac)" />
+          <circle cx="80" cy="58" r="2" fill="var(--frame-secondary, #86efac)" />
           <circle cx="50" cy="50" r="42" class="frame-orbit-ring" stroke-dasharray="8 4" />
         </svg>
 
@@ -1516,7 +1519,7 @@
           <polygon points="32,84 35,92 38,84 35,80" class="gargoyle-claw" fill="var(--frame-secondary, #ef4444)" />
           <polygon points="62,84 65,92 68,84 65,80" class="gargoyle-claw" fill="var(--frame-secondary, #ef4444)" />
           <!-- Gargoyle ruby eye crest -->
-          <polygon points="50,6 54,12 50,15 46,12" fill="var(--frame-secondary, #ef4444)" filter="drop-shadow(0 0 6px #ef4444)" />
+          <polygon points="50,6 54,12 50,15 46,12" fill="var(--frame-secondary, #ef4444)" />
         </svg>
 
       {:else if resolvedFrameKey === 'harp'}
@@ -1569,22 +1572,22 @@
           <g transform="translate(50, 11.5)">
             <path d="M-6,-4 Q0,-8 6,-4 Q8,2 2,5 L-5,5 Z" fill="var(--frame-primary, #059669)" />
             <path d="M-5,-4 Q-9,-10 -6,-12 M5,-4 Q9,-10 6,-12" stroke="var(--frame-secondary, #34d399)" stroke-width="1.4" fill="none" />
-            <circle cx="-2" cy="-2" r="1.2" fill="#ef4444" filter="drop-shadow(0 0 3px #ef4444)" />
-            <circle cx="2" cy="-2" r="1.2" fill="#ef4444" filter="drop-shadow(0 0 3px #ef4444)" />
+            <circle cx="-2" cy="-2" r="1.2" fill="#ef4444" />
+            <circle cx="2" cy="-2" r="1.2" fill="#ef4444" />
           </g>
           <path d="M48,15 Q50,19 52,15" stroke="var(--frame-secondary, #34d399)" stroke-width="2" fill="none" />
         </svg>
 
       {:else if resolvedFrameKey === 'blackhole'}
         <svg viewBox="0 0 100 100" class="frame-svg" aria-hidden="true">
-          <circle cx="50" cy="50" r="38.5" class="frame-base-ring" stroke="#000000" stroke-width="3" filter="drop-shadow(0 0 8px var(--frame-primary, #7e22ce))" />
+          <circle cx="50" cy="50" r="38.5" class="frame-base-ring" stroke="#000000" stroke-width="3" />
           <!-- Relativistic Lensed Accretion Disk (Gargantua warped arch) -->
-          <path d="M12,50 C12,18 88,18 88,50" fill="none" stroke="var(--frame-primary, #7e22ce)" stroke-width="3.5" filter="drop-shadow(0 0 8px var(--frame-glow, #f43f5e))" />
+          <path d="M12,50 C12,18 88,18 88,50" fill="none" stroke="var(--frame-primary, #7e22ce)" stroke-width="3.5" />
           <!-- Front accretion ring -->
           <ellipse cx="50" cy="50" rx="46" ry="15" class="accretion-disc" transform="rotate(-15 50 50)" />
           <!-- Relativistic Polar Jet Beams -->
-          <line x1="50" y1="12" x2="50" y2="0" stroke="var(--frame-secondary, #f43f5e)" stroke-width="2.5" stroke-linecap="round" filter="drop-shadow(0 0 6px #f43f5e)" />
-          <line x1="50" y1="88" x2="50" y2="100" stroke="var(--frame-secondary, #f43f5e)" stroke-width="2.5" stroke-linecap="round" filter="drop-shadow(0 0 6px #f43f5e)" />
+          <line x1="50" y1="12" x2="50" y2="0" stroke="var(--frame-secondary, #f43f5e)" stroke-width="2.5" stroke-linecap="round" />
+          <line x1="50" y1="88" x2="50" y2="100" stroke="var(--frame-secondary, #f43f5e)" stroke-width="2.5" stroke-linecap="round" />
         </svg>
 
       {:else if resolvedFrameKey === 'mandala'}
@@ -1636,7 +1639,7 @@
           <circle cx="50" cy="50" r="38.5" class="frame-base-ring" />
           <circle cx="50" cy="50" r="43" class="frame-orbit-ring" stroke-dasharray="2 3" stroke-width="1.2" />
           <!-- Cardinal large points -->
-          <polygon points="50,2 53,14 50,11 47,14" class="compass-needle needle-n" filter="drop-shadow(0 0 6px var(--frame-glow, #38bdf8))" />
+          <polygon points="50,2 53,14 50,11 47,14" class="compass-needle needle-n" />
           <polygon points="50,98 53,86 50,89 47,86" class="compass-needle needle-s" />
           <polygon points="2,50 14,53 11,50 14,47" class="compass-needle needle-w" />
           <polygon points="98,50 86,53 89,50 86,47" class="compass-needle needle-e" />
@@ -1666,7 +1669,7 @@
           <circle cx="50" cy="50" r="38.5" class="frame-base-ring" />
           <!-- Sovereign Imperial Crown at top -->
           <path d="M30,16 L34,8 L42,13 L50,4 L58,13 L66,8 L70,16 Z" class="emperor-crown" />
-          <circle cx="50" cy="3" r="2" fill="#ffffff" filter="drop-shadow(0 0 4px #ffffff)" />
+          <circle cx="50" cy="3" r="2" fill="#ffffff" />
           <circle cx="34" cy="7" r="1.5" fill="#ef4444" />
           <circle cx="66" cy="7" r="1.5" fill="#ef4444" />
           <!-- Imperial Laurel Wreath along bottom half -->
@@ -1676,7 +1679,7 @@
           <ellipse cx="80" cy="62" rx="3.5" ry="1.8" transform="rotate(30 80 62)" fill="var(--frame-primary, #eab308)" />
           <ellipse cx="76" cy="74" rx="3.5" ry="1.8" transform="rotate(50 76 74)" fill="var(--frame-primary, #eab308)" />
           <ellipse cx="66" cy="84" rx="3.5" ry="1.8" transform="rotate(70 66 84)" fill="var(--frame-primary, #eab308)" />
-          <circle cx="50" cy="92" r="3" fill="var(--frame-secondary, #ffffff)" filter="drop-shadow(0 0 5px var(--frame-glow, #eab308))" />
+          <circle cx="50" cy="92" r="3" fill="var(--frame-secondary, #ffffff)" />
         </svg>
 
       {/if}
@@ -1695,6 +1698,11 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
+    contain: layout style;
+  }
+
+  .user-avatar-root.has-frame .avatar-inner {
+    box-shadow: 0 0 12px var(--frame-glow, rgba(167, 139, 250, 0.28));
   }
 
   .avatar-inner {
@@ -1784,69 +1792,69 @@
   /* =========================================================================
      1. COSMIC NOX
      ========================================================================= */
-  .ring-cosmic-base { fill: none; stroke: #a78bfa; stroke-width: 2.2; filter: drop-shadow(0 0 6px rgba(167, 139, 250, 0.85)); }
+  .ring-cosmic-base { fill: none; stroke: #a78bfa; stroke-width: 2.2; }
   .ring-cosmic-orbit { fill: none; stroke: rgba(192, 132, 252, 0.65); stroke-width: 1.2; stroke-dasharray: 8 5; animation: rotateCw 8s linear infinite; transform-origin: 50px 50px; }
-  .cardinal-gems polygon { fill: #c084fc; stroke: #ffffff; stroke-width: 0.8; filter: drop-shadow(0 0 6px #c084fc); animation: gemBreathe 2.6s ease-in-out infinite; transform-origin: 50px 50px; }
-  .corner-stars path { fill: #ffffff; filter: drop-shadow(0 0 4px #e9d5ff); animation: starTwinkle 2s ease-in-out infinite; transform-origin: 50px 50px; }
+  .cardinal-gems polygon { fill: #c084fc; stroke: #ffffff; stroke-width: 0.8; animation: gemBreathe 2.6s ease-in-out infinite; transform-origin: 50px 50px; }
+  .corner-stars path { fill: #ffffff; animation: starTwinkle 2s ease-in-out infinite; transform-origin: 50px 50px; }
   .star-twinkle-2 { animation-delay: 0.5s !important; }
   .star-twinkle-3 { animation-delay: 1s !important; }
 
-  .frame-cosmic.tint-gold .ring-cosmic-base { stroke: #fbbf24; filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.9)); }
+  .frame-cosmic.tint-gold .ring-cosmic-base { stroke: #fbbf24; }
   .frame-cosmic.tint-gold .ring-cosmic-orbit { stroke: rgba(251, 191, 36, 0.65); }
-  .frame-cosmic.tint-gold .cardinal-gems polygon { fill: #fef08a; stroke: #f59e0b; filter: drop-shadow(0 0 6px #fbbf24); }
+  .frame-cosmic.tint-gold .cardinal-gems polygon { fill: #fef08a; stroke: #f59e0b; }
 
-  .frame-cosmic.tint-cyan .ring-cosmic-base { stroke: #38bdf8; filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.9)); }
+  .frame-cosmic.tint-cyan .ring-cosmic-base { stroke: #38bdf8; }
   .frame-cosmic.tint-cyan .ring-cosmic-orbit { stroke: rgba(56, 189, 248, 0.65); }
-  .frame-cosmic.tint-cyan .cardinal-gems polygon { fill: #e0f2fe; stroke: #0284c7; filter: drop-shadow(0 0 6px #38bdf8); }
+  .frame-cosmic.tint-cyan .cardinal-gems polygon { fill: #e0f2fe; stroke: #0284c7; }
 
-  .frame-cosmic.tint-crimson .ring-cosmic-base { stroke: #ef4444; filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.9)); }
+  .frame-cosmic.tint-crimson .ring-cosmic-base { stroke: #ef4444; }
   .frame-cosmic.tint-crimson .ring-cosmic-orbit { stroke: rgba(239, 68, 68, 0.65); }
-  .frame-cosmic.tint-crimson .cardinal-gems polygon { fill: #fecaca; stroke: #b91c1c; filter: drop-shadow(0 0 6px #ef4444); }
+  .frame-cosmic.tint-crimson .cardinal-gems polygon { fill: #fecaca; stroke: #b91c1c; }
 
-  .frame-cosmic.tint-emerald .ring-cosmic-base { stroke: #10b981; filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.9)); }
+  .frame-cosmic.tint-emerald .ring-cosmic-base { stroke: #10b981; }
   .frame-cosmic.tint-emerald .ring-cosmic-orbit { stroke: rgba(16, 185, 129, 0.65); }
-  .frame-cosmic.tint-emerald .cardinal-gems polygon { fill: #d1fae5; stroke: #047857; filter: drop-shadow(0 0 6px #10b981); }
+  .frame-cosmic.tint-emerald .cardinal-gems polygon { fill: #d1fae5; stroke: #047857; }
 
   /* =========================================================================
      2. CYBER NEON
      ========================================================================= */
   .ring-cyber-track { fill: none; stroke: rgba(6, 182, 212, 0.45); stroke-width: 2; }
-  .ring-cyber-pulse { fill: none; stroke: #06b6d4; stroke-width: 2.2; stroke-dasharray: 18 10; animation: rotateCw 4s linear infinite; transform-origin: 50px 50px; filter: drop-shadow(0 0 6px #06b6d4); }
-  .cyber-bracket { fill: none; stroke: #22d3ee; stroke-width: 2.2; stroke-linecap: square; filter: drop-shadow(0 0 6px #06b6d4); animation: cyberBlink 3.2s infinite; }
-  .cyber-node-top, .cyber-node-bottom { fill: #67e8f9; filter: drop-shadow(0 0 6px #22d3ee); }
+  .ring-cyber-pulse { fill: none; stroke: #06b6d4; stroke-width: 2.2; stroke-dasharray: 18 10; animation: rotateCw 4s linear infinite; transform-origin: 50px 50px; }
+  .cyber-bracket { fill: none; stroke: #22d3ee; stroke-width: 2.2; stroke-linecap: square; animation: cyberBlink 3.2s infinite; }
+  .cyber-node-top, .cyber-node-bottom { fill: #67e8f9; }
   .cyber-node-line { stroke: #0891b2; stroke-width: 1.5; }
 
   .frame-cyber.tint-magenta .ring-cyber-track { stroke: rgba(244, 63, 94, 0.45); }
-  .frame-cyber.tint-magenta .ring-cyber-pulse { stroke: #f43f5e; filter: drop-shadow(0 0 6px #f43f5e); }
-  .frame-cyber.tint-magenta .cyber-bracket { stroke: #fb7185; filter: drop-shadow(0 0 6px #f43f5e); }
-  .frame-cyber.tint-magenta .cyber-node-top, .frame-cyber.tint-magenta .cyber-node-bottom { fill: #fecdd3; filter: drop-shadow(0 0 6px #fb7185); }
+  .frame-cyber.tint-magenta .ring-cyber-pulse { stroke: #f43f5e; }
+  .frame-cyber.tint-magenta .cyber-bracket { stroke: #fb7185; }
+  .frame-cyber.tint-magenta .cyber-node-top, .frame-cyber.tint-magenta .cyber-node-bottom { fill: #fecdd3; }
   .frame-cyber.tint-magenta .cyber-node-line { stroke: #e11d48; }
 
   .frame-cyber.tint-green .ring-cyber-track { stroke: rgba(34, 197, 94, 0.45); }
-  .frame-cyber.tint-green .ring-cyber-pulse { stroke: #22c55e; filter: drop-shadow(0 0 6px #22c55e); }
-  .frame-cyber.tint-green .cyber-bracket { stroke: #4ade80; filter: drop-shadow(0 0 6px #22c55e); }
-  .frame-cyber.tint-green .cyber-node-top, .frame-cyber.tint-green .cyber-node-bottom { fill: #bbf7d0; filter: drop-shadow(0 0 6px #4ade80); }
+  .frame-cyber.tint-green .ring-cyber-pulse { stroke: #22c55e; }
+  .frame-cyber.tint-green .cyber-bracket { stroke: #4ade80; }
+  .frame-cyber.tint-green .cyber-node-top, .frame-cyber.tint-green .cyber-node-bottom { fill: #bbf7d0; }
   .frame-cyber.tint-green .cyber-node-line { stroke: #16a34a; }
 
   .frame-cyber.tint-purple .ring-cyber-track { stroke: rgba(168, 85, 247, 0.45); }
-  .frame-cyber.tint-purple .ring-cyber-pulse { stroke: #a855f7; filter: drop-shadow(0 0 6px #a855f7); }
-  .frame-cyber.tint-purple .cyber-bracket { stroke: #c084fc; filter: drop-shadow(0 0 6px #a855f7); }
-  .frame-cyber.tint-purple .cyber-node-top, .frame-cyber.tint-purple .cyber-node-bottom { fill: #f3e8ff; filter: drop-shadow(0 0 6px #c084fc); }
+  .frame-cyber.tint-purple .ring-cyber-pulse { stroke: #a855f7; }
+  .frame-cyber.tint-purple .cyber-bracket { stroke: #c084fc; }
+  .frame-cyber.tint-purple .cyber-node-top, .frame-cyber.tint-purple .cyber-node-bottom { fill: #f3e8ff; }
   .frame-cyber.tint-purple .cyber-node-line { stroke: #9333ea; }
 
   .frame-cyber.tint-orange .ring-cyber-track { stroke: rgba(249, 115, 22, 0.45); }
-  .frame-cyber.tint-orange .ring-cyber-pulse { stroke: #f97316; filter: drop-shadow(0 0 6px #f97316); }
-  .frame-cyber.tint-orange .cyber-bracket { stroke: #fb923c; filter: drop-shadow(0 0 6px #f97316); }
-  .frame-cyber.tint-orange .cyber-node-top, .frame-cyber.tint-orange .cyber-node-bottom { fill: #ffedd5; filter: drop-shadow(0 0 6px #fb923c); }
+  .frame-cyber.tint-orange .ring-cyber-pulse { stroke: #f97316; }
+  .frame-cyber.tint-orange .cyber-bracket { stroke: #fb923c; }
+  .frame-cyber.tint-orange .cyber-node-top, .frame-cyber.tint-orange .cyber-node-bottom { fill: #ffedd5; }
   .frame-cyber.tint-orange .cyber-node-line { stroke: #c2410c; }
 
   /* =========================================================================
      3. EMERALD ARCANA
      ========================================================================= */
-  .ring-emerald-inner { fill: none; stroke: #10b981; stroke-width: 2.2; filter: drop-shadow(0 0 6px rgba(16, 185, 129, 0.85)); }
+  .ring-emerald-inner { fill: none; stroke: #10b981; stroke-width: 2.2; }
   .ring-emerald-vines { fill: none; stroke: #34d399; stroke-width: 1.6; stroke-dasharray: 14 8; animation: rotateCcw 9s linear infinite; transform-origin: 50px 50px; }
-  .emerald-top-gem, .emerald-bottom-gem { fill: #34d399; stroke: #a7f3d0; stroke-width: 0.8; filter: drop-shadow(0 0 8px #10b981); animation: gemBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
-  .spore-orb-1, .spore-orb-2, .spore-orb-3 { fill: #6ee7b7; filter: drop-shadow(0 0 4px #34d399); animation: sporePulse 2.8s ease-in-out infinite; }
+  .emerald-top-gem, .emerald-bottom-gem { fill: #34d399; stroke: #a7f3d0; stroke-width: 0.8; animation: gemBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
+  .spore-orb-1, .spore-orb-2, .spore-orb-3 { fill: #6ee7b7; animation: sporePulse 2.8s ease-in-out infinite; }
   .spore-orb-2 { animation-delay: 0.8s; }
   .spore-orb-3 { animation-delay: 1.5s; }
 
@@ -1854,38 +1862,38 @@
      4. SOLAR FLARE
      ========================================================================= */
   .solar-corona-spin { animation: rotateCw 6s linear infinite; transform-origin: 50px 50px; }
-  .solar-ray { fill: #f59e0b; filter: drop-shadow(0 0 6px #f59e0b); }
-  .ring-solar-base { fill: none; stroke: #f59e0b; stroke-width: 2.5; filter: drop-shadow(0 0 8px #f59e0b); }
+  .solar-ray { fill: #f59e0b; }
+  .ring-solar-base { fill: none; stroke: #f59e0b; stroke-width: 2.5; }
   .ring-solar-halo { fill: none; stroke: #fbbf24; stroke-width: 1.6; stroke-dasharray: 12 7; animation: rotateCcw 5s linear infinite; transform-origin: 50px 50px; }
-  .solar-crown-crest { fill: #fef08a; stroke: #f59e0b; stroke-width: 1; filter: drop-shadow(0 0 10px #fbbf24); animation: flamePulse 2s ease-in-out infinite; transform-origin: 50px 8px; }
+  .solar-crown-crest { fill: #fef08a; stroke: #f59e0b; stroke-width: 1; animation: flamePulse 2s ease-in-out infinite; transform-origin: 50px 8px; }
 
-  .frame-solar.tint-blue .solar-ray { fill: #3b82f6; filter: drop-shadow(0 0 6px #3b82f6); }
-  .frame-solar.tint-blue .ring-solar-base { stroke: #3b82f6; filter: drop-shadow(0 0 8px #3b82f6); }
+  .frame-solar.tint-blue .solar-ray { fill: #3b82f6; }
+  .frame-solar.tint-blue .ring-solar-base { stroke: #3b82f6; }
   .frame-solar.tint-blue .ring-solar-halo { stroke: #60a5fa; }
-  .frame-solar.tint-blue .solar-crown-crest { fill: #dbeafe; stroke: #2563eb; filter: drop-shadow(0 0 10px #60a5fa); }
+  .frame-solar.tint-blue .solar-crown-crest { fill: #dbeafe; stroke: #2563eb; }
 
-  .frame-solar.tint-crimson .solar-ray { fill: #ef4444; filter: drop-shadow(0 0 6px #ef4444); }
-  .frame-solar.tint-crimson .ring-solar-base { stroke: #ef4444; filter: drop-shadow(0 0 8px #ef4444); }
+  .frame-solar.tint-crimson .solar-ray { fill: #ef4444; }
+  .frame-solar.tint-crimson .ring-solar-base { stroke: #ef4444; }
   .frame-solar.tint-crimson .ring-solar-halo { stroke: #f87171; }
-  .frame-solar.tint-crimson .solar-crown-crest { fill: #fee2e2; stroke: #dc2626; filter: drop-shadow(0 0 10px #f87171); }
+  .frame-solar.tint-crimson .solar-crown-crest { fill: #fee2e2; stroke: #dc2626; }
 
-  .frame-solar.tint-violet .solar-ray { fill: #a855f7; filter: drop-shadow(0 0 6px #a855f7); }
-  .frame-solar.tint-violet .ring-solar-base { stroke: #a855f7; filter: drop-shadow(0 0 8px #a855f7); }
+  .frame-solar.tint-violet .solar-ray { fill: #a855f7; }
+  .frame-solar.tint-violet .ring-solar-base { stroke: #a855f7; }
   .frame-solar.tint-violet .ring-solar-halo { stroke: #c084fc; }
-  .frame-solar.tint-violet .solar-crown-crest { fill: #f3e8ff; stroke: #9333ea; filter: drop-shadow(0 0 10px #c084fc); }
+  .frame-solar.tint-violet .solar-crown-crest { fill: #f3e8ff; stroke: #9333ea; }
 
-  .frame-solar.tint-emerald .solar-ray { fill: #10b981; filter: drop-shadow(0 0 6px #10b981); }
-  .frame-solar.tint-emerald .ring-solar-base { stroke: #10b981; filter: drop-shadow(0 0 8px #10b981); }
+  .frame-solar.tint-emerald .solar-ray { fill: #10b981; }
+  .frame-solar.tint-emerald .ring-solar-base { stroke: #10b981; }
   .frame-solar.tint-emerald .ring-solar-halo { stroke: #34d399; }
-  .frame-solar.tint-emerald .solar-crown-crest { fill: #d1fae5; stroke: #059669; filter: drop-shadow(0 0 10px #34d399); }
+  .frame-solar.tint-emerald .solar-crown-crest { fill: #d1fae5; stroke: #059669; }
 
   /* =========================================================================
      5. PARTICLE STARDUST
      ========================================================================= */
   .gyro-ring-1 { fill: none; stroke: rgba(129, 140, 248, 0.75); stroke-width: 1.5; stroke-dasharray: 7 4; animation: rotateCw 8s linear infinite; transform-origin: 50px 50px; }
   .gyro-ring-2 { fill: none; stroke: rgba(192, 132, 252, 0.75); stroke-width: 1.5; stroke-dasharray: 9 5; animation: rotateCcw 8s linear infinite; transform-origin: 50px 50px; }
-  .ring-stardust-center { fill: none; stroke: #818cf8; stroke-width: 2.2; filter: drop-shadow(0 0 7px rgba(129, 140, 248, 0.85)); }
-  .stardust-spark-group circle { fill: #ffffff; filter: drop-shadow(0 0 5px #c084fc); animation: starTwinkle 2.2s ease-in-out infinite; transform-origin: 50px 50px; }
+  .ring-stardust-center { fill: none; stroke: #818cf8; stroke-width: 2.2; }
+  .stardust-spark-group circle { fill: #ffffff; animation: starTwinkle 2.2s ease-in-out infinite; transform-origin: 50px 50px; }
   .star-particle-2 { animation-delay: 0.6s; }
   .star-particle-3 { animation-delay: 1.2s; }
   .star-particle-4 { animation-delay: 1.8s; }
@@ -1902,47 +1910,47 @@
   /* =========================================================================
      6. AURORA MYSTIC
      ========================================================================= */
-  .ring-aurora-1 { fill: none; stroke: #8b5cf6; stroke-width: 2.4; filter: drop-shadow(0 0 8px #8b5cf6); animation: auroraShift 4s ease-in-out infinite; }
-  .ring-aurora-2 { fill: none; stroke: #06b6d4; stroke-width: 1.6; stroke-dasharray: 16 8; animation: rotateCw 7s linear infinite; transform-origin: 50px 50px; filter: drop-shadow(0 0 6px #06b6d4); }
+  .ring-aurora-1 { fill: none; stroke: #8b5cf6; stroke-width: 2.4; animation: auroraShift 4s ease-in-out infinite; }
+  .ring-aurora-2 { fill: none; stroke: #06b6d4; stroke-width: 1.6; stroke-dasharray: 16 8; animation: rotateCw 7s linear infinite; transform-origin: 50px 50px; }
   .ring-aurora-3 { fill: none; stroke: #10b981; stroke-width: 1.2; stroke-dasharray: 10 6; animation: rotateCcw 9s linear infinite; transform-origin: 50px 50px; }
-  .aurora-crest-center, .aurora-crest-flank-l, .aurora-crest-flank-r { fill: #a5f3fc; stroke: #8b5cf6; stroke-width: 0.8; filter: drop-shadow(0 0 8px #06b6d4); animation: gemBreathe 2.8s ease-in-out infinite; transform-origin: 50px 50px; }
+  .aurora-crest-center, .aurora-crest-flank-l, .aurora-crest-flank-r { fill: #a5f3fc; stroke: #8b5cf6; stroke-width: 0.8; animation: gemBreathe 2.8s ease-in-out infinite; transform-origin: 50px 50px; }
 
   /* =========================================================================
      7. CRIMSON ECLIPSE
      ========================================================================= */
-  .ring-crimson-core { fill: none; stroke: #ef4444; stroke-width: 2.6; filter: drop-shadow(0 0 8px #ef4444); }
-  .ring-crimson-corona { fill: none; stroke: #dc2626; stroke-width: 1.8; stroke-dasharray: 12 6; animation: rotateCw 5s linear infinite; transform-origin: 50px 50px; filter: drop-shadow(0 0 12px #b91c1c); }
-  .crimson-abyss-crescent { fill: #7f1d1d; stroke: #ef4444; stroke-width: 1.2; filter: drop-shadow(0 0 6px #ef4444); }
-  .crimson-spike-center, .crimson-spike-l, .crimson-spike-r { fill: #ef4444; stroke: #fca5a5; stroke-width: 0.8; filter: drop-shadow(0 0 8px #ef4444); animation: flamePulse 2.2s ease-in-out infinite; transform-origin: 50px 10px; }
+  .ring-crimson-core { fill: none; stroke: #ef4444; stroke-width: 2.6; }
+  .ring-crimson-corona { fill: none; stroke: #dc2626; stroke-width: 1.8; stroke-dasharray: 12 6; animation: rotateCw 5s linear infinite; transform-origin: 50px 50px; }
+  .crimson-abyss-crescent { fill: #7f1d1d; stroke: #ef4444; stroke-width: 1.2; }
+  .crimson-spike-center, .crimson-spike-l, .crimson-spike-r { fill: #ef4444; stroke: #fca5a5; stroke-width: 0.8; animation: flamePulse 2.2s ease-in-out infinite; transform-origin: 50px 10px; }
 
   /* =========================================================================
      8. CELESTIAL SOVEREIGN
      ========================================================================= */
-  .ring-celestial-core { fill: none; stroke: #fbbf24; stroke-width: 2.6; filter: drop-shadow(0 0 10px #fbbf24); }
-  .ring-celestial-corona { fill: none; stroke: #c084fc; stroke-width: 1.8; stroke-dasharray: 10 5; animation: rotateCw 6s linear infinite; transform-origin: 50px 50px; filter: drop-shadow(0 0 8px #c084fc); }
-  .crown-filigree { fill: #f59e0b; stroke: #fbbf24; stroke-width: 1.2; filter: drop-shadow(0 0 12px #fbbf24); }
-  .crown-gem-core { fill: #ffffff; stroke: #c084fc; stroke-width: 1; filter: drop-shadow(0 0 8px #ffffff); }
-  .crown-gem-side { fill: #c084fc; stroke: #fbbf24; stroke-width: 0.8; filter: drop-shadow(0 0 6px #c084fc); }
+  .ring-celestial-core { fill: none; stroke: #fbbf24; stroke-width: 2.6; }
+  .ring-celestial-corona { fill: none; stroke: #c084fc; stroke-width: 1.8; stroke-dasharray: 10 5; animation: rotateCw 6s linear infinite; transform-origin: 50px 50px; }
+  .crown-filigree { fill: #f59e0b; stroke: #fbbf24; stroke-width: 1.2; }
+  .crown-gem-core { fill: #ffffff; stroke: #c084fc; stroke-width: 1; }
+  .crown-gem-side { fill: #c084fc; stroke: #fbbf24; stroke-width: 0.8; }
   .celestial-crown-group { animation: crownFloat 3s ease-in-out infinite; transform-origin: 50px 10px; }
-  .celestial-gem-bottom, .celestial-gem-left, .celestial-gem-right { fill: #fbbf24; filter: drop-shadow(0 0 6px #fbbf24); animation: gemBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
+  .celestial-gem-bottom, .celestial-gem-left, .celestial-gem-right { fill: #fbbf24; animation: gemBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
 
-  .frame-celestial.tint-silver .ring-celestial-core { stroke: #e2e8f0; filter: drop-shadow(0 0 10px #cbd5e1); }
+  .frame-celestial.tint-silver .ring-celestial-core { stroke: #e2e8f0; }
   .frame-celestial.tint-silver .crown-filigree { fill: #cbd5e1; stroke: #f8fafc; }
-  .frame-celestial.tint-crimson .ring-celestial-core { stroke: #ef4444; filter: drop-shadow(0 0 10px #ef4444); }
+  .frame-celestial.tint-crimson .ring-celestial-core { stroke: #ef4444; }
   .frame-celestial.tint-crimson .crown-filigree { fill: #dc2626; stroke: #f87171; }
-  .frame-celestial.tint-blue .ring-celestial-core { stroke: #38bdf8; filter: drop-shadow(0 0 10px #38bdf8); }
+  .frame-celestial.tint-blue .ring-celestial-core { stroke: #38bdf8; }
   .frame-celestial.tint-blue .crown-filigree { fill: #0284c7; stroke: #7dd3fc; }
 
   /* =========================================================================
      9. LIGHTNING STORM
      ========================================================================= */
-  .ring-lightning-base { fill: none; stroke: #8b5cf6; stroke-width: 2.4; filter: drop-shadow(0 0 8px #a855f7); }
-  .ring-lightning-orbit { fill: none; stroke: #38bdf8; stroke-width: 1.4; stroke-dasharray: 10 6; animation: rotateCw 3.5s linear infinite; transform-origin: 50px 50px; filter: drop-shadow(0 0 6px #38bdf8); }
-  .lightning-bolt { fill: none; stroke: #38bdf8; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: bevel; filter: drop-shadow(0 0 8px #06b6d4); animation: lightningCrack 1.8s infinite; }
-  .bolt-2 { animation-delay: 0.45s; stroke: #c084fc; filter: drop-shadow(0 0 8px #a855f7); }
+  .ring-lightning-base { fill: none; stroke: #8b5cf6; stroke-width: 2.4; }
+  .ring-lightning-orbit { fill: none; stroke: #38bdf8; stroke-width: 1.4; stroke-dasharray: 10 6; animation: rotateCw 3.5s linear infinite; transform-origin: 50px 50px; }
+  .lightning-bolt { fill: none; stroke: #38bdf8; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: bevel; animation: lightningCrack 1.8s infinite; }
+  .bolt-2 { animation-delay: 0.45s; stroke: #c084fc; }
   .bolt-3 { animation-delay: 0.9s; }
-  .bolt-4 { animation-delay: 1.35s; stroke: #c084fc; filter: drop-shadow(0 0 8px #a855f7); }
-  .spark-node { fill: #ffffff; stroke: #38bdf8; stroke-width: 1; filter: drop-shadow(0 0 6px #67e8f9); animation: sparkFlicker 1.4s infinite alternate; }
+  .bolt-4 { animation-delay: 1.35s; stroke: #c084fc; }
+  .spark-node { fill: #ffffff; stroke: #38bdf8; stroke-width: 1; animation: sparkFlicker 1.4s infinite alternate; }
   .spark-s { animation-delay: 0.35s; }
   .spark-w { animation-delay: 0.7s; stroke: #c084fc; }
   .spark-e { animation-delay: 1.05s; stroke: #c084fc; }
@@ -1959,10 +1967,10 @@
   /* =========================================================================
      10. CRYSTAL SHARDS
      ========================================================================= */
-  .ring-crystal-octa { fill: none; stroke: #2dd4bf; stroke-width: 2; filter: drop-shadow(0 0 8px rgba(45, 212, 191, 0.8)); animation: rotateCw 20s linear infinite; transform-origin: 50px 50px; }
+  .ring-crystal-octa { fill: none; stroke: #2dd4bf; stroke-width: 2; animation: rotateCw 20s linear infinite; transform-origin: 50px 50px; }
   .ring-crystal-orbit { fill: none; stroke: #e879f9; stroke-width: 1.2; stroke-dasharray: 6 5; animation: rotateCcw 12s linear infinite; transform-origin: 50px 50px; }
-  .crystal-shard { fill: #2dd4bf; stroke: #fdf4ff; stroke-width: 0.8; filter: drop-shadow(0 0 8px #2dd4bf); animation: crystalFloat 3.2s ease-in-out infinite; transform-origin: 50px 50px; }
-  .crystal-shard-mini { fill: #e879f9; stroke: #ffffff; stroke-width: 0.6; filter: drop-shadow(0 0 6px #e879f9); animation: crystalFloat 2.6s ease-in-out infinite reverse; transform-origin: 50px 50px; }
+  .crystal-shard { fill: #2dd4bf; stroke: #fdf4ff; stroke-width: 0.8; animation: crystalFloat 3.2s ease-in-out infinite; transform-origin: 50px 50px; }
+  .crystal-shard-mini { fill: #e879f9; stroke: #ffffff; stroke-width: 0.6; animation: crystalFloat 2.6s ease-in-out infinite reverse; transform-origin: 50px 50px; }
   .shard-e { animation-delay: 0.8s; }
   .shard-s { animation-delay: 1.6s; }
   .shard-w { animation-delay: 2.4s; }
@@ -1978,14 +1986,14 @@
   /* =========================================================================
      11. VOID VORTEX
      ========================================================================= */
-  .ring-vortex-horizon { fill: none; stroke: #7c3aed; stroke-width: 2.6; filter: drop-shadow(0 0 8px #a855f7); animation: singularityBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
+  .ring-vortex-horizon { fill: none; stroke: #7c3aed; stroke-width: 2.6; animation: singularityBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
   .vortex-arms-spin { animation: rotateCw 6s linear infinite; transform-origin: 50px 50px; }
   .vortex-arm { fill: none; stroke-linecap: round; }
-  .vortex-arm.arm-1 { stroke: #c084fc; stroke-width: 2.2; filter: drop-shadow(0 0 6px #a855f7); }
-  .vortex-arm.arm-2 { stroke: #818cf8; stroke-width: 2; filter: drop-shadow(0 0 6px #6366f1); }
-  .vortex-arm.arm-3 { stroke: #d946ef; stroke-width: 1.8; filter: drop-shadow(0 0 6px #d946ef); }
+  .vortex-arm.arm-1 { stroke: #c084fc; stroke-width: 2.2; }
+  .vortex-arm.arm-2 { stroke: #818cf8; stroke-width: 2; }
+  .vortex-arm.arm-3 { stroke: #d946ef; stroke-width: 1.8; }
   .ring-vortex-lens { fill: none; stroke: rgba(192, 132, 252, 0.45); stroke-width: 1.4; stroke-dasharray: 12 6; animation: rotateCcw 10s linear infinite; transform-origin: 50px 50px; }
-  .vortex-dot { fill: #ffffff; filter: drop-shadow(0 0 6px #c084fc); animation: starTwinkle 2s ease-in-out infinite; transform-origin: 50px 50px; }
+  .vortex-dot { fill: #ffffff; animation: starTwinkle 2s ease-in-out infinite; transform-origin: 50px 50px; }
   .dot-2 { animation-delay: 0.5s; fill: #67e8f9; }
   .dot-3 { animation-delay: 1s; fill: #f0abfc; }
   .dot-4 { animation-delay: 1.5s; fill: #818cf8; }
@@ -2000,12 +2008,12 @@
   /* =========================================================================
      12. ASTRAL THORN CROWN
      ========================================================================= */
-  .ring-thorn-aura { fill: none; stroke: #7f1d1d; stroke-width: 2.4; filter: drop-shadow(0 0 8px #f43f5e); animation: thornAuraPulse 3.5s ease-in-out infinite; }
-  .thorn-vine-upper, .thorn-vine-lower { fill: #180d2b; stroke: #8b5cf6; stroke-width: 1.5; filter: drop-shadow(0 0 6px #6d28d9); }
-  .thorn-spike { fill: #8b5cf6; stroke: #f43f5e; stroke-width: 1; filter: drop-shadow(0 0 8px #f43f5e); animation: thornSpikeGleam 2.8s ease-in-out infinite; transform-origin: 50px 50px; }
+  .ring-thorn-aura { fill: none; stroke: #7f1d1d; stroke-width: 2.4; animation: thornAuraPulse 3.5s ease-in-out infinite; }
+  .thorn-vine-upper, .thorn-vine-lower { fill: #180d2b; stroke: #8b5cf6; stroke-width: 1.5; }
+  .thorn-spike { fill: #8b5cf6; stroke: #f43f5e; stroke-width: 1; animation: thornSpikeGleam 2.8s ease-in-out infinite; transform-origin: 50px 50px; }
   .spike-center-bottom, .spike-flank-bl, .spike-flank-br { animation-delay: 1.4s; }
-  .thorn-gem-core { fill: #f43f5e; stroke: #ffffff; stroke-width: 0.8; filter: drop-shadow(0 0 8px #f43f5e); animation: gemBreathe 2.4s ease-in-out infinite; transform-origin: 50px 50px; }
-  .thorn-gem-flank { fill: #c084fc; stroke: #f43f5e; stroke-width: 0.6; filter: drop-shadow(0 0 5px #c084fc); animation: gemBreathe 3s ease-in-out infinite reverse; transform-origin: 50px 50px; }
+  .thorn-gem-core { fill: #f43f5e; stroke: #ffffff; stroke-width: 0.8; animation: gemBreathe 2.4s ease-in-out infinite; transform-origin: 50px 50px; }
+  .thorn-gem-flank { fill: #c084fc; stroke: #f43f5e; stroke-width: 0.6; animation: gemBreathe 3s ease-in-out infinite reverse; transform-origin: 50px 50px; }
 
   .frame-thorn.tint-gold .thorn-spike { fill: #f59e0b; stroke: #fbbf24; }
   .frame-thorn.tint-cyan .thorn-spike { fill: #0284c7; stroke: #38bdf8; }
@@ -2014,52 +2022,52 @@
   /* =========================================================================
      ROUND 4 NEW: 13. ANGELIC SERAPH
      ========================================================================= */
-  .seraph-halo { fill: none; stroke: #fbbf24; stroke-width: 2.2; filter: drop-shadow(0 0 10px #fde047); animation: haloFloat 2.6s ease-in-out infinite; transform-origin: 50px 8px; }
-  .seraph-wing { fill: rgba(254, 240, 138, 0.4); stroke: #fbbf24; stroke-width: 1.6; filter: drop-shadow(0 0 8px rgba(251, 191, 36, 0.85)); animation: wingFlap 3s ease-in-out infinite; transform-origin: 50px 50px; }
+  .seraph-halo { fill: none; stroke: #fbbf24; stroke-width: 2.2; animation: haloFloat 2.6s ease-in-out infinite; transform-origin: 50px 8px; }
+  .seraph-wing { fill: rgba(254, 240, 138, 0.4); stroke: #fbbf24; stroke-width: 1.6; animation: wingFlap 3s ease-in-out infinite; transform-origin: 50px 50px; }
   .wing-right { animation-delay: 0.2s; }
-  .ring-seraph-base { fill: none; stroke: #fbbf24; stroke-width: 2.4; filter: drop-shadow(0 0 8px #f59e0b); }
+  .ring-seraph-base { fill: none; stroke: #fbbf24; stroke-width: 2.4; }
   .ring-seraph-orbit { fill: none; stroke: #ffffff; stroke-width: 1.2; stroke-dasharray: 8 6; animation: rotateCw 7s linear infinite; transform-origin: 50px 50px; }
-  .seraph-mote { fill: #ffffff; filter: drop-shadow(0 0 6px #fde047); animation: starTwinkle 2s ease-in-out infinite; }
+  .seraph-mote { fill: #ffffff; animation: starTwinkle 2s ease-in-out infinite; }
   .mote-2 { animation-delay: 0.7s; }
   .mote-3 { animation-delay: 1.4s; }
 
-  .frame-angelic.tint-silver .seraph-halo { stroke: #f8fafc; filter: drop-shadow(0 0 10px #e2e8f0); }
+  .frame-angelic.tint-silver .seraph-halo { stroke: #f8fafc; }
   .frame-angelic.tint-silver .seraph-wing { stroke: #e2e8f0; fill: rgba(241, 245, 249, 0.4); }
-  .frame-angelic.tint-magenta .seraph-halo { stroke: #ec4899; filter: drop-shadow(0 0 10px #f472b6); }
+  .frame-angelic.tint-magenta .seraph-halo { stroke: #ec4899; }
   .frame-angelic.tint-magenta .seraph-wing { stroke: #f472b6; fill: rgba(244, 114, 182, 0.35); }
-  .frame-angelic.tint-blue .seraph-halo { stroke: #38bdf8; filter: drop-shadow(0 0 10px #7dd3fc); }
+  .frame-angelic.tint-blue .seraph-halo { stroke: #38bdf8; }
   .frame-angelic.tint-blue .seraph-wing { stroke: #60a5fa; fill: rgba(96, 165, 250, 0.35); }
 
   /* =========================================================================
      ROUND 4 NEW: 14. ABYSSAL INFERNAL
      ========================================================================= */
-  .infernal-horn { fill: #1c080e; stroke: #ef4444; stroke-width: 1.8; filter: drop-shadow(0 0 10px #dc2626); animation: hornGlow 2.8s ease-in-out infinite; transform-origin: 50px 50px; }
-  .ring-infernal-magma { fill: none; stroke: #ef4444; stroke-width: 2.5; filter: drop-shadow(0 0 10px #b91c1c); }
+  .infernal-horn { fill: #1c080e; stroke: #ef4444; stroke-width: 1.8; animation: hornGlow 2.8s ease-in-out infinite; transform-origin: 50px 50px; }
+  .ring-infernal-magma { fill: none; stroke: #ef4444; stroke-width: 2.5; }
   .ring-infernal-flames { fill: none; stroke: #f97316; stroke-width: 1.8; stroke-dasharray: 12 6; animation: rotateCw 5s linear infinite; transform-origin: 50px 50px; }
-  .infernal-fang { fill: #ef4444; stroke: #fca5a5; stroke-width: 1; filter: drop-shadow(0 0 8px #ef4444); }
-  .ember-dot { fill: #fbbf24; filter: drop-shadow(0 0 5px #f97316); animation: sparkFlicker 1.5s infinite; }
+  .infernal-fang { fill: #ef4444; stroke: #fca5a5; stroke-width: 1; }
+  .ember-dot { fill: #fbbf24; animation: sparkFlicker 1.5s infinite; }
   .ember-2 { animation-delay: 0.8s; }
 
-  .frame-infernal.tint-green .infernal-horn { stroke: #22c55e; filter: drop-shadow(0 0 10px #16a34a); }
+  .frame-infernal.tint-green .infernal-horn { stroke: #22c55e; }
   .frame-infernal.tint-green .ring-infernal-magma { stroke: #22c55e; }
   .frame-infernal.tint-green .ring-infernal-flames { stroke: #4ade80; }
-  .frame-infernal.tint-blue .infernal-horn { stroke: #3b82f6; filter: drop-shadow(0 0 10px #2563eb); }
+  .frame-infernal.tint-blue .infernal-horn { stroke: #3b82f6; }
   .frame-infernal.tint-blue .ring-infernal-magma { stroke: #3b82f6; }
   .frame-infernal.tint-blue .ring-infernal-flames { stroke: #60a5fa; }
-  .frame-infernal.tint-violet .infernal-horn { stroke: #a855f7; filter: drop-shadow(0 0 10px #9333ea); }
+  .frame-infernal.tint-violet .infernal-horn { stroke: #a855f7; }
   .frame-infernal.tint-violet .ring-infernal-magma { stroke: #a855f7; }
   .frame-infernal.tint-violet .ring-infernal-flames { stroke: #c084fc; }
 
   /* =========================================================================
      ROUND 4 NEW: 15. OCEANIC TIDE
      ========================================================================= */
-  .ring-ocean-depth { fill: none; stroke: #0284c7; stroke-width: 2.5; filter: drop-shadow(0 0 8px #0284c7); }
+  .ring-ocean-depth { fill: none; stroke: #0284c7; stroke-width: 2.5; }
   .ring-ocean-foam { fill: none; stroke: #38bdf8; stroke-width: 1.6; stroke-dasharray: 14 7; animation: rotateCcw 6s linear infinite; transform-origin: 50px 50px; }
-  .ocean-wave { fill: none; stroke: #38bdf8; stroke-width: 2; stroke-linecap: round; filter: drop-shadow(0 0 6px #0ea5e9); animation: waveSwell 3s ease-in-out infinite; }
+  .ocean-wave { fill: none; stroke: #38bdf8; stroke-width: 2; stroke-linecap: round; animation: waveSwell 3s ease-in-out infinite; }
   .wave-2 { animation-delay: 0.75s; }
   .wave-3 { animation-delay: 1.5s; }
   .wave-4 { animation-delay: 2.25s; }
-  .ocean-pearl { fill: #f0fdf4; stroke: #38bdf8; stroke-width: 1; filter: drop-shadow(0 0 6px #67e8f9); animation: pearlPulse 2.5s ease-in-out infinite; }
+  .ocean-pearl { fill: #f0fdf4; stroke: #38bdf8; stroke-width: 1; animation: pearlPulse 2.5s ease-in-out infinite; }
   .pearl-e { animation-delay: 0.6s; }
   .pearl-s { animation-delay: 1.2s; }
   .pearl-w { animation-delay: 1.8s; }
@@ -2073,11 +2081,11 @@
   /* =========================================================================
      ROUND 4 NEW: 16. RUNIC MONOLITH
      ========================================================================= */
-  .ring-monolith-base { fill: none; stroke: #d97706; stroke-width: 2.4; filter: drop-shadow(0 0 8px #f59e0b); }
+  .ring-monolith-base { fill: none; stroke: #d97706; stroke-width: 2.4; }
   .ring-monolith-orbit { fill: none; stroke: #fbbf24; stroke-width: 1.4; stroke-dasharray: 8 5; animation: rotateCw 9s linear infinite; transform-origin: 50px 50px; }
-  .monolith-plate { fill: #1c1408; stroke: #fbbf24; stroke-width: 1.5; filter: drop-shadow(0 0 8px #f59e0b); animation: monolithShift 3.5s ease-in-out infinite; transform-origin: 50px 50px; }
+  .monolith-plate { fill: #1c1408; stroke: #fbbf24; stroke-width: 1.5; animation: monolithShift 3.5s ease-in-out infinite; transform-origin: 50px 50px; }
   .plate-bottom { animation-delay: 1.75s; }
-  .glyph-node { fill: #fef08a; filter: drop-shadow(0 0 6px #fbbf24); animation: sparkFlicker 1.8s infinite; }
+  .glyph-node { fill: #fef08a; animation: sparkFlicker 1.8s infinite; }
 
   .frame-monolith.tint-cyan .ring-monolith-base { stroke: #0284c7; }
   .frame-monolith.tint-cyan .monolith-plate { stroke: #38bdf8; }
@@ -2089,11 +2097,11 @@
   /* =========================================================================
      ROUND 4 NEW: 17. ASTRAL BLOSSOM
      ========================================================================= */
-  .ring-blossom-vine { fill: none; stroke: #db2777; stroke-width: 2.2; filter: drop-shadow(0 0 8px #f472b6); }
+  .ring-blossom-vine { fill: none; stroke: #db2777; stroke-width: 2.2; }
   .ring-blossom-orbit { fill: none; stroke: #f472b6; stroke-width: 1.4; stroke-dasharray: 10 6; animation: rotateCcw 8s linear infinite; transform-origin: 50px 50px; }
-  .lotus-petal { fill: #fdf2f8; stroke: #ec4899; stroke-width: 1.2; filter: drop-shadow(0 0 8px #f472b6); animation: petalPulse 3s ease-in-out infinite; transform-origin: 50px 50px; }
+  .lotus-petal { fill: #fdf2f8; stroke: #ec4899; stroke-width: 1.2; animation: petalPulse 3s ease-in-out infinite; transform-origin: 50px 50px; }
   .lotus-petal-side { fill: #fce7f3; stroke: #f472b6; stroke-width: 1; animation: petalPulse 3s ease-in-out infinite 0.5s; transform-origin: 50px 50px; }
-  .dew-orb { fill: #ffffff; filter: drop-shadow(0 0 6px #f472b6); animation: sparkFlicker 2s infinite; }
+  .dew-orb { fill: #ffffff; animation: sparkFlicker 2s infinite; }
 
   .frame-blossom.tint-cyan .ring-blossom-vine { stroke: #06b6d4; }
   .frame-blossom.tint-cyan .lotus-petal { stroke: #22d3ee; }
@@ -2105,10 +2113,10 @@
   /* =========================================================================
      ROUND 4 NEW: 18. CYBER GLITCH V2
      ========================================================================= */
-  .ring-glitch-core { fill: none; stroke: #10b981; stroke-width: 2.2; filter: drop-shadow(0 0 8px #34d399); }
+  .ring-glitch-core { fill: none; stroke: #10b981; stroke-width: 2.2; }
   .ring-glitch-scan { fill: none; stroke: #34d399; stroke-width: 1.8; stroke-dasharray: 18 8; animation: rotateCw 3s linear infinite; transform-origin: 50px 50px; }
-  .hud-bracket { fill: none; stroke: #6ee7b7; stroke-width: 2.2; filter: drop-shadow(0 0 6px #10b981); animation: cyberBlink 2.5s infinite; }
-  .glitch-bit { fill: #a7f3d0; filter: drop-shadow(0 0 6px #34d399); animation: glitchJitter 1.2s infinite; }
+  .hud-bracket { fill: none; stroke: #6ee7b7; stroke-width: 2.2; animation: cyberBlink 2.5s infinite; }
+  .glitch-bit { fill: #a7f3d0; animation: glitchJitter 1.2s infinite; }
 
   .frame-glitch.tint-cyan .ring-glitch-core { stroke: #06b6d4; }
   .frame-glitch.tint-cyan .hud-bracket { stroke: #38bdf8; }
@@ -2124,20 +2132,20 @@
   @keyframes rotateCcw { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
   @keyframes gemBreathe { 0%, 100% { transform: scale(1); opacity: 0.9; } 50% { transform: scale(1.12); opacity: 1; } }
   @keyframes crownFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
-  @keyframes flamePulse { 0%, 100% { transform: scale(1); filter: drop-shadow(0 0 6px #f59e0b); } 50% { transform: scale(1.08); filter: drop-shadow(0 0 14px #fbbf24); } }
+  @keyframes flamePulse { 0%, 100% { transform: scale(1); opacity: 0.9; } 50% { transform: scale(1.08); opacity: 1; } }
   @keyframes starTwinkle { 0%, 100% { opacity: 0.35; transform: scale(0.75); } 50% { opacity: 1; transform: scale(1.25); } }
   @keyframes sporePulse { 0%, 100% { opacity: 0.6; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
-  @keyframes auroraShift { 0%, 100% { stroke: #8b5cf6; filter: drop-shadow(0 0 8px #8b5cf6); } 33% { stroke: #06b6d4; filter: drop-shadow(0 0 10px #06b6d4); } 66% { stroke: #10b981; filter: drop-shadow(0 0 8px #10b981); } }
+  @keyframes auroraShift { 0%, 100% { stroke: #8b5cf6; } 33% { stroke: #06b6d4; } 66% { stroke: #10b981; } }
   @keyframes cyberBlink { 0%, 100% { opacity: 0.85; } 45% { opacity: 1; } 50% { opacity: 0.35; } 55% { opacity: 1; } }
   @keyframes lightningCrack { 0%, 100% { opacity: 0.3; stroke-width: 1.8px; } 20% { opacity: 1; stroke-width: 2.8px; } 25% { opacity: 0.4; } 30% { opacity: 1; stroke-width: 2.5px; } 60% { opacity: 0.2; } }
   @keyframes sparkFlicker { 0%, 100% { transform: scale(0.8); opacity: 0.6; } 50% { transform: scale(1.3); opacity: 1; } }
   @keyframes crystalFloat { 0%, 100% { transform: scale(1) translateY(0); } 50% { transform: scale(1.1) translateY(-2px); } }
   @keyframes singularityBreathe { 0%, 100% { transform: scale(1); stroke-width: 2.6px; } 50% { transform: scale(1.05); stroke-width: 3.2px; } }
-  @keyframes thornAuraPulse { 0%, 100% { stroke: #7f1d1d; filter: drop-shadow(0 0 6px #f43f5e); } 50% { stroke: #991b1b; filter: drop-shadow(0 0 14px #ef4444); } }
+  @keyframes thornAuraPulse { 0%, 100% { stroke: #7f1d1d; opacity: 0.85; } 50% { stroke: #ef4444; opacity: 1; } }
   @keyframes thornSpikeGleam { 0%, 100% { opacity: 0.85; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
   @keyframes wingFlap { 0%, 100% { transform: scale(1) rotate(0deg); } 50% { transform: scale(1.08) rotate(3deg); } }
   @keyframes haloFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
-  @keyframes hornGlow { 0%, 100% { filter: drop-shadow(0 0 8px #dc2626); } 50% { filter: drop-shadow(0 0 16px #f97316); } }
+  @keyframes hornGlow { 0%, 100% { opacity: 0.85; } 50% { opacity: 1; } }
   @keyframes waveSwell { 0%, 100% { opacity: 0.7; transform: scale(1); } 50% { opacity: 1; transform: scale(1.05); } }
   @keyframes pearlPulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.2); } }
   @keyframes monolithShift { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
@@ -2163,7 +2171,6 @@
   /* Universal reactive tint styling for procedural and new frames */
   [class*="tint-"] [class*="ring-"][class*="-base"] {
     stroke: var(--frame-primary) !important;
-    filter: drop-shadow(0 0 6px var(--frame-glow, var(--frame-primary))) !important;
   }
   [class*="tint-"] [class*="ring-"][class*="-pulse"] {
     stroke: var(--frame-secondary) !important;
@@ -2178,39 +2185,39 @@
     fill: var(--frame-secondary) !important;
   }
 
-  .frame-base-ring { fill: none; stroke: var(--frame-primary, #a855f7); stroke-width: 2.2; filter: drop-shadow(0 0 6px var(--frame-glow, rgba(168, 85, 247, 0.85))); }
+  .frame-base-ring { fill: none; stroke: var(--frame-primary, #a855f7); stroke-width: 2.2; }
   .frame-orbit-ring { fill: none; stroke: var(--frame-secondary, #c084fc); stroke-width: 1.5; animation: rotateCw 8s linear infinite; transform-origin: 50px 50px; }
-  .frame-mote { fill: var(--frame-light, #ffffff); filter: drop-shadow(0 0 4px var(--frame-glow, rgba(255, 255, 255, 0.9))); animation: starTwinkle 2s ease-in-out infinite; }
-  .frame-center-node { fill: var(--frame-primary, #fbbf24); filter: drop-shadow(0 0 6px var(--frame-glow, rgba(251, 191, 36, 0.9))); }
+  .frame-mote { fill: var(--frame-light, #ffffff); animation: starTwinkle 2s ease-in-out infinite; }
+  .frame-center-node { fill: var(--frame-primary, #fbbf24); }
 
   .phoenix-wing { fill: var(--frame-primary, #f97316); stroke: var(--frame-secondary, #fbbf24); animation: seraphFloat 2.6s ease-in-out infinite; transform-origin: 50px 50px; }
-  .phoenix-crest { fill: var(--frame-secondary, #fbbf24); filter: drop-shadow(0 0 6px var(--frame-glow, #f97316)); }
+  .phoenix-crest { fill: var(--frame-secondary, #fbbf24); }
 
   .dragon-scale-horn { fill: var(--frame-primary, #dc2626); stroke: var(--frame-secondary, #f87171); stroke-width: 0.8; animation: gemBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
-  .dragon-claw { fill: var(--frame-secondary, #f87171); filter: drop-shadow(0 0 4px var(--frame-glow, #dc2626)); }
+  .dragon-claw { fill: var(--frame-secondary, #f87171); }
 
   .chrono-teeth { fill: none; stroke: var(--frame-primary, #d97706); animation: rotateCw 20s linear infinite; transform-origin: 50px 50px; }
   .chrono-hand-min { stroke: var(--frame-secondary, #fde68a); animation: rotateCw 6s linear infinite; transform-origin: 50px 50px; }
   .chrono-hand-hour { stroke: var(--frame-primary, #d97706); animation: rotateCw 18s linear infinite; transform-origin: 50px 50px; }
 
   .chaos-nodes { animation: rotateCcw 7s linear infinite; transform-origin: 50px 50px; }
-  .chaos-orb { fill: var(--frame-secondary, #ec4899); filter: drop-shadow(0 0 6px var(--frame-glow, #a855f7)); }
+  .chaos-orb { fill: var(--frame-secondary, #ec4899); }
   .chaos-orbit { fill: none; stroke: var(--frame-primary, #a855f7); stroke-width: 1.2; stroke-dasharray: 6 4; }
 
   .valkyrie-wing { fill: var(--frame-secondary, #ffffff); stroke: var(--frame-primary, #38bdf8); stroke-width: 1.2; animation: seraphFloat 3s ease-in-out infinite; }
-  .valkyrie-tiara { fill: var(--frame-primary, #38bdf8); filter: drop-shadow(0 0 6px var(--frame-glow, #38bdf8)); }
+  .valkyrie-tiara { fill: var(--frame-primary, #38bdf8); }
 
   .eye-symbol { animation: gemBreathe 2.5s ease-in-out infinite; transform-origin: 50px 10px; }
   .eye-shape { fill: none; stroke: var(--frame-primary, #8b5cf6); stroke-width: 2; }
-  .eye-pupil { fill: var(--frame-secondary, #c084fc); filter: drop-shadow(0 0 5px var(--frame-glow, #8b5cf6)); }
+  .eye-pupil { fill: var(--frame-secondary, #c084fc); }
 
   .shield-hexa { fill: none; stroke: var(--frame-primary, #06b6d4); stroke-width: 2; animation: gemBreathe 3.5s ease-in-out infinite; transform-origin: 50px 50px; }
 
-  .wraith-mist-bot { fill: none; stroke: var(--frame-primary, #10b981); stroke-width: 3; stroke-linecap: round; filter: drop-shadow(0 0 8px var(--frame-glow, #10b981)); animation: cyberBlink 3s infinite; }
+  .wraith-mist-bot { fill: none; stroke: var(--frame-primary, #10b981); stroke-width: 3; stroke-linecap: round; animation: cyberBlink 3s infinite; }
 
-  .diamond-facets { fill: none; stroke: var(--frame-primary, #e2e8f0); stroke-width: 1.6; filter: drop-shadow(0 0 6px var(--frame-glow, rgba(226, 232, 240, 0.8))); animation: rotateCw 28s linear infinite; transform-origin: 50px 50px; }
+  .diamond-facets { fill: none; stroke: var(--frame-primary, #e2e8f0); stroke-width: 1.6; animation: rotateCw 28s linear infinite; transform-origin: 50px 50px; }
 
-  .blade-edge { stroke: var(--frame-primary, #6366f1); stroke-linecap: round; filter: drop-shadow(0 0 6px var(--frame-glow, #6366f1)); animation: cyberBlink 3s infinite; }
+  .blade-edge { stroke: var(--frame-primary, #6366f1); stroke-linecap: round; animation: cyberBlink 3s infinite; }
 
   .alchemy-ring { fill: none; stroke: var(--frame-primary, #f59e0b); stroke-width: 1.4; animation: rotateCw 18s linear infinite; transform-origin: 50px 50px; }
   .alchemy-tri { fill: none; stroke: var(--frame-secondary, #fde68a); stroke-width: 1.5; }
@@ -2218,19 +2225,19 @@
   .alchemy-tri.tri-2 { animation: rotateCcw 14s linear infinite; transform-origin: 50px 50px; }
 
   .spider-web-strand { fill: none; stroke: var(--frame-primary, #3b82f6); stroke-width: 1.5; stroke-dasharray: 4 2; }
-  .spider-jewel { fill: var(--frame-secondary, #93c5fd); filter: drop-shadow(0 0 6px var(--frame-glow, #3b82f6)); }
+  .spider-jewel { fill: var(--frame-secondary, #93c5fd); }
 
-  .moon-phase { fill: var(--frame-primary, #e2e8f0); filter: drop-shadow(0 0 5px var(--frame-glow, rgba(226, 232, 240, 0.8))); animation: starTwinkle 3s ease-in-out infinite; }
+  .moon-phase { fill: var(--frame-primary, #e2e8f0); animation: starTwinkle 3s ease-in-out infinite; }
 
   .supernova-rays { animation: rotateCw 12s linear infinite; transform-origin: 50px 50px; }
-  .nova-beam { stroke: var(--frame-primary, #f97316); filter: drop-shadow(0 0 6px var(--frame-glow, #f97316)); }
+  .nova-beam { stroke: var(--frame-primary, #f97316); }
 
   .grail-base, .grail-cup { fill: var(--frame-primary, #eab308); stroke: var(--frame-secondary, #fef08a); stroke-width: 0.8; animation: gemBreathe 2.8s ease-in-out infinite; transform-origin: 50px 14px; }
 
-  .kraken-arm { fill: none; stroke: var(--frame-primary, #0ea5e9); stroke-width: 2.4; stroke-linecap: round; filter: drop-shadow(0 0 6px var(--frame-glow, #0ea5e9)); animation: cyberBlink 3s infinite; }
+  .kraken-arm { fill: none; stroke: var(--frame-primary, #0ea5e9); stroke-width: 2.4; stroke-linecap: round; animation: cyberBlink 3s infinite; }
 
   .sakura-petals-spin { animation: rotateCw 16s linear infinite; transform-origin: 50px 50px; }
-  .sakura-petal { fill: var(--frame-primary, #f43f5e); filter: drop-shadow(0 0 4px var(--frame-glow, #f43f5e)); }
+  .sakura-petal { fill: var(--frame-primary, #f43f5e); }
 
   .matrix-code-fall { stroke: var(--frame-primary, #22c55e); animation: rotateCcw 8s linear infinite; transform-origin: 50px 50px; }
 
@@ -2241,15 +2248,15 @@
   .harp-string { stroke: var(--frame-secondary, #c084fc); animation: cyberBlink 2.5s infinite; }
 
   .portal-outer { fill: none; stroke: var(--frame-primary, #7c3aed); stroke-width: 2.2; animation: rotateCw 6s linear infinite; transform-origin: 50px 50px; }
-  .portal-chevron { fill: var(--frame-secondary, #c4b5fd); filter: drop-shadow(0 0 6px var(--frame-glow, #7c3aed)); }
+  .portal-chevron { fill: var(--frame-secondary, #c4b5fd); }
 
   .volcanic-spout { fill: var(--frame-primary, #c2410c); animation: gemBreathe 2s ease-in-out infinite; transform-origin: 50px 50px; }
-  .volcanic-ember { fill: var(--frame-secondary, #fb923c); filter: drop-shadow(0 0 4px #c2410c); animation: sporePulse 2.4s infinite; }
+  .volcanic-ember { fill: var(--frame-secondary, #fb923c); animation: sporePulse 2.4s infinite; }
 
   .glacier-shards { fill: none; stroke: var(--frame-primary, #0284c7); stroke-width: 2; animation: rotateCw 25s linear infinite; transform-origin: 50px 50px; }
 
   .ouroboros-body { fill: none; stroke: var(--frame-primary, #059669); stroke-width: 2.5; animation: rotateCw 10s linear infinite; transform-origin: 50px 50px; }
-  .ouroboros-head { fill: var(--frame-secondary, #34d399); filter: drop-shadow(0 0 6px #059669); }
+  .ouroboros-head { fill: var(--frame-secondary, #34d399); }
 
   .accretion-disc { fill: none; stroke: var(--frame-primary, #7e22ce); stroke-width: 3; animation: rotateCw 5s linear infinite; transform-origin: 50px 50px; }
 
@@ -2258,16 +2265,16 @@
 
   .steampunk-gear { fill: none; stroke: var(--frame-primary, #b45309); animation: rotateCw 12s linear infinite; transform-origin: 50px 50px; }
 
-  .plasma-arc { fill: none; stroke: var(--frame-primary, #2563eb); stroke-width: 2; stroke-linecap: round; filter: drop-shadow(0 0 6px #2563eb); animation: cyberBlink 1.8s infinite; }
+  .plasma-arc { fill: none; stroke: var(--frame-primary, #2563eb); stroke-width: 2; stroke-linecap: round; animation: cyberBlink 1.8s infinite; }
 
   .shadow-cloak { fill: var(--frame-primary, #475569); stroke: var(--frame-secondary, #94a3b8); stroke-width: 1.5; animation: gemBreathe 3s ease-in-out infinite; transform-origin: 50px 50px; }
 
   .compass-needle { fill: var(--frame-primary, #0284c7); stroke: var(--frame-secondary, #38bdf8); stroke-width: 0.8; animation: rotateCw 24s linear infinite; transform-origin: 50px 50px; }
 
   .fairy-particles { animation: rotateCcw 9s linear infinite; transform-origin: 50px 50px; }
-  .fairy-dust { fill: var(--frame-primary, #ec4899); filter: drop-shadow(0 0 5px #ec4899); }
+  .fairy-dust { fill: var(--frame-primary, #ec4899); }
 
-  .emperor-crown { fill: var(--frame-primary, #eab308); stroke: var(--frame-secondary, #ffffff); stroke-width: 1.2; filter: drop-shadow(0 0 8px #eab308); animation: seraphFloat 3s ease-in-out infinite; transform-origin: 50px 50px; }
+  .emperor-crown { fill: var(--frame-primary, #eab308); stroke: var(--frame-secondary, #ffffff); stroke-width: 1.2; animation: seraphFloat 3s ease-in-out infinite; transform-origin: 50px 50px; }
 
 
   @keyframes seraphFloat {
@@ -2387,6 +2394,14 @@
   .frame-sovereignwyrm .ring-sovereignwyrm-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
   .frame-noxsingularity .ring-noxsingularity-pulse { transform-origin: 50px 50px; animation: noxRotateFrame 18s linear infinite; }
   .frame-noxsingularity .ring-noxsingularity-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
+
+  :global(html.animations-paused) .user-avatar-root .avatar-frame-overlay,
+  :global(html.animations-paused) .user-avatar-root .avatar-frame-overlay *,
+  :global(html.animations-paused) .user-avatar-root .avatar-custom-frame-overlay,
+  :global(html.animations-paused) .user-avatar-root .avatar-custom-frame-overlay * {
+    animation: none !important;
+    transition: none !important;
+  }
 
   @media (prefers-reduced-motion: reduce) {
     .user-avatar-root .avatar-frame-overlay,

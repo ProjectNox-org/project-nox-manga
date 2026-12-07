@@ -17,6 +17,7 @@
     Check
   } from '@lucide/svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
   import {
     NOX_SEASON_ACHIEVEMENT_TITLES,
     NOX_HALL_OF_FAME_TITLES
@@ -731,7 +732,13 @@
 
 <!-- Modal: Trilha Completa dos 11 Títulos de Conquista -->
 {#if showTitlesModal}
-  <div class="modal-backdrop" onclick={() => (showTitlesModal = false)} role="dialog" aria-modal="true">
+  <div
+    class="modal-backdrop"
+    use:modalScrollLock={{ onClose: () => (showTitlesModal = false) }}
+    onclick={() => (showTitlesModal = false)}
+    role="dialog"
+    aria-modal="true"
+  >
     <div class="modal-box" onclick={(e) => e.stopPropagation()}>
       <div class="modal-header">
         <div class="modal-header-titles">
@@ -812,7 +819,14 @@
 
 <!-- Modal: Regras do Ciclo Competitivo & Reset Sazonal -->
 {#if showRulesModal}
-  <div class="modal-backdrop" onclick={() => (showRulesModal = false)} role="dialog" aria-modal="true" aria-labelledby="modal-rules-heading">
+  <div
+    class="modal-backdrop"
+    use:modalScrollLock={{ onClose: () => (showRulesModal = false) }}
+    onclick={() => (showRulesModal = false)}
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modal-rules-heading"
+  >
     <div class="modal-box modal-box-rules" onclick={(e) => e.stopPropagation()}>
       <div class="modal-header">
         <div class="modal-header-titles">
@@ -2283,6 +2297,7 @@
     align-items: center;
     justify-content: center;
     padding: 16px;
+    overscroll-behavior: contain;
     z-index: 100;
   }
 
@@ -2292,7 +2307,7 @@
     border-radius: 16px;
     width: 100%;
     max-width: 720px;
-    max-height: 85vh;
+    max-height: min(92dvh, 760px);
     display: flex;
     flex-direction: column;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
@@ -2344,6 +2359,7 @@
   .modal-body {
     padding: 20px 24px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
     gap: 20px;
@@ -2529,6 +2545,7 @@
     gap: 16px;
     padding: 20px 24px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .rules-modal-card {

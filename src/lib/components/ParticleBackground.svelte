@@ -74,6 +74,9 @@
       userPaused = false;
     }
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+    let isScrolling = false;
+    let externalPaused = document.documentElement.classList.contains('animations-paused');
     let lastFrameTime = 0;
     let lastDrawTimestamp = 0;
     let degradedMode = false;
@@ -285,7 +288,7 @@
     }
 
     function isAnimationBlocked() {
-      return reducedMotion || userPaused || document.hidden;
+      return reducedMotion || userPaused || externalPaused || document.hidden || isScrolling;
     }
 
     function stopLoop() {
@@ -363,28 +366,46 @@
       ctx.clearRect(0, 0, width, height);
     }
 
-    function onMouseMove(e: MouseEvent) {
+    function onPointerMove(e: PointerEvent) {
+      if (e.pointerType !== 'mouse') return;
       pointerX = e.clientX;
       pointerY = e.clientY;
       pointerActive = true;
     }
 
-    function onMouseLeave() {
+    function onPointerLeave() {
       pointerActive = false;
       pointerX = -9999;
       pointerY = -9999;
     }
 
-    function onTouchStartOrMove(e: TouchEvent) {
-      if (e.touches && e.touches.length > 0) {
-        pointerX = e.touches[0].clientX;
-        pointerY = e.touches[0].clientY;
-        pointerActive = true;
+    function resumeAfterScroll() {
+      isScrolling = false;
+      if (!isAnimationBlocked()) {
+        startLoop();
       }
     }
 
-    function onTouchEnd() {
-      pointerActive = false;
+    function onScroll() {
+      if (!isScrolling) {
+        isScrolling = true;
+        stopLoop();
+      }
+      if (scrollTimer) clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => {
+        scrollTimer = null;
+        resumeAfterScroll();
+      }, 220);
+    }
+
+    function onScrollEnd() {
+      if (scrollTimer) {
+        clearTimeout(scrollTimer);
+        scrollTimer = null;
+      }
+      if (isScrolling) {
+        resumeAfterScroll();
+      }
     }
 
     let lastTiltTimestamp = 0;
@@ -429,12 +450,14 @@
 
     function applyMotionState() {
       syncMotionClass();
-      if (reducedMotion || userPaused) {
+      if (reducedMotion || userPaused || externalPaused) {
         stopLoop();
         ctx?.clearRect(0, 0, width, height);
       } else {
         renderFrame(1);
-        startLoop();
+        if (!isAnimationBlocked()) {
+          startLoop();
+        }
       }
     }
 
@@ -447,12 +470,35 @@
       motionQuery.addEventListener('change', onMotionChange);
     }
 
+    const classObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            const hasPausedClass = document.documentElement.classList.contains('animations-paused');
+            const expectedLocalPause = reducedMotion || userPaused;
+            if (hasPausedClass !== expectedLocalPause && hasPausedClass !== externalPaused) {
+              externalPaused = hasPausedClass;
+              if (externalPaused) {
+                stopLoop();
+                ctx?.clearRect(0, 0, width, height);
+              } else {
+                renderFrame(1);
+                if (!isAnimationBlocked()) {
+                  startLoop();
+                }
+              }
+            }
+          })
+        : null;
+    classObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class']
+    });
+
     window.addEventListener('resize', onResize, { passive: true });
-    window.addEventListener('mousemove', onMouseMove, { passive: true });
-    document.addEventListener('mouseleave', onMouseLeave, { passive: true });
-    window.addEventListener('touchstart', onTouchStartOrMove, { passive: true });
-    window.addEventListener('touchmove', onTouchStartOrMove, { passive: true });
-    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('scrollend', onScrollEnd, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('mouseleave', onPointerLeave, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
@@ -498,15 +544,16 @@
     cleanupListeners = () => {
       stopLoop();
       if (resizeTimer) clearTimeout(resizeTimer);
+      if (scrollTimer) clearTimeout(scrollTimer);
+      classObserver?.disconnect();
       if (typeof motionQuery.removeEventListener === 'function') {
         motionQuery.removeEventListener('change', onMotionChange);
       }
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseleave', onMouseLeave);
-      window.removeEventListener('touchstart', onTouchStartOrMove);
-      window.removeEventListener('touchmove', onTouchStartOrMove);
-      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('scrollend', onScrollEnd);
+      window.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('mouseleave', onPointerLeave);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('deviceorientation', onDeviceOrientation);
       delete (window as Window & { __noxParticles?: unknown }).__noxParticles;

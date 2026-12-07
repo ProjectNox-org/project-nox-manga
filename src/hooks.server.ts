@@ -81,7 +81,7 @@ function injectVpsOrDevPlatform(event: any) {
       PUBLIC_SITE_URL: existingEnv.PUBLIC_SITE_URL || env.PUBLIC_SITE_URL,
       NOX_STORAGE_BRIDGE_TOKEN: existingEnv.NOX_STORAGE_BRIDGE_TOKEN || env.NOX_STORAGE_BRIDGE_TOKEN,
       NOX_IMPORTER_GATEWAY_URL: existingEnv.NOX_IMPORTER_GATEWAY_URL || env.NOX_IMPORTER_GATEWAY_URL,
-      ...(existingEnv.COMMENT_POST_RATE_LIMITER ? {} : { COMMENT_POST_RATE_LIMITER: vpsCommentLimiter })
+      ...(existingEnv.COMMENT_POST_RATE_LIMITER && !dev ? {} : { COMMENT_POST_RATE_LIMITER: vpsCommentLimiter })
     };
   }
 }

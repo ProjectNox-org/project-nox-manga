@@ -250,6 +250,22 @@ export class RewardToastQueue {
     }, this.timing.gapMs);
   }
 
+  /**
+   * UI-only dismissal of the currently displayed toast in the matching lane
+   * (or whichever lane is active when omitted). Does not mutate XP or achievement state.
+   */
+  dismissCurrent(lane?: 'gold' | 'purple'): boolean {
+    if (this.phase === 'achievement_gold' && (!lane || lane === 'gold')) {
+      this.finishCurrentGold();
+      return true;
+    }
+    if (this.phase === 'xp_purple' && (!lane || lane === 'purple')) {
+      this.finishCurrentPurple();
+      return true;
+    }
+    return false;
+  }
+
   private ackAchievement(ach: AchievementQueueInput) {
     if (!ach.onAck) {
       this.knownEventIds.delete(ach.eventId);

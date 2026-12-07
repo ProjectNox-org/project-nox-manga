@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Star, X, Check, Loader2, BarChart3, Ellipsis, Trash2 } from '@lucide/svelte';
+  import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
   import type { RatingSummary } from '$lib/server/ratings';
 
   type Props = {
@@ -298,7 +299,12 @@
 
 <!-- Detailed Distribution Modal (Accessed when clicking score box or chart icon) -->
 {#if showBreakdownModal}
-  <div class="rating-modal-backdrop" onclick={() => (showBreakdownModal = false)} role="presentation">
+  <div
+    class="rating-modal-backdrop"
+    use:modalScrollLock={{ onClose: () => (showBreakdownModal = false) }}
+    onclick={() => (showBreakdownModal = false)}
+    role="presentation"
+  >
     <div
       class="rating-modal-sheet"
       onclick={(e) => e.stopPropagation()}
@@ -689,6 +695,7 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
+    overscroll-behavior: contain;
     animation: fadeIn 0.2s ease-out;
   }
 
@@ -696,6 +703,9 @@
     position: relative;
     width: 100%;
     max-width: 460px;
+    max-height: min(92dvh, 680px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     background: #0d0f17;
     border: 1px solid rgba(181, 154, 245, 0.22);
     border-radius: 18px 18px 0 0;

@@ -18,11 +18,17 @@ describe('YSQL & Site Performance Lock invariants', () => {
     expect(yugabyte).toContain("throw new Error('POSTGRES_READ_SESSION_CLOSED')");
   });
 
-  it('keeps two-stage materialized CTEs for catalog search fallback and tag filtering without scanning search_text in stage 2', () => {
+  it('keeps two-stage materialized CTEs for catalog search fallback and tag filtering without scanning search_text or leaking author/artist in stage 2', () => {
     const yugabyte = readRepoFile('src/lib/server/postgres.ts');
+    const fallbackSlice = yugabyte.slice(
+      yugabyte.indexOf('const buildFallbackSql = (searchExpr: string)'),
+      yugabyte.indexOf('), paged AS MATERIALIZED', yugabyte.indexOf('const buildFallbackSql = (searchExpr: string)'))
+    );
 
     expect(yugabyte).toContain('const buildFallbackSql = (searchExpr: string) => `WITH matched AS MATERIALIZED');
-    expect(yugabyte).toContain("concat_ws(' ', works.title, works.author, works.artist, array_to_string(COALESCE(works.aliases, ARRAY[]::text[]), ' '))");
+    expect(yugabyte).toContain("unnest(COALESCE(works.aliases, ARRAY[]::text[]))");
+    expect(fallbackSlice).not.toContain('works.author');
+    expect(fallbackSlice).not.toContain('works.artist');
     expect(yugabyte).not.toContain("translate(lower(COALESCE(works.search_text, ''))");
     expect(yugabyte).toContain('works.id = ANY(ARRAY(');
   });

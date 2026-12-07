@@ -2,6 +2,7 @@ import { redirect } from '@sveltejs/kit';
 import { MEMBER_PAGE_SIZE, pageNumber, pageLink } from '$lib/pagination';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { executePostgresSql } from '$lib/server/postgres';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 
 export const load = async ({ locals, params, url, platform }: any) => {
   if (!locals.user) redirect(303, '/entrar');
@@ -46,7 +47,8 @@ export const load = async ({ locals, params, url, platform }: any) => {
                 c.work_id AS chapter_work_id, c.published_at AS chapter_published_at,
                 w.id AS work_catalog_id, w.slug AS work_slug, w.title AS work_title, w.cover_id AS work_cover_id,
                 w.kind AS work_kind, w.status AS work_status, w.published AS work_published,
-                w.content_rating AS work_content_rating,
+                w.content_rating AS work_content_rating, w.age_rating AS work_age_rating,
+                (${workIsAdultSql('w')}) AS work_is_adult,
                 count(*) OVER() AS full_count
          FROM reading r
          JOIN public.chapters c ON c.id = r.chapter_id
@@ -120,10 +122,19 @@ export const load = async ({ locals, params, url, platform }: any) => {
     }
   }
 
-  const enrichedHistory =
-    params.area === 'historico' && Array.isArray(historyData) && historyData.length > 0
-      ? await enrichReadingRowsWithCatalog(historyData, null, platform?.env)
-      : historyData;
+  let enrichedHistory: any[] = [];
+  if (params.area === 'historico') {
+    if (Array.isArray(historyData) && historyData.length > 0) {
+      try {
+        enrichedHistory = await enrichReadingRowsWithCatalog(historyData, null, platform?.env);
+      } catch (err) {
+        console.warn('[MEMBER_HISTORY_ENRICH_WARN]', err);
+        enrichedHistory = [];
+      }
+    }
+  } else {
+    enrichedHistory = historyData;
+  }
 
   return {
     area: params.area,

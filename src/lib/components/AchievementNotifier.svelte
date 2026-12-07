@@ -1,15 +1,70 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { afterNavigate } from '$app/navigation';
-  import { Sparkles, Trophy } from '@lucide/svelte';
+  import { Sparkles, Trophy, X } from '@lucide/svelte';
   import { rewardToastQueue, type ActiveAchievementToast } from '$lib/reward-toast-queue';
 
   let { authenticated = false }: { authenticated?: boolean } = $props();
 
   let current = $state<ActiveAchievementToast | null>(null);
+  let swipeX = $state(0);
+  let swipeY = $state(0);
+  let isDragging = $state(false);
+  let startX = 0;
+  let startY = 0;
+  let activePointerId: number | null = null;
   let busy = false;
   let needsRecheck = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function resetSwipe() {
+    swipeX = 0;
+    swipeY = 0;
+    isDragging = false;
+    activePointerId = null;
+  }
+
+  function dismissToast() {
+    resetSwipe();
+    rewardToastQueue.dismissCurrent('gold');
+  }
+
+  function handlePointerDown(e: PointerEvent) {
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    activePointerId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    swipeX = 0;
+    swipeY = 0;
+    isDragging = true;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  }
+
+  function handlePointerMove(e: PointerEvent) {
+    if (!isDragging || e.pointerId !== activePointerId) return;
+    swipeX = e.clientX - startX;
+    swipeY = Math.min(0, e.clientY - startY);
+  }
+
+  function handlePointerEnd(e: PointerEvent) {
+    if (!isDragging || e.pointerId !== activePointerId) return;
+    const dx = swipeX;
+    const dy = swipeY;
+    isDragging = false;
+    activePointerId = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    if (e.type === 'pointerup' && (dy <= -34 || Math.abs(dx) >= 56)) {
+      dismissToast();
+    } else {
+      swipeX = 0;
+      swipeY = 0;
+    }
+  }
 
   async function ackEvent(eventId: number): Promise<boolean> {
     const attempt = async () => {
@@ -95,7 +150,11 @@
 
   onMount(() => {
     const unsub = rewardToastQueue.subscribe((snap) => {
-      current = snap.phase === 'achievement_gold' ? snap.activeAchievement : null;
+      const next = snap.phase === 'achievement_gold' ? snap.activeAchievement : null;
+      if (next?.eventId !== current?.eventId) {
+        resetSwipe();
+      }
+      current = next;
     });
 
     const onFocus = () => scheduleCheck(120);
@@ -131,29 +190,51 @@
 {#if current}
   <div class="ach-toast-layer" aria-live="polite" aria-atomic="true">
     <div
-      class="ach-toast"
-      role="status"
-      data-testid="achievement-unlock-toast"
-      data-achievement-id={current.achievementId}
+      class="ach-toast-swipe-wrap"
+      class:dragging={isDragging}
+      style={swipeX || swipeY
+        ? `transform: translate3d(${swipeX}px, ${swipeY}px, 0); opacity: ${Math.max(0.2, 1 - Math.max(Math.abs(swipeX) / 150, Math.abs(swipeY) / 72))};`
+        : undefined}
     >
-      <div class="ach-emblem" aria-hidden="true">
-        <Trophy size={20} />
-      </div>
+      <div
+        class="ach-toast"
+        role="status"
+        data-testid="achievement-unlock-toast"
+        data-achievement-id={current.achievementId}
+        onpointerdown={handlePointerDown}
+        onpointermove={handlePointerMove}
+        onpointerup={handlePointerEnd}
+        onpointercancel={handlePointerEnd}
+      >
+        <div class="ach-emblem" aria-hidden="true">
+          <Trophy size={20} />
+        </div>
 
-      <div class="ach-copy">
-        <div class="ach-top-row">
-          <strong class="ach-heading">CONQUISTA DESBLOQUEADA!</strong>
-          {#if current.xp > 0}
-            <span class="ach-xp-pill">
-              <Sparkles size={11} />
-              <span>+{current.xp} XP</span>
-            </span>
+        <div class="ach-copy">
+          <div class="ach-top-row">
+            <strong class="ach-heading">CONQUISTA DESBLOQUEADA!</strong>
+            <div class="ach-meta-actions">
+              {#if current.xp > 0}
+                <span class="ach-xp-pill">
+                  <Sparkles size={11} />
+                  <span>+{current.xp} XP</span>
+                </span>
+              {/if}
+              <button
+                type="button"
+                class="ach-toast-close"
+                onclick={dismissToast}
+                aria-label="Fechar notificação de conquista"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+          <span class="ach-name">{current.title}</span>
+          {#if current.description}
+            <span class="ach-desc">{current.description}</span>
           {/if}
         </div>
-        <span class="ach-name">{current.title}</span>
-        {#if current.description}
-          <span class="ach-desc">{current.description}</span>
-        {/if}
       </div>
     </div>
   </div>
@@ -174,12 +255,23 @@
     user-select: none;
   }
 
+  .ach-toast-swipe-wrap {
+    max-width: 100%;
+    transition: transform 0.18s ease, opacity 0.18s ease;
+  }
+
+  .ach-toast-swipe-wrap.dragging {
+    transition: none;
+  }
+
   .ach-toast {
     display: flex;
     gap: 0.78rem;
     align-items: center;
+    pointer-events: auto;
+    touch-action: none;
     width: min(368px, calc(100vw - 32px));
-    padding: 0.85rem 1rem;
+    padding: 0.85rem 0.9rem 0.85rem 1rem;
     border-radius: 16px;
     border: 1px solid rgba(251, 191, 36, 0.85);
     background: linear-gradient(135deg, #2d1e07 0%, #171005 100%);
@@ -191,6 +283,36 @@
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     animation: ach-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+
+  .ach-meta-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex-shrink: 0;
+  }
+
+  .ach-toast-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    border-radius: 9999px;
+    background: rgba(251, 191, 36, 0.12);
+    color: #fde68a;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .ach-toast-close:hover,
+  .ach-toast-close:focus-visible {
+    background: rgba(251, 191, 36, 0.28);
+    color: #fffbeb;
+    outline: none;
   }
 
   .ach-emblem {

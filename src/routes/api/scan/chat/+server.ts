@@ -73,7 +73,15 @@ export const GET = async ({ locals, url, platform }) => {
           WHERE channel.scan_id = $1
             AND COALESCE(channel.is_archived, false) = false
           ORDER BY COALESCE(cat.display_order, 999999) ASC, channel.display_order ASC, channel.created_at ASC
-        `, [scanId], sessionEnv),
+        `, [scanId], sessionEnv).catch(() =>
+          executePostgresSql<any>(`
+            SELECT channel.*, NULL::text AS category_name, 999999::int AS category_order
+            FROM public.scan_channels channel
+            WHERE channel.scan_id = $1
+              AND COALESCE(channel.is_archived, false) = false
+            ORDER BY channel.display_order ASC, channel.created_at ASC
+          `, [scanId], sessionEnv)
+        ),
         executePostgresSql<any>(`
           WITH recent_messages AS (
             SELECT message.* FROM public.scan_messages message
@@ -85,7 +93,8 @@ export const GET = async ({ locals, url, platform }) => {
               'id', author.id, 'username', author.username,
               'display_name', author.display_name, 'avatar_id', author.avatar_id,
               'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
-              'equipped_comment_banner_id', author.equipped_comment_banner_id,
+              'equipped_comment_banner_id', COALESCE(NULLIF(author.equipped_comment_banner_id, ''), NULLIF(author.equipped_banner_id, '')),
+              'equipped_banner_id', author.equipped_banner_id,
               'name_color', author.name_color,
               'privacy_show_cosmetics', author.privacy_show_cosmetics
             ) END AS user,
@@ -112,7 +121,12 @@ export const GET = async ({ locals, url, platform }) => {
         executePostgresSql<any>(`
           SELECT read_state.* FROM public.scan_channel_read_states_ysql read_state
           WHERE read_state.scan_id = $1 AND read_state.user_id = $2
-        `, [scanId, locals.user!.id], sessionEnv)
+        `, [scanId, locals.user!.id], sessionEnv).catch(() =>
+          executePostgresSql<any>(`
+            SELECT read_state.* FROM public.scan_channel_read_states read_state
+            WHERE read_state.scan_id = $1 AND read_state.user_id = $2
+          `, [scanId, locals.user!.id], sessionEnv).catch(() => ({ rows: [] as any[] }))
+        )
       ]);
 
       const catById = new Map<string, any>();
@@ -160,7 +174,8 @@ export const GET = async ({ locals, url, platform }) => {
                 'id', author.id, 'username', author.username,
                 'display_name', author.display_name, 'avatar_id', author.avatar_id,
                 'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
-                'equipped_comment_banner_id', author.equipped_comment_banner_id,
+                'equipped_comment_banner_id', COALESCE(NULLIF(author.equipped_comment_banner_id, ''), NULLIF(author.equipped_banner_id, '')),
+                'equipped_banner_id', author.equipped_banner_id,
                 'name_color', author.name_color,
                 'privacy_show_cosmetics', author.privacy_show_cosmetics
               ) END AS user,
@@ -190,7 +205,8 @@ export const GET = async ({ locals, url, platform }) => {
                 'id', author.id, 'username', author.username,
                 'display_name', author.display_name, 'avatar_id', author.avatar_id,
                 'avatar_crop', author.avatar_crop, 'avatar_frame_id', author.avatar_frame_id,
-                'equipped_comment_banner_id', author.equipped_comment_banner_id,
+                'equipped_comment_banner_id', COALESCE(NULLIF(author.equipped_comment_banner_id, ''), NULLIF(author.equipped_banner_id, '')),
+                'equipped_banner_id', author.equipped_banner_id,
                 'name_color', author.name_color,
                 'privacy_show_cosmetics', author.privacy_show_cosmetics
               ) END AS user,

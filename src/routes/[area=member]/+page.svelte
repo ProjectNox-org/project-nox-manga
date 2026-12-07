@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { invalidateAll } from '$app/navigation';
+  import { page } from '$app/state';
+  import { SvelteSet } from 'svelte/reactivity';
   import { action } from '$lib/actions';
   import Empty from '$lib/components/Empty.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
@@ -7,7 +10,9 @@
   import Pagination from '$lib/components/Pagination.svelte';
   import { pageLink } from '$lib/pagination';
   import { date, statusLabels, memberRank } from '$lib/types';
-  import { chapterReaderHref } from '$lib/chapter-identity';
+  import { chapterDisplayNumber, chapterReaderHref } from '$lib/chapter-identity';
+  import { resolveCoverUrl } from '$lib/covers';
+  import { isAdultWork } from '$lib/adult-classification';
   import {
     getLevelProgress,
     NOX_TITLES,
@@ -31,7 +36,10 @@
     Check,
     AlertCircle,
     LogOut,
-    Smartphone
+    Smartphone,
+    CheckCheck,
+    EyeOff,
+    Trash2
   } from '@lucide/svelte';
 
   let { data } = $props();
@@ -175,9 +183,117 @@
     }
   }
 
+  // Reactive history state for immediate sync without F5
+  // eslint-disable-next-line svelte/prefer-writable-derived
+  let historyList = $state<any[]>(untrack(() => data.history || []));
+  $effect(() => {
+    historyList = data.history || [];
+  });
+  let selectedHistoryIds = new SvelteSet<string>();
+
+  function toggleHistorySelect(chapterId: string) {
+    if (selectedHistoryIds.has(chapterId)) {
+      selectedHistoryIds.delete(chapterId);
+    } else {
+      selectedHistoryIds.add(chapterId);
+    }
+  }
+
+  function toggleSelectAllHistory() {
+    if (!historyList.length) return;
+    const allSelected = historyList.every((item: any) => selectedHistoryIds.has(item.chapter_id));
+    if (allSelected) {
+      selectedHistoryIds.clear();
+    } else {
+      for (const item of historyList) {
+        if (item?.chapter_id) selectedHistoryIds.add(item.chapter_id);
+      }
+    }
+  }
+
+  async function markHistoryChaptersRead(chapterIds: string[], markAsRead: boolean) {
+    const uniqueIds = Array.from(new Set(chapterIds.filter(Boolean)));
+    if (!uniqueIds.length || busy) return;
+    const prevSnapshot = [...historyList];
+    const idSet = new Set(uniqueIds);
+    const nowIso = new Date().toISOString();
+
+    historyList = historyList.map((item: any) => {
+      if (!idSet.has(item.chapter_id)) return item;
+      return markAsRead
+        ? {
+            ...item,
+            completed_at: item.completed_at || nowIso,
+            page: Math.max(1, Number(item.max_page || item.page || 1)),
+            updated_at: nowIso
+          }
+        : {
+            ...item,
+            completed_at: null,
+            page: 1,
+            max_page: 1,
+            updated_at: nowIso
+          };
+    });
+
+    busy = true;
+    notice = '';
+    try {
+      await action('member', markAsRead ? 'mark_chapters_read' : 'unmark_chapters_read', {
+        chapterIds: uniqueIds,
+        preserveHistory: true
+      });
+      noticeType = 'success';
+      notice =
+        uniqueIds.length === 1
+          ? markAsRead
+            ? 'Capítulo marcado como lido.'
+            : 'Capítulo marcado como não lido.'
+          : markAsRead
+            ? `${uniqueIds.length} capítulos marcados como lidos.`
+            : `${uniqueIds.length} capítulos marcados como não lidos.`;
+    } catch (e) {
+      historyList = prevSnapshot;
+      noticeType = 'error';
+      notice = (e as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function removeHistoryItems(chapterIds: string[]) {
+    const uniqueIds = Array.from(new Set(chapterIds.filter(Boolean)));
+    if (!uniqueIds.length || busy) return;
+    const prevSnapshot = [...historyList];
+    const idSet = new Set(uniqueIds);
+
+    historyList = historyList.filter((item: any) => !idSet.has(item.chapter_id));
+    for (const id of uniqueIds) selectedHistoryIds.delete(id);
+
+    busy = true;
+    notice = '';
+    try {
+      await action('member', 'delete_history_items', { chapterIds: uniqueIds });
+      noticeType = 'success';
+      notice =
+        uniqueIds.length === 1
+          ? 'Item removido do histórico.'
+          : `${uniqueIds.length} itens removidos do histórico.`;
+    } catch (e) {
+      historyList = prevSnapshot;
+      noticeType = 'error';
+      notice = (e as Error).message;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function clearHistory() {
     if (busy) return;
     if (!window.confirm('Tem certeza que deseja limpar todo o seu histórico de leitura? Esta ação não pode ser desfeita.')) return;
+    const prevSnapshot = [...historyList];
+    historyList = [];
+    selectedHistoryIds.clear();
     busy = true;
     notice = '';
     try {
@@ -186,6 +302,7 @@
       notice = 'Histórico de leitura limpo com sucesso.';
       await invalidateAll();
     } catch (e) {
+      historyList = prevSnapshot;
       noticeType = 'error';
       notice = (e as Error).message;
     } finally {
@@ -676,31 +793,126 @@
       />
     {/if}
   {:else if data.area === 'historico'}
-    {#if data.history.length}
-      <div class="row between" style="margin-bottom:16px">
+    {#if historyList.length}
+      <div class="row between history-top-bar" style="margin-bottom:16px">
         <p class="small muted" style="margin:0">
-          {data.total}
-          {data.total === 1 ? 'capítulo no histórico' : 'capítulos no histórico'}
+          {Math.max(data.total, historyList.length)}
+          {historyList.length === 1 ? 'capítulo no histórico' : 'capítulos no histórico'}
         </p>
-        <button class="button secondary compact" onclick={clearHistory} disabled={busy}>
-          Limpar histórico
-        </button>
+        <div class="history-actions-bar">
+          <button type="button" class="button secondary compact" onclick={toggleSelectAllHistory} disabled={busy}>
+            {historyList.every((item: any) => selectedHistoryIds.has(item.chapter_id))
+              ? 'Limpar seleção'
+              : 'Selecionar todos'}
+          </button>
+          {#if selectedHistoryIds.size > 0}
+            <button
+              type="button"
+              class="button secondary compact"
+              onclick={() => void markHistoryChaptersRead(Array.from(selectedHistoryIds), true)}
+              disabled={busy}
+            >
+              Marcar lidos ({selectedHistoryIds.size})
+            </button>
+            <button
+              type="button"
+              class="button secondary compact"
+              onclick={() => void markHistoryChaptersRead(Array.from(selectedHistoryIds), false)}
+              disabled={busy}
+            >
+              Não lidos ({selectedHistoryIds.size})
+            </button>
+            <button
+              type="button"
+              class="button secondary compact"
+              onclick={() => void removeHistoryItems(Array.from(selectedHistoryIds))}
+              disabled={busy}
+            >
+              Remover ({selectedHistoryIds.size})
+            </button>
+          {/if}
+          <button class="button secondary compact" onclick={clearHistory} disabled={busy}>
+            Limpar histórico
+          </button>
+        </div>
       </div>
       <div class="continue-grid">
-        {#each data.history as item (item.chapter_id)}
-          {@const histHref = chapterReaderHref(item?.chapter_id)}
+        {#each historyList as item (item.chapter_id)}
+          {@const histHref = chapterReaderHref(item.chapters)}
+          {@const chDisplay = item.chapters ? chapterDisplayNumber(item.chapters) : ''}
+          {@const work = item.chapters?.works}
+          {@const coverSrc = resolveCoverUrl(work?.cover_id, { size: 'thumb' })}
+          {@const blurCover = isAdultWork(work) && (page.data?.blurNsfw ?? true)}
+          {@const isRead = Boolean(item.completed_at)}
+          {@const isChecked = selectedHistoryIds.has(item.chapter_id)}
           {#if item.chapters && histHref}
-            <a class="continue-card" href={histHref}>
-              <div>
-                <strong>{item.chapters.works?.title || 'Obra indisponível'}</strong>
-                <p>
-                  Capítulo {item.chapters.number} · Página {item.page}
-                  {item.completed_at ? '· Concluído' : ''}
-                </p>
-                <p>{date(item.updated_at)}</p>
+            <div class="continue-card history-card" class:is-selected={isChecked}>
+              <label class="hist-select-label" aria-label="Selecionar capítulo {chDisplay}">
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onchange={() => toggleHistorySelect(item.chapter_id)}
+                  class="hist-select-input"
+                />
+              </label>
+
+              <a class="history-card-link" href={histHref}>
+                <div class="hist-thumb-wrap">
+                  <img
+                    src={coverSrc}
+                    alt={work?.title || 'Obra'}
+                    loading="lazy"
+                    decoding="async"
+                    class="hist-thumb-img"
+                    class:is-adult-blurred={blurCover}
+                    onerror={(e) => {
+                      const img = e.currentTarget as HTMLImageElement;
+                      if (!img.src.includes('/brand/nox-symbol.webp')) {
+                        img.src = '/brand/nox-symbol.webp?v=3';
+                      }
+                    }}
+                  />
+                  {#if isAdultWork(work)}
+                    <span class="hist-adult-badge">+18</span>
+                  {/if}
+                </div>
+                <div class="hist-card-meta">
+                  <strong>{work?.title || 'Obra indisponível'}</strong>
+                  <p>
+                    Capítulo {chDisplay} · {isRead ? 'Concluído' : `Página ${item.page || 1}`}
+                  </p>
+                  <p>{date(item.updated_at)}</p>
+                </div>
+              </a>
+
+              <div class="hist-card-actions">
+                <button
+                  type="button"
+                  class="btn-hist-icon"
+                  class:is-read={isRead}
+                  disabled={busy}
+                  title={isRead ? 'Marcar como não lido' : 'Marcar como lido'}
+                  aria-label={isRead ? 'Marcar como não lido' : 'Marcar como lido'}
+                  onclick={() => void markHistoryChaptersRead([item.chapter_id], !isRead)}
+                >
+                  {#if isRead}
+                    <EyeOff size={15} />
+                  {:else}
+                    <CheckCheck size={15} />
+                  {/if}
+                </button>
+                <button
+                  type="button"
+                  class="btn-hist-icon is-danger"
+                  disabled={busy}
+                  title="Remover do histórico"
+                  aria-label="Remover do histórico"
+                  onclick={() => void removeHistoryItems([item.chapter_id])}
+                >
+                  <Trash2 size={15} />
+                </button>
               </div>
-              <span style="margin-left:auto">→</span>
-            </a>
+            </div>
           {/if}
         {/each}
       </div>
@@ -769,6 +981,138 @@
 </div>
 
 <style>
+  .history-top-bar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .history-actions-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .continue-card.history-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .continue-card.history-card.is-selected {
+    border-color: rgba(181, 154, 245, 0.55);
+    background: rgba(181, 154, 245, 0.08);
+  }
+
+  .hist-select-label {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+
+  .hist-select-input {
+    width: 16px;
+    height: 16px;
+    accent-color: #b59af5;
+    cursor: pointer;
+  }
+
+  .history-card-link {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+    min-width: 0;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .hist-thumb-wrap {
+    position: relative;
+    width: 44px;
+    height: 60px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .hist-thumb-img {
+    width: 44px;
+    height: 60px;
+    object-fit: cover;
+    display: block;
+  }
+
+  .hist-thumb-img.is-adult-blurred {
+    filter: blur(10px) brightness(0.75);
+    transform: scale(1.1);
+  }
+
+  .hist-adult-badge {
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(220, 38, 38, 0.9);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 800;
+  }
+
+  .hist-card-meta {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .hist-card-meta strong {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hist-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .btn-hist-icon {
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-hist-icon:hover:not(:disabled) {
+    background: rgba(181, 154, 245, 0.16);
+    color: #ffffff;
+  }
+
+  .btn-hist-icon.is-read {
+    color: #34d399;
+    border-color: rgba(52, 211, 153, 0.35);
+    background: rgba(52, 211, 153, 0.1);
+  }
+
+  .btn-hist-icon.is-danger:hover:not(:disabled) {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.4);
+    background: rgba(239, 68, 68, 0.14);
+  }
+
   .badge-tag {
     display: inline-flex;
     align-items: center;
