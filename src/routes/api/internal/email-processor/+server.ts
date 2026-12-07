@@ -129,19 +129,30 @@ async function composeEmailProcessor(url: URL, platform: App.Platform | undefine
         resetWindowUtc: '00:00 UTC (21:00 BRT)',
         checkedAt: new Date().toISOString()
       },
-      sender: {
-        ok: false,
-        configured: false,
-        domainVerified: false,
-        domainsCount: null,
-        rateLimitRemaining: null,
-        checkedAt: new Date().toISOString()
-      },
       sendpulse: {
         ok: false,
         configured: false,
         domainVerified: false,
         sendersCount: null,
+        checkedAt: new Date().toISOString()
+      },
+      mailjet: {
+        ok: false,
+        configured: false,
+        domainVerified: false,
+        storedContactsCount: null,
+        storedContactsLimit: 1000,
+        contactQuotaStatus: 'unknown' as const,
+        checkedAt: new Date().toISOString()
+      },
+      resend: {
+        ok: false,
+        configured: false,
+        domainVerified: false,
+        region: null,
+        dailyQuotaUsed: null,
+        monthlyQuotaUsed: null,
+        rateLimitRemaining: null,
         checkedAt: new Date().toISOString()
       }
     }))

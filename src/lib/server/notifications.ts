@@ -1,11 +1,11 @@
-import { sendTransactionalEmail } from './email-service';
+import { isControlledFallbackEnabled, sendTransactionalEmail } from './email-service';
 import { isAutomatedTestRuntime, isEmailSinkEnabled, isTestOrSyntheticPayload } from './email-guard';
 import {
   computeOutboxRetryDisposition,
   reconcileOutboxItemWithProvider,
   verifyOutboxItemEligibility
 } from './email-outbox-reliability';
-import { inferLegacyOutboxRouting, resolveEmailRoute } from './email-router';
+import { inferLegacyOutboxRouting, isProviderAllowedForCategory, resolveEmailRoute } from './email-router';
 import { generateEmailHtml } from './email-templates';
 import { canDispatchOutboxImmediately, scheduleImmediateOutboxTask } from './immediate-outbox';
 import { resolveRecipientContact } from './recipient-identity';
@@ -124,7 +124,9 @@ export const READER_ACTIVITY_EMAIL_DISABLED_TYPES = new Set<string>([
   'LIKE',
   'REACTION',
   'GENERIC',
-  'SECURITY_EMAIL_CHANGED'
+  'SECURITY_EMAIL_CHANGED',
+  'DEADLINE_EXTENDED',
+  'SCAN_CHAPTER_PUBLISHED'
 ]);
 
 export function isReaderActivityEmailDisabled(
@@ -144,7 +146,7 @@ function isMandatoryOperationalType(
   type: string,
   ctx?: { scanId?: string | null; entityType?: string | null }
 ): boolean {
-  if (type === 'SECURITY_EMAIL_CHANGED' || type === 'REPLY_CHAT') {
+  if (type === 'SECURITY_EMAIL_CHANGED' || type === 'REPLY_CHAT' || type === 'DEADLINE_EXTENDED' || type === 'SCAN_CHAPTER_PUBLISHED') {
     return false;
   }
   if (type === 'MURAL_POST') {
@@ -648,12 +650,13 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
       platformEnv
     );
 
-    const effectiveProvider = routeCheck.immutableSender ? 'sender' : inferred.provider;
+    const effectiveProvider = isProviderAllowedForCategory(routeCheck.category, inferred.provider)
+      ? inferred.provider
+      : routeCheck.provider;
     const cachedCircuit = shortCircuitedProviders.get(effectiveProvider);
-    const fallbackEnabled =
-      String(platformEnv?.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK || process.env.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK || '').toLowerCase();
     const canBypassCircuitViaFallback =
-      !routeCheck.immutableSender && routeCheck.fallbackProvider && (fallbackEnabled === '1' || fallbackEnabled === 'true');
+      routeCheck.fallbackChain.some((fb) => fb !== effectiveProvider && isProviderAllowedForCategory(routeCheck.category, fb)) &&
+      isControlledFallbackEnabled(platformEnv);
 
     const result =
       cachedCircuit && !canBypassCircuitViaFallback
@@ -665,11 +668,12 @@ async function processYsqlScanEmailOutbox(limit: number, specificId: string | un
             htmlContent: item.html_body,
             textContent: item.text_body || undefined,
             customHeaders: { 'X-Nox-Outbox-Id': item.id, 'X-Nox-Request-Key': requestKey },
-            tags: ['nox', inferred.provider, String(item.priority || 'normal').toLowerCase()],
+            tags: ['nox', effectiveProvider, String(item.priority || 'normal').toLowerCase()],
             scanId: item.scan_id ?? null,
             entityType: item.entity_type ?? null,
             expiresAt: item.expires_at ?? undefined,
-            preferredProvider: inferred.immutableSender ? 'sender' : inferred.provider,
+            preferredProvider: effectiveProvider,
+            idempotencyKey: item.idempotency_key || item.id,
             outboxId: item.id,
             platformEnv
           });

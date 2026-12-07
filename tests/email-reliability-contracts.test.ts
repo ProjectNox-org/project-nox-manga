@@ -8,16 +8,20 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$env/dynamic/private', () => ({
   env: {
     BREVO_API_KEY: 'xkeysib-reliability-test',
-    SENDER_API_KEY: 'jwt.reliability.sender',
     SENDPULSE_API_KEY: 'sp_reliability_bearer',
+    MAILJET_API_KEY: 'mj_rel_public',
+    MAILJET_SECRET_KEY: 'mj_rel_secret',
+    RESEND_API_KEY: 're_reliability_key',
     BREVO_FROM_EMAIL: 'noreply@projectnox.org',
     BREVO_FROM_NAME: 'Project Nox',
-    SENDER_FROM_EMAIL: 'noreply@projectnox.org',
-    SENDER_FROM_NAME: 'Project Nox',
     SENDPULSE_FROM_EMAIL: 'noreply@projectnox.org',
     SENDPULSE_FROM_NAME: 'Project Nox',
+    MAILJET_FROM_EMAIL: 'noreply@projectnox.org',
+    MAILJET_FROM_NAME: 'Project Nox',
+    RESEND_FROM_EMAIL: 'noreply@projectnox.org',
+    RESEND_FROM_NAME: 'Project Nox',
     EMAIL_WEBHOOK_SECRET: 'shared_whsec_test_123',
-    SENDER_WEBHOOK_SECRET: 'sender_whsec_test_456',
+    RESEND_WEBHOOK_SECRET: `whsec_${Buffer.from('resend_svix_test_key_32bytes_min', 'utf8').toString('base64')}`,
     SENDPULSE_WEBHOOK_SECRET: 'sp_whsec_test_789'
   }
 }));
@@ -27,7 +31,8 @@ vi.mock('$lib/server/postgres', () => ({
   withPostgresTransaction: vi.fn(async (_env: any, fn: any) => fn({ query: mocks.executePostgresSql }))
 }));
 
-import { clearSenderHealthCache, sendSenderEmail } from '../src/lib/server/providers/sender';
+import { clearMailjetHealthCache, sendMailjetEmail } from '../src/lib/server/providers/mailjet';
+import { clearResendHealthCache, sendResendEmail } from '../src/lib/server/providers/resend';
 import { clearSendPulseHealthCache, sendSendPulseEmail } from '../src/lib/server/providers/sendpulse';
 import { clearBrevoQuotaCache } from '../src/lib/server/brevo';
 import { sendTransactionalEmail } from '../src/lib/server/email-service';
@@ -38,12 +43,14 @@ const ORIGINAL_FETCH = globalThis.fetch;
 
 beforeEach(() => {
   mocks.executePostgresSql.mockReset();
-  clearSenderHealthCache();
+  clearMailjetHealthCache();
+  clearResendHealthCache();
   clearSendPulseHealthCache();
   clearBrevoQuotaCache();
   delete process.env.NOX_EMAIL_MODE;
   delete process.env.EMAIL_TRANSPORT;
   delete process.env.BREVO_TRANSPORT;
+  delete process.env.EMAIL_ALLOW_MULTI_PROVIDER_FALLBACK;
   delete process.env.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK;
 });
 
@@ -53,26 +60,26 @@ afterEach(() => {
 });
 
 describe('Section 08 Email Reliability Hardening Contracts', () => {
-  it('never fabricates provider messageIds and handles HTTP 200 logical rejections for Sender & SendPulse', async () => {
+  it('never fabricates provider messageIds and handles HTTP 200 logical rejections for Mailjet & SendPulse', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: any) => {
         const host = new URL(String(url)).hostname;
-        if (host === 'api.sender.net') {
-          return new Response(JSON.stringify({ success: true }), { status: 200 });
+        if (host === 'api.mailjet.com') {
+          return new Response(JSON.stringify({ Messages: [{ Status: 'success', To: [{}] }] }), { status: 200 });
         }
         return new Response(JSON.stringify({ result: false, message: 'Sender domain unverified' }), { status: 200 });
       })
     );
 
-    const sRes = await sendSenderEmail({
+    const mRes = await sendMailjetEmail({
       toEmail: 'staff@gmail.com',
-      subject: '[Scan] Etapa',
+      subject: '[Project Nox] Ticket',
       htmlContent: '<p>OK</p>'
     });
-    expect(sRes.success).toBe(true);
-    expect(sRes.messageId).toBeUndefined();
-    expect(sRes.sentToNetwork).toBe(true);
+    expect(mRes.success).toBe(true);
+    expect(mRes.messageId).toBeUndefined();
+    expect(mRes.sentToNetwork).toBe(true);
 
     const spRes = await sendSendPulseEmail({
       toEmail: 'user@gmail.com',
@@ -83,24 +90,23 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     expect(spRes.isDomainUnverified).toBe(true);
     expect(spRes.isPermanentFailure).toBe(false);
 
-    // Also verifies Sender `emailId` field extraction + logical rejection `{ success: false }`
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(JSON.stringify({ success: true, emailId: 'snd-emailid-777' }), { status: 200 }))
+      vi.fn(async () => new Response(JSON.stringify({ id: 're_id_777' }), { status: 200 }))
     );
-    const sIdRes = await sendSenderEmail({
+    const rsIdRes = await sendResendEmail({
       toEmail: 'staff@gmail.com',
-      subject: '[Scan] Etapa',
+      subject: '[Project Nox] Segurança',
       htmlContent: '<p>OK</p>'
     });
-    expect(sIdRes.success).toBe(true);
-    expect(sIdRes.messageId).toBe('snd-emailid-777');
+    expect(rsIdRes.success).toBe(true);
+    expect(rsIdRes.messageId).toBe('re_id_777');
   });
 
   it('never triggers cross-provider fallback after timeout or HTTP 5xx (eliminating duplicate delivery risk)', async () => {
-    process.env.EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK = 'true';
+    process.env.EMAIL_ALLOW_MULTI_PROVIDER_FALLBACK = 'true';
 
-    // 1. Timeout / AbortError on primary Brevo -> MUST NOT fall back to SendPulse
+    // 1. Timeout / AbortError on primary Brevo -> MUST NOT fall back
     const timeoutCalls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -122,7 +128,7 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     expect(timeoutRes.failureKind).toBe('AMBIGUOUS_NETWORK_OR_5XX');
     expect(timeoutCalls).toEqual(['api.brevo.com']);
 
-    // 2. Upstream 503 on SendPulse -> MUST NOT fall back to Brevo
+    // 2. Upstream 503 on Resend -> MUST NOT fall back to Brevo
     const err503Calls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -139,17 +145,17 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     });
     expect(err503Res.success).toBe(false);
     expect(err503Res.failureKind).toBe('AMBIGUOUS_NETWORK_OR_5XX');
-    expect(err503Calls).toEqual(['api.sendpulse.com']);
+    expect(err503Calls).toEqual(['api.resend.com']);
 
-    // 3. Deterministic pre-acceptance 403 domain-unverified on SendPulse -> DOES fall back cleanly to Brevo
+    // 3. Deterministic pre-acceptance 403 domain-unverified on Resend -> DOES fall back cleanly to Brevo
     const fallbackCalls: string[] = [];
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: any) => {
         const host = new URL(String(url)).hostname;
         fallbackCalls.push(host);
-        if (host === 'api.sendpulse.com') {
-          return new Response(JSON.stringify({ message: 'Sender domain is not allowed' }), { status: 403 });
+        if (host === 'api.resend.com') {
+          return new Response(JSON.stringify({ message: 'Domain not verified' }), { status: 403 });
         }
         return new Response(JSON.stringify({ messageId: 'brevo-fallback-id' }), { status: 201 });
       })
@@ -163,9 +169,9 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     expect(preAcceptRes.success).toBe(true);
     expect(preAcceptRes.provider).toBe('brevo');
     expect(preAcceptRes.fallbackUsed).toBe(true);
-    expect(fallbackCalls).toEqual(['api.sendpulse.com', 'api.brevo.com']);
+    expect(fallbackCalls).toEqual(['api.resend.com', 'api.brevo.com']);
 
-    // 4. Guards against same-provider double call when preferredProvider === route.fallbackProvider
+    // 4. Guards against duplicate tries when preferredProvider === route.fallbackProvider
     const sameProvCalls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -175,13 +181,14 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
       })
     );
     await sendTransactionalEmail({
-      eventType: 'AUTH_CONFIRMATION',
-      toEmail: 'reader@gmail.com',
-      subject: 'Confirmar',
+      eventType: 'STAGE_READY',
+      toEmail: 'tradutor@gmail.com',
+      subject: '[Scan] Etapa',
       htmlContent: '<p>OK</p>',
-      preferredProvider: 'sendpulse'
+      scanId: 'scan-1',
+      preferredProvider: 'mailjet'
     });
-    expect(sameProvCalls).toEqual(['api.sendpulse.com']);
+    expect(sameProvCalls).toEqual(['api.mailjet.com', 'api.mailjet.com'].slice(0, 1));
   });
 
   it('never classifies SendPulse HTTP 400 validation errors containing "limit" as quota exhaustion & expires malformed timestamps', async () => {
@@ -305,34 +312,45 @@ describe('Section 08 Email Reliability Hardening Contracts', () => {
     ).toEqual({ eligible: true });
   });
 
-  it('authenticates webhooks via native HMAC-SHA256 signatures and enforces monotonic transitions', async () => {
+  it('authenticates Resend Svix webhooks via HMAC-SHA256 v1 and enforces monotonic transitions', async () => {
     const calls: Array<{ sql: string; params: any[] }> = [];
     mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       calls.push({ sql, params });
       return { rowCount: sql.includes('scan_email_outbox_ysql') ? 1 : 0, rows: [] };
     });
 
-    const senderBody = JSON.stringify({ event: 'delivered', emailId: 'snd-real-999' });
-    const sig = createHmac('sha256', 'sender_whsec_test_456').update(senderBody).digest('hex');
+    const resendBody = JSON.stringify({ type: 'email.delivered', data: { email_id: 're-real-999' } });
+    const rawKey = Buffer.from('resend_svix_test_key_32bytes_min', 'utf8');
+    const svixId = 'msg_svix_test_1';
+    const svixTs = String(Math.floor(Date.now() / 1000));
+    const sigB64 = createHmac('sha256', rawKey).update(`${svixId}.${svixTs}.${resendBody}`).digest('base64');
 
-    // Invalid HMAC rejected
-    const badReq = new Request('https://projectnox.org/api/webhooks/email/sender', {
+    // Invalid Svix signature rejected
+    const badReq = new Request('https://projectnox.org/api/webhooks/email/resend', {
       method: 'POST',
-      headers: { 'x-signature': 'sha256=' + '0'.repeat(64) },
-      body: senderBody
+      headers: {
+        'svix-id': svixId,
+        'svix-timestamp': svixTs,
+        'svix-signature': 'v1,aW52YWxpZHNpZw=='
+      },
+      body: resendBody
     });
-    await expect(webhookPost({ params: { provider: 'sender' }, request: badReq } as any)).rejects.toMatchObject({ status: 401 });
+    await expect(webhookPost({ params: { provider: 'resend' }, request: badReq } as any)).rejects.toMatchObject({ status: 401 });
 
-    // Valid HMAC accepted and queries use monotonic rank guard
-    const okReq = new Request('https://projectnox.org/api/webhooks/email/sender', {
+    // Valid Svix signature accepted and queries use monotonic rank guard
+    const okReq = new Request('https://projectnox.org/api/webhooks/email/resend', {
       method: 'POST',
-      headers: { 'x-signature': `sha256=${sig}` },
-      body: senderBody
+      headers: {
+        'svix-id': svixId,
+        'svix-timestamp': svixTs,
+        'svix-signature': `v1,${sigB64}`
+      },
+      body: resendBody
     });
-    const res = await webhookPost({ params: { provider: 'sender' }, request: okReq } as any);
+    const res = await webhookPost({ params: { provider: 'resend' }, request: okReq } as any);
     const data = await res.json();
-    expect(data).toEqual({ ok: true, provider: 'sender', received: 1, updated: 1 });
-    expect(calls[0].params).toEqual(['snd-real-999', 'DELIVERED', 'delivered', true, 'sender', 2]);
+    expect(data).toEqual({ ok: true, provider: 'resend', received: 1, updated: 1 });
+    expect(calls[0].params).toEqual(['re-real-999', 'DELIVERED', 'email.delivered', true, 'resend', 2]);
     expect(calls[0].sql).toContain("WHEN 'DELIVERED' THEN 2");
 
     // Brevo webhook must NEVER match internal `item.id`, only `message-id`

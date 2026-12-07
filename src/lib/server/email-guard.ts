@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export type EmailProviderId = 'brevo' | 'sender' | 'sendpulse';
+export type EmailProviderId = 'brevo' | 'sendpulse' | 'mailjet' | 'resend';
 
 export type EmailDeliveryStage =
   | 'QUEUED'
@@ -249,7 +249,7 @@ export function clearCapturedSinkEmails(): void {
 }
 
 /**
- * Enforces the Zero-QA-Leak boundary across ALL providers (Brevo, Sender, SendPulse).
+ * Enforces the Zero-QA-Leak boundary across ALL providers (Brevo, SendPulse, Mailjet, Resend).
  * Returns a blocking ProviderSendResult if the send must NOT hit a real provider network.
  */
 export function evaluateOutboundEmailGuard({

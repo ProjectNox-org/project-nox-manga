@@ -1,24 +1,88 @@
 import { describe, expect, it } from 'vitest';
 import {
   EMAIL_EVENT_ROUTES,
-  assertSenderExclusivity,
+  assertProviderPolicyBoundary,
   inferLegacyOutboxRouting,
-  isSenderExclusiveEvent,
+  isProviderAllowedForCategory,
   resolveEmailRoute
 } from '../src/lib/server/email-router';
 
-describe('Multi-provider definitive catalog (N=38 active, 14 disabled) & Rule I', () => {
-  it('routes all 25 active Sender types exclusively to Sender with no fallback', () => {
-    const senderStaticTypes = [
+describe('4-provider definitive catalog (N=36 active, 16 disabled) & hard boundary policies', () => {
+  it('routes all 6 public Auth & External Recruitment types to Brevo with Resend/SendPulse fallback', () => {
+    for (const ev of [
+      'AUTH_CONFIRMATION',
+      'AUTH_RECOVERY',
+      'AUTH_EMAIL_CHANGE',
+      'APPLICATION_RECEIVED',
+      'APPLICATION_APPROVED',
+      'APPLICATION_UPDATE'
+    ]) {
+      const route = resolveEmailRoute(ev);
+      expect(route.provider).toBe('brevo');
+      expect(route.sendEmail).toBe(true);
+      expect(route.fallbackChain).toEqual(['resend', 'sendpulse']);
+      expect(() => assertProviderPolicyBoundary(ev, 'brevo')).not.toThrow();
+      expect(() => assertProviderPolicyBoundary(ev, 'resend')).not.toThrow();
+      expect(() => assertProviderPolicyBoundary(ev, 'sendpulse')).not.toThrow();
+      // Hard boundary: Mailjet (1,000-contact limit) must NEVER receive public unbounded traffic
+      expect(() => assertProviderPolicyBoundary(ev, 'mailjet')).toThrow(/PROVIDER_POLICY_BOUNDARY_VIOLATION/);
+    }
+  });
+
+  it('routes all 7 critical account security types to Resend (sa-east-1, native idempotency) with Brevo/SendPulse fallback', () => {
+    for (const ev of [
+      'ACCOUNT_EMAIL_CHANGE_NOTICE',
+      'SECURITY_PASSWORD_CHANGED',
+      'SECURITY_2FA_ENABLED',
+      'SECURITY_2FA_DISABLED',
+      'SECURITY_RECOVERY_CODES_REGENERATED',
+      'ACCOUNT_STATUS_CHANGED',
+      'SECURITY_SESSIONS_REVOKED'
+    ]) {
+      const route = resolveEmailRoute(ev);
+      expect(route.provider).toBe('resend');
+      expect(route.sendEmail).toBe(true);
+      expect(route.fallbackChain).toEqual(['brevo', 'sendpulse']);
+      expect(isProviderAllowedForCategory(route.category, 'mailjet')).toBe(false);
+    }
+  });
+
+  it('routes high-frequency Scan Pipeline & Chat mention events (9 active) to SendPulse with Mailjet fallback', () => {
+    for (const ev of [
       'STAGE_READY',
       'STAGE_DEVOLVED',
-      'SCAN_CHAPTER_PUBLISHED',
       'TASK_ASSIGNED',
       'DEADLINE_WARNING',
-      'DEADLINE_EXTENDED',
       'TASK_REMINDER_STALE',
       'STAGE_UNCLAIMED_REMINDER',
-      'QC_ISSUE',
+      'QC_ISSUE'
+    ]) {
+      const route = resolveEmailRoute(ev, { scanId: 'scan-1' });
+      expect(route.provider).toBe('sendpulse');
+      expect(route.sendEmail).toBe(true);
+      expect(route.fallbackChain).toEqual(['mailjet']);
+      // Hard boundary: operational Scan events never consume Brevo public auth pool
+      expect(() => assertProviderPolicyBoundary(ev, 'brevo')).toThrow(/PROVIDER_POLICY_BOUNDARY_VIOLATION/);
+    }
+
+    const internalMention = resolveEmailRoute('MENTION', { scanId: 'scan-1', entityType: 'SCAN_CHAT' });
+    const internalMuralMention = resolveEmailRoute('MENTION', { scanId: 'scan-1', entityType: 'MURAL' });
+    const roleMention = resolveEmailRoute('ROLE_MENTION', { scanId: 'scan-1', entityType: 'CHAT' });
+    for (const r of [internalMention, internalMuralMention, roleMention]) {
+      expect(r.provider).toBe('sendpulse');
+      expect(r.fallbackChain).toEqual(['mailjet']);
+      expect(r.sendEmail).toBe(true);
+    }
+
+    // Fail-closed when public comment or missing internal scanId
+    expect(resolveEmailRoute('MENTION', { scanId: null, entityType: 'COMMENT' }).sendEmail).toBe(false);
+    expect(resolveEmailRoute('MENTION').sendEmail).toBe(false);
+    expect(resolveEmailRoute('ROLE_MENTION').sendEmail).toBe(false);
+    expect(resolveEmailRoute('MURAL_POST', { scanId: null, entityType: 'COMMENT' }).sendEmail).toBe(false);
+  });
+
+  it('routes all 14 recurring Staff, Tickets, Moderation & Scan-Management events to Mailjet with SendPulse/Resend fallback', () => {
+    const mailjetTypes = [
       'APPLICATION',
       'SCAN_INVITE',
       'SCAN_ROLE_UPDATED',
@@ -34,69 +98,21 @@ describe('Multi-provider definitive catalog (N=38 active, 14 disabled) & Rule I'
       'SYSTEM',
       'SYSTEM_ANNOUNCEMENT'
     ];
+    expect(mailjetTypes).toHaveLength(14);
 
-    for (const ev of senderStaticTypes) {
+    for (const ev of mailjetTypes) {
       const route = resolveEmailRoute(ev, ev === 'MURAL_POST' ? { scanId: 'scan-1', entityType: 'SCAN_MURAL' } : undefined);
-      expect(route.provider).toBe('sender');
-      expect(route.immutableSender).toBe(true);
-      expect(route.fallbackProvider).toBeNull();
+      expect(route.provider).toBe('mailjet');
       expect(route.sendEmail).toBe(true);
-      expect(isSenderExclusiveEvent(ev)).toBe(true);
-      expect(() => assertSenderExclusivity(ev, 'sender')).not.toThrow();
-      expect(() => assertSenderExclusivity(ev, 'brevo')).toThrow(/SENDER_EXCLUSIVITY_VIOLATION/);
-      expect(() => assertSenderExclusivity(ev, 'sendpulse')).toThrow(/SENDER_EXCLUSIVITY_VIOLATION/);
-    }
-
-    const internalMention = resolveEmailRoute('MENTION', { scanId: 'scan-1', entityType: 'SCAN_CHAT' });
-    const internalMuralMention = resolveEmailRoute('MENTION', { scanId: 'scan-1', entityType: 'MURAL' });
-    const roleMention = resolveEmailRoute('ROLE_MENTION', { scanId: 'scan-1', entityType: 'CHAT' });
-    for (const r of [internalMention, internalMuralMention, roleMention]) {
-      expect(r.provider).toBe('sender');
-      expect(r.immutableSender).toBe(true);
-      expect(r.fallbackProvider).toBeNull();
-      expect(r.sendEmail).toBe(true);
-    }
-
-    // Fail-closed when public comment or missing internal scanId
-    expect(resolveEmailRoute('MENTION', { scanId: null, entityType: 'COMMENT' }).sendEmail).toBe(false);
-    expect(resolveEmailRoute('MENTION').sendEmail).toBe(false);
-    expect(resolveEmailRoute('ROLE_MENTION').sendEmail).toBe(false);
-    expect(resolveEmailRoute('MURAL_POST', { scanId: null, entityType: 'COMMENT' }).sendEmail).toBe(false);
-  });
-
-  it('routes all 3 Auth types (even for Staff users) to Brevo, not Sender', () => {
-    for (const ev of ['AUTH_CONFIRMATION', 'AUTH_RECOVERY', 'AUTH_EMAIL_CHANGE']) {
-      const route = resolveEmailRoute(ev);
-      expect(route.provider).toBe('brevo');
-      expect(route.immutableSender).toBe(false);
-      expect(route.sendEmail).toBe(true);
-      expect(isSenderExclusiveEvent(ev)).toBe(false);
+      expect(route.fallbackChain[0]).toBe('sendpulse');
+      expect(() => assertProviderPolicyBoundary(ev, 'brevo', { scanId: 'scan-1', entityType: 'SCAN_MURAL' })).toThrow(
+        /PROVIDER_POLICY_BOUNDARY_VIOLATION/
+      );
     }
   });
 
-  it('routes all 10 post-auth Security & External Recruitment types to SendPulse', () => {
-    for (const ev of [
-      'ACCOUNT_EMAIL_CHANGE_NOTICE',
-      'SECURITY_PASSWORD_CHANGED',
-      'SECURITY_2FA_ENABLED',
-      'SECURITY_2FA_DISABLED',
-      'SECURITY_RECOVERY_CODES_REGENERATED',
-      'ACCOUNT_STATUS_CHANGED',
-      'SECURITY_SESSIONS_REVOKED',
-      'APPLICATION_RECEIVED',
-      'APPLICATION_APPROVED',
-      'APPLICATION_UPDATE'
-    ]) {
-      const route = resolveEmailRoute(ev);
-      expect(route.provider).toBe('sendpulse');
-      expect(route.immutableSender).toBe(false);
-      expect(route.sendEmail).toBe(true);
-      expect(isSenderExclusiveEvent(ev)).toBe(false);
-    }
-  });
-
-  it('keeps all 14 reader/social/dedup types permanently disabled from external email', () => {
-    const disabled14 = [
+  it('keeps all 16 reader/social/low-value notification types permanently in-app only', () => {
+    const disabled16 = [
       'NEW_CHAPTER',
       'CHAPTER_PUBLISHED',
       'BULK_CHAPTERS',
@@ -110,45 +126,46 @@ describe('Multi-provider definitive catalog (N=38 active, 14 disabled) & Rule I'
       'LIKE',
       'REACTION',
       'GENERIC',
-      'SECURITY_EMAIL_CHANGED'
+      'SECURITY_EMAIL_CHANGED',
+      'DEADLINE_EXTENDED',
+      'SCAN_CHAPTER_PUBLISHED'
     ];
-    expect(disabled14).toHaveLength(14);
-    for (const ev of disabled14) {
+    expect(disabled16).toHaveLength(16);
+    for (const ev of disabled16) {
       expect(EMAIL_EVENT_ROUTES[ev]).toBeDefined();
       expect(resolveEmailRoute(ev).sendEmail).toBe(false);
       expect(resolveEmailRoute(ev).category).toBe('DISABLED');
     }
   });
 
-  it('blocks unknown, retired, and unclassified events by default while preserving consolidated legacy aliases', () => {
+  it('blocks unknown/retired events by default and remaps legacy outbox rows off deprecated providers', () => {
     for (const unknownEv of ['UNKNOWN_EVENT', 'AUTH_INVITE', 'PIPELINE_STAGE_AVAILABLE', 'REWORK', 'BRAND_NEW_UNMAPPED', '']) {
       const route = resolveEmailRoute(unknownEv);
       expect(route.sendEmail).toBe(false);
       expect(route.category).toBe('DISABLED');
     }
 
-    // Legacy outbox rows preserve consolidated aliases and Rule I Sender exclusivity
     expect(
-      inferLegacyOutboxRouting({ scan_id: 'scan-uuid', event_type: 'PIPELINE_STAGE_AVAILABLE' })
-    ).toMatchObject({ provider: 'sender', eventType: 'STAGE_READY', immutableSender: true });
+      inferLegacyOutboxRouting({ scan_id: 'scan-uuid', event_type: 'PIPELINE_STAGE_AVAILABLE', provider: 'sender' })
+    ).toMatchObject({ provider: 'sendpulse', eventType: 'STAGE_READY' });
 
     expect(
-      inferLegacyOutboxRouting({ scan_id: 'scan-uuid', event_type: 'REWORK' })
-    ).toMatchObject({ provider: 'sender', eventType: 'STAGE_DEVOLVED', immutableSender: true });
+      inferLegacyOutboxRouting({ scan_id: 'scan-uuid', event_type: 'REWORK', provider: 'sender' })
+    ).toMatchObject({ provider: 'sendpulse', eventType: 'STAGE_DEVOLVED' });
 
     expect(
       inferLegacyOutboxRouting({ scan_id: null, subject: 'Random unknown row', provider: null, event_type: null })
-    ).toMatchObject({ eventType: 'UNKNOWN_LEGACY_OUTBOX', immutableSender: false });
+    ).toMatchObject({ eventType: 'UNKNOWN_LEGACY_OUTBOX' });
     expect(resolveEmailRoute('UNKNOWN_LEGACY_OUTBOX').sendEmail).toBe(false);
 
     expect(
       inferLegacyOutboxRouting({
         scan_id: 'scan-uuid',
         subject: '[Scan] Etapa Pronta para Produção',
-        provider: null,
+        provider: 'sender',
         event_type: null
       })
-    ).toMatchObject({ provider: 'sender', immutableSender: true });
+    ).toMatchObject({ provider: 'sendpulse', eventType: 'LEGACY_SCAN_OR_STAFF' });
 
     expect(
       inferLegacyOutboxRouting({
@@ -157,6 +174,6 @@ describe('Multi-provider definitive catalog (N=38 active, 14 disabled) & Rule I'
         provider: null,
         event_type: null
       })
-    ).toMatchObject({ provider: 'sendpulse', immutableSender: false });
+    ).toMatchObject({ provider: 'resend' });
   });
 });

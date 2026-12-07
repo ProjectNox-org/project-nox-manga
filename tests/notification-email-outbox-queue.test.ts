@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   executePostgresSql: vi.fn(),
   sendBrevoEmail: vi.fn(),
-  sendSenderEmail: vi.fn()
+  sendSendPulseEmail: vi.fn()
 }));
 
 vi.mock('$lib/server/postgres', () => ({ executePostgresSql: mocks.executePostgresSql }));
 vi.mock('$lib/server/brevo', () => ({ sendBrevoEmail: mocks.sendBrevoEmail }));
-vi.mock('$lib/server/providers/sender', () => ({ sendSenderEmail: mocks.sendSenderEmail }));
+vi.mock('$lib/server/providers/sendpulse', () => ({ sendSendPulseEmail: mocks.sendSendPulseEmail }));
 vi.mock('$lib/server/email-templates', () => ({
   generateEmailHtml: ({ type, title }: any) => ({
     subject: type === 'AUTH_CONFIRMATION' ? 'Boas-vindas ao Project Nox' : `[Scan] ${title}`,
@@ -26,10 +26,10 @@ describe('notification email outbox routing', () => {
   beforeEach(() => {
     mocks.executePostgresSql.mockReset();
     mocks.sendBrevoEmail.mockReset();
-    mocks.sendSenderEmail.mockReset();
+    mocks.sendSendPulseEmail.mockReset();
   });
 
-  it('writes preserved scan pipeline emails to the YSQL outbox and dispatches via Sender (Rule I)', async () => {
+  it('writes preserved scan pipeline emails to the YSQL outbox and dispatches via SendPulse', async () => {
     const queued: Record<string, any> = {};
 
     mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
@@ -64,7 +64,7 @@ describe('notification email outbox routing', () => {
       }
       return { rows: [] };
     });
-    mocks.sendSenderEmail.mockResolvedValue({ success: true, status: 201, provider: 'sender', messageId: 'sender-1' });
+    mocks.sendSendPulseEmail.mockResolvedValue({ success: true, status: 201, provider: 'sendpulse', messageId: 'sp-1' });
 
     const created = await createNotification(
       {
@@ -81,15 +81,15 @@ describe('notification email outbox routing', () => {
     expect(created).toMatchObject({ notificationId: 'notification-1', emailQueued: true, outboxId: 'outbox-1' });
     expect(mocks.executePostgresSql).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO public.scan_email_outbox_ysql'),
-      expect.arrayContaining(['email:notification-1', 'STAGE_READY', 'sender']),
+      expect.arrayContaining(['email:notification-1', 'STAGE_READY', 'sendpulse']),
       expect.anything()
     );
 
     const processed = await processPendingEmailOutbox(10, undefined, { HYPERDRIVE: { connectionString: 'postgres://isolated' } });
 
     expect(processed).toMatchObject({ processed: 1, sent: 1, failed: 0 });
-    expect(mocks.sendSenderEmail).toHaveBeenCalledOnce();
-    expect(mocks.sendSenderEmail).toHaveBeenCalledWith(
+    expect(mocks.sendSendPulseEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendSendPulseEmail).toHaveBeenCalledWith(
       expect.objectContaining({ toEmail: 'typer@example.test', subject: '[Scan] Etapa Pronta para Typeset' }),
       expect.anything()
     );
@@ -119,6 +119,6 @@ describe('notification email outbox routing', () => {
     const sqlCalls = mocks.executePostgresSql.mock.calls.map((c) => String(c[0]));
     expect(sqlCalls.some((s) => s.includes('scan_email_outbox_ysql'))).toBe(false);
     expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
-    expect(mocks.sendSenderEmail).not.toHaveBeenCalled();
+    expect(mocks.sendSendPulseEmail).not.toHaveBeenCalled();
   });
 });
