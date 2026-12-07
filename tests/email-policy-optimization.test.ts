@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   executePostgresSql: vi.fn(),
   sendBrevoEmail: vi.fn(),
-  sendSenderEmail: vi.fn()
+  sendSendPulseEmail: vi.fn(),
+  sendMailjetEmail: vi.fn(),
+  sendResendEmail: vi.fn()
 }));
 
 vi.mock('$lib/server/postgres', () => ({
@@ -18,8 +20,16 @@ vi.mock('$lib/server/brevo', () => ({
   sendBrevoEmail: mocks.sendBrevoEmail
 }));
 
-vi.mock('$lib/server/providers/sender', () => ({
-  sendSenderEmail: mocks.sendSenderEmail
+vi.mock('$lib/server/providers/sendpulse', () => ({
+  sendSendPulseEmail: mocks.sendSendPulseEmail
+}));
+
+vi.mock('$lib/server/providers/mailjet', () => ({
+  sendMailjetEmail: mocks.sendMailjetEmail
+}));
+
+vi.mock('$lib/server/providers/resend', () => ({
+  sendResendEmail: mocks.sendResendEmail
 }));
 
 vi.mock('$env/dynamic/private', () => ({
@@ -119,7 +129,9 @@ describe('Project Nox email audit & quota optimization policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.sendBrevoEmail.mockResolvedValue({ success: true, status: 201, messageId: 'brevo-msg-1' });
-    mocks.sendSenderEmail.mockResolvedValue({ success: true, status: 201, provider: 'sender', messageId: 'sender-msg-1' });
+    mocks.sendSendPulseEmail.mockResolvedValue({ success: true, status: 201, provider: 'sendpulse', messageId: 'sp-msg-1' });
+    mocks.sendMailjetEmail.mockResolvedValue({ success: true, status: 200, provider: 'mailjet', messageId: 'mj-msg-1' });
+    mocks.sendResendEmail.mockResolvedValue({ success: true, status: 200, provider: 'resend', messageId: 'rs-msg-1' });
   });
 
   it('keeps reader chapter, work, reply, and social notifications in-app only with zero emails', async () => {
@@ -133,6 +145,8 @@ describe('Project Nox email audit & quota optimization policy', () => {
       'COMMENT',
       'LEVEL_UP',
       'ACHIEVEMENT',
+      'DEADLINE_EXTENDED',
+      'SCAN_CHAPTER_PUBLISHED',
       'MURAL_POST',
       'LIKE',
       'REACTION',
@@ -211,12 +225,10 @@ describe('Project Nox email audit & quota optimization policy', () => {
 
     const globalPipelineTypes: NotificationType[] = [
       'STAGE_READY',
-      'SCAN_CHAPTER_PUBLISHED',
       'TASK_ASSIGNED',
       'TASK_REMINDER_STALE',
       'STAGE_UNCLAIMED_REMINDER',
       'DEADLINE_WARNING',
-      'DEADLINE_EXTENDED',
       'STAGE_DEVOLVED',
       'SCAN_INVITE',
       'SCAN_ROLE_UPDATED',
@@ -257,7 +269,6 @@ describe('Project Nox email audit & quota optimization policy', () => {
 
     const scanHelperTypes: ScanNotificationType[] = [
       'STAGE_READY',
-      'SCAN_CHAPTER_PUBLISHED',
       'TASK_ASSIGNED',
       'TASK_REMINDER_STALE',
       'STAGE_UNCLAIMED_REMINDER',
@@ -306,7 +317,7 @@ describe('Project Nox email audit & quota optimization policy', () => {
     expect(outbox).toHaveLength(1);
     const drained = await processPendingEmailOutbox(10, undefined, { HYPERDRIVE: { connectionString: 'postgres://isolated' } });
     expect(drained).toMatchObject({ processed: 1, sent: 1, failed: 0 });
-    expect(mocks.sendSenderEmail).toHaveBeenCalledOnce();
+    expect(mocks.sendSendPulseEmail).toHaveBeenCalledOnce();
     expect(mocks.sendBrevoEmail).not.toHaveBeenCalled();
   });
 

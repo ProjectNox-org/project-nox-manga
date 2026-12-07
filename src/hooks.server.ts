@@ -99,7 +99,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       /^Bearer\s+[A-Za-z0-9_-]+$/i.test(event.request.headers.get('authorization') || '');
     const isEmailWebhook =
       event.request.method === 'POST' &&
-      /^\/api\/webhooks\/email\/(brevo|sender|sendpulse)$/.test(event.url.pathname) &&
+      /^\/api\/webhooks\/email\/(brevo|sendpulse|mailjet|resend)$/.test(event.url.pathname) &&
       !originHeader &&
       !extractFullAuthCookie(event.cookies.getAll());
     if (!isInternal && !isMihonBearerApi && !isEmailWebhook && originHeader !== event.url.origin) {

@@ -1,7 +1,14 @@
 import { getBrevoAccountQuota, sendBrevoEmail, type BrevoAccountQuotaSnapshot } from './brevo';
-import { getEnvValue, type EmailFailureKind, type EmailProviderId, type ProviderSendResult } from './email-guard';
-import { assertSenderExclusivity, resolveEmailRoute } from './email-router';
-import { getSenderAccountHealth, sendSenderEmail, type SenderAccountHealthSnapshot } from './providers/sender';
+import {
+  getEnvValue,
+  isAutomatedTestRuntime,
+  type EmailFailureKind,
+  type EmailProviderId,
+  type ProviderSendResult
+} from './email-guard';
+import { assertProviderPolicyBoundary, isProviderAllowedForCategory, resolveEmailRoute } from './email-router';
+import { getMailjetAccountHealth, sendMailjetEmail, type MailjetAccountHealthSnapshot } from './providers/mailjet';
+import { getResendAccountHealth, sendResendEmail, type ResendAccountHealthSnapshot } from './providers/resend';
 import {
   getSendPulseAccountHealth,
   sendSendPulseEmail,
@@ -23,15 +30,19 @@ export interface SendTransactionalEmailParams {
   entityType?: string | null;
   expiresAt?: string | Date | number | null;
   preferredProvider?: EmailProviderId | null;
+  idempotencyKey?: string;
   outboxId?: string;
   platformEnv?: any;
 }
 
 export interface EmailProvidersHealthSummary {
   brevo: BrevoAccountQuotaSnapshot;
-  sender: SenderAccountHealthSnapshot;
-  sendpulse: SendPulseAccountHealthSnapshot;
+  sendpulse: SendPulseAccountQuotaCompat;
+  mailjet: MailjetAccountHealthSnapshot;
+  resend: ResendAccountHealthSnapshot;
 }
+
+type SendPulseAccountQuotaCompat = SendPulseAccountHealthSnapshot;
 
 function isTokenExpired(expiresAt: string | Date | number | null | undefined): boolean {
   if (expiresAt === null || expiresAt === undefined) return false;
@@ -48,9 +59,16 @@ function isTokenExpired(expiresAt: string | Date | number | null | undefined): b
   return ms <= Date.now();
 }
 
-function isControlledFallbackEnabled(platformEnv?: any): boolean {
-  const raw = String(getEnvValue(platformEnv, 'EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK') || '').toLowerCase();
-  return raw === '1' || raw === 'true';
+export function isControlledFallbackEnabled(platformEnv?: any): boolean {
+  const multiRaw = String(getEnvValue(platformEnv, 'EMAIL_ALLOW_MULTI_PROVIDER_FALLBACK') || '').trim().toLowerCase();
+  const legacyRaw = String(getEnvValue(platformEnv, 'EMAIL_ALLOW_BREVO_SENDPULSE_FALLBACK') || '').trim().toLowerCase();
+  if (multiRaw === '0' || multiRaw === 'false' || legacyRaw === '0' || legacyRaw === 'false') {
+    return false;
+  }
+  if (multiRaw === '1' || multiRaw === 'true' || legacyRaw === '1' || legacyRaw === 'true') {
+    return true;
+  }
+  return !isAutomatedTestRuntime();
 }
 
 const PRE_ACCEPTANCE_FALLBACK_FAILURE_KINDS = new Set<EmailFailureKind>([
@@ -63,8 +81,8 @@ const PRE_ACCEPTANCE_FALLBACK_FAILURE_KINDS = new Set<EmailFailureKind>([
 
 /**
  * Cross-provider fallback is ONLY safe when the primary provider deterministically
- * rejected before acceptance (missing config, 401 auth, 402 quota, 403/422 unverified domain, 429 rate-limit).
- * Never fall back on network timeouts, socket errors or upstream 5xx (`sentToNetwork: true` ambiguous state),
+ * rejected before acceptance (missing config, 401/403 auth/domain, 402/429 quota/rate-limit).
+ * Never fall back on network timeouts, socket errors or upstream 5xx (`AMBIGUOUS_NETWORK_OR_5XX`),
  * as the primary may already have queued delivery and falling back would duplicate the email.
  */
 function isPreAcceptanceFallbackEligible(result: ProviderSendResult): boolean {
@@ -77,11 +95,48 @@ function isPreAcceptanceFallbackEligible(result: ProviderSendResult): boolean {
   return Boolean(result.sentToNetwork === false || result.isDomainUnverified || result.isQuotaExhausted || result.isRateLimit);
 }
 
+type AdapterCommon = {
+  toEmail: string;
+  toName?: string;
+  subject: string;
+  htmlContent: string;
+  textContent?: string;
+  fromEmail?: string;
+  fromName?: string;
+  customHeaders?: Record<string, string>;
+  tags?: string[];
+  eventType?: string;
+  idempotencyKey?: string;
+};
+
+const PROVIDER_ADAPTERS: Record<
+  EmailProviderId,
+  (common: AdapterCommon, platformEnv?: any) => Promise<ProviderSendResult>
+> = {
+  brevo: (common, platformEnv) => {
+    const hasBrevoPlatformOverride = Boolean(
+      platformEnv &&
+        (platformEnv.BREVO_API_KEY ||
+          platformEnv.BREVO_FROM_EMAIL ||
+          platformEnv.BREVO_TRANSPORT ||
+          platformEnv.BREVO_SINK_MODE ||
+          platformEnv.BREVO_SINK_URL ||
+          platformEnv.NOX_EMAIL_MODE ||
+          platformEnv.EMAIL_TRANSPORT ||
+          platformEnv.EMAIL_SINK_URL)
+    );
+    return hasBrevoPlatformOverride ? sendBrevoEmail(common, platformEnv) : sendBrevoEmail(common);
+  },
+  sendpulse: (common, platformEnv) => sendSendPulseEmail(common, platformEnv),
+  mailjet: (common, platformEnv) => sendMailjetEmail(common, platformEnv),
+  resend: (common, platformEnv) => sendResendEmail(common, platformEnv)
+};
+
 async function dispatchToProvider(
   provider: EmailProviderId,
   params: SendTransactionalEmailParams
 ): Promise<ProviderSendResult> {
-  const common = {
+  const common: AdapterCommon = {
     toEmail: params.toEmail,
     toName: params.toName,
     subject: params.subject,
@@ -91,27 +146,11 @@ async function dispatchToProvider(
     fromName: params.fromName,
     customHeaders: params.customHeaders,
     tags: params.tags,
-    eventType: params.eventType
+    eventType: params.eventType,
+    idempotencyKey: params.idempotencyKey || params.outboxId
   };
 
-  if (provider === 'sender') {
-    return sendSenderEmail(common, params.platformEnv);
-  }
-  if (provider === 'sendpulse') {
-    return sendSendPulseEmail(common, params.platformEnv);
-  }
-  const hasBrevoPlatformOverride = Boolean(
-    params.platformEnv &&
-      (params.platformEnv.BREVO_API_KEY ||
-        params.platformEnv.BREVO_FROM_EMAIL ||
-        params.platformEnv.BREVO_TRANSPORT ||
-        params.platformEnv.BREVO_SINK_MODE ||
-        params.platformEnv.BREVO_SINK_URL ||
-        params.platformEnv.NOX_EMAIL_MODE ||
-        params.platformEnv.EMAIL_TRANSPORT ||
-        params.platformEnv.EMAIL_SINK_URL)
-  );
-  return hasBrevoPlatformOverride ? sendBrevoEmail(common, params.platformEnv) : sendBrevoEmail(common);
+  return PROVIDER_ADAPTERS[provider](common, params.platformEnv);
 }
 
 const MANDATORY_SECURITY_PREFIXES = ['AUTH_', 'SECURITY_'] as const;
@@ -142,12 +181,11 @@ function sanitizeOutboundHeaders(
 }
 
 /**
- * Central deterministic email router & dispatcher.
- * - Preserves Rule I: Scans, Staff, Tickets, Moderation & Admin events go EXCLUSIVELY through Sender (never fallback).
- * - Preserves Rule II: HTML & text content pass unmodified to the chosen adapter.
- * - Never sends expired time-bound tokens (password recovery / email confirmation / email change).
- * - Never attaches List-Unsubscribe headers on mandatory security notifications.
- * - Never logs recipient email addresses, secrets, tokens or bodies.
+ * Central deterministic email router & 4-provider dispatcher (Brevo, SendPulse, Mailjet, Resend).
+ * - Enforces hard category boundaries (Mailjet never receives public unbounded events;
+ *   Brevo public auth pool never receives Scan/Staff operational traffic).
+ * - Preserves HTML & text content unmodified and strips List-Unsubscribe on security events.
+ * - Never sends expired tokens and only falls back on deterministic pre-acceptance rejections.
  */
 export async function sendTransactionalEmail(
   params: SendTransactionalEmailParams
@@ -186,12 +224,12 @@ export async function sendTransactionalEmail(
     };
   }
 
-  const chosenProvider: EmailProviderId = route.immutableSender
-    ? 'sender'
-    : params.preferredProvider || route.provider;
+  const chosenProvider: EmailProviderId =
+    params.preferredProvider && isProviderAllowedForCategory(route.category, params.preferredProvider)
+      ? params.preferredProvider
+      : route.provider;
 
-  // Hard runtime invariant check (Rule I)
-  assertSenderExclusivity(route.eventType, chosenProvider, {
+  assertProviderPolicyBoundary(route.eventType, chosenProvider, {
     scanId: params.scanId,
     entityType: params.entityType
   });
@@ -227,19 +265,20 @@ export async function sendTransactionalEmail(
     return primaryNormalized;
   }
 
-  // Rule I: NEVER fall back out of Sender for Scans/Staff/Tickets/Moderation/Admin.
-  if (route.immutableSender || !route.fallbackProvider) {
+  if (!isControlledFallbackEnabled(params.platformEnv) || !isPreAcceptanceFallbackEligible(primaryNormalized)) {
     return primaryNormalized;
   }
 
-  // Controlled fallback ONLY between different providers (Brevo <-> SendPulse)
-  // when explicitly enabled AND the failure is deterministically pre-acceptance.
-  if (
-    route.fallbackProvider !== chosenProvider &&
-    isControlledFallbackEnabled(params.platformEnv) &&
-    isPreAcceptanceFallbackEligible(primaryNormalized)
-  ) {
-    const fallbackProvider = route.fallbackProvider;
+  const tried = new Set<EmailProviderId>([chosenProvider]);
+  let lastResult = primaryNormalized;
+
+  for (const fallbackProvider of route.fallbackChain) {
+    if (tried.has(fallbackProvider)) continue;
+    if (!isProviderAllowedForCategory(route.category, fallbackProvider)) continue;
+    if (!isPreAcceptanceFallbackEligible(lastResult)) break;
+
+    tried.add(fallbackProvider);
+    const prevProvider = lastResult.provider || chosenProvider;
     const secondary = (await dispatchToProvider(fallbackProvider, sanitizedParams)) ?? {
       success: false,
       status: 500,
@@ -253,7 +292,7 @@ export async function sendTransactionalEmail(
     };
     console.info('[EMAIL_DISPATCH_FALLBACK]', {
       eventType: route.eventType,
-      fromProvider: chosenProvider,
+      fromProvider: prevProvider,
       toProvider: secondaryNormalized.provider,
       stage: secondaryNormalized.deliveryStage || (secondaryNormalized.success ? 'PROVIDER_ACCEPTED' : 'FAILED'),
       status: secondaryNormalized.status,
@@ -263,35 +302,26 @@ export async function sendTransactionalEmail(
     if (secondaryNormalized.success) {
       return secondaryNormalized;
     }
-    // Preserve original retryability if both failed transiently
-    if (!primaryNormalized.isPermanentFailure || !secondaryNormalized.isPermanentFailure) {
-      return {
-        ...secondaryNormalized,
-        isPermanentFailure: false,
-        deliveryStage: 'RETRYABLE'
-      };
-    }
-    return secondaryNormalized;
+    lastResult = secondaryNormalized;
   }
 
-  return primaryNormalized;
+  if (!primaryNormalized.isPermanentFailure || !lastResult.isPermanentFailure) {
+    return {
+      ...lastResult,
+      isPermanentFailure: false,
+      deliveryStage: lastResult.deliveryStage === 'BLOCKED' ? 'BLOCKED' : 'RETRYABLE'
+    };
+  }
+  return lastResult;
 }
 
 export async function getAllEmailProvidersHealth(platformEnv?: any): Promise<EmailProvidersHealthSummary> {
-  const [brevo, sender, sendpulse] = await Promise.all([
+  const [brevo, sendpulse, mailjet, resend] = await Promise.all([
     getBrevoAccountQuota({ platformEnv }).catch(() => ({
       ok: false,
       credits: null,
       planType: null,
       resetWindowUtc: '00:00 UTC (21:00 BRT)',
-      checkedAt: new Date().toISOString()
-    })),
-    getSenderAccountHealth({ platformEnv }).catch(() => ({
-      ok: false,
-      configured: false,
-      domainVerified: false,
-      domainsCount: null,
-      rateLimitRemaining: null,
       checkedAt: new Date().toISOString()
     })),
     getSendPulseAccountHealth({ platformEnv }).catch(() => ({
@@ -300,8 +330,27 @@ export async function getAllEmailProvidersHealth(platformEnv?: any): Promise<Ema
       domainVerified: false,
       sendersCount: null,
       checkedAt: new Date().toISOString()
+    })),
+    getMailjetAccountHealth({ platformEnv }).catch(() => ({
+      ok: false,
+      configured: false,
+      domainVerified: false,
+      storedContactsCount: null,
+      storedContactsLimit: 1000,
+      contactQuotaStatus: 'unknown' as const,
+      checkedAt: new Date().toISOString()
+    })),
+    getResendAccountHealth({ platformEnv }).catch(() => ({
+      ok: false,
+      configured: false,
+      domainVerified: false,
+      region: null,
+      dailyQuotaUsed: null,
+      monthlyQuotaUsed: null,
+      rateLimitRemaining: null,
+      checkedAt: new Date().toISOString()
     }))
   ]);
 
-  return { brevo, sender, sendpulse };
+  return { brevo, sendpulse, mailjet, resend };
 }

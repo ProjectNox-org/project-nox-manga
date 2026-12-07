@@ -4,7 +4,8 @@ import { env } from '$env/dynamic/private';
 import { getEnvValue, type EmailProviderId } from '$lib/server/email-guard';
 import { executePostgresSql } from '$lib/server/postgres';
 
-const VALID_PROVIDERS = new Set<EmailProviderId>(['brevo', 'sender', 'sendpulse']);
+const VALID_PROVIDERS = new Set<EmailProviderId>(['brevo', 'sendpulse', 'mailjet', 'resend']);
+const SVIX_TIMESTAMP_TOLERANCE_SEC = 300;
 
 function safeSecretEqual(a: string, b: string): boolean {
   if (!a || !b) return false;
@@ -15,6 +16,30 @@ function safeSecretEqual(a: string, b: string): boolean {
   let diff = 0;
   for (let i = 0; i < ab.byteLength; i++) diff |= ab[i] ^ bb[i];
   return diff === 0;
+}
+
+function decodeBase64Bytes(b64: string): Uint8Array | null {
+  try {
+    if (typeof Buffer !== 'undefined') {
+      return Uint8Array.from(Buffer.from(b64, 'base64'));
+    }
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function encodeBase64Bytes(bytes: ArrayBuffer | Uint8Array): string {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(u8).toString('base64');
+  }
+  let bin = '';
+  for (const b of u8) bin += String.fromCharCode(b);
+  return btoa(bin);
 }
 
 async function computeHmacSha256Hex(rawBody: string, secret: string): Promise<string> {
@@ -32,6 +57,56 @@ async function computeHmacSha256Hex(rawBody: string, secret: string): Promise<st
     .join('');
 }
 
+async function verifySvixSignature(
+  request: Request,
+  rawBody: string,
+  secrets: string[],
+  nowEpochSec = Math.floor(Date.now() / 1000)
+): Promise<boolean> {
+  const svixId = request.headers.get('svix-id')?.trim() || '';
+  const svixTimestamp = request.headers.get('svix-timestamp')?.trim() || '';
+  const svixSignature = request.headers.get('svix-signature')?.trim() || '';
+  if (!svixId || !svixTimestamp || !svixSignature || !/^\d+$/.test(svixTimestamp)) {
+    return false;
+  }
+
+  const ts = parseInt(svixTimestamp, 10);
+  if (Math.abs(nowEpochSec - ts) > SVIX_TIMESTAMP_TOLERANCE_SEC) {
+    return false;
+  }
+
+  const signedContent = `${svixId}.${svixTimestamp}.${rawBody}`;
+  const sigCandidates = svixSignature
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => (part.startsWith('v1,') ? part.slice(3) : ''))
+    .filter(Boolean);
+
+  if (sigCandidates.length === 0) return false;
+
+  const enc = new TextEncoder();
+  for (const rawSecret of secrets) {
+    const keyBytes = rawSecret.startsWith('whsec_')
+      ? decodeBase64Bytes(rawSecret.slice(6))
+      : enc.encode(rawSecret);
+    if (!keyBytes || keyBytes.byteLength === 0) continue;
+
+    const cryptoKey = await crypto.subtle.importKey(
+      'raw',
+      keyBytes,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const mac = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(signedContent));
+    const expectedB64 = encodeBase64Bytes(mac);
+    if (sigCandidates.some((cand) => safeSecretEqual(cand, expectedB64))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function verifyWebhookAuthentication(
   provider: EmailProviderId,
   request: Request,
@@ -44,7 +119,6 @@ async function verifyWebhookAuthentication(
   const secrets = Array.from(new Set([providerSecret, sharedSecret].filter((s): s is string => Boolean(s && s.trim()))));
 
   if (secrets.length === 0) {
-    // Fail-closed: unconfigured webhook endpoint never accepts unauthenticated updates
     return false;
   }
 
@@ -57,9 +131,22 @@ async function verifyWebhookAuthentication(
     return true;
   }
 
+  if (provider === 'mailjet' && authHeader.startsWith('Basic ')) {
+    const decodedBytes = decodeBase64Bytes(authHeader.slice(6).trim());
+    const decoded = decodedBytes ? new TextDecoder().decode(decodedBytes) : '';
+    const colon = decoded.indexOf(':');
+    const basicPass = colon >= 0 ? decoded.slice(colon + 1) : decoded;
+    if (basicPass && secrets.some((s) => safeSecretEqual(basicPass, s) || safeSecretEqual(decoded, s))) {
+      return true;
+    }
+  }
+
+  if (provider === 'resend' && (await verifySvixSignature(request, rawBody, secrets))) {
+    return true;
+  }
+
   const sigHeader =
     request.headers.get('x-signature') ||
-    request.headers.get('x-sender-signature') ||
     request.headers.get('x-sendpulse-signature') ||
     request.headers.get('x-webhook-signature') ||
     request.headers.get('signature') ||
@@ -104,6 +191,7 @@ function mapProviderEventToDeliveryStatus(rawEvent: string): {
       'delivered',
       'delivery',
       'deliver',
+      'sent',
       'sent_delivered',
       'email.delivered',
       'message.delivered'
@@ -131,6 +219,7 @@ function mapProviderEventToDeliveryStatus(rawEvent: string): {
       'spam',
       'spam_complaint',
       'complaint',
+      'unsub',
       'unsubscribed',
       'unsubscribe',
       'rejected',
@@ -144,7 +233,7 @@ function mapProviderEventToDeliveryStatus(rawEvent: string): {
   ) {
     return { deliveryStatus: 'BLOCKED', rank: 3, isDelivered: false };
   }
-  if (['deferred', 'delayed', 'queued', 'request', 'email.deferred'].includes(ev)) {
+  if (['deferred', 'delayed', 'queued', 'request', 'email.deferred', 'email.delivery_delayed'].includes(ev)) {
     return { deliveryStatus: 'DEFERRED', rank: 1, isDelivered: false };
   }
   return { deliveryStatus: null, rank: 0, isDelivered: false };
@@ -155,15 +244,10 @@ function extractMessageIdForProvider(provider: EmailProviderId, item: any): stri
   if (provider === 'brevo') {
     // On Brevo webhooks `item.id` is the webhook record ID, never the SMTP message ID.
     rawId = item['message-id'] ?? item.messageId ?? item.message_id ?? item?.data?.message_id;
-  } else if (provider === 'sender') {
-    rawId =
-      item.emailId ??
-      item?.data?.emailId ??
-      item.messageId ??
-      item.message_id ??
-      item?.data?.message_id ??
-      item?.data?.id ??
-      item.id;
+  } else if (provider === 'mailjet') {
+    rawId = item.MessageID ?? item.message_id ?? item['message-id'] ?? item.Message_GUID ?? item.messageId;
+  } else if (provider === 'resend') {
+    rawId = item?.data?.email_id ?? item.email_id ?? item.emailId ?? item.messageId ?? item.message_id ?? item.id;
   } else {
     rawId =
       item.message_id ??

@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   executePostgresSql: vi.fn(),
   withPostgresTransaction: vi.fn(),
-  sendSenderEmail: vi.fn(),
+  sendMailjetEmail: vi.fn(),
   sendSendPulseEmail: vi.fn(),
   sendBrevoEmail: vi.fn(),
+  sendResendEmail: vi.fn(),
   dispatchScanMentions: vi.fn()
 }));
 
@@ -17,9 +18,15 @@ vi.mock('$lib/server/postgres', () => ({
   withPostgresLkg: vi.fn(),
   withPostgresReadSession: vi.fn()
 }));
-vi.mock('$lib/server/providers/sender', () => ({
-  sendSenderEmail: mocks.sendSenderEmail,
-  getSenderAccountHealth: vi.fn()
+vi.mock('$lib/server/providers/mailjet', () => ({
+  sendMailjetEmail: mocks.sendMailjetEmail,
+  getMailjetAccountHealth: vi.fn(),
+  queryMailjetMessageStatus: vi.fn()
+}));
+vi.mock('$lib/server/providers/resend', () => ({
+  sendResendEmail: mocks.sendResendEmail,
+  getResendAccountHealth: vi.fn(),
+  queryResendEmailStatus: vi.fn()
 }));
 vi.mock('$lib/server/providers/sendpulse', () => ({
   sendSendPulseEmail: mocks.sendSendPulseEmail,
@@ -56,13 +63,15 @@ const REPORT_ID = '77777777-7777-4777-8777-777777777777';
 beforeEach(() => {
   mocks.executePostgresSql.mockReset();
   mocks.withPostgresTransaction.mockReset();
-  mocks.sendSenderEmail.mockReset();
+  mocks.sendMailjetEmail.mockReset();
   mocks.sendSendPulseEmail.mockReset();
   mocks.sendBrevoEmail.mockReset();
+  mocks.sendResendEmail.mockReset();
   mocks.dispatchScanMentions.mockReset();
-  mocks.sendSenderEmail.mockResolvedValue({ success: true, status: 201, provider: 'sender', messageId: 'snd-1' });
+  mocks.sendMailjetEmail.mockResolvedValue({ success: true, status: 200, provider: 'mailjet', messageId: 'mj-1' });
   mocks.sendSendPulseEmail.mockResolvedValue({ success: true, status: 201, provider: 'sendpulse', messageId: 'sp-1' });
   mocks.sendBrevoEmail.mockResolvedValue({ success: true, status: 201, provider: 'brevo', messageId: 'br-1' });
+  mocks.sendResendEmail.mockResolvedValue({ success: true, status: 200, provider: 'resend', messageId: 'rs-1' });
   mocks.dispatchScanMentions.mockResolvedValue({ count: 0, notifiedUserIds: [] });
 });
 
@@ -105,7 +114,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     expect(reportRes).toHaveLength(3);
     expect(outboxInserts[0]).toMatchObject({
       eventType: 'TICKET_REPORT',
-      provider: 'sender'
+      provider: 'mailjet'
     });
     expect(outboxInserts[0].html).toContain('Solo Leveling');
     expect(outboxInserts[0].html).toContain('Cap. 31');
@@ -127,7 +136,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     expect(outboxInserts[0].html).toContain(`/admin/tickets?tab=moderacao&amp;ticket=${REPORT_ID}`);
   });
 
-  it('activates STAFF_ROLE_UPDATED (Sender) & ACCOUNT_STATUS_CHANGED (SendPulse)', async () => {
+  it('activates STAFF_ROLE_UPDATED (Mailjet) & ACCOUNT_STATUS_CHANGED (Resend)', async () => {
     const outboxRows: any[] = [];
     mocks.withPostgresTransaction.mockImplementation(async (_env: any, fn: any) =>
       fn({
@@ -172,8 +181,8 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     expect(suspRes).toEqual({ ok: true, suspended: true });
 
     expect(outboxRows.map((r) => [r.eventType, r.provider])).toEqual([
-      ['STAFF_ROLE_UPDATED', 'sender'],
-      ['ACCOUNT_STATUS_CHANGED', 'sendpulse']
+      ['STAFF_ROLE_UPDATED', 'mailjet'],
+      ['ACCOUNT_STATUS_CHANGED', 'resend']
     ]);
   });
 
@@ -237,7 +246,7 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
       locals: { user: { id: ACTOR_ID }, role: 'USER' },
       platform: { env: { HYPERDRIVE: { connectionString: 'postgres://test' } } }
     } as any);
-    expect(scanOutbox).toEqual([{ recipientId: MEMBER_B, eventType: 'MURAL_POST', provider: 'sender' }]);
+    expect(scanOutbox).toEqual([{ recipientId: MEMBER_B, eventType: 'MURAL_POST', provider: 'mailjet' }]);
   });
 
   it('wires DEADLINE_WARNING (D+0..D+3 smart windows) and STAGE_UNCLAIMED_REMINDER (OWNER+ADMIN+MANAGER)', async () => {
@@ -313,8 +322,8 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     expect(ur).toEqual({ scanned: 1, reminded: 1 });
 
     expect(outbox).toEqual([
-      { eventType: 'DEADLINE_WARNING', provider: 'sender' },
-      { eventType: 'STAGE_UNCLAIMED_REMINDER', provider: 'sender' }
+      { eventType: 'DEADLINE_WARNING', provider: 'sendpulse' },
+      { eventType: 'STAGE_UNCLAIMED_REMINDER', provider: 'sendpulse' }
     ]);
   });
 });

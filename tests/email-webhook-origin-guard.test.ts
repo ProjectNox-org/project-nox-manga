@@ -38,7 +38,7 @@ function makeWebhookEvent(
 const ok = () => new Response('ok', { status: 200, headers: { 'content-type': 'application/json' } });
 
 describe('email webhook Origin guard', () => {
-  it.each(['brevo', 'sender', 'sendpulse'])(
+  it.each(['brevo', 'sendpulse', 'mailjet', 'resend'])(
     'allows cookie-less POST to /api/webhooks/email/%s without Origin header',
     async (provider) => {
       const event = makeWebhookEvent(`/api/webhooks/email/${provider}`);

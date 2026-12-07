@@ -1,6 +1,8 @@
 import * as brevoModule from './brevo';
 import type { ProviderSendResult } from './email-guard';
 import { inferLegacyOutboxRouting } from './email-router';
+import * as mailjetModule from './providers/mailjet';
+import * as resendModule from './providers/resend';
 import * as sendpulseModule from './providers/sendpulse';
 import { isScanLeaderRole, resolveEffectiveChannelPermissions } from './scan-chat-admin';
 import { executePostgresSql } from './postgres';
@@ -328,7 +330,7 @@ export async function reconcileOutboxItemWithProvider(
   providerEvent?: string;
 }> {
   const provider =
-    item.provider === 'brevo' || item.provider === 'sender' || item.provider === 'sendpulse'
+    item.provider === 'brevo' || item.provider === 'sendpulse' || item.provider === 'mailjet' || item.provider === 'resend'
       ? item.provider
       : inferLegacyOutboxRouting(item).provider;
 
@@ -342,7 +344,37 @@ export async function reconcileOutboxItemWithProvider(
   if (provider === 'brevo') {
     const queryChecked = (brevoModule as any).queryBrevoEventsChecked;
     if (typeof queryChecked !== 'function') {
-      return { action: 'waiting' };
+      if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  return { action: 'waiting' };
     }
     const res = await queryChecked({
       email: item.recipient_email,
@@ -353,7 +385,37 @@ export async function reconcileOutboxItemWithProvider(
     }).catch(() => ({ ok: false as const }));
 
     if (!res?.ok || !Array.isArray(res.events)) {
-      return { action: 'waiting' };
+      if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  return { action: 'waiting' };
     }
 
     const match = res.events.find((ev: any) => {
@@ -375,13 +437,73 @@ export async function reconcileOutboxItemWithProvider(
         providerEvent: String(match.event || 'reconciled')
       };
     }
+    if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
     return { action: 'waiting' };
+  }
+
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  return { action: 'waiting' };
   }
 
   if (provider === 'sendpulse') {
     const querySp = (sendpulseModule as any).querySendPulseEmailStatus;
     if (typeof querySp !== 'function') {
-      return { action: 'waiting' };
+      if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  return { action: 'waiting' };
     }
     const res = await querySp({
       messageId: item.provider_message_id,
@@ -391,7 +513,37 @@ export async function reconcileOutboxItemWithProvider(
     }).catch(() => ({ ok: false as const }));
 
     if (!res?.ok || !Array.isArray(res.items)) {
-      return { action: 'waiting' };
+      if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  return { action: 'waiting' };
     }
 
     const match = res.items.find((spItem: any) => {
@@ -416,9 +568,69 @@ export async function reconcileOutboxItemWithProvider(
         providerEvent: delivered ? 'delivered' : 'reconciled_accepted'
       };
     }
+    if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
     return { action: 'waiting' };
   }
 
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  return { action: 'waiting' };
+  }
+
   // Sender lacks reliable recipient-level readback for uncertain rows: wait for webhook/manual resolution, never blind re-send.
+  if (provider === 'mailjet') {
+    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
+    if (typeof queryMj !== 'function') return { action: 'waiting' };
+    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && res.delivered) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: true,
+        providerEvent: res.status || 'sent'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
+  if (provider === 'resend') {
+    const queryRs = (resendModule as any).queryResendEmailStatus;
+    if (typeof queryRs !== 'function') return { action: 'waiting' };
+    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
+    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
+      return {
+        action: 'reconciled_sent',
+        messageId: item.provider_message_id || undefined,
+        delivered: Boolean(res.delivered),
+        providerEvent: res.lastEvent || 'reconciled'
+      };
+    }
+    return { action: 'waiting' };
+  }
+
   return { action: 'waiting' };
 }
