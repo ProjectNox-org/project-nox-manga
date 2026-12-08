@@ -60,10 +60,10 @@ function observeFlight(flight: LayoutFlight, clear: () => void) {
   return { promise: flight.promise.finally(release), release };
 }
 
-export const load = async ({ locals, url, cookies, platform, setHeaders }: any) => {
-  if (locals.user && typeof setHeaders === 'function') {
-    setHeaders({ 'cache-control': 'private, no-cache, no-store, must-revalidate' });
-  }
+export const load = async ({ locals, url, cookies, platform }: any) => {
+  // Note: Authenticated Cache-Control is enforced post-resolve by hooks.server.ts (isPrivateArea);
+  // calling setHeaders('cache-control') here would crash child +page.server.ts routes with
+  // `"cache-control" header is already set`.
   const now = Date.now();
   const needFrames = now - cachedCustomFrames.timestamp > CUSTOM_FRAMES_TTL_MS;
   const needSettings = !siteSettingsCache || now - siteSettingsCache.timestamp > SETTINGS_CACHE_TTL_MS;

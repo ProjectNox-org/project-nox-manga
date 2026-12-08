@@ -128,4 +128,21 @@ describe('layout response while the database hangs', () => {
     expect(data.profile.role).toBe('LEITOR');
     expect(mocks.signals.filter(Boolean).every((signal) => signal?.aborted)).toBe(true);
   });
+
+  it('does not call setHeaders with cache-control when authenticated so child routes never collide', async () => {
+    mocks.execute.mockResolvedValue({ rows: [] });
+    const setHeaders = vi.fn();
+
+    await load({
+      ...baseEvent({
+        user: { id: 'user-1', email: 'reader@example.com' },
+        sessionCache: { profile: { id: 'user-1', username: 'nox', display_name: 'Nox', role: 'LEITOR' }, unread: 0, userScans: [] },
+        authState: 'AUTHENTICATED',
+        role: 'LEITOR'
+      }),
+      setHeaders
+    });
+
+    expect(setHeaders).not.toHaveBeenCalled();
+  });
 });
