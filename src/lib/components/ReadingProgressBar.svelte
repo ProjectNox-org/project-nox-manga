@@ -40,7 +40,6 @@
   let cachedDocMaxScroll = 1;
   let cachedViewportHeight = 0;
   let stackEl: HTMLElement | null = null;
-  let endEl: HTMLElement | null = null;
 
   const isVertical = $derived(position === 'left' || position === 'right');
   const isRtlHorizontal = $derived(
@@ -62,7 +61,6 @@
     if (typeof window === 'undefined') return;
     cachedViewportHeight = window.innerHeight || 0;
     stackEl = document.querySelector('.webtoon-stack') as HTMLElement | null;
-    endEl = document.getElementById('chapter-end');
     if (stackEl) {
       const rect = stackEl.getBoundingClientRect();
       cachedStackTop = rect.top + (window.scrollY || document.documentElement.scrollTop || 0);
@@ -118,10 +116,24 @@
     const currentScroll = (window.scrollY || document.documentElement.scrollTop || 0) - stackTop;
     if (maxScroll > 1 && currentScroll >= maxScroll - 2) {
       scrollPercent = 100;
-      return;
+    } else {
+      scrollPercent = computePagePercent(currentPage, safeTotal);
     }
 
-    scrollPercent = computePagePercent(currentPage, safeTotal);
+    // Geometric hysteresis for isPastPages: prevents indicator flicker on short chapters or resize jumps.
+    if (stackEl && cachedViewportHeight > 0) {
+      const rect = stackEl.getBoundingClientRect();
+      const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+      if (scrollY <= 40) {
+        isPastPages = false;
+      } else if (!isPastPages && rect.bottom <= cachedViewportHeight * 0.42 && currentPage >= safeTotal) {
+        isPastPages = true;
+      } else if (isPastPages && rect.bottom >= cachedViewportHeight * 0.58) {
+        isPastPages = false;
+      }
+    } else {
+      isPastPages = false;
+    }
   }
 
   function handleScroll() {
@@ -271,21 +283,6 @@
       resizeObs.observe(document.documentElement);
     }
 
-    let endObs: IntersectionObserver | null = null;
-    if (endEl && typeof IntersectionObserver !== 'undefined') {
-      endObs = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            isPastPages = entry.isIntersecting;
-          }
-        },
-        { rootMargin: '0px 0px -25% 0px', threshold: 0 }
-      );
-      endObs.observe(endEl);
-    } else {
-      isPastPages = false;
-    }
-
     const handleResize = () => {
       measureGeometry();
       handleScroll();
@@ -298,7 +295,6 @@
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('resize', handleResize);
       resizeObs?.disconnect();
-      endObs?.disconnect();
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;

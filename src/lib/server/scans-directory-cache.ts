@@ -1,3 +1,5 @@
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
+
 type ScansDirectoryCache = {
   timestamp: number;
   scans: any[];
@@ -70,7 +72,18 @@ export function invalidateScansDirectoryCache(slug?: string): void {
   cache = null;
   if (slug) {
     scanProfileCache.delete(slug.toLowerCase());
+    broadcastClusterInvalidation('scans', slug.toLowerCase());
+  } else {
+    scanProfileCache.clear();
+    broadcastClusterInvalidation('scans');
+  }
+}
+
+registerClusterInvalidator('scans', (slug) => {
+  cache = null;
+  if (slug) {
+    scanProfileCache.delete(slug.toLowerCase());
   } else {
     scanProfileCache.clear();
   }
-}
+});

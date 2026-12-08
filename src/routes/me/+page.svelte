@@ -3574,6 +3574,7 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    transform: translateZ(0);
   }
 
   .banner-preview-placeholder {

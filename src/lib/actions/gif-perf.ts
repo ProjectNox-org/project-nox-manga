@@ -75,8 +75,9 @@ function isGloballyPaused(): boolean {
 }
 
 function shouldEntryPause(entry: GifEntry, forcePause = false): boolean {
-  const pauseOnScroll = entry.options.pauseOnScroll !== false;
-  return forcePause || !entry.isVisible || (isScrolling && pauseOnScroll) || isGloballyPaused();
+  // Never pause/swap `src` on active scroll: swapping `img.src` during scroll forces full
+  // frame-0 decode spikes on every swipe. Pause only offscreen, hidden tab, or reduced motion.
+  return forcePause || !entry.isVisible || isGloballyPaused();
 }
 
 function cachePoster(src: string, dataUrl: string): void {
@@ -147,9 +148,7 @@ function syncEntry(entry: GifEntry, forcePause = false): void {
 
   const shouldPause = shouldEntryPause(entry, forcePause);
   if (shouldPause) {
-    const onlyScrollPause = !forcePause && entry.isVisible && !isGloballyPaused() && isScrolling;
-    const allowNetworkFallback = !onlyScrollPause;
-    const poster = resolvePosterForEntry(entry, allowNetworkFallback);
+    const poster = resolvePosterForEntry(entry, true);
     if (poster) {
       entry.isPaused = true;
       entry.activePosterSrc = poster;
@@ -173,7 +172,6 @@ function onGlobalScroll(): void {
   if (!isScrolling) {
     isScrolling = true;
     document.documentElement.classList.add('nox-scrolling');
-    syncAllEntries();
   }
   if (scrollIdleTimer !== null) {
     clearTimeout(scrollIdleTimer);
@@ -185,7 +183,6 @@ function onGlobalScroll(): void {
     if (typeof document !== 'undefined') {
       document.documentElement.classList.remove('nox-scrolling');
     }
-    syncAllEntries();
   }, SCROLL_IDLE_MS);
 }
 
@@ -315,9 +312,6 @@ export function gifPerf(node: HTMLImageElement, initial: GifPerfOptions = {}) {
     unobserve: null,
     onLoad: () => {
       if (entry.isPaused || !isEntryActive(entry)) return;
-      if (!entry.options.posterUrl && !entry.canvasCaptureFailed && !posterCache.has(entry.animatedSrc)) {
-        captureCanvasPoster(entry);
-      }
       if (shouldEntryPause(entry)) {
         syncEntry(entry);
       }
@@ -329,8 +323,7 @@ export function gifPerf(node: HTMLImageElement, initial: GifPerfOptions = {}) {
   node.addEventListener('load', entry.onLoad);
   observeEntry(entry);
 
-  if (node.complete && node.naturalWidth > 0 && isEntryActive(entry) && !initial.posterUrl) {
-    captureCanvasPoster(entry);
+  if (node.complete && node.naturalWidth > 0 && isEntryActive(entry)) {
     if (shouldEntryPause(entry)) {
       syncEntry(entry);
     }

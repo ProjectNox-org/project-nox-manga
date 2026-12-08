@@ -1291,20 +1291,20 @@
   @media (max-width: 768px) {
     .hero-carousel {
       min-height: auto;
-      padding: 1.25rem 0 0.85rem;
+      padding: 0.75rem 0 0.75rem;
       overflow: hidden;
     }
 
     .hero-container {
       padding: 0 1rem;
-      gap: 1.15rem;
+      gap: 0.75rem;
     }
 
     .hero-stage {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 1.25rem;
+      gap: 0.75rem;
       min-height: auto;
       text-align: center;
       width: 100%;
@@ -1312,8 +1312,8 @@
 
     .hero-cover-stage {
       width: 100%;
-      max-width: 260px;
-      height: 315px;
+      max-width: 220px;
+      height: 224px;
       perspective: none;
       margin: 0 auto;
       position: relative;
@@ -1330,8 +1330,8 @@
     }
 
     .hero-active-slot {
-      width: 215px;
-      height: 310px;
+      width: 156px;
+      height: 220px;
       margin: 0 auto;
     }
 
@@ -1354,7 +1354,7 @@
 
     .hero-info-col {
       align-items: center;
-      gap: 0.75rem;
+      gap: 0.45rem;
       max-width: 100%;
       width: 100%;
     }
@@ -1366,21 +1366,21 @@
 
     .badges-row {
       justify-content: center;
-      gap: 0.4rem;
+      gap: 0.35rem;
       flex-wrap: wrap;
     }
 
     .hero-title {
-      font-size: 1.48rem;
-      line-height: 1.25;
+      font-size: 1.32rem;
+      line-height: 1.22;
       font-weight: 850;
-      margin: 0.1rem 0;
+      margin: 0.05rem 0;
       max-width: 95%;
     }
 
     .hero-synopsis {
-      font-size: 0.86rem;
-      line-height: 1.55;
+      font-size: 0.82rem;
+      line-height: 1.45;
       -webkit-line-clamp: 2;
       line-clamp: 2;
       color: #94a3b8;
@@ -1389,41 +1389,40 @@
     }
 
     .hero-actions {
-      display: flex;
-      flex-direction: column;
-      gap: 0.65rem;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
       width: 100%;
-      max-width: 320px;
-      margin-top: 0.35rem;
+      max-width: 356px;
+      margin-top: 0.2rem;
     }
 
-    .btn-primary-hero {
-      width: 100%;
-      justify-content: center;
-      padding: 0.8rem 1.4rem;
-      min-height: 44px;
-      font-size: 0.94rem;
-      font-weight: 750;
-      box-sizing: border-box;
-    }
-
+    .btn-primary-hero,
     .btn-secondary-hero {
       width: 100%;
       justify-content: center;
-      padding: 0.75rem 1.4rem;
+      padding: 0.65rem 0.75rem;
       min-height: 42px;
-      font-size: 0.9rem;
+      font-size: 0.84rem;
+      font-weight: 750;
       box-sizing: border-box;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 345px) {
+      .hero-actions {
+        grid-template-columns: 1fr;
+      }
     }
 
     .carousel-cinematic-bar {
       flex-direction: row;
       justify-content: space-between;
       align-items: center;
-      gap: 1rem;
-      padding-top: 0.5rem;
+      gap: 0.85rem;
+      padding-top: 0.25rem;
       width: 100%;
-      max-width: 320px;
+      max-width: 356px;
       margin: 0 auto;
     }
 

@@ -189,12 +189,13 @@ describe('P0 1.4 — Immediate outbox burst capacity & drain', () => {
 });
 
 describe('P2 visual polish & catalog policy source invariants', () => {
-  it('positions AchievementNotifier at top-center so header Fixadas and bottom chat composer are unobstructed (3.1)', () => {
+  it('positions AchievementNotifier at bottom-left on desktop and above mobile bottom nav so navbar, Fixadas, and subheaders stay unobstructed (3.1 / §09.3)', () => {
     const src = readSrc('src/lib/components/AchievementNotifier.svelte');
-    expect(src).toContain('top: calc(76px + env(safe-area-inset-top));');
-    expect(src).toContain('left: 50%;');
+    expect(src).toContain('bottom: calc(20px + env(safe-area-inset-bottom));');
+    expect(src).toContain('left: 20px;');
+    expect(src).toContain('bottom: calc(74px + env(safe-area-inset-bottom));');
     expect(src).not.toContain('top: calc(86px + env(safe-area-inset-top));');
-    expect(src).not.toContain('bottom: calc(82px + env(safe-area-inset-bottom));');
+    expect(src).not.toContain('top: calc(76px + env(safe-area-inset-top));');
   });
 
   it('keeps Equipe bold inline in Cargos callout (3.2) and specific stageLabel in modals (3.3)', () => {

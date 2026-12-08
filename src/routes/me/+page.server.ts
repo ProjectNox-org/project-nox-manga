@@ -14,7 +14,7 @@ import { sendTransactionalEmail } from '$lib/server/email-service';
 import { generateEmailHtml } from '$lib/server/email-templates';
 import { formatRecipientGreetingName, invalidateRecipientContactCache } from '$lib/server/recipient-identity';
 import { loadUnifiedCosmeticsAndTitles } from '$lib/server/cosmetics-inventory';
-import { workIsAdultSql } from '$lib/server/adult-classification';
+import { detectHasAdultTagColumn, workIsAdultSql } from '$lib/server/adult-classification';
 import * as authAbuse from '$lib/server/auth-abuse-limit';
 import { validateUsername } from '$lib/usernames';
 import QRCode from 'qrcode';
@@ -70,6 +70,7 @@ export const load: PageServerLoad = async ({ locals, platform, setHeaders }: any
   let notificationPreferences = { ...DEFAULT_NOTIFICATION_PREFS };
 
   try {
+    const useFlag = await detectHasAdultTagColumn(executePostgresSql, platform?.env);
     const [
       mSettled,
       libSettled,
@@ -98,7 +99,7 @@ export const load: PageServerLoad = async ({ locals, platform, setHeaders }: any
                 w.id AS work_catalog_id, w.slug AS work_slug, w.title AS work_title, w.cover_id AS work_cover_id,
                 w.kind AS work_kind, w.status AS work_status, w.published AS work_published,
                 w.content_rating AS work_content_rating, w.age_rating AS work_age_rating,
-                (${workIsAdultSql('w')}) AS work_is_adult
+                (${workIsAdultSql('w', useFlag)}) AS work_is_adult
          FROM public.reading r
          JOIN public.chapters c ON c.id = r.chapter_id
          JOIN public.works w ON w.id = c.work_id AND (w.published = true OR w.published IS NULL)

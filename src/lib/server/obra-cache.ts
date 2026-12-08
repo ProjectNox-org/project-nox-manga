@@ -1,3 +1,5 @@
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
+
 /**
  * src/lib/server/obra-cache.ts
  * In-memory cache for auxiliary public obra page data (comments, like count, metrics, workScans)
@@ -57,8 +59,20 @@ export function invalidateObraAuxCache(workId?: string): void {
   if (workId) {
     obraAuxCache.delete(workId);
     obraAuxFlights.delete(workId);
+    broadcastClusterInvalidation('obra', workId);
+  } else {
+    obraAuxCache.clear();
+    obraAuxFlights.clear();
+    broadcastClusterInvalidation('obra');
+  }
+}
+
+registerClusterInvalidator('obra', (workId) => {
+  if (workId) {
+    obraAuxCache.delete(workId);
+    obraAuxFlights.delete(workId);
   } else {
     obraAuxCache.clear();
     obraAuxFlights.clear();
   }
-}
+});

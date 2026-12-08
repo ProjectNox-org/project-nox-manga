@@ -1,5 +1,5 @@
 import { executePostgresSql } from '$lib/server/postgres';
-import { workIsAdultSql } from '$lib/server/adult-classification';
+import { detectHasAdultTagColumn, workIsAdultSql } from '$lib/server/adult-classification';
 
 const WORK_STATUSES = ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED', 'UNKNOWN'];
 // Explicit orders; without one, a search ranks by relevance and the plain list by recency.
@@ -63,8 +63,11 @@ export const load = async ({ url, platform }: any) => {
         baseClauses.push(`w.status = $${baseParams.length}`);
       }
       // Same +18 rule as the public site (content_rating, age_rating >= 18 or an adult tag).
-      if (idade === 'adulto') baseClauses.push(workIsAdultSql('w'));
-      else if (idade === 'livre') baseClauses.push(`NOT ${workIsAdultSql('w')}`);
+      if (idade === 'adulto' || idade === 'livre') {
+        const useFlag = await detectHasAdultTagColumn(executePostgresSql, platform?.env);
+        if (idade === 'adulto') baseClauses.push(workIsAdultSql('w', useFlag));
+        else baseClauses.push(`NOT ${workIsAdultSql('w', useFlag)}`);
+      }
 
       // A failed query must not look like "0 obras" (B-056): errors propagate, so nothing is cached either.
       // orderParams are numbered after the match params and sent only with the page query:

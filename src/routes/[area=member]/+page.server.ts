@@ -2,7 +2,7 @@ import { redirect } from '@sveltejs/kit';
 import { MEMBER_PAGE_SIZE, pageNumber, pageLink } from '$lib/pagination';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
 import { executePostgresSql } from '$lib/server/postgres';
-import { workIsAdultSql } from '$lib/server/adult-classification';
+import { detectHasAdultTagColumn, workIsAdultSql } from '$lib/server/adult-classification';
 
 export const load = async ({ locals, params, url, platform }: any) => {
   if (!locals.user) redirect(303, '/entrar');
@@ -40,6 +40,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
       libraryData = ybRes.rows || [];
       libraryCount = libraryData.length > 0 ? parseInt(libraryData[0].full_count || '0', 10) : 0;
     } else if (params.area === 'historico') {
+      const useFlag = await detectHasAdultTagColumn(executePostgresSql, platform?.env);
       const ybRes = await executePostgresSql(
         `SELECT r.user_id, r.chapter_id, c.work_id, r.page, r.max_page, r.completed_at, r.updated_at,
                 c.id AS chapter_catalog_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
@@ -48,7 +49,7 @@ export const load = async ({ locals, params, url, platform }: any) => {
                 w.id AS work_catalog_id, w.slug AS work_slug, w.title AS work_title, w.cover_id AS work_cover_id,
                 w.kind AS work_kind, w.status AS work_status, w.published AS work_published,
                 w.content_rating AS work_content_rating, w.age_rating AS work_age_rating,
-                (${workIsAdultSql('w')}) AS work_is_adult,
+                (${workIsAdultSql('w', useFlag)}) AS work_is_adult,
                 count(*) OVER() AS full_count
          FROM reading r
          JOIN public.chapters c ON c.id = r.chapter_id

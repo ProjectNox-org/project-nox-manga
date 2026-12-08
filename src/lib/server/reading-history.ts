@@ -1,5 +1,5 @@
 import { executePostgresSql } from '$lib/server/postgres';
-import { workIsAdultSql } from '$lib/server/adult-classification';
+import { detectHasAdultTagColumn, workIsAdultSql } from '$lib/server/adult-classification';
 import { withTimeout } from '$lib/server/resilience';
 
 export interface EnrichedChapterWork {
@@ -138,6 +138,7 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
 
     if (chapterIds.length > 0) {
       try {
+        const useFlag = await detectHasAdultTagColumn(executePostgresSql, env);
         const ysqlRes = await withTimeout(
           executePostgresSql<any>(
             `SELECT
@@ -157,7 +158,7 @@ export async function enrichReadingRowsWithCatalog<T extends Record<string, any>
              w.published AS work_published,
              w.content_rating AS work_content_rating,
              w.age_rating AS work_age_rating,
-             (${workIsAdultSql('w')}) AS work_is_adult
+             (${workIsAdultSql('w', useFlag)}) AS work_is_adult
            FROM public.chapters c
            JOIN public.works w ON w.id = c.work_id
            WHERE c.id = ANY($1::uuid[])
