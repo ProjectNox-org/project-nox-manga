@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
+import pg from 'pg';
 
 dns.setDefaultResultOrder('ipv4first');
 net.setDefaultAutoSelectFamily(false);
@@ -18,8 +19,82 @@ const WORKER_COUNT = Number.isFinite(parsedWorkers) && parsedWorkers >= 1
 if (cluster.isPrimary) {
   let shuttingDown = false;
   const respawnBackoff = new Map();
+  let pgListenClient = null;
+  let pgReconnectTimer = null;
+  let pgReconnectAttempt = 0;
 
   console.log(`[nox-web-cluster] primary=${process.pid} spawning workers=${WORKER_COUNT} cpus=${cpuCount}`);
+
+  const broadcastToAllWorkers = (msg) => {
+    for (const id of Object.keys(cluster.workers || {})) {
+      const target = cluster.workers[id];
+      if (target && target.isConnected()) {
+        try {
+          target.send(msg);
+        } catch {
+          // Ignore disconnected worker during rolling exit
+        }
+      }
+    }
+  };
+
+  const startPgReleasesListener = async () => {
+    if (shuttingDown || !process.env.DATABASE_URL) return;
+    if (pgReconnectTimer) {
+      clearTimeout(pgReconnectTimer);
+      pgReconnectTimer = null;
+    }
+
+    const client = new pg.Client({
+      connectionString: process.env.DATABASE_URL,
+      application_name: 'nox-web-releases-listener',
+      keepAlive: true
+    });
+    pgListenClient = client;
+
+    const scheduleReconnect = () => {
+      if (shuttingDown) return;
+      if (pgListenClient === client) {
+        pgListenClient = null;
+      }
+      try { client.removeAllListeners(); } catch { /* ignore cleanup error */ }
+      client.end().catch(() => {});
+      const delayMs = Math.min(30_000, 1000 * Math.pow(2, Math.min(pgReconnectAttempt, 5)));
+      pgReconnectAttempt += 1;
+      pgReconnectTimer = setTimeout(() => {
+        void startPgReleasesListener();
+      }, delayMs);
+    };
+
+    client.on('error', (err) => {
+      console.warn(`[nox-web-cluster] PG LISTEN error: ${err?.message || err}`);
+      scheduleReconnect();
+    });
+    client.on('end', () => {
+      if (!shuttingDown) scheduleReconnect();
+    });
+    client.on('notification', (msg) => {
+      if (msg?.channel === 'nox_releases_changed') {
+        broadcastToAllWorkers({
+          type: 'nox:invalidate',
+          channel: 'releases_event',
+          key: msg.payload || ''
+        });
+      }
+    });
+
+    try {
+      await client.connect();
+      await client.query('LISTEN nox_releases_changed');
+      pgReconnectAttempt = 0;
+      console.log('[nox-web-cluster] PG LISTEN nox_releases_changed active');
+    } catch (err) {
+      console.warn(`[nox-web-cluster] PG LISTEN connect failed: ${err?.message || err}`);
+      scheduleReconnect();
+    }
+  };
+
+  void startPgReleasesListener();
 
   const spawnWorker = () => {
     if (shuttingDown) return;
@@ -59,6 +134,14 @@ if (cluster.isPrimary) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[nox-web-cluster] received ${sig}, shutting down workers cleanly`);
+    if (pgReconnectTimer) {
+      clearTimeout(pgReconnectTimer);
+      pgReconnectTimer = null;
+    }
+    if (pgListenClient) {
+      pgListenClient.end().catch(() => {});
+      pgListenClient = null;
+    }
     for (const id of Object.keys(cluster.workers || {})) {
       const w = cluster.workers[id];
       if (w) {

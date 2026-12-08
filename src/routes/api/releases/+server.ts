@@ -2,45 +2,12 @@ import { json } from '@sveltejs/kit';
 import { parseOptionalHomeMode } from '$lib/adult-classification';
 import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
 import { fetchRecentReleaseTimelineFromPostgres } from '$lib/server/postgres';
-
-const RELEASES_CACHE_TTL_MS = 5_000;
-const MAX_RELEASES_CACHE_SIZE = 100;
-const releasesCache = new Map<string, { expiresAt: number; value: unknown }>();
-const releasesInFlight = new Map<string, Promise<unknown>>();
-
-function pruneReleasesCache(now: number) {
-  for (const [k, item] of releasesCache) {
-    if (item.expiresAt <= now) {
-      releasesCache.delete(k);
-    }
-  }
-  while (releasesCache.size >= MAX_RELEASES_CACHE_SIZE) {
-    const oldestKey = releasesCache.keys().next().value;
-    if (!oldestKey) break;
-    releasesCache.delete(oldestKey);
-  }
-}
-
-function cachedReleases(key: string, load: () => Promise<unknown>, ttlMs = RELEASES_CACHE_TTL_MS): Promise<unknown> {
-  const now = Date.now();
-  const hit = releasesCache.get(key);
-  if (hit && hit.expiresAt > now) return Promise.resolve(hit.value);
-  const inFlight = releasesInFlight.get(key);
-  if (inFlight) return inFlight;
-
-  if (releasesCache.size >= MAX_RELEASES_CACHE_SIZE) {
-    pruneReleasesCache(now);
-  }
-
-  const pending = load()
-    .then((value) => {
-      releasesCache.set(key, { value, expiresAt: Date.now() + ttlMs });
-      return value;
-    })
-    .finally(() => releasesInFlight.delete(key));
-  releasesInFlight.set(key, pending);
-  return pending;
-}
+import {
+  getOrLoadCachedReleases,
+  RELEASES_API_CACHE_TTL_MS,
+  type ReleaseCacheMode
+} from '$lib/server/releases-api-cache';
+import { getReleaseRealtimeState, noteObservedReleaseTimestamp } from '$lib/server/releases-realtime';
 
 export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) => {
   const cursorTime = url.searchParams.get('cursorTime') || null;
@@ -49,6 +16,7 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
   const kind = rawKind && rawKind.toUpperCase() !== 'ALL' ? rawKind.toUpperCase() : null;
   const limit = Math.min(48, Math.max(1, parseInt(url.searchParams.get('limit') || '15', 10)));
   const mode = parseOptionalHomeMode(url.searchParams.get('mode'));
+  const cacheMode: ReleaseCacheMode = mode === 'ADULT' ? 'ADULT' : 'NORMAL';
 
   if (mode === 'ADULT') {
     const ageStatus = await resolveServerAgeStatus(locals, cookies, platform?.env);
@@ -77,13 +45,14 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
   const cacheKey = mode
     ? JSON.stringify([limit, cursorTime, cursorId, kind, mode])
     : JSON.stringify([limit, cursorTime, cursorId, kind]);
-  const chaptersData = (await cachedReleases(
+  const chaptersData = (await getOrLoadCachedReleases(
     cacheKey,
+    cacheMode,
     () =>
       mode
         ? fetchRecentReleaseTimelineFromPostgres(limit, cursorTime, cursorId, platform?.env, kind, mode)
         : fetchRecentReleaseTimelineFromPostgres(limit, cursorTime, cursorId, platform?.env, kind),
-    isProbe ? probeTtlMs : RELEASES_CACHE_TTL_MS
+    isProbe ? probeTtlMs : RELEASES_API_CACHE_TTL_MS
   )) as any[];
 
   const releasesMap = new Map();
@@ -120,6 +89,10 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
   }
 
   const releases = Array.from(releasesMap.values());
+  if (releases.length > 0 && !cursorTime) {
+    noteObservedReleaseTimestamp(cacheMode, releases[0].latestPublishedAt);
+  }
+  const rtState = getReleaseRealtimeState(cacheMode);
 
   if (setHeaders) {
     setHeaders(
@@ -133,7 +106,7 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
               'cache-control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
             }
           : {
-              'cache-control': 'public, max-age=5, s-maxage=5, stale-while-revalidate=5',
+              'cache-control': 'private, no-cache, max-age=0, must-revalidate',
               vary: 'Cookie, Authorization, Accept'
             }
     );
@@ -143,6 +116,8 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
     releases,
     hasMore: chaptersData.length === limit,
     nextCursorTime: chaptersData.length > 0 ? chaptersData[chaptersData.length - 1].chapter_published_at : null,
-    nextCursorId: chaptersData.length > 0 ? chaptersData[chaptersData.length - 1].chapter_id : null
+    nextCursorId: chaptersData.length > 0 ? chaptersData[chaptersData.length - 1].chapter_id : null,
+    latestPublishedAt: releases[0]?.latestPublishedAt || rtState.latestPublishedAt,
+    seq: rtState.seq
   });
 };

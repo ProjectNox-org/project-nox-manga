@@ -13,6 +13,7 @@
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
   import { deferImage } from '$lib/actions/defer-image';
+  import { connectReleasesRealtime, mergeIncrementalReleases } from '$lib/releases-realtime-client';
 
   type ReleaseItem = {
     workId: string;
@@ -47,7 +48,33 @@
 
   let { releases = [], loadError = false, isStale = false, mode = 'NORMAL' }: Props = $props();
 
-  let currentReleases = $derived(releases ?? []);
+  let streamedReleases = $state<ReleaseItem[] | null>(null);
+  $effect(() => {
+    void releases;
+    void mode;
+    streamedReleases = null;
+  });
+
+  let currentReleases = $derived(streamedReleases ?? releases ?? []);
+
+  $effect(() => {
+    const activeMode = mode;
+    return connectReleasesRealtime({
+      mode: activeMode,
+      getCurrentTopTimestamp: () => currentReleases[0]?.latestPublishedAt || null,
+      onRefreshNeeded: async () => {
+        const res = await fetch(`/api/releases?mode=${encodeURIComponent(activeMode)}&limit=18`, {
+          cache: 'no-store',
+          credentials: 'same-origin'
+        });
+        if (!res.ok) return;
+        const payload = await res.json();
+        if (Array.isArray(payload?.releases) && payload.releases.length > 0) {
+          streamedReleases = mergeIncrementalReleases(currentReleases, payload.releases, 18);
+        }
+      }
+    });
+  });
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
