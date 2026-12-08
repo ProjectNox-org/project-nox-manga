@@ -44,7 +44,7 @@ export const load = async ({ url, platform }: any) => {
     adminAuxPanelCache,
     adminAuxPanelFlights,
     cacheKey,
-    20_000,
+    0,
     async () => {
       const baseClauses: string[] = ['1=1'];
       const baseParams: any[] = [];

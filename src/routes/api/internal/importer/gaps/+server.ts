@@ -30,15 +30,32 @@ let backgroundRefresh: Promise<void> | null = null;
 // B-098: open every page of the work's published chapters the way the reader does (/media/{id}, same session) and
 // report the ones that do not answer with image bytes
 async function checkImages(fetch: typeof globalThis.fetch, workId: string, from: number, env: any) {
-  const { rows } = await executePostgresSql(
-    `SELECT c.id AS chapter_id, c.display_number, p.position, p.media_id
+  const { rows: batch } = await executePostgresSql(
+    `SELECT c.id AS chapter_id, c.display_number, p.position, p.media_id,
+            COUNT(*) OVER()::int AS total_pages
        FROM public.chapters c JOIN public.pages p ON p.chapter_id = c.id
       WHERE c.work_id = $1::uuid AND c.published_at IS NOT NULL
-      ORDER BY c.chapter_order_key, p.position`,
-    [workId],
+      ORDER BY c.chapter_order_key, p.position
+      LIMIT $2 OFFSET $3`,
+    [workId, IMAGE_BATCH, from],
     env
   );
-  const batch = rows.slice(from, from + IMAGE_BATCH);
+  const total =
+    batch.length > 0
+      ? Number(batch[0].total_pages) || 0
+      : from === 0
+        ? 0
+        : Number(
+            (
+              await executePostgresSql(
+                `SELECT count(*)::int AS cnt
+                   FROM public.chapters c JOIN public.pages p ON p.chapter_id = c.id
+                  WHERE c.work_id = $1::uuid AND c.published_at IS NOT NULL`,
+                [workId],
+                env
+              )
+            ).rows[0]?.cnt ?? 0
+          );
   const quebradas: any[] = [];
   let next = 0;
   const worker = async () => {
@@ -59,7 +76,7 @@ async function checkImages(fetch: typeof globalThis.fetch, workId: string, from:
   };
   await Promise.all(Array.from({ length: 6 }, worker));
   const done = from + batch.length;
-  return { total: rows.length, desde: from, verificadas: batch.length, proximo: done < rows.length ? done : null, quebradas };
+  return { total, desde: from, verificadas: batch.length, proximo: done < total ? done : null, quebradas };
 }
 
 const POSTGRES_BASE_ENV_SYMBOL = Symbol.for('nox.postgres.baseEnv');

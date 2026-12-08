@@ -11,7 +11,8 @@ import {
   type WorkMappingRecord
 } from '$lib/server/admin-work-provenance';
 
-export const load = async ({ locals, params, platform, url }: any) => {
+export const load = async ({ locals, params, platform, url, depends }: any) => {
+  depends?.('admin:work');
   editor(locals);
   const { isNew: isNova, work: resolvedWork } = await resolveAdminWork(params.id, url?.search || '', platform?.env);
   const workId = resolvedWork?.id ?? null;
@@ -24,7 +25,8 @@ export const load = async ({ locals, params, platform, url }: any) => {
     workScansRes,
     workMappingsRes,
     sourcesRes,
-    chapterMappingsRes
+    chapterMappingsRes,
+    history
   ] = await Promise.all([
     executePostgresSql(`SELECT * FROM public.tags ORDER BY name;`, [], platform?.env).catch(() => ({ rows: [] })),
     isNova || !workId
@@ -75,7 +77,20 @@ export const load = async ({ locals, params, platform, url }: any) => {
            WHERE work_id = $1;`,
           [workId],
           platform?.env
-        ).catch(() => ({ rows: [] }))
+        ).catch(() => ({ rows: [] })),
+    // A history failure must not block the editor; null tells the page it is unavailable.
+    isNova || !workId
+      ? Promise.resolve([])
+      : executePostgresSql(
+          `SELECT al.created_at, COALESCE(m.display_name, m.username) AS actor, al.metadata
+             FROM public.audit_log al LEFT JOIN public.members m ON m.id = al.actor_id
+            WHERE al.action = 'work' AND al.target_id = $1::uuid
+            ORDER BY al.created_at DESC LIMIT 11`,
+          [workId],
+          platform?.env
+        )
+          .then((r) => buildWorkHistory(r.rows))
+          .catch(() => null)
   ]);
 
   const workData = resolvedWork;
@@ -103,20 +118,6 @@ export const load = async ({ locals, params, platform, url }: any) => {
         sourcesData
       )
     : null;
-
-  // A history failure must not block the editor; null tells the page it is unavailable.
-  const history = workData
-    ? await executePostgresSql(
-        `SELECT al.created_at, COALESCE(m.display_name, m.username) AS actor, al.metadata
-           FROM public.audit_log al LEFT JOIN public.members m ON m.id = al.actor_id
-          WHERE al.action = 'work' AND al.target_id = $1::uuid
-          ORDER BY al.created_at DESC LIMIT 11`,
-        [workData.id],
-        platform?.env
-      )
-        .then((r) => buildWorkHistory(r.rows))
-        .catch(() => null)
-    : [];
 
   return {
     work: workData,

@@ -18,7 +18,7 @@ export const load = async ({ locals, platform, url }: any) => {
     adminAuxPanelCache,
     adminAuxPanelFlights,
     `admin:rankings:${wanted}`,
-    30_000,
+    0,
     async () => {
       // B-034: production PG18 has no season tables yet (migration 20261026200000 not applied); never invent one.
       let metricsFailed = false;
@@ -27,11 +27,39 @@ export const load = async ({ locals, platform, url }: any) => {
         console.error('[ADMIN_RANKINGS_SQL_FAIL]', err?.message || err);
         return fallback;
       };
-      const installedRes = await executePostgresSql(
-        `SELECT to_regclass('public.seasons') IS NOT NULL AND to_regclass('public.season_resets') IS NOT NULL AS ok;`,
-        [],
-        platform?.env
-      ).catch(failed({ rows: [{ ok: false }] }));
+      const [installedRes, metricsRes, contendersRes, inventoryRes] = await Promise.all([
+        executePostgresSql(
+          `SELECT to_regclass('public.seasons') IS NOT NULL AND to_regclass('public.season_resets') IS NOT NULL AS ok;`,
+          [],
+          platform?.env
+        ).catch(failed({ rows: [{ ok: false }] })),
+        executePostgresSql(
+          `SELECT count(*) FILTER (WHERE ${RANK_XP_SQL} > 0)::int AS active_count,
+                  coalesce(sum(${RANK_XP_SQL}) FILTER (WHERE ${RANK_XP_SQL} > 0), 0)::bigint AS total_season_xp,
+                  coalesce(sum(COALESCE(m.lifetime_xp, m.xp, 0)), 0)::bigint AS total_lifetime_xp
+           FROM members m
+           WHERE m.is_test IS NULL OR m.is_test = false;`,
+          [],
+          platform?.env
+        ).catch(failed({ rows: [{ active_count: null, total_season_xp: null, total_lifetime_xp: null }] })),
+        executePostgresSql(
+          // M27 B27-014/015: public order (XP, older account, id); suspended members flagged, never hidden here.
+          `SELECT ROW_NUMBER() OVER (ORDER BY ${RANK_ORDER_SQL}) AS position, m.id, m.username, m.display_name,
+                  ${RANK_XP_SQL} AS season_xp, COALESCE(m.lifetime_xp, m.xp) AS lifetime_xp, m.avatar_id, m.avatar_crop,
+                  m.avatar_frame_id, m.name_color, m.equipped_title_id, COALESCE(ar.suspended, false) AS suspended
+           FROM members m LEFT JOIN access_roles ar ON ar.user_id = m.id
+           WHERE ${RANK_XP_SQL} > 0 AND m.is_test = false
+           ORDER BY ${RANK_ORDER_SQL}
+           LIMIT 50;`,
+          [],
+          platform?.env
+        ).catch(failed({ rows: [] })),
+        executePostgresSql(
+          `SELECT count(*)::int AS inventory_count FROM member_inventory;`,
+          [],
+          platform?.env
+        ).catch(failed({ rows: [{ inventory_count: null }] }))
+      ]);
       const seasonsInstalled = Boolean(installedRes.rows[0]?.ok);
       // M27 B27-002/003/006: every season with its status, the selected one (default: active), its resets and
       // the season change history from audit_log.
@@ -73,37 +101,6 @@ export const load = async ({ locals, platform, url }: any) => {
               platform?.env
             ).catch(failed({ rows: [] }))
           : { rows: [] };
-
-      const [metricsRes, contendersRes, inventoryRes] = await Promise.all([
-        executePostgresSql(
-          `SELECT count(*) FILTER (WHERE ${RANK_XP_SQL} > 0)::int AS active_count,
-                  coalesce(sum(${RANK_XP_SQL}) FILTER (WHERE ${RANK_XP_SQL} > 0), 0)::bigint AS total_season_xp,
-                  coalesce(sum(COALESCE(m.lifetime_xp, m.xp, 0)), 0)::bigint AS total_lifetime_xp
-           FROM members m
-           WHERE m.is_test IS NULL OR m.is_test = false;`,
-          [],
-          platform?.env
-        ).catch(failed({ rows: [{ active_count: null, total_season_xp: null, total_lifetime_xp: null }] })),
-
-        executePostgresSql(
-          // M27 B27-014/015: public order (XP, older account, id); suspended members flagged, never hidden here.
-          `SELECT ROW_NUMBER() OVER (ORDER BY ${RANK_ORDER_SQL}) AS position, m.id, m.username, m.display_name,
-                  ${RANK_XP_SQL} AS season_xp, COALESCE(m.lifetime_xp, m.xp) AS lifetime_xp, m.avatar_id, m.avatar_crop,
-                  m.avatar_frame_id, m.name_color, m.equipped_title_id, COALESCE(ar.suspended, false) AS suspended
-           FROM members m LEFT JOIN access_roles ar ON ar.user_id = m.id
-           WHERE ${RANK_XP_SQL} > 0 AND m.is_test = false
-           ORDER BY ${RANK_ORDER_SQL}
-           LIMIT 50;`,
-          [],
-          platform?.env
-        ).catch(failed({ rows: [] })),
-
-        executePostgresSql(
-          `SELECT count(*)::int AS inventory_count FROM member_inventory;`,
-          [],
-          platform?.env
-        ).catch(failed({ rows: [{ inventory_count: null }] }))
-      ]);
 
       const m = metricsRes.rows[0] || { active_count: null, total_season_xp: null, total_lifetime_xp: null };
       const topContenders = contendersRes.rows || [];

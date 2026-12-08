@@ -25,26 +25,28 @@ async function gestor(req, pool, reply) {
 }
 
 export default async function adminRoutes(app, pool) {
-  app.get('/api/admin/painel', async (req, reply) => {
+  app.get('/api/admin/painel', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
     const u = await gestor(req, pool, reply);
     if (!u) return;
-    const { rows: c } = await pool.query(`
-      SELECT (SELECT count(*) FROM auth.users) AS usuarios,
-             (SELECT count(*) FROM public.members) AS perfis,
-             (SELECT count(*) FROM public.works) AS obras,
-             (SELECT count(*) FROM public.chapters) AS capitulos,
-             (SELECT count(*) FROM public.comments WHERE removed = false) AS comentarios,
-             (SELECT count(*) FROM public.comments WHERE removed = true) AS comentarios_removidos,
-             (SELECT count(*) FROM public.access_roles WHERE role = 'ADMIN' AND suspended = false) AS admins,
-             (SELECT count(*) FROM public.scan_pipeline_stage_seen) AS scan_estagios`);
-    const { rows: com } = await pool.query(`
-      SELECT c.id, c.created_at, c.removed, left(c.body, 200) AS trecho,
-             left(u.email, position('@' in u.email) - 1) AS autor,
-             w.slug AS obra_slug, w.title AS obra_titulo
-        FROM public.comments c
-        LEFT JOIN auth.users u ON u.id = c.user_id
-        LEFT JOIN public.works w ON w.id = c.work_id
-       ORDER BY c.created_at DESC LIMIT 50`);
+    const [{ rows: c }, { rows: com }] = await Promise.all([
+      pool.query(`
+        SELECT (SELECT count(*) FROM auth.users) AS usuarios,
+               (SELECT count(*) FROM public.members) AS perfis,
+               (SELECT count(*) FROM public.works) AS obras,
+               (SELECT count(*) FROM public.chapters) AS capitulos,
+               (SELECT count(*) FROM public.comments WHERE removed = false) AS comentarios,
+               (SELECT count(*) FROM public.comments WHERE removed = true) AS comentarios_removidos,
+               (SELECT count(*) FROM public.access_roles WHERE role = 'ADMIN' AND suspended = false) AS admins,
+               (SELECT count(*) FROM public.scan_pipeline_stage_seen) AS scan_estagios`),
+      pool.query(`
+        SELECT c.id, c.created_at, c.removed, left(c.body, 200) AS trecho,
+               left(u.email, position('@' in u.email) - 1) AS autor,
+               w.slug AS obra_slug, w.title AS obra_titulo
+          FROM public.comments c
+          LEFT JOIN auth.users u ON u.id = c.user_id
+          LEFT JOIN public.works w ON w.id = c.work_id
+         ORDER BY c.created_at DESC LIMIT 50`)
+    ]);
     return reply.header('cache-control', 'no-store').send({ ok: true, papel: u.role, contadores: c[0], comentarios: com });
   });
 

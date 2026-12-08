@@ -1,9 +1,8 @@
 import { error } from '@sveltejs/kit';
 import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgres';
 
-const snapshots = new Map<string, { timestamp: number; payload: any }>();
 const inFlight = new Map<string, Promise<any>>();
-const ADMIN_STALE_TTL_MS = 180_000;
+const DASHBOARD_FLIGHT_KEY = 'admin-dashboard';
 
 
 
@@ -118,35 +117,23 @@ const loadProductionSnapshot = async (locals: App.Locals, platform: App.Platform
 export const load = async ({
   locals,
   platform,
+  depends,
 }: {
   locals: App.Locals;
   platform?: App.Platform;
+  depends: (dep: string) => void;
 }) => {
+  depends?.('admin:dashboard');
   // Original origin/main roles. GERENTE is a Scan-internal role, not a site role; do not admit it here.
   if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
     throw error(403, 'Acesso restrito à equipe');
   }
 
-  const key = `role:${locals.role}`;
-  const now = Date.now();
-  const cached = snapshots.get(key);
-  if (cached) {
-    const age = now - cached.timestamp;
-    if (age < ADMIN_STALE_TTL_MS) return cached.payload;
-  }
-
-  const existing = inFlight.get(key);
+  const existing = inFlight.get(DASHBOARD_FLIGHT_KEY);
   if (existing) return existing;
 
   const pending = loadProductionSnapshot(locals, platform)
-    .then((payload) => {
-      if (!payload.metricsUnavailable) {
-        if (snapshots.size >= 50) snapshots.delete(snapshots.keys().next().value!);
-        snapshots.set(key, { timestamp: Date.now(), payload });
-      }
-      return payload;
-    })
-    .finally(() => inFlight.delete(key));
-  inFlight.set(key, pending);
+    .finally(() => inFlight.delete(DASHBOARD_FLIGHT_KEY));
+  inFlight.set(DASHBOARD_FLIGHT_KEY, pending);
   return pending;
 };

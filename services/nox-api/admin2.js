@@ -1,14 +1,14 @@
 
 const SECOES = {
-  gestao: async (q) => ([
-    ['Usuários', (await q(`SELECT count(*) n FROM auth.users`)).rows[0].n],
-    ['Perfis', (await q(`SELECT count(*) n FROM public.members`)).rows[0].n],
-    ['Obras', (await q(`SELECT count(*) n FROM public.works`)).rows[0].n],
-    ['Capítulos', (await q(`SELECT count(*) n FROM public.chapters`)).rows[0].n],
-    ['Comentários', (await q(`SELECT count(*) n FROM public.comments WHERE removed = false`)).rows[0].n],
-    ['Avaliações', (await q(`SELECT count(*) n FROM public.work_ratings`)).rows[0].n],
-    ['Notificações', (await q(`SELECT count(*) n FROM public.notifications`)).rows[0].n],
-    ['Denúncias abertas', (await q(`SELECT count(*) n FROM public.reports WHERE status = 'OPEN'`)).rows[0].n],
+  gestao: async (q) => Promise.all([
+    q(`SELECT count(*) n FROM auth.users`).then((r) => ['Usuários', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.members`).then((r) => ['Perfis', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.works`).then((r) => ['Obras', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.chapters`).then((r) => ['Capítulos', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.comments WHERE removed = false`).then((r) => ['Comentários', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.work_ratings`).then((r) => ['Avaliações', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.notifications`).then((r) => ['Notificações', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.reports WHERE status = 'OPEN'`).then((r) => ['Denúncias abertas', r.rows[0].n]),
   ]),
   health: async (q) => {
     const r = (await q(`SELECT version() v, now() agora,
@@ -16,12 +16,12 @@ const SECOES = {
       pg_size_pretty(pg_database_size('nox')) tamanho`)).rows[0];
     return [['PostgreSQL', r.v.split(' ').slice(0,2).join(' ')], ['Agora', r.agora], ['Conexões', r.conns], ['Banco nox', r.tamanho]];
   },
-  importer: async (q) => ([
-    ['Tarefas', (await q(`SELECT count(*) n FROM public.importer_lite_tasks`)).rows[0].n],
-    ['Uploads', (await q(`SELECT count(*) n FROM public.importer_lite_uploads`)).rows[0].n],
-    ['Capítulos lite', (await q(`SELECT count(*) n FROM public.importer_lite_chapters`)).rows[0].n],
-    ['Fontes por capítulo', (await q(`SELECT count(*) n FROM public.importer_lite_chapter_sources`)).rows[0].n],
-    ['Mapeamentos', (await q(`SELECT count(*) n FROM public.importer_chapter_mappings`)).rows[0].n],
+  importer: async (q) => Promise.all([
+    q(`SELECT count(*) n FROM public.importer_lite_tasks`).then((r) => ['Tarefas', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.importer_lite_uploads`).then((r) => ['Uploads', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.importer_lite_chapters`).then((r) => ['Capítulos lite', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.importer_lite_chapter_sources`).then((r) => ['Fontes por capítulo', r.rows[0].n]),
+    q(`SELECT count(*) n FROM public.importer_chapter_mappings`).then((r) => ['Mapeamentos', r.rows[0].n]),
   ]),
 };
 export default async function admin2Routes(app, pool) {
@@ -41,7 +41,7 @@ export default async function admin2Routes(app, pool) {
   const ADMIN_ONLY_SECOES = new Set(['health', 'staff', 'gestao']);
   const MODERATOR_SECOES = new Set(['reports']);
 
-  app.get('/api/admin/secao/:secao', async (req, reply) => {
+  app.get('/api/admin/secao/:secao', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
     const u = await usuario(req);
     if (!u) return reply.code(401).send({ erro: 'nao_autenticado' });
     if (!u.papel || !GESTAO.has(u.papel)) return reply.code(403).send({ erro: 'sem_permissao' });

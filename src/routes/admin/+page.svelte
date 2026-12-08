@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { invalidateAll } from '$app/navigation';
+  import { invalidate } from '$app/navigation';
   import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
   import { coverFallback } from '$lib/cover-fallback';
+  import { resolveMediaResizeUrl } from '$lib/covers';
   import {
     BookOpen,
     Sparkles,
@@ -62,13 +63,13 @@
   </header>
 
   <p class="dash-freshness">
-    Números de {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')} (atualizam a cada 3 min)
+    Números de {new Date(data.fetchedAt).toLocaleTimeString('pt-BR')} (tempo real)
   </p>
   {#if data.metricsUnavailable}
     <p class="dash-alert" role="alert">
       Parte das métricas não pôde ser consultada agora. Os campos com “—” estão indisponíveis — não significam zero.
       <!-- B-055: a failed snapshot is not cached, so refetching really retries the queries. -->
-      <button type="button" class="dash-retry" onclick={() => invalidateAll()}>Tentar novamente</button>
+      <button type="button" class="dash-retry" onclick={() => invalidate('admin:dashboard')}>Tentar novamente</button>
     </p>
   {/if}
 
@@ -216,10 +217,12 @@
                 {#if draft.works?.cover_id}
                   <img
                     onerror={coverFallback}
-                    src="/media/{draft.works.cover_id}"
+                    src={resolveMediaResizeUrl(draft.works.cover_id, 192)}
                     alt=""
                     width="44"
                     height="62"
+                    loading="lazy"
+                    decoding="async"
                     class="draft-thumb-img"
                   />
                 {:else}

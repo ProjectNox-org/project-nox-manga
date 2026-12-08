@@ -1,11 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
+  import { beforeNavigate, goto, invalidate } from '$app/navigation';
   import { action } from '$lib/actions';
   import { coverFallback } from '$lib/cover-fallback';
+  import { resolveMediaResizeUrl } from '$lib/covers';
   import { kindLabels, statusLabels, slugify } from '$lib/types';
   import { chapterIdentityLabel } from '$lib/chapter-identity';
-  import { adminWorkHref, adminChapterHref, buildChapterDisambiguationMap } from '$lib/admin-urls';
+  import { adminWorkHref, adminChapterHref } from '$lib/admin-urls';
   import DeleteContent from '$lib/components/DeleteContent.svelte';
   import BatchChapterModal from '$lib/components/BatchChapterModal.svelte';
   import {
@@ -54,7 +55,6 @@
       copyMsg = `Não foi possível copiar automaticamente. ${label}: ${value}`;
     }
   }
-  const chapterHrefMap = $derived(buildChapterDisambiguationMap(data.chapters || []));
   let notice = $state('');
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
@@ -86,7 +86,7 @@
       }
       if (hadActiveJob) {
         hadActiveJob = false;
-        await invalidateAll();
+        await Promise.all([invalidate('admin:work'), invalidate('admin:layout')]);
       }
     }
   }
@@ -204,7 +204,7 @@
       if (result.editorial_version != null) {
         expectedEditorialVersion = Number(result.editorial_version);
       }
-      await invalidateAll();
+      await Promise.all([invalidate('admin:work'), invalidate('admin:layout')]);
       noticeType = 'success';
       notice = 'Scans aplicadas com sucesso a todos os capítulos da obra!';
     } catch (e: any) {
@@ -322,7 +322,7 @@
         if (result.slug && data.work.slug !== result.slug) {
           await goto(adminWorkHref({ id: result.id || data.work.id, slug: result.slug }), { replaceState: true });
         } else {
-          await invalidateAll();
+          await Promise.all([invalidate('admin:work'), invalidate('admin:layout')]);
         }
         setTimeout(() => {
           if (saveState === 'saved') saveState = 'idle';
@@ -350,7 +350,7 @@
     notice = '';
     try {
       await action('editor', 'archive', { id: data.work?.id });
-      await invalidateAll();
+      await Promise.all([invalidate('admin:work'), invalidate('admin:layout')]);
       notice = 'Obra arquivada. Ela não é mais exibida publicamente aos leitores.';
       noticeType = 'info';
     } catch (e) {
@@ -595,7 +595,7 @@
     <div class="cover-studio-row">
       <div class="cover-preview-box">
         {#if cover}
-          <img onerror={coverFallback} src="/media/{cover}" alt="Prévia da capa" width="140" height="198" class="cover-image" />
+          <img onerror={coverFallback} src={resolveMediaResizeUrl(cover, 325)} alt="Prévia da capa" width="140" height="198" loading="lazy" decoding="async" class="cover-image" />
         {:else}
           <div class="cover-empty-box">
             <BookOpen size={28} />
@@ -1069,7 +1069,7 @@
                   </td>
                   <td class="td-ch-action">
                     <a
-                      href={adminChapterHref(data.work, chapterHrefMap.get(ch.id)?.slug || ch)}
+                      href={adminChapterHref(data.work, ch)}
                       class="btn-open-editor"
                     >
                       <span>Abrir Editor</span>
@@ -1147,7 +1147,7 @@
               </div>
 
               <a
-                href={adminChapterHref(data.work, chapterHrefMap.get(ch.id)?.slug || ch)}
+                href={adminChapterHref(data.work, ch)}
                 class="btn-open-editor chapter-mobile-action"
               >
                 <span>Abrir Editor</span>
@@ -1200,7 +1200,7 @@
       onSuccess={async () => {
         showBatchModal = false;
         await refreshUploadJobs();
-        await invalidateAll();
+        await Promise.all([invalidate('admin:work'), invalidate('admin:layout')]);
       }}
     />
   {/if}

@@ -43,28 +43,27 @@ describe('Real-Time Event-Driven Releases (§Priority Addendum)', () => {
     await getOrLoadCachedReleases('norm-k', 'NORMAL', async () => [{ workId: 'n1' }]);
     await getOrLoadCachedReleases('adult-k', 'ADULT', async () => [{ workId: 'a1' }]);
 
-    expect(readLancamentosCache('1_ALL', 1)).not.toBeNull();
+    // Default TTL=0 keeps /lancamentos and /api/releases strictly live (no stale hits)
+    expect(readLancamentosCache('1_ALL', 1)).toBeNull();
     expect(readHomePublicCache('NORMAL')).not.toBeNull();
     expect(readHomePublicCache('ADULT')).not.toBeNull();
 
-    // Publish an ADULT chapter -> only ADULT home/api caches invalidate; NORMAL caches stay hot
+    // Publish an ADULT chapter -> only ADULT home/api state invalidates; NORMAL home cache stays intact
     handleReleaseChangeEvent({ op: 'INSERT', mode: 'ADULT', workId: 'a2', workSlug: 'adult-2', chapterId: 'c-a2' });
     expect(readHomePublicCache('ADULT')).toBeNull();
     expect(readHomePublicCache('NORMAL')).not.toBeNull();
-    expect(readLancamentosCache('1_ALL', 1)).not.toBeNull();
 
-    // Reloading NORMAL hits warm cache without re-running loader, ADULT reloads
-    const normalReload = vi.fn(async () => [{ workId: 'should-not-run' }]);
+    // Subsequent API reads fetch live data (never stale temporal cache)
+    const normalReload = vi.fn(async () => [{ workId: 'n1-live' }]);
     const adultReload = vi.fn(async () => [{ workId: 'a2-fresh' }]);
-    expect(await getOrLoadCachedReleases('norm-k', 'NORMAL', normalReload)).toEqual([{ workId: 'n1' }]);
-    expect(normalReload).not.toHaveBeenCalled();
+    expect(await getOrLoadCachedReleases('norm-k', 'NORMAL', normalReload)).toEqual([{ workId: 'n1-live' }]);
+    expect(normalReload).toHaveBeenCalledTimes(1);
     expect(await getOrLoadCachedReleases('adult-k', 'ADULT', adultReload)).toEqual([{ workId: 'a2-fresh' }]);
     expect(adultReload).toHaveBeenCalledTimes(1);
 
-    // Publish a NORMAL chapter -> invalidates NORMAL home, /lancamentos, and NORMAL api cache
+    // Publish a NORMAL chapter -> invalidates NORMAL home cache and delivers live data on reload
     handleReleaseChangeEvent({ op: 'INSERT', mode: 'NORMAL', workId: 'n2', workSlug: 'norm-2', chapterId: 'c-n2' });
     expect(readHomePublicCache('NORMAL')).toBeNull();
-    expect(readLancamentosCache('1_ALL', 1)).toBeNull();
     const normalAfterEvt = vi.fn(async () => [{ workId: 'n2-fresh' }]);
     expect(await getOrLoadCachedReleases('norm-k', 'NORMAL', normalAfterEvt)).toEqual([{ workId: 'n2-fresh' }]);
     expect(normalAfterEvt).toHaveBeenCalledTimes(1);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { coverFallback } from '$lib/cover-fallback';
   import { page } from '$app/state';
   import { afterNavigate, goto, invalidateAll } from '$app/navigation';
@@ -78,6 +78,17 @@
     }
     goto(url.toString(), { keepFocus: true, noScroll: true, replaceState: replaceHistory });
   }
+
+  let isMobileLayout = $state(false);
+  onMount(() => {
+    const mq = window.matchMedia('(max-width: 820px)');
+    isMobileLayout = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => {
+      isMobileLayout = e.matches;
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  });
 
   let searchDebounceTimer: any = null;
   onDestroy(() => {
@@ -378,6 +389,7 @@
 
   <!-- Works Container -->
   {#if data.works.length > 0}
+    {#if !isMobileLayout}
     <!-- 1. Desktop Rich Table -->
     <div class="desktop-table-card">
       <table class="works-table">
@@ -482,7 +494,7 @@
         </tbody>
       </table>
     </div>
-
+    {:else}
     <!-- 2. Mobile Responsive Cards (< 820px) -->
     <div class="mobile-cards-feed">
       {#each data.works as work (work.id)}
@@ -553,6 +565,7 @@
         </div>
       {/each}
     </div>
+    {/if}
 
     <!-- 3. Pagination Bar -->
     {#if data.totalPages > 1}

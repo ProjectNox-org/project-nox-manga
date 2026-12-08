@@ -5,12 +5,13 @@ import {
   withSingleFlightCache
 } from '$lib/server/admin-cache';
 
-export const load = async ({ platform }: any) => {
+export const load = async ({ platform, depends }: any) => {
+  depends?.('admin:tags');
   return withSingleFlightCache(
     adminAuxPanelCache,
     adminAuxPanelFlights,
     'admin:tags',
-    45_000,
+    0,
     async () => {
       const res = await executePostgresSql(`
         SELECT t.id, t.name, t.slug, t.kind, COUNT(wt.work_id)::int AS work_count

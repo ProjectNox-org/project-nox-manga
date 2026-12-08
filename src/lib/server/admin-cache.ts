@@ -39,9 +39,11 @@ export async function withSingleFlightCache<T>(
     return loader();
   }
   const now = Date.now();
-  const cached = store.get(key);
-  if (cached && now - cached.at < ttlMs) {
-    return cached.value;
+  if (ttlMs > 0) {
+    const cached = store.get(key);
+    if (cached && now - cached.at < ttlMs) {
+      return cached.value;
+    }
   }
   const existing = flights.get(key);
   if (existing) {
@@ -49,11 +51,13 @@ export async function withSingleFlightCache<T>(
   }
   const flight = loader()
     .then((value) => {
-      if (store.size >= maxEntries) {
-        const oldest = store.keys().next().value;
-        if (oldest) store.delete(oldest);
+      if (ttlMs > 0) {
+        if (store.size >= maxEntries) {
+          const oldest = store.keys().next().value;
+          if (oldest) store.delete(oldest);
+        }
+        store.set(key, { at: Date.now(), value });
       }
-      store.set(key, { at: Date.now(), value });
       return value;
     })
     .finally(() => {

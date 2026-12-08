@@ -259,3 +259,59 @@ describe('Paginated /api/comments endpoint guards', () => {
     );
   });
 });
+
+describe('Adendo Final: Realtime Lançamentos & HeroCarousel', () => {
+  it('removes stale temporary cache notice and temporal TTLs from Lançamentos pipeline', () => {
+    const recentComp = fs.readFileSync(path.join(rootDir, 'src/lib/components/RecentReleases.svelte'), 'utf8');
+    expect(recentComp).not.toContain('stale-notice');
+    expect(recentComp).not.toContain('cache temporário');
+
+    const homeLoader = fs.readFileSync(path.join(rootDir, 'src/lib/server/home-loader.ts'), 'utf8');
+    expect(homeLoader).not.toContain('isStale: hasSwrPublicCache');
+    expect(homeLoader).toContain('fetchRecentReleasesFromPostgres(18, 4, null, null, heroEnv, null, mode)');
+
+    const lancCache = fs.readFileSync(path.join(rootDir, 'src/lib/server/lancamentos-cache.ts'), 'utf8');
+    expect(lancCache).toContain('export const LANCAMENTOS_PAGE1_TTL_MS = 0');
+
+    const apiCache = fs.readFileSync(path.join(rootDir, 'src/lib/server/releases-api-cache.ts'), 'utf8');
+    expect(apiCache).toContain('export const RELEASES_API_CACHE_TTL_MS = 0');
+  });
+
+  it('prevents HeroCarousel overlap via single-node CSS animation, keyed side cards and perf-tier adaptation', () => {
+    const hero = fs.readFileSync(path.join(rootDir, 'src/lib/components/HeroCarousel.svelte'), 'utf8');
+    expect(hero).not.toContain('in:fade');
+    expect(hero).not.toContain('out:fade');
+    expect(hero).not.toContain('decoding="sync"');
+    expect(hero).toContain('{#key prevWork.id}');
+    expect(hero).toContain('{#key nextWork.id}');
+    expect(hero).toContain('decodedHeroCache');
+    expect(hero).toContain('subscribePerfTier');
+    expect(hero).toContain('isMobileViewport');
+  });
+
+  it('keeps Admin dashboard and panels live (zero stale TTL) while deduplicating queries and resizing media', () => {
+    const adminLayoutSrv = fs.readFileSync(path.join(rootDir, 'src/routes/admin/+layout.server.ts'), 'utf8');
+    expect(adminLayoutSrv).toContain("depends?.('admin:layout')");
+    expect(adminLayoutSrv).toContain('ADMIN_LAYOUT_COUNTS_TTL_MS = 0');
+    expect(adminLayoutSrv).toContain('FILTER');
+
+    const adminDashSrv = fs.readFileSync(path.join(rootDir, 'src/routes/admin/+page.server.ts'), 'utf8');
+    expect(adminDashSrv).toContain("depends?.('admin:dashboard')");
+    expect(adminDashSrv).not.toContain('ADMIN_STALE_TTL_MS');
+
+    const healthSrv = fs.readFileSync(path.join(rootDir, 'src/routes/admin/health/+page.server.ts'), 'utf8');
+    expect(healthSrv).not.toContain('HEALTH_STALE_TTL_MS');
+    expect(healthSrv).toContain('if (flight) return flight;');
+
+    const ticketsSrv = fs.readFileSync(path.join(rootDir, 'src/routes/admin/tickets/+page.server.ts'), 'utf8');
+    expect(ticketsSrv).toContain("depends?.('admin:tickets')");
+    expect(ticketsSrv).toContain('reports_counts');
+
+    const adminUrlsSrv = fs.readFileSync(path.join(rootDir, 'src/lib/server/admin-urls.ts'), 'utf8');
+    expect(adminUrlsSrv).toContain("if (clean === 'novo')");
+
+    const gestaoView = fs.readFileSync(path.join(rootDir, 'src/routes/admin/gestao/+page.svelte'), 'utf8');
+    expect(gestaoView).toContain('{#if !isMobileGestao}');
+    expect(gestaoView).not.toContain('invalidateAll');
+  });
+});

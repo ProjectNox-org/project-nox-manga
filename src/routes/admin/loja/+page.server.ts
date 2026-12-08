@@ -8,7 +8,8 @@ import {
 import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteStaffRole } from '$lib/role-labels';
 
-export const load = async ({ locals, platform }: any) => {
+export const load = async ({ locals, platform, depends }: any) => {
+  depends?.('admin:loja');
   const isEditor = isSiteStaffRole(locals.role);
   if (!isEditor) error(403, 'Acesso restrito à equipe editorial');
 
@@ -16,29 +17,33 @@ export const load = async ({ locals, platform }: any) => {
     adminAuxPanelCache,
     adminAuxPanelFlights,
     'admin:loja',
-    30_000,
+    0,
     async () => {
       // A failed query must not look like an empty shop (owners_count 0 would turn archive into delete).
-      const [itemsRes, inventoryCountsRes, purchasesRes] = await Promise.all([
+      const [itemsRes, inventoryAggRes] = await Promise.all([
         executePostgresSql(`SELECT * FROM public.shop_items ORDER BY order_index ASC;`, [], platform?.env),
         executePostgresSql(
-          `SELECT item_id, count(*)::int AS cnt FROM public.member_inventory GROUP BY item_id;`,
-          [],
-          platform?.env
-        ),
-        executePostgresSql(
-          `SELECT count(*)::int AS total,
-                  count(*) FILTER (WHERE acquired_at >= now() - interval '7 days')::int AS last7d,
-                  count(DISTINCT user_id)::int AS buyers
-             FROM public.member_inventory WHERE origin = 'SHOP';`,
+          `SELECT GROUPING(item_id) AS is_total,
+                  item_id,
+                  count(*)::int AS cnt,
+                  count(*) FILTER (WHERE origin = 'SHOP')::int AS total,
+                  count(*) FILTER (WHERE origin = 'SHOP' AND acquired_at >= now() - interval '7 days')::int AS last7d,
+                  count(DISTINCT user_id) FILTER (WHERE origin = 'SHOP')::int AS buyers
+             FROM public.member_inventory
+            GROUP BY GROUPING SETS ((item_id), ());`,
           [],
           platform?.env
         )
       ]).catch(() => error(503, 'Não foi possível carregar a loja agora. Tente novamente.'));
 
       const ownershipMap: Record<string, number> = {};
-      for (const row of (inventoryCountsRes.rows || [])) {
-        ownershipMap[row.item_id] = Number(row.cnt) || 0;
+      let purchasesSummary: { total?: number; last7d?: number; buyers?: number } = {};
+      for (const row of (inventoryAggRes.rows || [])) {
+        if (Number(row.is_total) === 1 || row.item_id == null) {
+          purchasesSummary = row;
+        } else {
+          ownershipMap[row.item_id] = Number(row.cnt) || 0;
+        }
       }
 
       const dbItems = itemsRes.rows || [];
@@ -99,7 +104,7 @@ export const load = async ({ locals, platform }: any) => {
       combinedItems.sort((a, b) => (a.order_index ?? 999) - (b.order_index ?? 999));
 
       const isOn = (it: any) => it.is_active !== false && (it.status || 'ACTIVE') === 'ACTIVE';
-      const p = purchasesRes.rows[0] || {};
+      const p = purchasesSummary;
       return {
         items: combinedItems,
         summary: {

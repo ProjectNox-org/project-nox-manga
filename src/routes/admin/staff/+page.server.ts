@@ -20,49 +20,52 @@ interface StaffMemberRow {
   createdAt: string | null;
 }
 
-export const load: PageServerLoad = async ({ locals, platform }: any) => {
+export const load: PageServerLoad = async ({ locals, platform, depends }: any) => {
+  depends?.('admin:staff');
   if (!locals.user) throw redirect(303, '/entrar?redirect=/admin/staff');
   // team list (ids, roles, XP) is member management: Líder/Moderador only, same as the sidebar link
   if (!canManageTeamRoles(locals.role)) throw error(403, 'Acesso restrito a Líder e Moderador.');
 
-  const staffList: StaffMemberRow[] = await withSingleFlightCache(adminStaffCache, adminStaffFlights, 'staff_list', 30_000, async (): Promise<StaffMemberRow[]> => {
-    try {
-      const res = await executePostgresSql(
-        `SELECT ar.user_id, ar.role, ar.suspended,
-                m.username, m.display_name, m.avatar_id, m.xp, m.created_at
-         FROM public.access_roles ar
-         LEFT JOIN public.members m ON m.id = ar.user_id
-         WHERE ar.role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE')
-         ORDER BY CASE ar.role
-           WHEN 'ADMIN' THEN 1
-           WHEN 'MODERATOR' THEN 2
-           ELSE 3
-         END, m.created_at ASC;`,
-        [],
-        platform?.env
-      );
-
-      return (res.rows || []).map((sr: any) => ({
-        userId: sr.user_id,
-        role: sr.role as 'ADMIN' | 'MODERATOR' | 'STAFF_SITE',
-        suspended: Boolean(sr.suspended),
-        updatedAt: sr.created_at || null,
-        username: sr.username || 'desconhecido',
-        displayName: sr.display_name || sr.username || 'Membro',
-        avatarId: sr.avatar_id || null,
-        xp: sr.xp || 0,
-        createdAt: sr.created_at || null
-      }));
-    } catch (err: any) {
-      console.error('Falha inesperada ao carregar equipe:', err);
-      return [];
-    }
-  });
-
   const isAdmin = locals.role === 'ADMIN';
   const isModerator = locals.role === 'MODERATOR';
   const canManageTeam = canManageTeamRoles(locals.role);
-  const auditLogs = canManageTeam ? await loadRecentRoleAuditLogs(15, platform?.env) : [];
+
+  const [staffList, auditLogs]: [StaffMemberRow[], any[]] = await Promise.all([
+    withSingleFlightCache(adminStaffCache, adminStaffFlights, 'staff_list', 0, async (): Promise<StaffMemberRow[]> => {
+      try {
+        const res = await executePostgresSql(
+          `SELECT ar.user_id, ar.role, ar.suspended,
+                  m.username, m.display_name, m.avatar_id, m.xp, m.created_at
+           FROM public.access_roles ar
+           LEFT JOIN public.members m ON m.id = ar.user_id
+           WHERE ar.role IN ('ADMIN', 'MODERATOR', 'STAFF_SITE')
+           ORDER BY CASE ar.role
+             WHEN 'ADMIN' THEN 1
+             WHEN 'MODERATOR' THEN 2
+             ELSE 3
+           END, m.created_at ASC;`,
+          [],
+          platform?.env
+        );
+
+        return (res.rows || []).map((sr: any) => ({
+          userId: sr.user_id,
+          role: sr.role as 'ADMIN' | 'MODERATOR' | 'STAFF_SITE',
+          suspended: Boolean(sr.suspended),
+          updatedAt: sr.created_at || null,
+          username: sr.username || 'desconhecido',
+          displayName: sr.display_name || sr.username || 'Membro',
+          avatarId: sr.avatar_id || null,
+          xp: sr.xp || 0,
+          createdAt: sr.created_at || null
+        }));
+      } catch (err: any) {
+        console.error('Falha inesperada ao carregar equipe:', err);
+        return [];
+      }
+    }),
+    canManageTeam ? loadRecentRoleAuditLogs(15, platform?.env) : Promise.resolve([])
+  ]);
 
   const counts = {
     total: staffList.length,

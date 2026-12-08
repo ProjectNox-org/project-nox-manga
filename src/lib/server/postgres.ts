@@ -1052,7 +1052,7 @@ export async function fetchHomeBundleFromPostgres(
       };
     },
     { homeWorks: [], mostRead: [], recentReleases: [], isDegraded: true },
-    30_000
+    0
   );
 }
 
@@ -1185,7 +1185,7 @@ export async function fetchRecentReleasesFromPostgres(
       return res.rows;
     },
     [],
-    15_000
+    0
   );
 }
 
@@ -1278,7 +1278,7 @@ export async function fetchPaginatedReleasesFromPostgres(
   chaptersPerWork = 4,
   platformEnv?: any,
   kind?: string | null,
-  cacheTtlMs = 5_000
+  cacheTtlMs = 0
 ): Promise<PaginatedReleasesResponse> {
   const safePage = Math.max(1, page);
   const safePageSize = Math.min(48, Math.max(1, pageSize));
@@ -1454,7 +1454,7 @@ export async function fetchRecentReleaseTimelineFromPostgres(
       return res.rows;
     },
     [],
-    5_000
+    0
   );
 }
 

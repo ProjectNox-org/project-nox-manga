@@ -85,25 +85,33 @@ export async function resolveAdminChapter(
   const clean = String(param || '').trim();
   const allowRedirect = options.redirectNonCanonical !== false;
 
-  const chapsRes = await executePostgresSql<Record<string, any>>(
-    `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title, published_at, created_at
-       FROM public.chapters
-      WHERE work_id = $1::uuid
-      ORDER BY chapter_order_key DESC NULLS LAST, number DESC NULLS LAST, id DESC;`,
-    [work.id],
-    platformEnv,
-  );
-  const rows = chapsRes.rows || [];
-  const disambiguationMap = buildChapterDisambiguationMap(rows);
-
   if (clean === 'novo') {
-    return { isNew: true, chapter: null, canonicalSlug: null, disambiguationMap };
+    return { isNew: true, chapter: null, canonicalSlug: null, disambiguationMap: new Map() };
   }
   if (!clean) error(404, 'Capítulo não encontrado');
 
   if (isAdminUuid(clean)) {
-    const byId = rows.find((r) => String(r.id).toLowerCase() === clean.toLowerCase());
+    const singleRes = await executePostgresSql<Record<string, any>>(
+      `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title, published_at, created_at
+         FROM public.chapters
+        WHERE work_id = $1::uuid AND id = $2::uuid
+        LIMIT 1;`,
+      [work.id, clean],
+      platformEnv,
+    );
+    const byId = singleRes.rows[0];
     if (byId) {
+      const siblingsRes = await executePostgresSql<Record<string, any>>(
+        `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title
+           FROM public.chapters
+          WHERE work_id = $1::uuid
+            AND id <> $2::uuid
+            AND number IS NOT DISTINCT FROM $3
+            AND chapter_kind IS NOT DISTINCT FROM $4;`,
+        [work.id, byId.id, byId.number ?? null, byId.chapter_kind ?? null],
+        platformEnv,
+      ).catch(() => ({ rows: [] as Record<string, any>[] }));
+      const disambiguationMap = buildChapterDisambiguationMap([byId, ...(siblingsRes.rows || [])]);
       const info = disambiguationMap.get(String(byId.id));
       if (allowRedirect && info?.slug && work.slug) {
         throw redirect(302, `${adminChapterHref(work.slug, info.slug)}${urlSearch}`);
@@ -117,6 +125,16 @@ export async function resolveAdminChapter(
     ).catch(() => ({ rows: [] as Array<{ new_id: string | null }> }));
     const nextId = redir.rows[0]?.new_id;
     if (nextId) {
+      const chapsRes = await executePostgresSql<Record<string, any>>(
+        `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title, published_at, created_at
+           FROM public.chapters
+          WHERE work_id = $1::uuid
+          ORDER BY chapter_order_key DESC NULLS LAST, number DESC NULLS LAST, id DESC;`,
+        [work.id],
+        platformEnv,
+      );
+      const rows = chapsRes.rows || [];
+      const disambiguationMap = buildChapterDisambiguationMap(rows);
       const target = rows.find((r) => String(r.id).toLowerCase() === nextId.toLowerCase());
       if (target) {
         const info = disambiguationMap.get(String(target.id));
@@ -128,6 +146,17 @@ export async function resolveAdminChapter(
     }
     error(404, 'Capítulo não encontrado');
   }
+
+  const chapsRes = await executePostgresSql<Record<string, any>>(
+    `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key, chapter_kind, edition, language, title, published_at, created_at
+       FROM public.chapters
+      WHERE work_id = $1::uuid
+      ORDER BY chapter_order_key DESC NULLS LAST, number DESC NULLS LAST, id DESC;`,
+    [work.id],
+    platformEnv,
+  );
+  const rows = chapsRes.rows || [];
+  const disambiguationMap = buildChapterDisambiguationMap(rows);
 
   const cleanLower = clean.toLowerCase();
   for (const row of rows) {

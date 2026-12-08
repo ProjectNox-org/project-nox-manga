@@ -1,12 +1,11 @@
 import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
 
 /**
- * Event-invalidated coordinated cache for `/lancamentos` SSR pages.
- * Safety TTL ceiling (60s) protects memory while DB publication events invalidate immediately (<5ms)
- * via PG LISTEN/NOTIFY + cross-worker cluster IPC without stale wait.
+ * Single-flight request deduplicator for `/lancamentos` SSR pages.
+ * Temporal cache TTL is 0 so newly published chapters appear immediately without stale lag.
  */
-export const LANCAMENTOS_PAGE1_TTL_MS = 60_000;
-export const LANCAMENTOS_DEEP_PAGE_TTL_MS = 60_000;
+export const LANCAMENTOS_PAGE1_TTL_MS = 0;
+export const LANCAMENTOS_DEEP_PAGE_TTL_MS = 0;
 const MAX_LANCAMENTOS_CACHE_ENTRIES = 24;
 
 type CacheEntry = { timestamp: number; generation: number; result: any };

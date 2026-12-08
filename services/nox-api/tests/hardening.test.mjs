@@ -26,7 +26,7 @@ function makeApp() {
     app: {
       log: { info() {}, warn() {}, error() {} },
       addContentTypeParser() {},
-      get(p, h) { routes[`GET ${p}`] = h; },
+      get(p, a, b) { routes[`GET ${p}`] = typeof a === 'function' ? a : b; },
       post(p, a, b) { routes[`POST ${p}`] = typeof a === 'function' ? a : b; }
     }
   };

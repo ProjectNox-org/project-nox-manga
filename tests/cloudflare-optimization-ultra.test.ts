@@ -38,7 +38,7 @@ describe('Cloudflare Ultra Omega Optimization Contracts', () => {
     });
   });
 
-  it('importer releases health probe uses 300s TTL and edge directives', async () => {
+  it('importer releases endpoint disables edge and browser caching so releases stay live', async () => {
     const setHeaders = vi.fn();
     const res = await releasesGet({
       url: new URL('https://projectnox.org/api/releases?limit=1'),
@@ -48,7 +48,8 @@ describe('Cloudflare Ultra Omega Optimization Contracts', () => {
 
     expect(res.status).toBe(200);
     expect(setHeaders).toHaveBeenCalledWith({
-      'cache-control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
+      'cache-control': 'private, no-cache, no-store, must-revalidate',
+      vary: 'Cookie, Authorization, Accept'
     });
   });
 });
