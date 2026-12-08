@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { chapterDisplayNumber, chapterReaderHref } from '$lib/chapter-identity';
   import {
     DEFAULT_READER_SETTINGS,
@@ -9,6 +9,9 @@
     subscribeReaderSettings,
     type ReaderSettings
   } from '$lib/reader-settings';
+  import { setOfflineReaderActive } from '$lib/stores/offline-reader.svelte';
+  import ReaderSettingsModal from '$lib/components/ReaderSettingsModal.svelte';
+  import ReadingProgressBar from '$lib/components/ReadingProgressBar.svelte';
   import {
     Download,
     BookOpen,
@@ -21,16 +24,19 @@
     ExternalLink,
     HardDrive,
     Layers,
+    ChevronLeft,
     ChevronRight,
     ArrowUpDown,
     Maximize2,
     Minimize2,
+    Sliders,
     X,
     Eye,
     CheckSquare,
     Square
   } from '@lucide/svelte';
   import {
+    getOfflineChapter,
     getOfflineChapters,
     removeOfflineChapter,
     removeOfflineChapters,
@@ -39,10 +45,12 @@
     formatStorageBytes,
     estimateChapterStorageBytes,
     getOfflineStorageEstimate,
+    queueOfflineEvent,
     revokeOfflineChapterUrls,
     syncOfflineEvents,
     subscribeOfflineChanges,
     type OfflineChapter,
+    type OfflinePage,
     type DownloadedWorkGroup,
     type StorageQuotaEstimate
   } from '$lib/offline-storage';
@@ -87,19 +95,182 @@
     }, 4000);
   }
 
-  // Built-in Offline Reader Viewer state
+  // Built-in Offline Reader Viewer state (independent hydrated chapter so library refreshes never revoke active blobs)
   let offlineReaderChapter = $state<OfflineChapter | null>(null);
   let offlineReaderWork = $state<DownloadedWorkGroup | null>(null);
   let readerSettings = $state<ReaderSettings>({ ...DEFAULT_READER_SETTINGS });
-  let readerMode = $state<'webtoon' | 'paginated'>('webtoon');
+  let readerMode = $derived(readerSettings.mode);
   let readerCurrentPage = $state(1);
   let readerFullscreen = $state(false);
+  let readerUiVisible = $state(true);
+  let showReaderSettingsModal = $state(false);
+  let readerHideTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastReaderScrollY = 0;
+  let savedLibraryScrollY = 0;
+  let pushedReaderHistoryState = false;
+  let ignoreNextPopstate = false;
+  let needsLibraryRefreshOnClose = false;
+
+  // Offline reading progress & bitmap pre-decode state
+  let lastQueuedOfflinePage = 0;
+  let offlineCompletionQueued = false;
+  const visibleOfflinePages = new SvelteSet<number>();
+  const offlineDecodedImages = new SvelteMap<string, HTMLImageElement>();
+
+  const offlineTotalPages = $derived(
+    Math.max(1, offlineReaderChapter?.pages?.length || offlineReaderChapter?.totalPages || 1)
+  );
+
+  const offlinePaginatedWindowPages = $derived.by(() => {
+    const pages = offlineReaderChapter?.pages || [];
+    if (!pages.length) return [] as Array<{ page: OfflinePage; isCurrent: boolean }>;
+    const indices = new SvelteSet<number>();
+    const curIdx = Math.max(0, Math.min(pages.length - 1, readerCurrentPage - 1));
+    if (curIdx > 0) indices.add(curIdx - 1);
+    indices.add(curIdx);
+    if (curIdx < pages.length - 1) indices.add(curIdx + 1);
+    return Array.from(indices).map((idx) => ({
+      page: pages[idx],
+      isCurrent: idx === curIdx
+    }));
+  });
 
   function setReaderMode(mode: 'webtoon' | 'paginated') {
-    readerMode = mode;
     readerSettings = { ...readerSettings, mode };
     saveReaderSettings(readerSettings);
+    visibleOfflinePages.clear();
   }
+
+  function resetReaderHideTimer() {
+    readerUiVisible = true;
+    if (readerHideTimer) clearTimeout(readerHideTimer);
+    if (!showReaderSettingsModal && readerSettings.autoHideControls) {
+      readerHideTimer = setTimeout(() => {
+        readerUiVisible = false;
+      }, 2500);
+    }
+  }
+
+  function toggleReaderUi() {
+    if (readerUiVisible) {
+      readerUiVisible = false;
+      if (readerHideTimer) clearTimeout(readerHideTimer);
+    } else {
+      resetReaderHideTimer();
+    }
+  }
+
+  function predecodeOfflineWindow(centerPage: number) {
+    if (typeof window === 'undefined' || !offlineReaderChapter?.pages?.length) return;
+    const pages = offlineReaderChapter.pages;
+    for (let offset = -1; offset <= 3; offset++) {
+      const targetPos = centerPage + offset;
+      const p = pages.find((item) => item.position === targetPos);
+      if (!p?.blobUrl) continue;
+      const key = `${offlineReaderChapter.chapterId}:${p.position}`;
+      if (offlineDecodedImages.has(key)) {
+        const existing = offlineDecodedImages.get(key)!;
+        offlineDecodedImages.delete(key);
+        offlineDecodedImages.set(key, existing);
+        continue;
+      }
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if ('decode' in img) {
+          void img.decode().catch(() => {});
+        }
+      };
+      img.src = p.blobUrl;
+      if (img.complete && img.naturalWidth > 0 && 'decode' in img) {
+        void img.decode().catch(() => {});
+      }
+      offlineDecodedImages.set(key, img);
+      while (offlineDecodedImages.size > 10) {
+        const oldest = offlineDecodedImages.keys().next().value;
+        if (!oldest) break;
+        offlineDecodedImages.delete(oldest);
+      }
+    }
+  }
+
+  function markOfflinePageProgress(pagePos: number) {
+    if (!offlineReaderChapter) return;
+    const chapterId = offlineReaderChapter.chapterId;
+    const workId = offlineReaderChapter.workId;
+    const total = offlineTotalPages;
+    const clamped = Math.max(1, Math.min(total, pagePos));
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`nox_prog_${chapterId}`, String(clamped));
+      }
+    } catch { /* ignore storage quota */ }
+
+    const delta = clamped - lastQueuedOfflinePage;
+    const reachedHalfway = lastQueuedOfflinePage < total / 2 && clamped >= total / 2;
+    if (clamped > lastQueuedOfflinePage && (delta >= 10 || reachedHalfway)) {
+      lastQueuedOfflinePage = clamped;
+      void queueOfflineEvent({
+        type: 'READ_PAGE',
+        chapterId,
+        workId,
+        page: clamped,
+        total
+      }).catch(() => {});
+    }
+
+    if (clamped >= total && !offlineCompletionQueued) {
+      offlineCompletionQueued = true;
+      lastQueuedOfflinePage = total;
+      void queueOfflineEvent({
+        type: 'CLAIM_XP',
+        chapterId,
+        workId,
+        page: total,
+        total
+      }).then(() => {
+        if (isOnline) void syncOfflineEvents();
+      }).catch(() => {});
+    }
+  }
+
+  function observeOfflinePage(node: HTMLElement, pagePosition: number) {
+    if (typeof IntersectionObserver === 'undefined') return {};
+    const obs = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            visibleOfflinePages.add(pagePosition);
+          } else {
+            visibleOfflinePages.delete(pagePosition);
+          }
+        }
+        if (readerSettings.mode === 'webtoon' && visibleOfflinePages.size > 0) {
+          const minVis = Math.min(...visibleOfflinePages);
+          if (minVis !== readerCurrentPage) {
+            readerCurrentPage = minVis;
+            predecodeOfflineWindow(minVis);
+            markOfflinePageProgress(minVis);
+          }
+        }
+      },
+      { rootMargin: '0px', threshold: [0.05, 0.25, 0.5] }
+    );
+    obs.observe(node);
+    return {
+      destroy() {
+        visibleOfflinePages.delete(pagePosition);
+        obs.disconnect();
+      }
+    };
+  }
+
+  $effect(() => {
+    if (offlineReaderChapter) {
+      predecodeOfflineWindow(readerCurrentPage);
+    }
+  });
 
   // Derived metrics
   let totalChaptersCount = $derived(allChapters.length);
@@ -282,35 +453,188 @@
     confirmModal = null;
   }
 
-  // Offline Reader Launcher
-  function handleOpenOfflineReader(chapter: OfflineChapter, work: DownloadedWorkGroup) {
-    offlineReaderChapter = chapter;
+  // Offline Reader Launcher (hydrates an independent chapter instance so library reloads never revoke active blobs)
+  async function openHydratedOfflineChapter(
+    chapter: OfflineChapter,
+    work: DownloadedWorkGroup,
+    isChapterSwitch = false
+  ) {
+    const prevActive = offlineReaderChapter;
+    let hydrated: OfflineChapter | null = null;
+    try {
+      hydrated = await getOfflineChapter(chapter.chapterId);
+    } catch {
+      // Fallback to in-memory clone below
+    }
+
+    if (!hydrated) {
+      // Fallback clone with fresh Object URLs when blobs exist in memory
+      hydrated = {
+        ...chapter,
+        coverBlobUrl:
+          chapter.coverBlob instanceof Blob && typeof URL !== 'undefined'
+            ? URL.createObjectURL(chapter.coverBlob)
+            : chapter.coverBlobUrl,
+        pages: (chapter.pages || []).map((p) => ({
+          ...p,
+          blobUrl:
+            p.blob instanceof Blob && typeof URL !== 'undefined'
+              ? URL.createObjectURL(p.blob)
+              : p.blobUrl
+        }))
+      };
+    }
+
+    if (!isChapterSwitch && typeof window !== 'undefined') {
+      savedLibraryScrollY = window.scrollY || 0;
+    }
+
+    offlineDecodedImages.clear();
+    visibleOfflinePages.clear();
+    lastQueuedOfflinePage = 0;
+    offlineCompletionQueued = false;
+
+    const total = Math.max(1, hydrated.pages?.length || hydrated.totalPages || 1);
+    let initialPage = 1;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const saved = Number(localStorage.getItem(`nox_prog_${hydrated.chapterId}`) || 0);
+        if (Number.isFinite(saved) && saved > 1 && saved < total) {
+          initialPage = saved;
+        }
+      }
+    } catch { /* ignore */ }
+
+    offlineReaderChapter = hydrated;
     offlineReaderWork = work;
-    readerCurrentPage = 1;
+    readerCurrentPage = initialPage;
+    showReaderSettingsModal = false;
+    setOfflineReaderActive(true);
+    resetReaderHideTimer();
+
+    if (prevActive && prevActive.chapterId !== hydrated.chapterId) {
+      revokeOfflineChapterUrls(prevActive);
+    }
+
     if (typeof document !== 'undefined') {
-      document.body.style.overflow = 'hidden';
+      document.body.style.overflow = '';
       document.body.classList.add('in-offline-reader');
+    }
+
+    if (!isChapterSwitch && typeof window !== 'undefined' && !pushedReaderHistoryState) {
+      pushedReaderHistoryState = true;
+      window.history.pushState(
+        { ...(window.history.state || {}), noxOfflineReader: true },
+        '',
+        window.location.href
+      );
+    }
+
+    predecodeOfflineWindow(initialPage);
+
+    if (typeof window !== 'undefined') {
+      lastReaderScrollY = 0;
+      requestAnimationFrame(() => {
+        if (readerSettings.mode === 'webtoon' && initialPage > 1) {
+          const el = document.getElementById(`pagina-${initialPage}`);
+          if (el) {
+            const y = el.getBoundingClientRect().top + window.scrollY - 64;
+            window.scrollTo(0, Math.max(0, y));
+            lastReaderScrollY = Math.max(0, y);
+            return;
+          }
+        }
+        window.scrollTo(0, 0);
+      });
+    }
+  }
+
+  function handleOpenOfflineReader(chapter: OfflineChapter, work: DownloadedWorkGroup) {
+    void openHydratedOfflineChapter(chapter, work, false);
+  }
+
+  function closeOfflineReaderInternal() {
+    const prev = offlineReaderChapter;
+    offlineReaderChapter = null;
+    offlineReaderWork = null;
+    showReaderSettingsModal = false;
+    setOfflineReaderActive(false);
+    if (readerHideTimer) {
+      clearTimeout(readerHideTimer);
+      readerHideTimer = null;
+    }
+    offlineDecodedImages.clear();
+    visibleOfflinePages.clear();
+    if (prev) {
+      revokeOfflineChapterUrls(prev);
+    }
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = '';
+      document.body.classList.remove('in-offline-reader');
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+    readerFullscreen = false;
+    if (typeof window !== 'undefined') {
+      const restoreY = savedLibraryScrollY;
+      requestAnimationFrame(() => {
+        window.scrollTo(0, restoreY);
+      });
+    }
+    if (needsLibraryRefreshOnClose) {
+      needsLibraryRefreshOnClose = false;
+      void loadDownloadsData();
     }
   }
 
   function handleCloseOfflineReader() {
-    offlineReaderChapter = null;
-    offlineReaderWork = null;
-    if (typeof document !== 'undefined') {
-      document.body.style.overflow = '';
-      document.body.classList.remove('in-offline-reader');
+    closeOfflineReaderInternal();
+    if (pushedReaderHistoryState && typeof window !== 'undefined') {
+      pushedReaderHistoryState = false;
+      ignoreNextPopstate = true;
+      window.history.back();
+    }
+  }
+
+  function goToOfflinePaginatedPage(targetPage: number) {
+    if (!offlineReaderChapter) return;
+    const total = offlineTotalPages;
+    const clamped = Math.max(1, Math.min(total, targetPage));
+    readerCurrentPage = clamped;
+    predecodeOfflineWindow(clamped);
+    markOfflinePageProgress(clamped);
+    if (typeof window !== 'undefined') {
+      window.scrollTo(0, 0);
+    }
+  }
+
+  function nextOfflinePaginatedPage() {
+    if (!offlineReaderChapter) return;
+    if (readerCurrentPage < offlineTotalPages) {
+      goToOfflinePaginatedPage(readerCurrentPage + 1);
+    } else {
+      markOfflinePageProgress(offlineTotalPages);
+      handleNextOfflineChapter();
+    }
+  }
+
+  function prevOfflinePaginatedPage() {
+    if (!offlineReaderChapter) return;
+    if (readerCurrentPage > 1) {
+      goToOfflinePaginatedPage(readerCurrentPage - 1);
+    } else {
+      handlePrevOfflineChapter();
     }
   }
 
   function handleNextOfflineChapter() {
     if (!offlineReaderChapter || !offlineReaderWork) return;
+    markOfflinePageProgress(offlineTotalPages);
     const chapters = offlineReaderWork.chapters;
     const currentIndex = chapters.findIndex((c) => c.chapterId === offlineReaderChapter!.chapterId);
     if (currentIndex !== -1 && currentIndex < chapters.length - 1) {
-      offlineReaderChapter = chapters[currentIndex + 1];
-      readerCurrentPage = 1;
-      const readerContainer = document.querySelector('.offline-reader-body');
-      if (readerContainer) readerContainer.scrollTop = 0;
+      void openHydratedOfflineChapter(chapters[currentIndex + 1], offlineReaderWork, true);
     }
   }
 
@@ -319,10 +643,7 @@
     const chapters = offlineReaderWork.chapters;
     const currentIndex = chapters.findIndex((c) => c.chapterId === offlineReaderChapter!.chapterId);
     if (currentIndex > 0) {
-      offlineReaderChapter = chapters[currentIndex - 1];
-      readerCurrentPage = 1;
-      const readerContainer = document.querySelector('.offline-reader-body');
-      if (readerContainer) readerContainer.scrollTop = 0;
+      void openHydratedOfflineChapter(chapters[currentIndex - 1], offlineReaderWork, true);
     }
   }
 
@@ -338,7 +659,177 @@
     }
   }
 
+  function handleFullscreenChange() {
+    readerFullscreen = typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+  }
+
+  let offlineTouchStartX = 0;
+  let offlineTouchStartY = 0;
+  let offlineTouchStartTime = 0;
+  let offlineMultiTouch = false;
+
+  function handleOfflineTouchStart(e: TouchEvent) {
+    if (readerSettings.mode !== 'paginated') return;
+    if (e.touches.length > 1) {
+      offlineMultiTouch = true;
+      return;
+    }
+    offlineMultiTouch = false;
+    const t = e.touches[0];
+    offlineTouchStartX = t.clientX;
+    offlineTouchStartY = t.clientY;
+    offlineTouchStartTime = performance.now();
+  }
+
+  function handleOfflineTouchEnd(e: TouchEvent) {
+    if (readerSettings.mode !== 'paginated' || offlineMultiTouch) {
+      offlineMultiTouch = false;
+      return;
+    }
+    if (e.touches.length > 0 || e.changedTouches.length !== 1) return;
+    const viewportScale = typeof window !== 'undefined' ? (window.visualViewport?.scale ?? 1) : 1;
+    if (viewportScale > 1.05) return;
+
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest('.nox-progress-system') ||
+      target?.closest('.settings-sheet') ||
+      target?.closest('.offline-reader-nav') ||
+      target?.closest('.offline-reader-footer') ||
+      target?.closest('.paginated-footer-controls') ||
+      target?.closest('button') ||
+      target?.closest('a')
+    ) {
+      return;
+    }
+
+    const t = e.changedTouches[0];
+    const dx = t.clientX - offlineTouchStartX;
+    const dy = t.clientY - offlineTouchStartY;
+    const dt = performance.now() - offlineTouchStartTime;
+    if (dt > 600 || Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+
+    if (readerSettings.pagedDirection === 'rtl') {
+      if (dx > 0) nextOfflinePaginatedPage();
+      else prevOfflinePaginatedPage();
+    } else {
+      if (dx < 0) nextOfflinePaginatedPage();
+      else prevOfflinePaginatedPage();
+    }
+  }
+
+  function handleOfflineCanvasClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest('button') ||
+      target?.closest('a') ||
+      target?.closest('input') ||
+      target?.closest('.settings-sheet') ||
+      target?.closest('.nox-progress-system') ||
+      target?.closest('.offline-reader-nav') ||
+      target?.closest('.offline-reader-footer') ||
+      target?.closest('.paginated-footer-controls')
+    ) {
+      return;
+    }
+
+    if (readerSettings.mode === 'paginated') {
+      const clickX = e.clientX;
+      const screenWidth = window.innerWidth;
+      const threshold = screenWidth * 0.3;
+      if (readerSettings.pagedDirection === 'rtl') {
+        if (clickX < threshold) nextOfflinePaginatedPage();
+        else if (clickX > screenWidth - threshold) prevOfflinePaginatedPage();
+        else toggleReaderUi();
+      } else {
+        if (clickX > screenWidth - threshold) nextOfflinePaginatedPage();
+        else if (clickX < threshold) prevOfflinePaginatedPage();
+        else toggleReaderUi();
+      }
+    } else {
+      toggleReaderUi();
+    }
+  }
+
+  function handleOfflineWindowScroll() {
+    if (!offlineReaderChapter || typeof window === 'undefined') return;
+    const curY = window.scrollY || 0;
+    if (readerSettings.autoHideControls && !showReaderSettingsModal) {
+      if (curY > lastReaderScrollY + 24 && readerUiVisible && curY > 80) {
+        readerUiVisible = false;
+        if (readerHideTimer) clearTimeout(readerHideTimer);
+      } else if (readerUiVisible) {
+        resetReaderHideTimer();
+      }
+    }
+    lastReaderScrollY = curY;
+
+    if (readerSettings.mode === 'webtoon') {
+      const docHeight = document.documentElement.scrollHeight;
+      if (docHeight > 0 && curY + window.innerHeight >= docHeight - 250) {
+        markOfflinePageProgress(offlineTotalPages);
+      }
+    }
+  }
+
+  function handleOfflineKeydown(e: KeyboardEvent) {
+    if (!offlineReaderChapter) return;
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target?.isContentEditable ||
+      target?.closest('[contenteditable]')
+    ) {
+      if (e.key === 'Escape' && showReaderSettingsModal) {
+        showReaderSettingsModal = false;
+      }
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if (showReaderSettingsModal) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        showReaderSettingsModal = false;
+      }
+      return;
+    }
+
+    const keyLower = e.key.toLowerCase();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      handleCloseOfflineReader();
+    } else if (e.key === 'ArrowRight' || e.code === 'KeyD' || keyLower === 'd') {
+      if (readerSettings.mode === 'paginated') {
+        e.preventDefault();
+        if (readerSettings.pagedDirection === 'rtl') prevOfflinePaginatedPage();
+        else nextOfflinePaginatedPage();
+      }
+    } else if (e.key === 'ArrowLeft' || e.code === 'KeyA' || keyLower === 'a') {
+      if (readerSettings.mode === 'paginated') {
+        e.preventDefault();
+        if (readerSettings.pagedDirection === 'rtl') nextOfflinePaginatedPage();
+        else prevOfflinePaginatedPage();
+      }
+    } else if (e.code === 'KeyM' || keyLower === 'm') {
+      e.preventDefault();
+      showReaderSettingsModal = !showReaderSettingsModal;
+    }
+  }
+
   function handlePopState() {
+    if (ignoreNextPopstate) {
+      ignoreNextPopstate = false;
+      return;
+    }
+    if (offlineReaderChapter) {
+      pushedReaderHistoryState = false;
+      closeOfflineReaderInternal();
+      return;
+    }
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       const obraParam = urlParams.get('obra');
@@ -393,11 +884,13 @@
   onMount(() => {
     isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     readerSettings = loadReaderSettings();
-    readerMode = readerSettings.mode;
 
     window.addEventListener('online', handleOnlineStatus);
     window.addEventListener('offline', handleOnlineStatus);
     window.addEventListener('popstate', handlePopState);
+    window.addEventListener('keydown', handleOfflineKeydown);
+    window.addEventListener('scroll', handleOfflineWindowScroll, { passive: true });
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
 
     loadDownloadsData();
     if (isOnline) {
@@ -405,15 +898,23 @@
     }
 
     unsubscribeOfflineSync = subscribeOfflineChanges(() => {
+      if (offlineReaderChapter) {
+        needsLibraryRefreshOnClose = true;
+        return;
+      }
       loadDownloadsData();
     });
     unsubscribeReaderSettingsSync = subscribeReaderSettings((next) => {
       readerSettings = next;
-      readerMode = next.mode;
     });
   });
 
   onDestroy(() => {
+    setOfflineReaderActive(false);
+    if (readerHideTimer) {
+      clearTimeout(readerHideTimer);
+      readerHideTimer = null;
+    }
     if (unsubscribeOfflineSync) {
       unsubscribeOfflineSync();
       unsubscribeOfflineSync = null;
@@ -422,11 +923,19 @@
       unsubscribeReaderSettingsSync();
       unsubscribeReaderSettingsSync = null;
     }
+    if (offlineReaderChapter) {
+      revokeOfflineChapterUrls(offlineReaderChapter);
+      offlineReaderChapter = null;
+    }
+    offlineDecodedImages.clear();
     revokeOfflineChapterUrls(allChapters);
     if (typeof window !== 'undefined') {
       window.removeEventListener('online', handleOnlineStatus);
       window.removeEventListener('offline', handleOnlineStatus);
       window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('keydown', handleOfflineKeydown);
+      window.removeEventListener('scroll', handleOfflineWindowScroll);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.body.style.overflow = '';
       document.body.classList.remove('in-offline-reader');
     }
@@ -453,7 +962,7 @@
     </div>
   {/if}
 
-  <div class="downloads-container">
+  <div class="downloads-container" class:library-hidden={Boolean(offlineReaderChapter && offlineReaderWork)}>
     <!-- Header Section -->
     <header class="downloads-header">
       <div class="header-left">
@@ -879,34 +1388,44 @@
     </div>
   {/if}
 
-  <!-- BUILT-IN OFFLINE READER VIEWER -->
+  <!-- BUILT-IN OFFLINE READER VIEWER (FULL PARITY WITH ONLINE READER) -->
   {#if offlineReaderChapter && offlineReaderWork}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
     <div
-      class="offline-reader-modal"
+      class="offline-reader-modal theme-{readerSettings.theme}"
       class:is-fullscreen={readerFullscreen}
+      class:is-paginated={readerMode === 'paginated'}
+      onclick={handleOfflineCanvasClick}
       role="dialog"
+      aria-modal="true"
+      tabindex="-1"
       aria-label="Leitor Offline do Capítulo {offlineReaderChapter.number}"
     >
       <!-- Reader Header Bar -->
-      <header class="offline-reader-nav">
+      <header
+        class="offline-reader-nav"
+        class:ui-hidden={!readerUiVisible && !showReaderSettingsModal}
+      >
         <div class="nav-left">
           <button
             type="button"
             class="btn-reader-back"
             onclick={handleCloseOfflineReader}
+            aria-label="Fechar leitor"
+            title="Fechar leitor (Esc)"
           >
             <ArrowLeft size={16} />
-            <span>Fechar Leitor</span>
+            <span class="btn-back-label">Fechar</span>
           </button>
 
           <div class="reader-titles">
             <span class="reader-work-title">{offlineReaderWork.workTitle}</span>
-            <span class="reader-chapter-pill">Capítulo {offlineReaderChapter.number}</span>
+            <span class="reader-chapter-pill">Cap. {offlineReaderChapter.number}</span>
           </div>
         </div>
 
         <div class="nav-right">
-          <!-- Mode Switcher -->
+          <!-- Mode Switcher (desktop) -->
           <div class="reader-mode-toggle">
             <button
               type="button"
@@ -926,18 +1445,33 @@
             </button>
           </div>
 
-          <!-- Page Indicator (for paginated mode) -->
-          {#if readerMode === 'paginated'}
-            <div class="page-counter-pill">
-              {readerCurrentPage} / {offlineReaderChapter.totalPages}
-            </div>
-          {/if}
+          <!-- Page Indicator -->
+          <div class="page-counter-pill" title="Página atual / Total">
+            {readerCurrentPage} / {offlineTotalPages}
+          </div>
+
+          <!-- Settings Modal Toggle -->
+          <button
+            type="button"
+            class="btn-reader-icon"
+            class:active={showReaderSettingsModal}
+            title="Ajustes de Leitura (M)"
+            aria-label="Ajustes de leitura"
+            onclick={(e) => {
+              e.stopPropagation();
+              showReaderSettingsModal = !showReaderSettingsModal;
+              resetReaderHideTimer();
+            }}
+          >
+            <Sliders size={16} />
+          </button>
 
           <!-- Fullscreen Toggle -->
           <button
             type="button"
             class="btn-reader-icon"
             title="Alternar Tela Cheia"
+            aria-label="Alternar tela cheia"
             onclick={toggleReaderFullscreen}
           >
             {#if readerFullscreen}
@@ -952,6 +1486,7 @@
             type="button"
             class="btn-reader-icon btn-close-x"
             title="Fechar"
+            aria-label="Fechar"
             onclick={handleCloseOfflineReader}
           >
             <X size={18} />
@@ -959,19 +1494,60 @@
         </div>
       </header>
 
+      <!-- Reading Progress Bar (full parity with online reader) -->
+      {#if readerSettings.progressPosition !== 'off'}
+        <ReadingProgressBar
+          mode={readerSettings.mode}
+          pagedDirection={readerSettings.pagedDirection}
+          currentPage={readerCurrentPage}
+          totalPages={offlineTotalPages}
+          position={readerSettings.progressPosition}
+          display={readerSettings.progressDisplay}
+          uiVisible={readerUiVisible}
+          onPageJump={(p, opts) => {
+            if (readerSettings.mode === 'paginated') {
+              goToOfflinePaginatedPage(p);
+            } else {
+              readerCurrentPage = p;
+              markOfflinePageProgress(p);
+              if (!opts?.fromSeek) {
+                const el = document.getElementById(`pagina-${p}`);
+                if (el) {
+                  const y = el.getBoundingClientRect().top + window.scrollY - 64;
+                  window.scrollTo(0, Math.max(0, y));
+                }
+              }
+            }
+          }}
+        />
+      {/if}
+
       <!-- Reader Body Content -->
       <div class="offline-reader-body" class:paginated-mode={readerMode === 'paginated'}>
         {#if readerMode === 'webtoon'}
-          <!-- Webtoon continuous vertical scroll -->
-          <div class="webtoon-stream">
+          <!-- Webtoon continuous vertical scroll (uses .webtoon-stack for ReadingProgressBar parity) -->
+          <div
+            class="webtoon-stack webtoon-stream"
+            class:has-gap={readerSettings.gap}
+            style={readerSettings.fit === 'full' ? 'max-width: 100%;' : `max-width: ${readerSettings.width}px;`}
+          >
             {#each offlineReaderChapter.pages as pageItem (pageItem.position)}
-              <div class="offline-page-item">
+              <div
+                id="pagina-{pageItem.position}"
+                use:observeOfflinePage={pageItem.position}
+                class="offline-page-item"
+                style={pageItem.width && pageItem.height
+                  ? `aspect-ratio:${pageItem.width}/${pageItem.height};`
+                  : 'min-height: 300px;'}
+              >
                 {#if pageItem.blobUrl}
                   <img
                     src={pageItem.blobUrl}
                     alt="Página {pageItem.position}"
+                    width={pageItem.width || undefined}
+                    height={pageItem.height || undefined}
+                    decoding="async"
                     class="offline-page-img"
-                    loading="lazy"
                   />
                 {:else}
                   <div class="offline-page-missing">
@@ -983,45 +1559,101 @@
             {/each}
           </div>
         {:else}
-          <!-- Paginated single page view -->
-          {@const activePage = offlineReaderChapter.pages.find((p) => p.position === readerCurrentPage) || offlineReaderChapter.pages[0]}
-          <div class="paginated-view">
-            <button
-              type="button"
-              class="page-nav-zone prev"
-              disabled={readerCurrentPage <= 1}
-              onclick={() => (readerCurrentPage = Math.max(1, readerCurrentPage - 1))}
-              aria-label="Página anterior"
-            ></button>
-
-            <div class="single-page-wrapper">
-              {#if activePage?.blobUrl}
-                <img
-                  src={activePage.blobUrl}
-                  alt="Página {readerCurrentPage}"
-                  class="offline-single-img"
-                />
-              {:else}
-                <div class="offline-page-missing">
-                  <AlertTriangle size={28} />
-                  <span>Página {readerCurrentPage} indisponível offline</span>
+          <!-- Paginated view with zero-flash 3-slot window & touch swipe -->
+          {@const currentIdx = offlineReaderWork.chapters.findIndex((c) => c.chapterId === offlineReaderChapter!.chapterId)}
+          {@const hasPrevChap = currentIdx > 0}
+          {@const hasNextChap = currentIdx !== -1 && currentIdx < offlineReaderWork.chapters.length - 1}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="paginated-view"
+            style={readerSettings.fit === 'full' ? 'max-width: 100%;' : `max-width: ${readerSettings.width}px;`}
+            ontouchstart={handleOfflineTouchStart}
+            ontouchend={handleOfflineTouchEnd}
+          >
+            <div class="offline-paginated-slots">
+              {#each offlinePaginatedWindowPages as slot (slot.page.position)}
+                <div
+                  class="offline-paginated-wrap"
+                  class:is-adjacent={!slot.isCurrent}
+                  aria-hidden={!slot.isCurrent}
+                >
+                  {#if slot.page.blobUrl}
+                    <img
+                      src={slot.page.blobUrl}
+                      alt="Página {slot.page.position}"
+                      width={slot.page.width || undefined}
+                      height={slot.page.height || undefined}
+                      decoding="async"
+                      class="offline-single-img"
+                    />
+                  {:else}
+                    <div class="offline-page-missing">
+                      <AlertTriangle size={28} />
+                      <span>Página {slot.page.position} indisponível offline</span>
+                    </div>
+                  {/if}
                 </div>
-              {/if}
+              {/each}
             </div>
 
-            <button
-              type="button"
-              class="page-nav-zone next"
-              disabled={readerCurrentPage >= offlineReaderChapter.totalPages}
-              onclick={() => (readerCurrentPage = Math.min(offlineReaderChapter!.totalPages, readerCurrentPage + 1))}
-              aria-label="Próxima página"
-            ></button>
+            <nav class="paginated-footer-controls" aria-label="Navegação de páginas">
+              <button
+                type="button"
+                class="paginated-foot-btn"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (readerSettings.pagedDirection === 'rtl') nextOfflinePaginatedPage();
+                  else prevOfflinePaginatedPage();
+                }}
+                disabled={readerSettings.pagedDirection === 'rtl'
+                  ? readerCurrentPage >= offlineTotalPages && !hasNextChap
+                  : readerCurrentPage <= 1 && !hasPrevChap}
+              >
+                <ChevronLeft size={16} />
+                <span>
+                  {#if readerSettings.pagedDirection === 'rtl'}
+                    {readerCurrentPage >= offlineTotalPages && hasNextChap ? 'Próx. Cap.' : 'Próxima'}
+                  {:else}
+                    {readerCurrentPage <= 1 && hasPrevChap ? 'Cap. Ant.' : 'Anterior'}
+                  {/if}
+                </span>
+              </button>
+
+              <span class="paginated-foot-indicator">
+                {readerCurrentPage} / {offlineTotalPages}
+              </span>
+
+              <button
+                type="button"
+                class="paginated-foot-btn"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  if (readerSettings.pagedDirection === 'rtl') prevOfflinePaginatedPage();
+                  else nextOfflinePaginatedPage();
+                }}
+                disabled={readerSettings.pagedDirection === 'rtl'
+                  ? readerCurrentPage <= 1 && !hasPrevChap
+                  : readerCurrentPage >= offlineTotalPages && !hasNextChap}
+              >
+                <span>
+                  {#if readerSettings.pagedDirection === 'rtl'}
+                    {readerCurrentPage <= 1 && hasPrevChap ? 'Cap. Ant.' : 'Anterior'}
+                  {:else}
+                    {readerCurrentPage >= offlineTotalPages && hasNextChap ? 'Próx. Cap.' : 'Próxima'}
+                  {/if}
+                </span>
+                <ChevronRight size={16} />
+              </button>
+            </nav>
           </div>
         {/if}
       </div>
 
-      <!-- Reader Footer Bar with Adjacent Chapters -->
-      <footer class="offline-reader-footer">
+      <!-- Reader Footer Bar (using div instead of footer so app.css footer rule never applies) -->
+      <div
+        class="offline-reader-footer"
+        class:ui-hidden={!readerUiVisible && !showReaderSettingsModal}
+      >
         <button
           type="button"
           class="btn-footer-step"
@@ -1029,11 +1661,12 @@
           disabled={offlineReaderWork.chapters.findIndex((c) => c.chapterId === offlineReaderChapter!.chapterId) <= 0}
         >
           <ArrowLeft size={15} />
-          <span>Capítulo Anterior</span>
+          <span class="footer-step-full">Capítulo Anterior</span>
+          <span class="footer-step-short">Anterior</span>
         </button>
 
         <span class="footer-center-tag">
-          {offlineReaderChapter.totalPages} páginas salvas no dispositivo
+          {offlineTotalPages} páginas offline
         </span>
 
         <button
@@ -1042,10 +1675,41 @@
           onclick={handleNextOfflineChapter}
           disabled={offlineReaderWork.chapters.findIndex((c) => c.chapterId === offlineReaderChapter!.chapterId) >= offlineReaderWork.chapters.length - 1}
         >
-          <span>Próximo Capítulo</span>
+          <span class="footer-step-full">Próximo Capítulo</span>
+          <span class="footer-step-short">Próximo</span>
           <ChevronRight size={15} />
         </button>
-      </footer>
+      </div>
+
+      {#if showReaderSettingsModal}
+        <ReaderSettingsModal
+          settings={readerSettings}
+          totalPages={offlineTotalPages}
+          currentPage={readerCurrentPage}
+          onClose={() => (showReaderSettingsModal = false)}
+          onUpdate={(s) => {
+            const prevMode = readerSettings.mode;
+            readerSettings = s;
+            saveReaderSettings(s);
+            if (s.mode !== prevMode) {
+              visibleOfflinePages.clear();
+            }
+          }}
+          onJumpPage={(p) => {
+            if (readerSettings.mode === 'paginated') {
+              goToOfflinePaginatedPage(p);
+            } else {
+              readerCurrentPage = p;
+              markOfflinePageProgress(p);
+              const el = document.getElementById(`pagina-${p}`);
+              if (el) {
+                const y = el.getBoundingClientRect().top + window.scrollY - 64;
+                window.scrollTo(0, Math.max(0, y));
+              }
+            }
+          }}
+        />
+      {/if}
     </div>
   {/if}
 </div>
@@ -1055,8 +1719,13 @@
      BASE & LAYOUT
   ---------------------------------------------------- */
   :global(body.in-offline-reader .site-header),
-  :global(body.in-offline-reader .mobile-bottom) {
+  :global(body.in-offline-reader .mobile-bottom),
+  :global(body.in-offline-reader .site-footer) {
     display: none !important;
+  }
+
+  :global(body.in-offline-reader) .downloads-page-root {
+    padding-bottom: 0;
   }
 
   .downloads-page-root {
@@ -1064,6 +1733,10 @@
     background: #06070c;
     color: #eceaf1;
     padding-bottom: 80px;
+  }
+
+  .downloads-container.library-hidden {
+    display: none;
   }
 
   .downloads-container {
@@ -2146,40 +2819,77 @@
   }
 
   /* ----------------------------------------------------
-     OFFLINE READER VIEWER MODAL
+     OFFLINE READER VIEWER (FULL PARITY WITH ONLINE READER)
   ---------------------------------------------------- */
   .offline-reader-modal {
-    position: fixed;
-    inset: 0;
-    z-index: 2000;
-    background: #06070c;
+    min-height: 100vh;
+    width: 100%;
+    max-width: 100%;
+    position: relative;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    overflow-x: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: background-color 0.3s ease;
+    box-sizing: border-box;
+  }
+
+  .offline-reader-modal.theme-dark {
+    background-color: #06070c;
+    color: #e2e8f0;
+  }
+
+  .offline-reader-modal.theme-oled {
+    background-color: #000000;
+    color: #e2e8f0;
+  }
+
+  .offline-reader-modal.theme-sepia {
+    background-color: #1c1917;
+    color: #fef3c7;
   }
 
   .offline-reader-nav {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 58px;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 18px;
-    background: rgba(11, 13, 23, 0.95);
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    gap: 8px;
+    padding: 8px 14px;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    background: rgba(7, 8, 14, 0.96);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
     backdrop-filter: blur(10px);
-    z-index: 10;
+    z-index: 80;
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+  }
+
+  .offline-reader-nav.ui-hidden {
+    transform: translateY(-100%);
+    opacity: 0;
+    pointer-events: none;
   }
 
   .nav-left {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 auto;
   }
 
   .btn-reader-back {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 12px;
+    padding: 6px 10px;
     border-radius: 8px;
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -2187,6 +2897,7 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
+    flex-shrink: 0;
     transition: background 0.2s ease;
   }
 
@@ -2194,26 +2905,33 @@
     background: rgba(255, 255, 255, 0.15);
   }
 
-  .reader-titles {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .reader-work-title {
-    font-size: 14px;
-    font-weight: 750;
-    color: #f2f0f7;
-    max-width: 200px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .btn-back-label {
+    display: none;
   }
 
   @media (min-width: 640px) {
-    .reader-work-title {
-      max-width: 380px;
+    .btn-back-label {
+      display: inline;
     }
+  }
+
+  .reader-titles {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .reader-work-title {
+    font-size: 13px;
+    font-weight: 750;
+    color: #f2f0f7;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .reader-chapter-pill {
@@ -2222,22 +2940,37 @@
     background: rgba(181, 154, 245, 0.18);
     border: 1px solid rgba(181, 154, 245, 0.35);
     color: #dfc28d;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .nav-right {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
+    flex-shrink: 0;
   }
 
   .reader-mode-toggle {
-    display: flex;
+    display: none;
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 8px;
     padding: 2px;
+  }
+
+  @media (min-width: 768px) {
+    .reader-mode-toggle {
+      display: flex;
+    }
+    .offline-reader-nav {
+      padding: 10px 18px;
+    }
+    .nav-right {
+      gap: 10px;
+    }
   }
 
   .btn-mode {
@@ -2257,13 +2990,15 @@
   }
 
   .page-counter-pill {
-    font-size: 12px;
+    font-size: 11px;
     font-weight: 700;
     color: #dfc28d;
     background: rgba(201, 170, 115, 0.12);
     border: 1px solid rgba(201, 170, 115, 0.3);
-    padding: 3px 8px;
+    padding: 3px 7px;
     border-radius: 6px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
   .btn-reader-icon {
@@ -2277,14 +3012,18 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
+    flex-shrink: 0;
   }
 
-  .btn-reader-icon:hover {
-    background: rgba(255, 255, 255, 0.12);
+  .btn-reader-icon:hover,
+  .btn-reader-icon.active {
+    background: rgba(124, 58, 237, 0.25);
+    border-color: rgba(168, 85, 247, 0.45);
   }
 
   .btn-close-x:hover {
     background: rgba(239, 68, 68, 0.2);
+    border-color: rgba(239, 68, 68, 0.4);
     color: #ef4444;
   }
 
@@ -2292,33 +3031,38 @@
      READER CONTENT BODY
   ---------------------------------------------------- */
   .offline-reader-body {
+    width: 100%;
     flex: 1;
-    overflow-y: auto;
-    overflow-x: hidden;
-    position: relative;
-    background: #05060a;
     display: flex;
-    justify-content: center;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 58px;
+    padding-bottom: 68px;
+    box-sizing: border-box;
   }
 
   .offline-reader-body.paginated-mode {
-    overflow: hidden;
-    align-items: center;
+    min-height: 100vh;
+    justify-content: center;
   }
 
   .webtoon-stream {
-    max-width: 850px;
     width: 100%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    padding-bottom: 40px;
+    align-items: center;
+    transition: max-width 0.2s ease;
+  }
+
+  .webtoon-stream.has-gap {
+    gap: 12px;
   }
 
   .offline-page-item {
     width: 100%;
-    display: flex;
-    justify-content: center;
+    position: relative;
+    background: #121217;
   }
 
   .offline-page-img {
@@ -2344,71 +3088,138 @@
     font-weight: 600;
   }
 
-  /* Paginated View */
+  /* Paginated View (Zero-flash 3-slot window + Swipe) */
   .paginated-view {
     position: relative;
     width: 100%;
-    height: 100%;
+    margin: 0 auto;
     display: flex;
+    flex-direction: column;
     align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 8px 0 16px;
+    touch-action: pan-y pinch-zoom;
+  }
+
+  .offline-paginated-slots {
+    position: relative;
+    width: 100%;
+    display: flex;
     justify-content: center;
   }
 
-  .page-nav-zone {
+  .offline-paginated-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    position: relative;
+    z-index: 1;
+  }
+
+  .offline-paginated-wrap.is-adjacent {
     position: absolute;
     top: 0;
-    bottom: 0;
-    width: 30%;
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    z-index: 5;
-  }
-
-  .page-nav-zone.prev {
     left: 0;
-  }
-
-  .page-nav-zone.next {
-    right: 0;
-  }
-
-  .single-page-wrapper {
-    max-width: 90vw;
-    max-height: 85vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 2;
+    width: 100%;
+    max-height: 100%;
+    overflow: hidden;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    z-index: -1;
   }
 
   .offline-single-img {
     max-width: 100%;
-    max-height: 85vh;
+    max-height: 82vh;
+    width: auto;
+    height: auto;
     object-fit: contain;
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.8);
     border-radius: 4px;
     user-select: none;
+    display: block;
   }
 
-  /* ----------------------------------------------------
-     OFFLINE READER FOOTER
-  ---------------------------------------------------- */
-  .offline-reader-footer {
+  .paginated-footer-controls {
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 18px;
-    background: rgba(11, 13, 23, 0.95);
-    border-top: 1px solid rgba(255, 255, 255, 0.1);
-    z-index: 10;
+    gap: 8px;
+    padding: 6px 12px;
+    box-sizing: border-box;
+  }
+
+  .paginated-foot-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #e2e8f0;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.18s ease, border-color 0.18s ease;
+  }
+
+  .paginated-foot-btn:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.18);
+    border-color: rgba(168, 85, 247, 0.4);
+    color: #ffffff;
+  }
+
+  .paginated-foot-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .paginated-foot-indicator {
+    font-size: 12px;
+    font-weight: 700;
+    color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ----------------------------------------------------
+     OFFLINE READER FOOTER (DIV, AUTO-HIDE)
+  ---------------------------------------------------- */
+  .offline-reader-footer {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    background: rgba(7, 8, 14, 0.96);
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    backdrop-filter: blur(10px);
+    z-index: 80;
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+  }
+
+  .offline-reader-footer.ui-hidden {
+    transform: translateY(100%);
+    opacity: 0;
+    pointer-events: none;
   }
 
   .btn-footer-step {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 14px;
+    padding: 7px 12px;
     border-radius: 8px;
     background: rgba(255, 255, 255, 0.08);
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -2416,7 +3227,39 @@
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
     transition: background 0.2s ease;
+  }
+
+  .footer-step-full {
+    display: none;
+  }
+
+  .footer-step-short {
+    display: inline;
+  }
+
+  .footer-center-tag {
+    display: none;
+    font-size: 11px;
+    color: #9d99ab;
+    white-space: nowrap;
+  }
+
+  @media (min-width: 640px) {
+    .offline-reader-footer {
+      padding: 10px 18px;
+    }
+    .footer-step-full {
+      display: inline;
+    }
+    .footer-step-short {
+      display: none;
+    }
+    .footer-center-tag {
+      display: inline;
+    }
   }
 
   .btn-footer-step:disabled {

@@ -19,8 +19,20 @@
     currentUserId = '',
     scanId = '',
     isOwnerOrAdmin = false,
+    onSelectTab = (_tab: string, _opts?: { appId?: string }) => {},
     onUnreadCountChange = (_count: number) => {},
     onNotificationsRead = (_target: string) => {}
+  }: {
+    notifications?: any[];
+    tasks?: any[];
+    applications?: any[];
+    qcIssues?: any[];
+    currentUserId?: string;
+    scanId?: string;
+    isOwnerOrAdmin?: boolean;
+    onSelectTab?: (tab: string, opts?: { appId?: string }) => void;
+    onUnreadCountChange?: (count: number) => void;
+    onNotificationsRead?: (target: string) => void;
   } = $props();
   $effect(() => {
     void currentUserId;
@@ -110,15 +122,27 @@
     // Pending applications for owner/admin
     if (isOwnerOrAdmin) {
       for (const app of applications.filter((a: any) => ['PENDING', 'UNDER_REVIEW'].includes(a.status))) {
+        const applicantName =
+          app.members?.display_name ||
+          app.members?.username ||
+          app.applicant?.display_name ||
+          app.applicant?.username ||
+          'Candidato';
+        const openingTitle =
+          app.scan_recruitment_openings?.title ||
+          app.scan_positions?.name ||
+          app.opening?.title ||
+          'Staff';
         list.push({
           id: `app-${app.id}`,
           type: 'APPLICATION',
           priority: 'HIGH',
-          title: `Nova Candidatura: ${app.applicant?.display_name || app.applicant?.username || 'Candidato'}`,
-          desc: `Candidatou-se para a vaga de ${app.opening?.title || 'Staff'}.`,
+          title: `Nova Candidatura: ${applicantName}`,
+          desc: `Candidatou-se para a vaga de ${openingTitle}.`,
           date: app.created_at,
-          actionLabel: 'Ver Candidatura',
-          actionTab: 'applications',
+          actionLabel: 'Avaliar Candidatura',
+          actionTab: 'candidaturas',
+          appId: app.id,
           badge: 'Recrutamento'
         });
       }
@@ -310,6 +334,15 @@
                         <span>Assumir Tarefa</span>
                       </button>
                     </form>
+                  {:else if item.actionTab}
+                    <button
+                      type="button"
+                      class="btn-action-primary"
+                      onclick={() => onSelectTab(item.actionTab, item.appId ? { appId: item.appId } : undefined)}
+                    >
+                      <span>{item.actionLabel}</span>
+                      <ArrowRight size={13} />
+                    </button>
                   {:else if item.deepLink}
                     <a href={item.deepLink} class="btn-action-primary">
                       <span>{item.actionLabel}</span>

@@ -10,7 +10,9 @@
   import { enhance } from '$app/forms';
   import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
   import { modalScrollLock } from '$lib/actions/modal-scroll-lock';
+  import { restoreScrollPosition } from '$lib/home-snapshot';
   import type { SubmitFunction } from '@sveltejs/kit';
+  import type { Snapshot } from './$types';
   import {
     Sparkles,
     BookOpen,
@@ -203,6 +205,32 @@
 
   // Library filter status
   let libStatus = $state<'ALL' | 'READING' | 'PLANNED' | 'COMPLETED'>('ALL');
+
+  export const snapshot: Snapshot<{
+    activeTab: TabId;
+    libStatus: 'ALL' | 'READING' | 'PLANNED' | 'COMPLETED';
+    achStatusFilter: 'ALL' | 'UNLOCKED' | 'LOCKED' | 'SECRET';
+    achCategoryFilter: string;
+    scrollY: number;
+  }> = {
+    capture: () => ({
+      activeTab,
+      libStatus,
+      achStatusFilter,
+      achCategoryFilter,
+      scrollY: typeof window !== 'undefined' ? window.scrollY : 0
+    }),
+    restore: (value) => {
+      if (!value) return;
+      if (value.activeTab) activeTab = value.activeTab;
+      if (value.libStatus) libStatus = value.libStatus;
+      if (value.achStatusFilter) achStatusFilter = value.achStatusFilter;
+      if (value.achCategoryFilter) achCategoryFilter = value.achCategoryFilter;
+      if (value.scrollY > 0) {
+        void restoreScrollPosition(value.scrollY);
+      }
+    }
+  };
   let filteredLibrary = $derived(
     (data.library || []).filter((item: any) => {
       if (libStatus === 'ALL') return true;
@@ -3589,7 +3617,7 @@
 
 
     .works-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.75rem;
     }
 

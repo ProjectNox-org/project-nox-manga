@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { SvelteSet } from 'svelte/reactivity';
   import {
@@ -31,30 +31,49 @@
   let { works = [], continueReading = [], mode = 'NORMAL' }: Props = $props();
 
   let currentIndex = $state(0);
-  let lastScopeKey = '';
+  let lastScopeKey = untrack(() => `${mode}:${works[0]?.id ?? ''}:${works.length}`);
   $effect(() => {
     const scopeKey = `${mode}:${works[0]?.id ?? ''}:${works.length}`;
     if (scopeKey !== lastScopeKey) {
       lastScopeKey = scopeKey;
       currentIndex = 0;
-      progressRatio = 0;
-      if (progressFillEl) progressFillEl.style.transform = 'scaleX(0)';
+      remainingMs = SLIDE_DURATION_MS;
     }
-    syncAnimationLoop();
+    syncAutoplayTimer();
   });
+
+  export function getCurrentIndex(): number {
+    return currentIndex;
+  }
+
+  export function setCurrentIndex(idx: number): void {
+    if (!works.length) {
+      currentIndex = 0;
+      return;
+    }
+    const normalized = ((Math.trunc(idx) % works.length) + works.length) % works.length;
+    lastScopeKey = `${mode}:${works[0]?.id ?? ''}:${works.length}`;
+    currentIndex = normalized;
+    remainingMs = SLIDE_DURATION_MS;
+    resetAutoplayTimer();
+  }
+
   let isPaused = $state(false);
   let touchStartX = $state(0);
   let touchEndX = $state(0);
   let prefersReducedMotion = $state(false);
+  let isDocHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
 
-  // Smooth continuous progress & auto-advance (3.8s per slide: 3.5 - 4.0s target)
+  // Smooth continuous progress & auto-advance (3.8s per slide via pure CSS keyframe + single setTimeout)
   const SLIDE_DURATION_MS = 3800;
-  let progressRatio = 0; // Pure animation variable (zero Svelte reactivity tick thrashing)
-  let progressFillEl: HTMLElement | null = $state(null);
-  let animFrameId: number | null = null;
+  let remainingMs = SLIDE_DURATION_MS;
+  let slideStartedAt = 0;
+  let slideTimer: ReturnType<typeof setTimeout> | null = null;
   let carouselSection: HTMLElement | null = $state(null);
   let isIntersecting = $state(true);
-  let lastTimestamp = 0;
+  let animationActive = $derived(
+    !isPaused && isIntersecting && !prefersReducedMotion && !isDocHidden && works.length > 1
+  );
 
   // 3D Card Interactive Tilt
   let cardTiltX = $state(3);
@@ -74,14 +93,14 @@
 
   function heroVariant(width: number): string | null {
     const work: any = currentWork;
-    return coverVariantUrl(work?.cover_id || work?.coverId, width);
+    return coverVariantUrl(work?.cover_id || work?.coverId, width, 4);
   }
 
   function resolveHeroCoverVariant(work: Work | null | undefined, width: 325 | 650 = 650): string {
     if (!work) return '';
     const rawCoverId = work.cover_id || (work as any).coverId;
     return (
-      coverVariantUrl(rawCoverId, width) ??
+      coverVariantUrl(rawCoverId, width, 4) ??
       resolveCoverUrl(rawCoverId, work.slug, work.id, { size: 'hero' })
     );
   }
@@ -169,11 +188,12 @@
     if (works.length <= 1) return;
     currentIndex = (currentIndex + 1) % works.length;
     resetCardTilt();
-    progressRatio = 0;
-    if (progressFillEl) progressFillEl.style.transform = 'scaleX(0)';
+    remainingMs = SLIDE_DURATION_MS;
     preloadWindow(currentIndex);
-    if (userTriggered && typeof performance !== 'undefined') {
-      lastTimestamp = performance.now();
+    if (userTriggered) {
+      resetAutoplayTimer();
+    } else {
+      syncAutoplayTimer();
     }
   }
 
@@ -181,11 +201,12 @@
     if (works.length <= 1) return;
     currentIndex = (currentIndex - 1 + works.length) % works.length;
     resetCardTilt();
-    progressRatio = 0;
-    if (progressFillEl) progressFillEl.style.transform = 'scaleX(0)';
+    remainingMs = SLIDE_DURATION_MS;
     preloadWindow(currentIndex);
-    if (userTriggered && typeof performance !== 'undefined') {
-      lastTimestamp = performance.now();
+    if (userTriggered) {
+      resetAutoplayTimer();
+    } else {
+      syncAutoplayTimer();
     }
   }
 
@@ -231,66 +252,50 @@
       isIntersecting &&
       !prefersReducedMotion &&
       works.length > 1 &&
-      typeof document !== 'undefined' &&
-      !document.hidden
+      !isDocHidden
     );
   }
 
-  function stopAnimationLoop() {
-    if (animFrameId !== null && typeof cancelAnimationFrame !== 'undefined') {
-      cancelAnimationFrame(animFrameId);
-      animFrameId = null;
+  function stopAutoplayTimer(preserveRemaining = true) {
+    if (slideTimer !== null) {
+      clearTimeout(slideTimer);
+      slideTimer = null;
+      if (preserveRemaining && typeof performance !== 'undefined' && slideStartedAt > 0) {
+        remainingMs = Math.max(0, remainingMs - (performance.now() - slideStartedAt));
+      }
     }
   }
 
-  function syncAnimationLoop() {
+  function syncAutoplayTimer() {
     if (!shouldAnimate()) {
-      stopAnimationLoop();
+      stopAutoplayTimer(true);
       return;
     }
-    if (animFrameId === null && typeof requestAnimationFrame !== 'undefined') {
-      lastTimestamp = typeof performance !== 'undefined' ? performance.now() : 0;
-      animFrameId = requestAnimationFrame(animationLoop);
+    if (slideTimer === null && typeof setTimeout !== 'undefined') {
+      slideStartedAt = typeof performance !== 'undefined' ? performance.now() : 0;
+      const delay = Math.max(50, remainingMs);
+      slideTimer = setTimeout(() => {
+        slideTimer = null;
+        remainingMs = SLIDE_DURATION_MS;
+        nextSlide(false);
+      }, delay);
     }
+  }
+
+  function resetAutoplayTimer() {
+    stopAutoplayTimer(false);
+    remainingMs = SLIDE_DURATION_MS;
+    syncAutoplayTimer();
   }
 
   function pauseAutoplay() {
     isPaused = true;
-    stopAnimationLoop();
+    stopAutoplayTimer(true);
   }
 
   function resumeAutoplay() {
     isPaused = false;
-    syncAnimationLoop();
-  }
-
-  function animationLoop(timestamp: number) {
-    if (!shouldAnimate()) {
-      animFrameId = null;
-      return;
-    }
-
-    if (!lastTimestamp) lastTimestamp = timestamp;
-    const delta = timestamp - lastTimestamp;
-    lastTimestamp = timestamp;
-
-    progressRatio = Math.min(1, progressRatio + delta / SLIDE_DURATION_MS);
-    if (progressFillEl) {
-      progressFillEl.style.transform = `scaleX(${progressRatio})`;
-    }
-    if (progressRatio >= 1) {
-      progressRatio = 0;
-      if (progressFillEl) {
-        progressFillEl.style.transform = 'scaleX(0)';
-      }
-      nextSlide(false);
-    }
-
-    if (shouldAnimate()) {
-      animFrameId = requestAnimationFrame(animationLoop);
-    } else {
-      animFrameId = null;
-    }
+    syncAutoplayTimer();
   }
 
   function handleTouchStart(e: TouchEvent) {
@@ -312,10 +317,11 @@
   }
 
   function handleVisibilityChange() {
-    if (document.hidden) {
-      stopAnimationLoop();
+    isDocHidden = document.hidden;
+    if (isDocHidden) {
+      stopAutoplayTimer(true);
     } else {
-      syncAnimationLoop();
+      syncAutoplayTimer();
     }
   }
 
@@ -332,27 +338,28 @@
         prefersReducedMotion = ev.matches;
         if (ev.matches) {
           resetCardTilt();
-          stopAnimationLoop();
+          stopAutoplayTimer(true);
         } else {
-          syncAnimationLoop();
+          syncAutoplayTimer();
         }
       };
       motionMediaQuery.addEventListener('change', handleMotionChange);
     }
+    isDocHidden = document.hidden;
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     if (typeof IntersectionObserver !== 'undefined' && carouselSection) {
       carouselObserver = new IntersectionObserver(
         (entries) => {
           isIntersecting = entries[0].isIntersecting;
-          syncAnimationLoop();
+          syncAutoplayTimer();
         },
         { threshold: 0.05 }
       );
       carouselObserver.observe(carouselSection);
     }
 
-    syncAnimationLoop();
+    syncAutoplayTimer();
   });
 
   onDestroy(() => {
@@ -360,7 +367,7 @@
       carouselObserver.disconnect();
       carouselObserver = null;
     }
-    stopAnimationLoop();
+    stopAutoplayTimer(false);
     if (motionMediaQuery && handleMotionChange) {
       motionMediaQuery.removeEventListener('change', handleMotionChange);
       motionMediaQuery = null;
@@ -397,16 +404,6 @@
   >
     <!-- Subtle Atmospheric Backdrop without Blocking Canvas Particles -->
     <div class="backdrop-wrapper" aria-hidden="true">
-      <img
-        src={heroCover}
-        alt=""
-        class="backdrop-img"
-        class:blurred-cover={effectiveBlur}
-        loading="eager"
-        fetchpriority="low"
-        decoding="async"
-        use:fallbackCover
-      />
       <div class="backdrop-radial-glow"></div>
     </div>
 
@@ -617,11 +614,13 @@
             aria-valuemax={100}
           >
             <div class="progress-track">
-              <div
-                bind:this={progressFillEl}
-                class="progress-fill"
-                class:paused={isPaused}
-              ></div>
+              {#key currentWork.id}
+                <div
+                  class="progress-fill"
+                  class:running={!prefersReducedMotion && works.length > 1}
+                  class:paused={!animationActive}
+                ></div>
+              {/key}
             </div>
           </div>
 
@@ -670,21 +669,6 @@
     pointer-events: none;
     z-index: 1;
     overflow: hidden;
-  }
-
-  .backdrop-img {
-    position: absolute;
-    top: -15%;
-    left: -10%;
-    width: 120%;
-    height: 130%;
-    object-fit: cover;
-    filter: blur(80px) brightness(0.15) saturate(1.1);
-    transform: scale(1.1);
-    opacity: 0.16;
-    mask-image: radial-gradient(ellipse at 35% 45%, rgba(0, 0, 0, 1) 20%, rgba(0, 0, 0, 0) 70%);
-    -webkit-mask-image: radial-gradient(ellipse at 35% 45%, rgba(0, 0, 0, 1) 20%, rgba(0, 0, 0, 0) 70%);
-    transition: opacity 0.6s ease;
   }
 
   .backdrop-radial-glow {
@@ -743,7 +727,6 @@
     transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.45s ease, box-shadow 0.3s ease;
     transform-style: preserve-3d;
     backface-visibility: hidden;
-    will-change: transform, opacity;
   }
 
   /* PREVIOUS CARD (Tilted Left in 3D Depth) */
@@ -884,8 +867,7 @@
     gap: 5px;
     padding: 0.28rem 0.65rem;
     border-radius: 8px;
-    background: rgba(6, 7, 12, 0.85);
-    backdrop-filter: blur(10px);
+    background: rgba(10, 12, 22, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.15);
     color: #e2e8f0;
     font-size: 0.72rem;
@@ -992,12 +974,6 @@
 
   .sparkle-anim {
     color: #c084fc;
-    animation: sparkleGlow 2.5s ease-in-out infinite alternate;
-  }
-
-  @keyframes sparkleGlow {
-    0% { transform: scale(0.9) rotate(0deg); opacity: 0.8; }
-    100% { transform: scale(1.15) rotate(15deg); opacity: 1; }
   }
 
   .badge-kind {
@@ -1068,7 +1044,7 @@
   }
 
   .hero-active-card {
-    will-change: transform, opacity;
+    contain: layout style;
   }
 
   /* Synopsis */
@@ -1110,7 +1086,7 @@
     box-shadow:
       0 6px 20px -2px rgba(124, 58, 237, 0.45),
       0 0 0 1px rgba(255, 255, 255, 0.2) inset;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), filter 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .btn-primary-hero:hover {
@@ -1127,14 +1103,13 @@
     gap: 0.6rem;
     padding: 0.85rem 1.6rem;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.06);
+    background: rgba(10, 12, 22, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.14);
     color: #f1f5f9;
     font-size: 0.95rem;
     font-weight: 700;
     text-decoration: none;
-    backdrop-filter: blur(8px);
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
   }
 
   .btn-secondary-hero:hover {
@@ -1182,13 +1157,26 @@
     background: linear-gradient(90deg, #6366f1, #a855f7, #c084fc);
     box-shadow: 0 0 10px rgba(168, 85, 247, 0.6);
     border-radius: 999px;
-    will-change: transform;
     transition: opacity 0.2s ease;
   }
 
+  .progress-fill.running {
+    animation: heroProgressFill 3800ms linear forwards;
+  }
+
   .progress-fill.paused {
+    animation-play-state: paused;
     opacity: 0.85;
     box-shadow: 0 0 14px rgba(168, 85, 247, 0.85);
+  }
+
+  @keyframes heroProgressFill {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
   }
 
   .slider-nav-arrows {
@@ -1204,12 +1192,11 @@
     width: 40px;
     height: 40px;
     border-radius: 12px;
-    background: rgba(255, 255, 255, 0.04);
+    background: rgba(10, 12, 22, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.1);
     color: #cbd5e1;
     cursor: pointer;
-    backdrop-filter: blur(8px);
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .nav-arrow-btn:hover {
@@ -1263,10 +1250,6 @@
   }
 
   @media (max-width: 768px) {
-    .backdrop-img {
-      display: none; /* CRITICAL GECKO PERF: Disables heavy 80px Gaussian blur layer on mobile */
-    }
-
     .hero-carousel {
       min-height: auto;
       padding: 1.25rem 0 0.85rem;
@@ -1453,13 +1436,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .sparkle-anim {
-      animation: none;
-    }
-
     .deck-card,
     .deck-active,
-    .backdrop-img,
     .btn-primary-hero,
     .btn-secondary-hero,
     .nav-arrow-btn,

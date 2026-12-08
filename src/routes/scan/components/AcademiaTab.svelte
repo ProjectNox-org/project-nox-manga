@@ -189,10 +189,11 @@
 
       const res = await fetch('/api/scan/attachments/upload', {
         method: 'POST',
+        headers: { Accept: 'application/json' },
         body: formData
       });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Falha no envio do anexo');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.error) throw new Error(data?.error || 'Falha no envio do anexo');
       await invalidateAll();
     } catch (err: any) {
       uploadError = err.message || 'Erro ao enviar anexo';

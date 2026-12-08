@@ -64,6 +64,8 @@ export function subscribeOfflineChanges(
 export type OfflinePage = {
   position: number;
   mediaId: string;
+  width?: number;
+  height?: number;
   blob?: Blob;
   byteLength?: number;
   mimeType?: string;
@@ -400,7 +402,7 @@ async function fetchMediaBlobWithRetry(url: string, signal?: AbortSignal): Promi
 export async function saveChapterOffline(
   chapter: { id: string; work_id: string; number: number | string; title: string | null },
   work: { title: string; slug: string; cover_id?: string | null },
-  pages: Array<{ position: number; media_id: string }>,
+  pages: Array<{ position: number; media_id: string; width?: number | null; height?: number | null }>,
   onProgress?: (loaded: number, total: number, bytesLoaded?: number) => void,
   signal?: AbortSignal
 ): Promise<void> {
@@ -432,9 +434,13 @@ export async function saveChapterOffline(
         if (signal?.aborted) {
           throw new DOMException('Download cancelado pelo usuário', 'AbortError');
         }
+        const width = typeof page.width === 'number' && page.width > 0 ? Math.round(page.width) : undefined;
+        const height = typeof page.height === 'number' && page.height > 0 ? Math.round(page.height) : undefined;
         results[idx] = {
           position: page.position,
           mediaId: page.media_id,
+          ...(width ? { width } : {}),
+          ...(height ? { height } : {}),
           blob,
           byteLength: blob.size,
           mimeType: blob.type || 'image/webp'
@@ -516,6 +522,26 @@ export async function saveChapterOffline(
     };
     req.onerror = () => reject(req.error);
   });
+}
+
+export async function hasLocalOfflineChapters(): Promise<boolean> {
+  if (!isOfflineSupported()) return false;
+  try {
+    const db = await openDb();
+    const scopeUserId = getOfflineUserScope();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction('chapters', 'readonly');
+      const store = tx.objectStore('chapters');
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const rows: OfflineChapter[] = req.result || [];
+        resolve(rows.some((ch) => !ch.userId || !scopeUserId || ch.userId === scopeUserId));
+      };
+      req.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
 }
 
 export async function getOfflineChapters(): Promise<OfflineChapter[]> {

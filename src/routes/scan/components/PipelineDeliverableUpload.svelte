@@ -183,7 +183,7 @@
 
     const initRes = await fetch('/api/scan/production/upload', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', Accept: 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
         mode: 'init',
@@ -228,6 +228,7 @@
 
       const partRes = await fetch('/api/scan/production/upload', {
         method: 'POST',
+        headers: { Accept: 'application/json' },
         signal: controller.signal,
         body: fd
       });
@@ -248,7 +249,7 @@
 
     const completeRes = await fetch('/api/scan/production/upload', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', Accept: 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
         mode: 'complete',
@@ -341,8 +342,11 @@
     if (disabled || isRemoving) return;
     isRemoving = file.id;
     try {
-      const response = await fetch(`/api/scan/production/files/${file.id}`, { method: 'DELETE' });
-      const body = await response.json();
+      const response = await fetch(`/api/scan/production/files/${file.id}`, {
+        method: 'DELETE',
+        headers: { Accept: 'application/json' }
+      });
+      const body = await response.json().catch(() => null);
       if (!response.ok || body?.error) throw new Error(body?.error || 'Não foi possível remover o arquivo.');
       await onFilesChanged();
     } catch (error) {

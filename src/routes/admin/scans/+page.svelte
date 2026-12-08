@@ -1,6 +1,5 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
-  import { action } from '$lib/actions';
   import { slugify } from '$lib/types';
   import {
     Users,
@@ -61,10 +60,27 @@
     try {
       const fd = new FormData();
       for (const [k, v] of Object.entries(fields)) fd.set(k, v);
-      const response = await fetch(`/admin/scans?/${name}`, { method: 'POST', body: fd });
-      const result = deserialize(await response.text());
-      const message = (result as any).data?.message || 'Operação concluída.';
+      const response = await fetch(`/admin/scans?/${name}`, {
+        method: 'POST',
+        body: fd,
+        headers: {
+          Accept: 'application/json',
+          'x-sveltekit-action': 'true'
+        }
+      });
+      const rawText = await response.text();
+      let result: any;
+      try {
+        result = deserialize(rawText);
+      } catch {
+        setActionNotice('Resposta inválida do servidor ao executar a ação.', 'error');
+        return false;
+      }
       const ok = result.type === 'success';
+      const message =
+        (result as any).data?.message ||
+        (result as any).error?.message ||
+        (ok ? 'Operação concluída.' : 'Não foi possível concluir a operação.');
       setActionNotice(message, ok ? 'success' : 'error');
       if (ok) await invalidateAll();
       return ok;
@@ -102,14 +118,23 @@
     try {
       let logoId = '';
       if (profileLogo) {
-        const res = await fetch(`/api/upload?purpose=scan_logo&scan_id=${scan.id}`, {
+        const uploadForm = new FormData();
+        uploadForm.set('purpose', 'scan_logo');
+        uploadForm.set('scan_id', scan.id);
+        uploadForm.set('file', profileLogo, profileLogo.name || 'scan-logo.png');
+        const res = await fetch('/scan/media/upload', {
           method: 'POST',
-          body: profileLogo,
-          headers: { 'x-media-purpose': 'scan_logo' }
+          body: uploadForm,
+          headers: {
+            Accept: 'application/json',
+            'x-media-purpose': 'scan_logo',
+            'x-scan-id': scan.id
+          }
         });
-        const json = await res.json().catch(() => null);
+        const contentType = res.headers.get('content-type')?.toLowerCase() || '';
+        const json = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
         if (!res.ok || !json?.id) {
-          setActionNotice(json?.error || 'Falha ao enviar o logo.', 'error');
+          setActionNotice(json?.error || json?.message || 'Falha ao enviar o logo.', 'error');
           return;
         }
         logoId = json.id;
@@ -278,7 +303,7 @@
     formDescription = scan.description || '';
     formWebsite = scan.website || '';
     formDiscord = scan.discord || '';
-    formStatus = scan.status || 'ACTIVE';
+    formStatus = scan.status === 'INACTIVE' ? 'SUSPENDED' : scan.status === 'ENDED' ? 'CLOSED' : (scan.status || 'ACTIVE');
     formIsOfficial = Boolean(scan.is_official);
     showModal = true;
     notice = '';
@@ -310,22 +335,52 @@
         formData.set('description', formDescription.trim());
         formData.set('website', formWebsite.trim());
         formData.set('discord', formDiscord.trim());
-        const response = await fetch('/admin/scans?/createScan', { method: 'POST', body: formData });
-        const result = await response.json().catch(() => null);
-        if (!response.ok) {
-          throw new Error(result?.data?.message || result?.message || 'Erro ao criar scan.');
+        const response = await fetch('/admin/scans?/createScan', {
+          method: 'POST',
+          body: formData,
+          headers: {
+            Accept: 'application/json',
+            'x-sveltekit-action': 'true'
+          }
+        });
+        const rawText = await response.text();
+        let result: any;
+        try {
+          result = deserialize(rawText);
+        } catch {
+          throw new Error('O servidor retornou uma resposta inesperada ao criar a scan.');
+        }
+        if (result?.type !== 'success') {
+          throw new Error(result?.data?.message || result?.error?.message || 'Erro ao criar scan.');
         }
       } else {
-        await action('editor', 'scan', {
-          id: formId || undefined,
-          name: formName.trim(),
-          slug: formSlug.trim(),
-          description: formDescription.trim(),
-          website: formWebsite.trim(),
-          discord: formDiscord.trim(),
-          status: formStatus,
-          is_official: formIsOfficial
+        const formData = new FormData();
+        formData.set('scan_id', formId);
+        formData.set('name', formName.trim());
+        formData.set('slug', formSlug.trim());
+        formData.set('description', formDescription.trim());
+        formData.set('website', formWebsite.trim());
+        formData.set('discord', formDiscord.trim());
+        formData.set('status', formStatus);
+        formData.set('is_official', String(Boolean(formIsOfficial)));
+        const response = await fetch('/admin/scans?/updateScan', {
+          method: 'POST',
+          body: formData,
+          headers: {
+            Accept: 'application/json',
+            'x-sveltekit-action': 'true'
+          }
         });
+        const rawText = await response.text();
+        let result: any;
+        try {
+          result = deserialize(rawText);
+        } catch {
+          throw new Error('O servidor retornou uma resposta inesperada ao atualizar a scan.');
+        }
+        if (result?.type !== 'success') {
+          throw new Error(result?.data?.message || result?.error?.message || 'Erro ao atualizar scan.');
+        }
       }
 
       await invalidateAll();
@@ -1606,8 +1661,9 @@
               <label for="scan-status" class="form-label">Status</label>
               <select id="scan-status" class="form-select" bind:value={formStatus}>
                 <option value="ACTIVE">Ativa (Em operação)</option>
-                <option value="INACTIVE">Inativa (Pausada)</option>
-                <option value="ENDED">Encerrada (Histórica)</option>
+                <option value="SUSPENDED">Suspensa (Pausada)</option>
+                <option value="ARCHIVED">Arquivada</option>
+                <option value="CLOSED">Encerrada (Histórica)</option>
               </select>
             </div>
 

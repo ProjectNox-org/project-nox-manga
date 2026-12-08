@@ -13,6 +13,8 @@
   import { chapterDisplayNumber, chapterReaderHref } from '$lib/chapter-identity';
   import { resolveCoverUrl } from '$lib/covers';
   import { isAdultWork } from '$lib/adult-classification';
+  import { restoreScrollPosition } from '$lib/home-snapshot';
+  import type { Snapshot } from './$types';
   import {
     getLevelProgress,
     NOX_TITLES,
@@ -44,6 +46,15 @@
 
   let { data } = $props();
   let notice = $state('');
+
+  export const snapshot: Snapshot<{ scrollY: number }> = {
+    capture: () => ({ scrollY: typeof window !== 'undefined' ? window.scrollY : 0 }),
+    restore: (value) => {
+      if (value?.scrollY > 0) {
+        void restoreScrollPosition(value.scrollY);
+      }
+    }
+  };
   let noticeType = $state<'info' | 'success' | 'error'>('info');
   let busy = $state(false);
   let busyMihon = $state(false);

@@ -78,6 +78,8 @@ export const actions: Actions = {
     const formData = await request.formData();
     const name = (formData.get('name') as string)?.trim() || '';
     const slug = (formData.get('slug') as string)?.trim().toLowerCase() || '';
+    const rawPrep = (formData.get('display_preposition') as string)?.trim().toLowerCase() || '';
+    const displayPreposition = (['de', 'da', 'do'] as const).includes(rawPrep as any) ? (rawPrep as 'de' | 'da' | 'do') : 'de';
     const description = (formData.get('description') as string)?.trim() || '';
     const discord = (formData.get('discord') as string)?.trim() || '';
     const fluxer = (formData.get('fluxer') as string)?.trim() || '';
@@ -132,7 +134,7 @@ export const actions: Actions = {
       return fail(500, { message: 'Não foi possível validar sua solicitação no momento. Tente novamente.' });
     }
 
-    const meta: ScanPartnerRequestMeta = {
+    const meta: ScanPartnerRequestMeta & { display_preposition?: 'de' | 'da' | 'do' } = {
       logo_id: logoId,
       banner_id: bannerId,
       banner_crop_mode: (bannerCropMode === 'custom_crop' ? 'custom_crop' : 'preserve_original'),
@@ -141,7 +143,8 @@ export const actions: Actions = {
       banner_crop_zoom: bannerCropZoom,
       extra_info: extraInfo,
       message: message,
-      sample_links: sampleLinks
+      sample_links: sampleLinks,
+      display_preposition: displayPreposition
     };
 
     const serializedMeta = JSON.stringify(meta);
@@ -162,19 +165,23 @@ export const actions: Actions = {
       return fail(500, { message: 'Não foi possível registrar sua solicitação no momento. Tente novamente.' });
     }
 
-    // Dispatch real-time in-app & transactional email notification to Admins
-    try {
-      const applicantName = (locals.user as any)?.display_name || (locals.user as any)?.username || 'Candidato';
-      await notifyAdminsForScanApplication({
-        scanName: name,
-        applicantName,
-        scanSlug: slug,
-        requestId,
-        platform
-      });
-    } catch (notifErr: any) {
+    // Dispatch real-time in-app & transactional email notification to Admins (bounded so Nginx never hits 30s timeout)
+    const applicantName = (locals.user as any)?.display_name || (locals.user as any)?.username || 'Candidato';
+    const notifPromise = notifyAdminsForScanApplication({
+      scanName: name,
+      applicantName,
+      scanSlug: slug,
+      requestId,
+      platform
+    }).catch((notifErr: any) => {
       console.warn('[NOTIF] Erro ao disparar notificação de inscrição de scan:', notifErr?.message);
-    }
+    });
+    await Promise.allSettled([
+      Promise.race([
+        notifPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 4_000))
+      ])
+    ]);
 
     invalidateAdminTicketsCache();
     invalidateAdminScansCache();

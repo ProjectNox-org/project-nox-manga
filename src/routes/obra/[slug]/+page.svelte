@@ -37,6 +37,7 @@
   import { kindLabels, statusLabels, date } from '$lib/types';
   import { resolveCoverUrl, coverVariantUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
+  import { isAdultWork } from '$lib/adult-classification';
   import {
     chapterDisplayNumber,
     chapterIdentityLabel,
@@ -1210,7 +1211,16 @@
           <div class="genres-card-body" class:is-sparse={visibleTags.length <= 5}>
             <div class="editorial-tags-wrap">
               {#each visibleTags as tag (tag.id)}
-                <a href="/catalogo?tag={tag.slug}" class="editorial-tag-pill">
+                {@const tagSlug = String(tag.slug || '').toLowerCase()}
+                {@const includeAdultParam =
+                  isAdultWork(data.work) ||
+                  tagSlug === 'adulto-18' ||
+                  tagSlug === 'pornhwa' ||
+                  tagSlug === 'hentai'}
+                <a
+                  href="/catalogo?tag={tag.slug}{includeAdultParam ? '&adult=1' : ''}"
+                  class="editorial-tag-pill"
+                >
                   {tag.name}
                 </a>
               {/each}

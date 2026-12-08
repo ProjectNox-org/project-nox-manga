@@ -1,6 +1,6 @@
 import { normalizeHomeMode, type HomeMode } from '$lib/adult-classification';
-import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
-import { executePostgresSql } from '$lib/server/postgres';
+import { workModeSql } from '$lib/server/adult-classification';
+import { executePostgresSql, resolveWorksHasAdultTagFlag } from '$lib/server/postgres';
 
 export const HERO_ROTATION_MS = 15 * 60 * 1000;
 export const HERO_SIZE = 10;
@@ -57,19 +57,26 @@ const lastKnownGoodByMode: Record<HomeMode, HeroWork[] | null> = {
   ADULT: null
 };
 
+const heroInFlight = new Map<string, { promise: Promise<HeroWork[]>; startedAt: number }>();
+const MAX_HERO_FLIGHT_AGE_MS = 8_000;
+
 export function invalidateHeroDiscoveryCache(mode?: HomeMode): void {
   if (mode) {
     cardCacheByMode[mode] = null;
     lastKnownGoodByMode[mode] = null;
+    for (const k of heroInFlight.keys()) {
+      if (k.endsWith(`:${mode}`)) heroInFlight.delete(k);
+    }
     return;
   }
   cardCacheByMode.NORMAL = null;
   cardCacheByMode.ADULT = null;
   lastKnownGoodByMode.NORMAL = null;
   lastKnownGoodByMode.ADULT = null;
+  heroInFlight.clear();
 }
 
-function selectionSql(mode: HomeMode, withSynopsis: boolean, withCooldown: boolean): string {
+function selectionSql(mode: HomeMode, withSynopsis: boolean, withCooldown: boolean, useFlag: boolean): string {
   const limitParam = withCooldown ? '$3::int' : '$1::int';
   return `
     SELECT w.id::text AS id
@@ -78,7 +85,7 @@ function selectionSql(mode: HomeMode, withSynopsis: boolean, withCooldown: boole
        AND w.cover_id IS NOT NULL
        ${withSynopsis ? `AND char_length(btrim(COALESCE(w.synopsis, ''))) >= ${MIN_SYNOPSIS_CHARS}
        AND w.synopsis !~* '(fansub|mangadex|para\\s+evitar\\s+violar|https?://|</?(p|br|div|span|b|i|strong|em)\\b|&lt;|&gt;)'` : ''}
-       AND ${workModeSql(mode, 'w')}
+       AND ${workModeSql(mode, 'w', useFlag)}
        ${withCooldown ? `AND NOT EXISTS (
          SELECT 1
            FROM public.hero_discovery_selection h
@@ -97,12 +104,13 @@ async function pickIds(
   mode: HomeMode,
   slot: number,
   withSynopsis: boolean,
-  withCooldown: boolean
+  withCooldown: boolean,
+  useFlag: boolean
 ): Promise<string[]> {
   const adultSlotFlag = mode === 'ADULT';
   const params = withCooldown ? [adultSlotFlag, slot, HERO_SIZE] : [HERO_SIZE];
   const res = await executePostgresSql<any>(
-    selectionSql(mode, withSynopsis, withCooldown),
+    selectionSql(mode, withSynopsis, withCooldown, useFlag),
     params,
     env
   );
@@ -138,8 +146,9 @@ async function writeManifest(
   );
 }
 
-async function enrich(env: any, ids: string[], mode: HomeMode): Promise<HeroWork[]> {
+async function enrich(env: any, ids: string[], mode: HomeMode, useFlag: boolean): Promise<HeroWork[]> {
   if (!ids.length) return [];
+  const isAdultLiteral = mode === 'ADULT' ? 'true' : 'false';
   const res = await executePostgresSql<any>(
     `SELECT w.id::text AS id,
             w.slug,
@@ -152,7 +161,7 @@ async function enrich(env: any, ids: string[], mode: HomeMode): Promise<HeroWork
             w.views_total,
             w.content_rating,
             w.age_rating,
-            (${workIsAdultSql('w')}) AS is_adult,
+            ${isAdultLiteral} AS is_adult,
             (SELECT COUNT(*)::int FROM public.chapters c WHERE c.work_id = w.id) AS chapter_count,
             COALESCE(tg.names, ARRAY[]::text[]) AS tag_names,
             COALESCE(tg.slugs, ARRAY[]::text[]) AS tag_slugs
@@ -171,7 +180,7 @@ async function enrich(env: any, ids: string[], mode: HomeMode): Promise<HeroWork
        ) tg ON true
       WHERE w.id = ANY($1::uuid[])
         AND w.published = true
-        AND ${workModeSql(mode, 'w')}`,
+        AND ${workModeSql(mode, 'w', useFlag)}`,
     [ids],
     env
   );
@@ -190,36 +199,37 @@ async function enrich(env: any, ids: string[], mode: HomeMode): Promise<HeroWork
   return ids.map((id) => byId.get(id)).filter(Boolean) as HeroWork[];
 }
 
-async function selectFreshIds(env: any, mode: HomeMode, slot: number): Promise<string[]> {
-  let ids = await pickIds(env, mode, slot, true, true);
-  if (ids.length < 2) ids = await pickIds(env, mode, slot, true, false);
-  if (ids.length < 1) ids = await pickIds(env, mode, slot, false, false);
+async function selectFreshIds(env: any, mode: HomeMode, slot: number, useFlag: boolean): Promise<string[]> {
+  let ids = await pickIds(env, mode, slot, true, true, useFlag);
+  if (ids.length < 2) ids = await pickIds(env, mode, slot, true, false, useFlag);
+  if (ids.length < 1) ids = await pickIds(env, mode, slot, false, false, useFlag);
   return ids;
 }
 
 async function selectAndEnrichForSlot(env: any, mode: HomeMode, slot: number): Promise<HeroWork[]> {
+  const useFlag = await resolveWorksHasAdultTagFlag(env);
   const adultSlotFlag = mode === 'ADULT';
   const existing = await readManifest(env, slot, adultSlotFlag);
   if (existing.length > 0) {
-    const validExisting = await enrich(env, existing, mode);
+    const validExisting = await enrich(env, existing, mode, useFlag);
     if (validExisting.length > 0) {
       return validExisting;
     }
     // Manifest anterior (ex.: pré-deploy misto ou obras despublicadas/reclassificadas) não tem itens válidos para este modo.
-    const refreshedIds = await selectFreshIds(env, mode, slot);
+    const refreshedIds = await selectFreshIds(env, mode, slot, useFlag);
     if (!refreshedIds.length) return [];
     await writeManifest(env, slot, adultSlotFlag, refreshedIds, true);
-    return enrich(env, refreshedIds, mode);
+    return enrich(env, refreshedIds, mode, useFlag);
   }
 
-  const ids = await selectFreshIds(env, mode, slot);
+  const ids = await selectFreshIds(env, mode, slot, useFlag);
   if (!ids.length) return [];
 
   await writeManifest(env, slot, adultSlotFlag, ids, false);
   const winner = await readManifest(env, slot, adultSlotFlag);
-  const winnerWorks = await enrich(env, winner.length ? winner : ids, mode);
+  const winnerWorks = await enrich(env, winner.length ? winner : ids, mode, useFlag);
   if (winnerWorks.length > 0) return winnerWorks;
-  return enrich(env, ids, mode);
+  return enrich(env, ids, mode, useFlag);
 }
 
 export async function getHeroViews(ids: string[], env: any): Promise<Record<string, number>> {
@@ -258,18 +268,31 @@ export async function getHeroDiscovery(
   const modeCache = cardCacheByMode[resolvedMode];
   if (modeCache?.key === key) return modeCache.works;
 
-  try {
-    const works = await selectAndEnrichForSlot(env, resolvedMode, slot);
-    if (works.length) {
-      cardCacheByMode[resolvedMode] = { key, works };
-      lastKnownGoodByMode[resolvedMode] = works;
-      return works;
-    }
-    return [];
-  } catch (error: any) {
-    console.warn('[HERO_DISCOVERY_ERROR]', resolvedMode, error?.message || error);
-    const cached = cardCacheByMode[resolvedMode];
-    if (cached?.works?.length) return cached.works;
-    return lastKnownGoodByMode[resolvedMode] || [];
+  const existingFlight = heroInFlight.get(key);
+  if (existingFlight && Date.now() - existingFlight.startedAt < MAX_HERO_FLIGHT_AGE_MS) {
+    return existingFlight.promise;
   }
+
+  const flight = (async () => {
+    try {
+      const works = await selectAndEnrichForSlot(env, resolvedMode, slot);
+      if (works.length) {
+        cardCacheByMode[resolvedMode] = { key, works };
+        lastKnownGoodByMode[resolvedMode] = works;
+        return works;
+      }
+      return [];
+    } catch (error: any) {
+      console.warn('[HERO_DISCOVERY_ERROR]', resolvedMode, error?.message || error);
+      const cached = cardCacheByMode[resolvedMode];
+      if (cached?.works?.length) return cached.works;
+      return lastKnownGoodByMode[resolvedMode] || [];
+    } finally {
+      if (heroInFlight.get(key)?.promise === flight) {
+        heroInFlight.delete(key);
+      }
+    }
+  })();
+  heroInFlight.set(key, { promise: flight, startedAt: Date.now() });
+  return flight;
 }

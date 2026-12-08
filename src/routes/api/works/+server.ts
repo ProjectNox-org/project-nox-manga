@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { parseOptionalHomeMode } from '$lib/adult-classification';
+import { isAdultTag, parseOptionalHomeMode } from '$lib/adult-classification';
 import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
 import { fetchCatalogFromPostgres, type CatalogSortOption } from '$lib/server/postgres';
 
@@ -24,8 +24,12 @@ export const GET = async ({ url, locals, cookies, platform }: any) => {
   const includeTotal = url.searchParams.get('include_total') !== 'false';
   const mode = parseOptionalHomeMode(url.searchParams.get('mode'));
 
+  const tag = (url.searchParams.get('tag') || '').trim() || undefined;
   const rawAdult = url.searchParams.get('adult') || url.searchParams.get('incluir_adulto') || '';
-  const adultOptIn = rawAdult === '1' || rawAdult.toLowerCase() === 'true';
+  const adultOptIn =
+    rawAdult === '1' ||
+    rawAdult.toLowerCase() === 'true' ||
+    (rawAdult === '' && Boolean(tag && isAdultTag(tag)));
 
   if (mode === 'ADULT' || adultOptIn) {
     const ageStatus = await resolveServerAgeStatus(locals, cookies, platform?.env);
@@ -65,7 +69,6 @@ export const GET = async ({ url, locals, cookies, platform }: any) => {
                 ? 'first_published'
                 : 'recentes';
 
-  const tag = (url.searchParams.get('tag') || '').trim() || undefined;
   const kind = (url.searchParams.get('kind') || url.searchParams.get('tipo') || '').trim().toUpperCase() || undefined;
   const rawStatus = (url.searchParams.get('status') || '').trim().toUpperCase();
   const status = ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'].includes(rawStatus) ? rawStatus : undefined;

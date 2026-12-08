@@ -603,9 +603,84 @@ export const actions: Actions = {
     if (!UUID_RE.test(scanId)) return fail(400, { message: 'Scan inválida.' });
     if (description.length > 2000) return fail(400, { message: 'A descrição passa de 2000 caracteres.' });
     if (logoId && !UUID_RE.test(logoId)) return fail(400, { message: 'Logo inválido.' });
+
     const env = platform?.env;
-    const { rows: [before] } = await executePostgresSql(`SELECT description, logo_id FROM public.scans WHERE id = $1`, [scanId], env);
+    const { rows: [before] } = await executePostgresSql(
+      `SELECT id, name, slug, description, website, discord, status, is_official, logo_id FROM public.scans WHERE id = $1`,
+      [scanId],
+      env
+    );
     if (!before) return fail(404, { message: 'Scan não encontrada.' });
+
+    // Full edit modal submission when name/slug are supplied
+    if (form.has('name') || form.has('slug')) {
+      const name = String(form.get('name') || '').trim();
+      const slug = String(form.get('slug') || '').trim().toLowerCase();
+      const website = String(form.get('website') ?? '').trim();
+      const discord = String(form.get('discord') ?? '').trim();
+      const rawStatus = String(form.get('status') || before.status || 'ACTIVE').trim().toUpperCase();
+      const status = rawStatus === 'INACTIVE' ? 'SUSPENDED' : rawStatus === 'ENDED' ? 'CLOSED' : rawStatus;
+      const isOfficial = form.has('is_official') ? String(form.get('is_official')) === 'true' : Boolean(before.is_official);
+
+      if (name.length < 2 || name.length > 100) {
+        return fail(400, { message: 'O nome da Scan deve ter entre 2 e 100 caracteres.' });
+      }
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length < 2 || slug.length > 60) {
+        return fail(400, { message: 'Slug inválido. Use apenas letras minúsculas, números e hífens.' });
+      }
+      if (website.length > 255 || discord.length > 255) {
+        return fail(400, { message: 'Os links de website/Discord não podem exceder 255 caracteres.' });
+      }
+      if (!['ACTIVE', 'SUSPENDED', 'ARCHIVED', 'CLOSED'].includes(status)) {
+        return fail(400, { message: 'Status inválido para a Scan.' });
+      }
+
+      try {
+        await withPostgresTransaction(env, async (db: any) => {
+          if (slug !== before.slug) {
+            const { rows: dup } = await db.query(
+              `SELECT id FROM public.scans WHERE slug = $1 AND id <> $2 FOR KEY SHARE`,
+              [slug, scanId]
+            );
+            if (dup[0]) throw new Error('SCAN_SLUG_EXISTS');
+          }
+          await db.query(
+            `UPDATE public.scans
+             SET name = $2, slug = $3, description = $4, website = $5, discord = $6,
+                 status = $7, is_official = $8, updated_at = now()
+             WHERE id = $1`,
+            [scanId, name, slug, description, website, discord, status, isOfficial]
+          );
+          await db.query(
+            `INSERT INTO public.scan_global_audit_log (admin_id, action, scan_id, scan_name, metadata)
+             VALUES ($1, 'UPDATE_SCAN', $2, $3, $4::jsonb)`,
+            [
+              locals.user.id,
+              scanId,
+              name,
+              JSON.stringify({
+                previous_name: before.name,
+                previous_slug: before.slug,
+                previous_status: before.status,
+                status,
+                is_official: isOfficial
+              })
+            ]
+          );
+        });
+      } catch (err: any) {
+        const msg = String(err?.message || '');
+        if (msg.includes('SCAN_SLUG_EXISTS') || msg.includes('duplicate key')) {
+          return fail(409, { message: 'Esse slug já está em uso por outra Scan.' });
+        }
+        return fail(500, { message: 'Não foi possível salvar as alterações da Scan.' });
+      }
+
+      invalidateAdminScansCache();
+      invalidateScansDirectoryCache();
+      return { success: true, message: `Scan "${name}" atualizada com sucesso.` };
+    }
+
     if (logoId) {
       const { rows: [media] } = await executePostgresSql(`SELECT storage_ready FROM public.media WHERE id = $1`, [logoId], env);
       if (!media?.storage_ready) return fail(400, { message: 'O logo ainda não terminou de enviar. Tente de novo.' });

@@ -8,7 +8,7 @@ declare const self: ServiceWorkerGlobalScope;
 import { build, files, version } from '$service-worker';
 
 const CACHE_APP = `nox-app-v${version}`;
-const CACHE_MEDIA = 'nox-media-v1';
+const CACHE_MEDIA = 'nox-media-v2';
 const CACHE_DATA = `nox-data-v${version}`;
 const VALID_CACHES = new Set([CACHE_APP, CACHE_MEDIA, CACHE_DATA]);
 
@@ -179,8 +179,9 @@ self.addEventListener('fetch', (event: FetchEvent) => {
           const response = await fetch(event.request);
           if (response.ok) {
             const cc = response.headers.get('cache-control') || '';
-            // Only store public, non-private, non-no-store media
-            if (!cc.includes('private') && !cc.includes('no-store')) {
+            // Only store public, non-private, non-no-store, non-immutable media in CacheStorage;
+            // immutable responses (versioned covers) rely on native browser HTTP cache without SW blob() cloning
+            if (!cc.includes('private') && !cc.includes('no-store') && !cc.includes('immutable')) {
               // Clone synchronously and write to CacheStorage asynchronously so image delivery never blocks
               const cloned = response.clone();
               event.waitUntil(

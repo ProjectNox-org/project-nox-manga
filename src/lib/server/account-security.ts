@@ -101,9 +101,18 @@ export async function applyEmailChange({ userId, newEmail, oldEmail, fingerprint
       if (res.rowCount !== 1) return false;
       // Email is an authentication factor: retire every existing session in the same commit.
       await client.query(`UPDATE public.member_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
-      const memRes = await client
-        .query(`SELECT NULLIF(BTRIM(display_name), '') AS display_name, NULLIF(LTRIM(BTRIM(username), '@'), '') AS username FROM public.members WHERE id = $1 LIMIT 1`, [userId])
-        .catch(() => ({ rows: [] as any[] }));
+      let memRes: { rows: any[] };
+      try {
+        await client.query('SAVEPOINT sp_email_change_member');
+        memRes = await client.query(
+          `SELECT NULLIF(BTRIM(display_name), '') AS display_name, NULLIF(LTRIM(BTRIM(username), '@'), '') AS username FROM public.members WHERE id = $1 LIMIT 1`,
+          [userId]
+        );
+        await client.query('RELEASE SAVEPOINT sp_email_change_member');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_email_change_member').catch(() => {});
+        memRes = { rows: [] };
+      }
       const memRow = memRes?.rows?.[0];
       const recipientName = memRow
         ? formatRecipientGreetingName({ displayName: memRow.display_name, username: memRow.username })

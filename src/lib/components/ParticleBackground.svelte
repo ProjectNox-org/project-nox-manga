@@ -111,12 +111,12 @@
     function computeTargetCount(mobile: boolean, lowEnd: boolean): number {
       let base: number;
       if (mobile) {
-        base = lowEnd ? 18 : 38;
+        base = lowEnd ? 14 : 22;
       } else if (lowEnd) {
-        base = 48;
+        base = 32;
       } else {
         const areaFactor = Math.min(1.2, Math.max(0.85, (width * height) / (1440 * 900)));
-        base = Math.round(95 * areaFactor);
+        base = Math.round(50 * areaFactor);
       }
       return degradedMode ? Math.max(12, Math.round(base * 0.7)) : base;
     }
@@ -171,7 +171,7 @@
       if (!canvas || !ctx) return;
       const mobile = isMobile();
       const lowEnd = isLowEndDevice();
-      currentDpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.25 : 1.5);
+      currentDpr = 1;
       width = window.innerWidth;
       height = window.innerHeight;
       canvas.width = Math.floor(width * currentDpr);
@@ -314,8 +314,7 @@
     }
 
     function getTargetFps() {
-      if (degradedMode || isMobile() || isLowEndDevice()) return 30;
-      return 60;
+      return 30;
     }
 
     function loop(timestamp: number) {
@@ -395,7 +394,7 @@
       scrollTimer = setTimeout(() => {
         scrollTimer = null;
         resumeAfterScroll();
-      }, 220);
+      }, 350);
     }
 
     function onScrollEnd() {
@@ -569,12 +568,7 @@
 </script>
 
 <div class="particle-system" aria-hidden="true">
-  <div class="ambient-mesh"></div>
-  <div class="ambient-glow glow-top"></div>
-  <div class="ambient-glow glow-side"></div>
-  <div class="ambient-glow glow-bottom-left"></div>
   <canvas bind:this={canvas} class="particle-canvas"></canvas>
-  <div class="night-vignette"></div>
 </div>
 
 <style>
@@ -587,52 +581,18 @@
     z-index: 0;
     overflow: hidden;
     contain: strict;
-    background: linear-gradient(145deg, #090611 0%, #07050d 48%, #0d0916 100%);
-  }
-
-  .ambient-mesh {
-    position: absolute;
-    inset: 0;
     background:
+      radial-gradient(ellipse at center, transparent 54%, rgba(4, 3, 9, 0.52) 100%),
+      radial-gradient(ellipse 68% 36% at 50% 4%, rgba(139, 92, 246, 0.09) 0%, rgba(99, 102, 241, 0.038) 42%, transparent 72%),
+      radial-gradient(circle 480px at 94% 48%, rgba(147, 51, 234, 0.075) 0%, rgba(79, 70, 229, 0.03) 48%, transparent 74%),
+      radial-gradient(circle 480px at 8% 92%, rgba(124, 58, 237, 0.075) 0%, rgba(48, 23, 75, 0.038) 52%, transparent 74%),
       radial-gradient(ellipse 52% 38% at 50% 20%, rgba(226, 217, 245, 0.045) 0%, transparent 70%),
       radial-gradient(ellipse 68% 54% at 14% 16%, rgba(103, 51, 168, 0.22) 0%, transparent 65%),
       radial-gradient(ellipse 64% 58% at 86% 24%, rgba(73, 33, 133, 0.24) 0%, transparent 65%),
       radial-gradient(ellipse 75% 60% at 50% 52%, rgba(124, 58, 237, 0.13) 0%, transparent 70%),
       radial-gradient(ellipse 68% 58% at 18% 84%, rgba(92, 43, 154, 0.20) 0%, transparent 65%),
-      radial-gradient(ellipse 65% 56% at 85% 88%, rgba(67, 31, 119, 0.20) 0%, transparent 65%);
-    pointer-events: none;
-  }
-
-  .ambient-glow {
-    position: absolute;
-    border-radius: 50%;
-    opacity: 0.75;
-    pointer-events: none;
-  }
-
-  .glow-top {
-    top: -160px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(1000px, 120vw);
-    height: 520px;
-    background: radial-gradient(ellipse at center, rgba(139, 92, 246, 0.12) 0%, rgba(99, 102, 241, 0.05) 42%, transparent 72%);
-  }
-
-  .glow-side {
-    top: 28%;
-    right: -180px;
-    width: 680px;
-    height: 680px;
-    background: radial-gradient(circle, rgba(147, 51, 234, 0.10) 0%, rgba(79, 70, 229, 0.04) 48%, transparent 74%);
-  }
-
-  .glow-bottom-left {
-    bottom: -160px;
-    left: -140px;
-    width: 680px;
-    height: 680px;
-    background: radial-gradient(circle, rgba(124, 58, 237, 0.10) 0%, rgba(48, 23, 75, 0.05) 52%, transparent 74%);
+      radial-gradient(ellipse 65% 56% at 85% 88%, rgba(67, 31, 119, 0.20) 0%, transparent 65%),
+      linear-gradient(145deg, #090611 0%, #07050d 48%, #0d0916 100%);
   }
 
   .particle-canvas {
@@ -641,13 +601,6 @@
     width: 100%;
     height: 100%;
     display: block;
-  }
-
-  .night-vignette {
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(ellipse at center, transparent 54%, rgba(4, 3, 9, 0.52) 100%);
-    pointer-events: none;
   }
 
   :global(html.animations-paused) .particle-canvas {

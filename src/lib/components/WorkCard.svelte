@@ -579,38 +579,6 @@
     .card-sub {
       font-size: 11.5px;
     }
-
-    /* 1-column mobile grids (/catalogo, /me): horizontal card with generous text width */
-    @container (min-width: 260px) {
-      .card-inner {
-        display: grid;
-        grid-template-columns: 92px minmax(0, 1fr);
-        gap: 12px;
-        align-items: start;
-        padding: 10px;
-        box-sizing: border-box;
-      }
-
-      .card-media {
-        width: 92px;
-        border-radius: 9px;
-      }
-
-      .card-meta {
-        padding: 2px 0;
-        gap: 6px;
-      }
-
-      .card-title {
-        min-height: 0;
-        font-size: 14px;
-        line-height: 1.35;
-      }
-
-      .card-sub {
-        font-size: 12px;
-      }
-    }
   }
 
   .adult-badge {

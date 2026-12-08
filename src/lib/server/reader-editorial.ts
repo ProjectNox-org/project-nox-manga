@@ -3,11 +3,16 @@ import { chapterUrlSlug } from '$lib/chapter-identity';
 
 
 const EDITORIAL_CACHE_TTL_MS = 60_000;
+const SLUG_RESOLVE_TTL_MS = 120_000;
+const MAX_SLUG_RESOLVE_ENTRIES = 500;
 const MAX_FLIGHT_AGE_MS = 4_000;
 const chapterMemCache = new Map<string, { at: number; value: any }>();
 const chapterFlights = new Map<string, { promise: Promise<any>; startedAt: number }>();
 const contentMemCache = new Map<string, { at: number; value: any }>();
 const contentFlights = new Map<string, { promise: Promise<any>; startedAt: number }>();
+type ResolvedChapterSlug = { chapterId: string; workSlug: string; canonicalSlug: string; disambiguated: boolean };
+const slugMemCache = new Map<string, { at: number; value: ResolvedChapterSlug }>();
+const slugFlights = new Map<string, { promise: Promise<ResolvedChapterSlug | null>; startedAt: number }>();
 
 function isTestRuntime(): boolean {
   return typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
@@ -128,66 +133,99 @@ export async function resolveChapterIdByWorkAndSlug(
   chapterSlug: string,
   preview: boolean,
   platformEnv: any
-): Promise<{ chapterId: string; workSlug: string; canonicalSlug: string; disambiguated: boolean } | null> {
+): Promise<ResolvedChapterSlug | null> {
   const cleanWork = String(workSlug || '').trim().toLowerCase();
   const cleanChap = String(chapterSlug || '').trim().toLowerCase();
   if (!cleanWork || !cleanChap) return null;
 
-  const workRes = await executePostgresSql<{ id: string; slug: string }>(
-    `SELECT id, slug FROM public.works WHERE slug = $1 LIMIT 1`,
-    [cleanWork],
-    platformEnv
-  );
-  const work = workRes.rows[0];
-  if (!work) return null;
+  const cacheKey = `${cleanWork}:${cleanChap}`;
+  const useCache = !preview && !isTestRuntime();
 
-  const chapsRes = await executePostgresSql<any>(
-    `SELECT id, number, display_number, canonical_chapter_key, chapter_order_key,
-            chapter_kind, edition, language, title, published_at
-     FROM public.chapters
-     WHERE work_id = $1 AND ($2::boolean OR published_at IS NOT NULL)
-     ORDER BY chapter_order_key ASC, canonical_chapter_key ASC, id ASC`,
-    [work.id, preview],
-    platformEnv
-  );
-  const rows = chapsRes.rows || [];
-  if (!rows.length) return null;
-
-  // Detect any colliding base slugs within the work
-  const baseCounts = new Map<string, number>();
-  for (const row of rows) {
-    const base = chapterUrlSlug(row, false);
-    baseCounts.set(base, (baseCounts.get(base) || 0) + 1);
-  }
-
-  // 1. Exact match against canonical (possibly disambiguated) slug
-  for (const row of rows) {
-    const base = chapterUrlSlug(row, false);
-    const disambiguated = (baseCounts.get(base) || 0) > 1;
-    const canonicalSlug = chapterUrlSlug(row, disambiguated);
-    if (canonicalSlug === cleanChap || base === cleanChap) {
-      return { chapterId: row.id, workSlug: work.slug, canonicalSlug, disambiguated };
+  if (useCache) {
+    const cached = slugMemCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < SLUG_RESOLVE_TTL_MS) {
+      return cached.value;
+    }
+    const existingFlight = slugFlights.get(cacheKey);
+    if (existingFlight && Date.now() - existingFlight.startedAt < MAX_FLIGHT_AGE_MS) {
+      return existingFlight.promise;
     }
   }
 
-  // 2. Fallback: explicit --<shortId> suffix match
-  const suffixMatch = cleanChap.match(/--([0-9a-f]{6})$/);
-  if (suffixMatch) {
-    const hex = suffixMatch[1];
-    const matched = rows.find((r) => String(r.id).replace(/-/g, '').toLowerCase().startsWith(hex));
-    if (matched) {
-      const base = chapterUrlSlug(matched, false);
+  const query = async (): Promise<ResolvedChapterSlug | null> => {
+    const chapsRes = await executePostgresSql<any>(
+      `SELECT w.slug AS work_slug, c.id, c.number, c.display_number, c.canonical_chapter_key,
+              c.chapter_order_key, c.chapter_kind, c.edition, c.language, c.title, c.published_at
+       FROM public.works w
+       JOIN public.chapters c ON c.work_id = w.id
+       WHERE w.slug = $1 AND ($2::boolean OR c.published_at IS NOT NULL)
+       ORDER BY c.chapter_order_key ASC, c.canonical_chapter_key ASC, c.id ASC`,
+      [cleanWork, preview],
+      platformEnv
+    );
+    const rows = chapsRes.rows || [];
+    if (!rows.length) return null;
+    const resolvedWorkSlug = rows[0].work_slug as string;
+
+    // Detect any colliding base slugs within the work
+    const baseCounts = new Map<string, number>();
+    for (const row of rows) {
+      const base = chapterUrlSlug(row, false);
+      baseCounts.set(base, (baseCounts.get(base) || 0) + 1);
+    }
+
+    // 1. Exact match against canonical (possibly disambiguated) slug
+    for (const row of rows) {
+      const base = chapterUrlSlug(row, false);
       const disambiguated = (baseCounts.get(base) || 0) > 1;
-      return {
-        chapterId: matched.id,
-        workSlug: work.slug,
-        canonicalSlug: chapterUrlSlug(matched, disambiguated),
-        disambiguated
-      };
+      const canonicalSlug = chapterUrlSlug(row, disambiguated);
+      if (canonicalSlug === cleanChap || base === cleanChap) {
+        return { chapterId: row.id, workSlug: resolvedWorkSlug, canonicalSlug, disambiguated };
+      }
     }
+
+    // 2. Fallback: explicit --<shortId> suffix match
+    const suffixMatch = cleanChap.match(/--([0-9a-f]{6})$/);
+    if (suffixMatch) {
+      const hex = suffixMatch[1];
+      const matched = rows.find((r) => String(r.id).replace(/-/g, '').toLowerCase().startsWith(hex));
+      if (matched) {
+        const base = chapterUrlSlug(matched, false);
+        const disambiguated = (baseCounts.get(base) || 0) > 1;
+        return {
+          chapterId: matched.id,
+          workSlug: resolvedWorkSlug,
+          canonicalSlug: chapterUrlSlug(matched, disambiguated),
+          disambiguated
+        };
+      }
+    }
+
+    return null;
+  };
+
+  if (!useCache) {
+    return query();
   }
 
-  return null;
+  const flight = query()
+    .then((res) => {
+      if (res) {
+        if (!slugMemCache.has(cacheKey) && slugMemCache.size >= MAX_SLUG_RESOLVE_ENTRIES) {
+          const oldest = slugMemCache.keys().next().value;
+          if (oldest) slugMemCache.delete(oldest);
+        }
+        slugMemCache.set(cacheKey, { at: Date.now(), value: res });
+      }
+      return res;
+    })
+    .finally(() => {
+      if (slugFlights.get(cacheKey)?.promise === flight) {
+        slugFlights.delete(cacheKey);
+      }
+    });
+  slugFlights.set(cacheKey, { promise: flight, startedAt: Date.now() });
+  return flight;
 }
 
 export async function isChapterSlugDuplicateInWork(

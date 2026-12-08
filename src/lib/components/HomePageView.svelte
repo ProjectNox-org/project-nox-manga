@@ -6,7 +6,8 @@
   import RecentReleases from '$lib/components/RecentReleases.svelte';
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { scheduleScrollRestore, type HomeSnapshot } from '$lib/home-snapshot';
 
   type Props = {
     mode?: HomeMode;
@@ -94,9 +95,48 @@
     }
   });
 
+  let heroCarouselRef: HeroCarousel | null = $state(null);
+  let novasShelf: WorkShelf | null = $state(null);
+  let emAltaShelf: WorkShelf | null = $state(null);
+
   let continueContainer: HTMLDivElement | null = $state(null);
   let canScrollContinueLeft = $state(false);
   let canScrollContinueRight = $state(true);
+
+  export function captureSnapshot(): HomeSnapshot {
+    return {
+      mode,
+      scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+      heroIndex: heroCarouselRef?.getCurrentIndex?.() ?? 0,
+      continueScrollLeft: continueContainer?.scrollLeft ?? 0,
+      shelves: {
+        novas: novasShelf?.captureSnapshot?.() ?? null,
+        emAlta: emAltaShelf?.captureSnapshot?.() ?? null
+      }
+    };
+  }
+
+  export async function restoreSnapshot(snap: HomeSnapshot | null | undefined): Promise<void> {
+    if (!snap || snap.mode !== mode) return;
+    if (typeof snap.heroIndex === 'number') {
+      heroCarouselRef?.setCurrentIndex?.(snap.heroIndex);
+    }
+    novasShelf?.restoreSnapshotState?.(snap.shelves?.novas);
+    emAltaShelf?.restoreSnapshotState?.(snap.shelves?.emAlta);
+
+    await tick();
+
+    if (continueContainer && snap.continueScrollLeft > 0) {
+      continueContainer.scrollLeft = snap.continueScrollLeft;
+      updateContinueScroll();
+    }
+    novasShelf?.restoreHorizontalScroll?.(snap.shelves?.novas);
+    emAltaShelf?.restoreHorizontalScroll?.(snap.shelves?.emAlta);
+
+    if (snap.scrollY > 0) {
+      scheduleScrollRestore(snap.scrollY);
+    }
+  }
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
@@ -204,7 +244,7 @@
         onkeydown={markHeroInteraction}
         ontouchstart={markHeroInteraction}
       >
-        <HeroCarousel works={heroWorks} continueReading={data.recent} {mode} />
+        <HeroCarousel bind:this={heroCarouselRef} works={heroWorks} continueReading={data.recent} {mode} />
       </div>
     {:else if isAdultMode}
       <div class="home-content empty-hero-container">
@@ -305,6 +345,7 @@
       <!-- 3. Novas Obras (Horizontal Shelf of Proportional Covers) -->
       {#if data.works && data.works.length > 0}
         <WorkShelf
+          bind:this={novasShelf}
           title="Novas Obras"
           subtitle={isAdultMode
             ? 'Obras +18 adicionadas recentemente ao catálogo'
@@ -334,6 +375,7 @@
       <!-- 4. Em alta (leitores unicos reais: semana, ascensao, mes) -->
       {#if data.mostReadWorks && data.mostReadWorks.length >= 2}
         <WorkShelf
+          bind:this={emAltaShelf}
           title="Em alta"
           subtitle={isAdultMode
             ? 'Obras +18 em destaque pelos leitores'
@@ -455,7 +497,7 @@
     font-weight: 700;
     text-decoration: none;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, color 0.2s ease, filter 0.2s ease, transform 0.2s ease;
   }
 
   .gate-btn-primary {
@@ -593,7 +635,7 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     color: #cbd5e1;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
   }
 
   .arrow-btn:hover:not(:disabled) {
@@ -635,7 +677,7 @@
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 12px;
     text-decoration: none;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .continue-card:hover {

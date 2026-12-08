@@ -17,6 +17,8 @@
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
   import { deferImage } from '$lib/actions/defer-image';
+  import { restoreScrollPosition } from '$lib/home-snapshot';
+  import type { Snapshot } from './$types';
 
   type ChapterItem = {
     id: string;
@@ -53,6 +55,15 @@
   };
 
   let { data }: { data: PageData } = $props();
+
+  export const snapshot: Snapshot<{ scrollY: number }> = {
+    capture: () => ({ scrollY: typeof window !== 'undefined' ? window.scrollY : 0 }),
+    restore: (value) => {
+      if (value?.scrollY > 0) {
+        void restoreScrollPosition(value.scrollY);
+      }
+    }
+  };
 
   const filterTabs = [
     { key: 'ALL', label: 'Todos' },
@@ -557,8 +568,8 @@
 
   @media (max-width: 680px) {
     .releases-grid {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 0.85rem;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.75rem;
     }
   }
 
@@ -1020,72 +1031,95 @@
     }
 
     .release-row-card {
-      align-items: flex-start;
-      gap: 0.9rem;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
       min-height: auto;
-      padding: 0.85rem;
+      padding: 0;
       border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .cover-thumb-link {
+      display: block;
+      width: 100%;
     }
 
     .thumb-wrap {
-      width: 72px;
+      width: 100%;
       height: auto;
-      min-width: 72px;
+      min-width: 0;
       aspect-ratio: 5 / 7;
-      border-radius: 10px;
+      border-radius: 0;
+      border: none;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: none;
+    }
+
+    .adult-badge-mini {
+      top: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      font-size: 9.5px;
+      border-radius: 5px;
     }
 
     .release-main {
-      gap: 0.45rem;
+      padding: 9px 10px 10px;
+      gap: 0.4rem;
       min-width: 0;
-      padding-top: 0.05rem;
+      width: 100%;
+      box-sizing: border-box;
     }
 
     .release-top-row {
       flex-direction: column;
       align-items: flex-start;
-      gap: 0.35rem;
+      gap: 0.25rem;
     }
 
     .work-title-group {
       width: 100%;
-      flex-wrap: wrap;
-      gap: 0.4rem;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.3rem;
     }
 
     .work-link {
-      flex: 1 1 140px;
+      flex: none;
+      width: 100%;
       min-width: 0;
       display: -webkit-box;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
       line-clamp: 2;
       white-space: normal;
-      font-size: 0.96rem;
-      line-height: 1.32;
+      font-size: 13.5px;
+      line-height: 1.3;
+      min-height: 2.6em;
       word-break: break-word;
       overflow-wrap: anywhere;
     }
 
     .kind-tag {
-      font-size: 10px;
+      font-size: 9.5px;
       padding: 2px 6px;
     }
 
     .timestamp-box {
-      font-size: 0.75rem;
+      font-size: 0.7rem;
     }
 
     .chapter-pills-list {
-      gap: 0.45rem;
+      gap: 0.35rem;
       margin-top: 0.25rem;
     }
 
     .chapter-pill {
-      min-height: 36px;
-      padding: 0.38rem 0.72rem;
-      font-size: 0.82rem;
-      border-radius: 8px;
+      min-height: 30px;
+      padding: 0.28rem 0.52rem;
+      font-size: 0.74rem;
+      border-radius: 7px;
     }
 
     .pagination-controls {
@@ -1113,10 +1147,14 @@
   }
 
   @media (max-width: 380px) {
-    .thumb-wrap {
-      width: 64px;
-      height: auto;
-      min-width: 64px;
+    .work-link {
+      font-size: 13px;
+    }
+
+    .chapter-pill {
+      min-height: 28px;
+      padding: 0.24rem 0.46rem;
+      font-size: 0.72rem;
     }
 
     .btn-page-nav span {

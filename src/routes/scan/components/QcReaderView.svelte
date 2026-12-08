@@ -136,7 +136,7 @@
       fd.append('version', String(currentVer));
       fetch('/scan?/confirmEditorialConference', {
         method: 'POST',
-        headers: { 'x-sveltekit-action': 'true' },
+        headers: { Accept: 'application/json', 'x-sveltekit-action': 'true' },
         body: fd
       }).catch(err => {
         console.warn('[CONFERENCE_PERSIST_WARN]', err);
@@ -248,13 +248,18 @@
     errorCode = null;
     try {
       const targetId = chapter?.id || chapterId;
-      const res = await fetch(`/api/scan/production/reader/${targetId}/manifest`);
+      const res = await fetch(`/api/scan/production/reader/${targetId}/manifest`, {
+        headers: { Accept: 'application/json' }
+      });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         errorCode = typeof data?.code === 'string' ? data.code : null;
         throw new Error(data.error || `HTTP ${res.status}: Falha ao obter leitor`);
       }
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!data) {
+        throw new Error('Resposta inválida do servidor ao carregar o leitor.');
+      }
       manifest = data;
       totalPages = data.totalPages || (data.pages ? data.pages.length : 0);
       loading = false;

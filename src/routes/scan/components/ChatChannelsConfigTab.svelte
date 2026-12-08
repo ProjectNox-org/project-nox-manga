@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
+  import { deserialize } from '$app/forms';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import {
     Hash,
@@ -244,16 +245,24 @@
     actionName: string,
     fd: FormData
   ): Promise<{ ok: boolean; status?: number; message?: string; data?: any }> {
-    const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScan?.id || '')}`, { method: 'POST', body: fd });
+    const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScan?.id || '')}`, {
+      method: 'POST',
+      body: fd,
+      headers: {
+        Accept: 'application/json',
+        'x-sveltekit-action': 'true'
+      }
+    });
+    const rawText = await res.text();
     let data: any = null;
     try {
-      data = await res.json();
+      data = deserialize(rawText);
     } catch {
       /* ignore parse fallback */
     }
     const payload = data?.data ?? data;
-    if (!res.ok || data?.type === 'failure' || data?.type === 'error') {
-      const msg = payload?.message || data?.message || 'Não foi possível concluir a operação.';
+    if (!res.ok || !data || data?.type === 'failure' || data?.type === 'error') {
+      const msg = payload?.message || data?.error?.message || 'Não foi possível concluir a operação.';
       return { ok: false, status: res.status, message: String(msg), data: payload };
     }
     return { ok: true, status: res.status, data: payload };

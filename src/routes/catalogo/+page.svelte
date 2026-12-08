@@ -7,6 +7,8 @@
   import Empty from '$lib/components/Empty.svelte';
   import { isAdultTag } from '$lib/adult-classification';
   import { kindLabels, statusLabels } from '$lib/types';
+  import { restoreScrollPosition } from '$lib/home-snapshot';
+  import type { Snapshot } from './$types';
   import { Loader2, Search, ShieldAlert, Sparkles, X } from '@lucide/svelte';
 
   let { data } = $props();
@@ -37,9 +39,99 @@
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let activeController: AbortController | null = null;
   let requestSeq = 0;
+  let hasRestoredSnapshot = false;
 
-  // Keep reactive state aligned when SvelteKit navigates (e.g. pagination or Back button).
+  interface CatalogSnapshot {
+    works: any[];
+    count: number;
+    hasMore: boolean;
+    suggestions: Array<{ id: string; slug: string; title: string }>;
+    loadError: boolean;
+    q: string;
+    tag: string;
+    kind: string;
+    status: string;
+    sort: string;
+    anoMin: string;
+    anoMax: string;
+    capsFaixa: string;
+    adultOptIn: boolean;
+    currentPage: number;
+    scrollY: number;
+  }
+
+  function buildDataSnapshotKey(): string {
+    return [
+      data.q || '',
+      data.tag || '',
+      data.kind || '',
+      data.status || '',
+      data.sort || 'recentes',
+      data.anoMin || data.ano || '',
+      data.anoMax || data.ano || '',
+      data.capsFaixa || '',
+      data.adultOptIn ? '1' : '0',
+      data.page || 1,
+      (data.works || []).map((w: any) => w.id).join(',')
+    ].join('|');
+  }
+
+  let lastDataSnapshotKey = untrack(() => buildDataSnapshotKey());
+
+  export const snapshot: Snapshot<CatalogSnapshot> = {
+    capture: () => ({
+      works: [...works],
+      count,
+      hasMore,
+      suggestions: [...suggestions],
+      loadError,
+      q,
+      tag,
+      kind,
+      status,
+      sort,
+      anoMin,
+      anoMax,
+      capsFaixa,
+      adultOptIn,
+      currentPage,
+      scrollY: typeof window !== 'undefined' ? window.scrollY : 0
+    }),
+    restore: (value) => {
+      if (!value) return;
+      hasRestoredSnapshot = true;
+      lastDataSnapshotKey = buildDataSnapshotKey();
+      works = Array.isArray(value.works) ? value.works : [];
+      count = value.count || 0;
+      hasMore = Boolean(value.hasMore);
+      suggestions = Array.isArray(value.suggestions) ? value.suggestions : [];
+      loadError = Boolean(value.loadError);
+      q = value.q || '';
+      tag = value.tag || '';
+      kind = value.kind || '';
+      status = value.status || '';
+      sort = value.sort || 'recentes';
+      anoMin = value.anoMin || '';
+      anoMax = value.anoMax || '';
+      capsFaixa = value.capsFaixa || '';
+      adultOptIn = Boolean(value.adultOptIn);
+      currentPage = value.currentPage || 1;
+      if (value.scrollY > 0) {
+        void restoreScrollPosition(value.scrollY);
+      }
+    }
+  };
+
+  // Keep reactive state aligned when SvelteKit navigates (e.g. pagination), without wiping restored snapshot.
   $effect(() => {
+    const nextKey = buildDataSnapshotKey();
+    if (hasRestoredSnapshot) {
+      hasRestoredSnapshot = false;
+      lastDataSnapshotKey = nextKey;
+      return;
+    }
+    if (nextKey === lastDataSnapshotKey) return;
+    lastDataSnapshotKey = nextKey;
     works = data.works || [];
     count = data.count || 0;
     hasMore = data.hasMore === true;
@@ -889,14 +981,7 @@
 
     .catalog-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
-    }
-  }
-
-  @media (max-width: 639px) {
-    .catalog-grid {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 14px;
+      gap: 0.75rem;
     }
   }
 </style>
