@@ -53,26 +53,26 @@ export function runHomeSingleflight(
   return run;
 }
 
-export function invalidateHomePublicCache(mode?: HomeMode): void {
+export function invalidateHomePublicCacheLocal(mode?: HomeMode): void {
   if (mode) {
     homePublicCache[mode] = null;
     homeInFlight.delete(mode);
-    broadcastClusterInvalidation('home', mode);
     return;
   }
   homePublicCache.NORMAL = null;
   homePublicCache.ADULT = null;
   homeInFlight.clear();
-  broadcastClusterInvalidation('home');
+}
+
+export function invalidateHomePublicCache(mode?: HomeMode): void {
+  invalidateHomePublicCacheLocal(mode);
+  broadcastClusterInvalidation('home', mode);
 }
 
 registerClusterInvalidator('home', (key) => {
   if (key === 'NORMAL' || key === 'ADULT') {
-    homePublicCache[key] = null;
-    homeInFlight.delete(key);
+    invalidateHomePublicCacheLocal(key);
     return;
   }
-  homePublicCache.NORMAL = null;
-  homePublicCache.ADULT = null;
-  homeInFlight.clear();
+  invalidateHomePublicCacheLocal();
 });

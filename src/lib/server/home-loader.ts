@@ -21,6 +21,7 @@ import {
   MAX_LKG_FALLBACK_AGE_MS,
   type HomeCachePayload
 } from '$lib/server/home-cache';
+import { noteObservedReleaseTimestamp } from '$lib/server/releases-realtime';
 import { getHeroDiscovery, withFreshViews } from '$lib/server/hero-discovery';
 
 export interface ContinueReadingItem {
@@ -516,6 +517,9 @@ export async function loadHomePage(
   }
 
   const loadError = isDegraded && recentReleases.length === 0 && works.length === 0;
+  if (!isStale && recentReleases[0]?.latestPublishedAt) {
+    noteObservedReleaseTimestamp(mode, recentReleases[0].latestPublishedAt);
+  }
 
   return {
     mode,

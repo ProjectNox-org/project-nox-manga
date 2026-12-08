@@ -4,6 +4,7 @@ import { invalidateHomePublicCache } from '$lib/server/home-cache';
 import { invalidateLancamentosCache } from '$lib/server/lancamentos-cache';
 import { invalidateTrendingCache } from '$lib/server/trending';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
+import { publishReleaseChangeEvent } from '$lib/server/releases-realtime';
 import { mapPublishedChapterApiError } from '$lib/scan-published-items';
 
 export const POST = async ({ request, locals, platform }: any) => {
@@ -96,6 +97,8 @@ export const POST = async ({ request, locals, platform }: any) => {
     invalidatePostgresLkgPrefix('recent_releases_');
     invalidatePostgresLkgPrefix('paginated_releases_');
     invalidatePostgresLkgPrefix('recent_release_timeline_');
+    publishReleaseChangeEvent({ op: 'CHAPTER_UPDATED', mode: 'NORMAL', chapterId });
+    publishReleaseChangeEvent({ op: 'CHAPTER_UPDATED', mode: 'ADULT', chapterId });
 
     const message =
       action === 'unpublish'

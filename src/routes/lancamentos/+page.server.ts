@@ -4,8 +4,9 @@ import {
   readLancamentosCache,
   writeLancamentosCache
 } from "$lib/server/lancamentos-cache";
+import { getReleaseRealtimeState, noteObservedReleaseTimestamp } from "$lib/server/releases-realtime";
 
-const LANCAMENTOS_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=5, stale-while-revalidate=15";
+const LANCAMENTOS_HTML_CACHE_CONTROL = "private, no-cache, max-age=0, must-revalidate";
 
 export const load = async ({ url, platform, setHeaders }: any) => {
   const rawPage = url.searchParams.get("page");
@@ -54,6 +55,7 @@ export const load = async ({ url, platform, setHeaders }: any) => {
       currentPage: cached.currentPage,
       pageSize: cached.pageSize,
       selectedKind: kind || "ALL",
+      realtimeSeq: getReleaseRealtimeState('NORMAL').seq,
       loadError: false
     };
   }
@@ -73,6 +75,9 @@ export const load = async ({ url, platform, setHeaders }: any) => {
       if (currentPage <= 5 && fresh.releases.length > 0) {
         writeLancamentosCache(cacheKey, fresh, generation);
       }
+      if (currentPage === 1 && !kind && fresh.releases[0]?.latestPublishedAt) {
+        noteObservedReleaseTimestamp('NORMAL', fresh.releases[0].latestPublishedAt);
+      }
       return fresh;
     });
 
@@ -89,6 +94,7 @@ export const load = async ({ url, platform, setHeaders }: any) => {
       currentPage: result.currentPage,
       pageSize: result.pageSize,
       selectedKind: kind || "ALL",
+      realtimeSeq: getReleaseRealtimeState('NORMAL').seq,
       loadError: false
     };
   } catch (err) {

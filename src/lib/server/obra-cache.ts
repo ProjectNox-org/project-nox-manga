@@ -55,24 +55,21 @@ export async function getOrFetchObraAux(
   return run;
 }
 
-export function invalidateObraAuxCache(workId?: string): void {
+export function invalidateObraAuxCacheLocal(workId?: string): void {
   if (workId) {
     obraAuxCache.delete(workId);
     obraAuxFlights.delete(workId);
-    broadcastClusterInvalidation('obra', workId);
   } else {
     obraAuxCache.clear();
     obraAuxFlights.clear();
-    broadcastClusterInvalidation('obra');
   }
 }
 
+export function invalidateObraAuxCache(workId?: string): void {
+  invalidateObraAuxCacheLocal(workId);
+  broadcastClusterInvalidation('obra', workId);
+}
+
 registerClusterInvalidator('obra', (workId) => {
-  if (workId) {
-    obraAuxCache.delete(workId);
-    obraAuxFlights.delete(workId);
-  } else {
-    obraAuxCache.clear();
-    obraAuxFlights.clear();
-  }
+  invalidateObraAuxCacheLocal(workId);
 });

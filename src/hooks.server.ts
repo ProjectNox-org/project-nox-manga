@@ -448,6 +448,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       const isAdultOrPreviewQuery = /(?:^|[?&])(?:adult|preview)(?:=|&|$)/.test(event.url.search);
       const canNginxMicroCache =
         !isPrivateArea &&
+        !path.startsWith('/lancamentos') &&
         isHtml &&
         event.request.method === 'GET' &&
         response.status === 200 &&
@@ -458,7 +459,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
         (isSharedAnonymousHome || isExplicitlyPublic);
 
       if (canNginxMicroCache) {
-        const accelTtl = path === '/' || path.startsWith('/lancamentos')
+        const accelTtl = path === '/'
           ? '15'
           : path.startsWith('/catalogo')
             ? '20'

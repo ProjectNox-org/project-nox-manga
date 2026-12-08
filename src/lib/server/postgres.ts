@@ -152,6 +152,20 @@ function invalidatePostgresLkgPrefixLocal(prefix: string): void {
   }
 }
 
+export function invalidatePostgresLkgByFilterLocal(predicate: (key: string) => boolean): void {
+  for (const key of lkgStore.keys()) {
+    if (predicate(key)) {
+      lkgStore.delete(key);
+    }
+  }
+  for (const [key, flight] of activeLkgFlights) {
+    if (predicate(key)) {
+      flight.supersede();
+      activeLkgFlights.delete(key);
+    }
+  }
+}
+
 export function invalidatePostgresLkgPrefix(prefix: string): void {
   invalidatePostgresLkgPrefixLocal(prefix);
   broadcastClusterInvalidation('pg-lkg', prefix);
@@ -1212,13 +1226,17 @@ const cachedReleasesCounts = new Map<string, { timestamp: number; count: number 
 const RELEASES_COUNT_TTL_MS = 120_000;
 const MAX_RELEASES_COUNT_KEYS = 16;
 
-export function invalidateReleasesCountCache(): void {
+export function invalidateReleasesCountCacheLocal(): void {
   cachedReleasesCounts.clear();
+}
+
+export function invalidateReleasesCountCache(): void {
+  invalidateReleasesCountCacheLocal();
   broadcastClusterInvalidation('pg-releases-count');
 }
 
 registerClusterInvalidator('pg-releases-count', () => {
-  cachedReleasesCounts.clear();
+  invalidateReleasesCountCacheLocal();
 });
 
 export async function fetchReleasesWorksCountFromPostgres(platformEnv?: any, kind?: string | null): Promise<number> {

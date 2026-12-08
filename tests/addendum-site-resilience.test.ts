@@ -111,7 +111,7 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
     vi.setSystemTime(new Date('2026-11-29T03:00:00Z'));
   });
 
-  it('bounds page-1 cache window to 5s (vs legacy 60s), deduplicates concurrent traffic, and invalidates immediately', async () => {
+  it('uses event-invalidated 60s safety-ceiling cache, never edge-caches stale HTML, deduplicates concurrent traffic, and invalidates immediately', async () => {
     let dbVersion = 1;
     let sqlQueries = 0;
     mocks.fetchPaginatedReleasesFromPostgres.mockImplementation(async () => {
@@ -136,11 +136,11 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
     const burst = await Promise.all(Array.from({ length: 10 }, () => loadLancamentos(makeEvent())));
     expect(sqlQueries).toBe(1);
     expect(burst[0].releases[0].workSlug).toBe('obra-v1');
-    expect(headersLog[0]['cache-control']).toBe('public, max-age=0, s-maxage=5, stale-while-revalidate=15');
+    expect(headersLog[0]['cache-control']).toBe('private, no-cache, max-age=0, must-revalidate');
     // Passes cacheTtlMs=0 to avoid double-stacking inner 15s LKG TTL on top of lancamentosCache
     expect(mocks.fetchPaginatedReleasesFromPostgres).toHaveBeenCalledWith(1, 24, 4, {}, null, 0);
 
-    // Chapter published in PG18 at t=+1s: reflected automatically once 5s TTL elapses without waiting 60s
+    // Within safety TTL window before explicit event arrives: served from RAM single-flight cache
     dbVersion = 2;
     vi.advanceTimersByTime(LANCAMENTOS_PAGE1_TTL_MS - 500);
     const stillCached = await loadLancamentos(makeEvent());

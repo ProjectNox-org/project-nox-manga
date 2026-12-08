@@ -1,12 +1,12 @@
 import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
 
 /**
- * Short-lived coordinated cache for `/lancamentos` SSR pages.
- * Keeps page 1 fresh (~5s max lag, matching `/api/releases`) while deduplicating
- * concurrent requests via single-flight so PostgreSQL query volume stays bounded.
+ * Event-invalidated coordinated cache for `/lancamentos` SSR pages.
+ * Safety TTL ceiling (60s) protects memory while DB publication events invalidate immediately (<5ms)
+ * via PG LISTEN/NOTIFY + cross-worker cluster IPC without stale wait.
  */
-export const LANCAMENTOS_PAGE1_TTL_MS = 5_000;
-export const LANCAMENTOS_DEEP_PAGE_TTL_MS = 20_000;
+export const LANCAMENTOS_PAGE1_TTL_MS = 60_000;
+export const LANCAMENTOS_DEEP_PAGE_TTL_MS = 60_000;
 const MAX_LANCAMENTOS_CACHE_ENTRIES = 24;
 
 type CacheEntry = { timestamp: number; generation: number; result: any };
@@ -52,15 +52,17 @@ export function getOrRunLancamentosFlight<T>(key: string, fetcher: (generation: 
   return pending;
 }
 
-export function invalidateLancamentosCache(): void {
+export function invalidateLancamentosCacheLocal(): void {
   cacheGeneration += 1;
   lancamentosCache.clear();
   lancamentosInFlight.clear();
+}
+
+export function invalidateLancamentosCache(): void {
+  invalidateLancamentosCacheLocal();
   broadcastClusterInvalidation('lancamentos');
 }
 
 registerClusterInvalidator('lancamentos', () => {
-  cacheGeneration += 1;
-  lancamentosCache.clear();
-  lancamentosInFlight.clear();
+  invalidateLancamentosCacheLocal();
 });
