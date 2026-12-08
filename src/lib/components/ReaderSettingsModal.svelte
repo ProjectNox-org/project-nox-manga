@@ -392,7 +392,7 @@
         {#if local.progressPosition !== 'off'}
           <div class="setting-row">
             <label class="setting-label">Informação da Barra</label>
-            <div class="grid-3-segmented">
+            <div class="grid-2-segmented">
               <button
                 type="button"
                 class="seg-btn"
@@ -460,7 +460,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.72);
-    z-index: 115;
+    z-index: calc(var(--z-modal, 2000) - 1);
   }
 
   .settings-sheet {
@@ -474,7 +474,7 @@
     background: #090a12;
     border-left: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: -8px 0 32px rgba(0, 0, 0, 0.85);
-    z-index: 120;
+    z-index: var(--z-modal, 2000);
     display: flex;
     flex-direction: column;
     color: #f1f5f9;
@@ -660,13 +660,7 @@
   .grid-2-segmented {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
-
-  .grid-3-segmented {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    gap: 8px;
   }
 
   .seg-btn {
@@ -975,9 +969,13 @@
       padding: 14px 16px calc(24px + env(safe-area-inset-bottom, 0px)) 16px;
     }
 
-    .grid-2-segmented .seg-btn,
-    .grid-3-segmented .seg-btn {
+    .grid-2-segmented {
+      gap: 8px;
+    }
+
+    .grid-2-segmented .seg-btn {
       min-height: 44px;
+      padding: 10px 8px;
     }
 
     .progress-pill-btn {

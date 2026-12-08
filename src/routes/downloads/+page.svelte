@@ -33,7 +33,8 @@
     X,
     Eye,
     CheckSquare,
-    Square
+    Square,
+    RotateCw
   } from '@lucide/svelte';
   import {
     getOfflineChapter,
@@ -49,6 +50,11 @@
     revokeOfflineChapterUrls,
     syncOfflineEvents,
     subscribeOfflineChanges,
+    cancelChapterDownload,
+    isDownloadActive,
+    registerDownloadController,
+    unregisterDownloadController,
+    saveChapterOffline,
     type OfflineChapter,
     type OfflinePage,
     type DownloadedWorkGroup,
@@ -64,6 +70,10 @@
   let sortOrder = $state<'asc' | 'desc'>('asc');
   let isOnline = $state(true);
   let selectedChapterIds = new SvelteSet<string>();
+  let retryingProgress = $state<Record<string, number>>({});
+  let retryErrorById = $state<Record<string, string>>({});
+  let activePolledIds = $state<Record<string, boolean>>({});
+  let readVersion = $state(0);
   let storageEstimate = $state<StorageQuotaEstimate>({
     usage: 0,
     quota: 0,
@@ -223,6 +233,7 @@
     if (clamped >= total && !offlineCompletionQueued) {
       offlineCompletionQueued = true;
       lastQueuedOfflinePage = total;
+      readVersion++;
       void queueOfflineEvent({
         type: 'CLAIM_XP',
         chapterId,
@@ -296,6 +307,139 @@
     }
     return list;
   });
+
+  function isOfflineChapterRead(chapter: OfflineChapter): boolean {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      const saved = Number(localStorage.getItem(`nox_prog_${chapter.chapterId}`) || 0);
+      const total = Math.max(1, chapter.totalPages || chapter.pages?.length || 1);
+      return Number.isFinite(saved) && saved >= total;
+    } catch {
+      return false;
+    }
+  }
+
+  function findNextUnreadChapter(work: DownloadedWorkGroup): { chapter: OfflineChapter; allRead: boolean } | null {
+    void readVersion;
+    const chapters = work.chapters || [];
+    if (!chapters.length) return null;
+    let lastReadIdx = -1;
+    for (let i = 0; i < chapters.length; i++) {
+      if (isOfflineChapterRead(chapters[i])) lastReadIdx = i;
+    }
+    if (lastReadIdx >= 0) {
+      for (let i = lastReadIdx + 1; i < chapters.length; i++) {
+        if (!isOfflineChapterRead(chapters[i])) return { chapter: chapters[i], allRead: false };
+      }
+      for (let i = 0; i < lastReadIdx; i++) {
+        if (!isOfflineChapterRead(chapters[i])) return { chapter: chapters[i], allRead: false };
+      }
+      return { chapter: chapters[chapters.length - 1], allRead: true };
+    }
+    return { chapter: chapters[0], allRead: false };
+  }
+
+  let selectedWorkNextUnread = $derived(selectedWork ? findNextUnreadChapter(selectedWork) : null);
+
+  let globalNextUnread = $derived.by(() => {
+    void readVersion;
+    for (const work of groupedWorks) {
+      const target = findNextUnreadChapter(work);
+      if (target && !target.allRead) {
+        return { work, ...target };
+      }
+    }
+    if (groupedWorks.length > 0) {
+      const firstWork = groupedWorks[0];
+      const target = findNextUnreadChapter(firstWork);
+      if (target) return { work: firstWork, ...target };
+    }
+    return null;
+  });
+
+  function syncActiveDownloadStates() {
+    const next: Record<string, boolean> = {};
+    for (const ch of allChapters) {
+      if (isDownloadActive(ch.chapterId)) {
+        next[ch.chapterId] = true;
+      }
+    }
+    for (const id of Object.keys(retryingProgress)) {
+      if (isDownloadActive(id)) {
+        next[id] = true;
+      }
+    }
+    activePolledIds = next;
+  }
+
+  function handleCancelActiveDownload(chapterId: string, label?: string) {
+    cancelChapterDownload(chapterId);
+    const nextProgress = { ...retryingProgress };
+    delete nextProgress[chapterId];
+    retryingProgress = nextProgress;
+    const nextPolled = { ...activePolledIds };
+    delete nextPolled[chapterId];
+    activePolledIds = nextPolled;
+    showToast(label ? `Download do capítulo ${label} cancelado.` : 'Download cancelado.', 'info');
+  }
+
+  async function handleRetryChapterDownload(chapter: OfflineChapter, work: DownloadedWorkGroup) {
+    if (isDownloadActive(chapter.chapterId) || retryingProgress[chapter.chapterId] !== undefined) {
+      return;
+    }
+    const chLabel = chapterDisplayNumber({ number: chapter.number, title: chapter.title });
+    const controller = new AbortController();
+    registerDownloadController(chapter.chapterId, controller);
+
+    const nextErrs = { ...retryErrorById };
+    delete nextErrs[chapter.chapterId];
+    retryErrorById = nextErrs;
+    retryingProgress = { ...retryingProgress, [chapter.chapterId]: 0 };
+
+    try {
+      const res = await fetch(`/api/chapters/${chapter.chapterId}/pages`, { signal: controller.signal });
+      if (!res.ok) throw new Error(`Falha HTTP ${res.status}`);
+      const payload = await res.json();
+      if (!payload?.pages?.length) throw new Error('Capítulo sem páginas disponíveis.');
+
+      await saveChapterOffline(
+        {
+          id: chapter.chapterId,
+          work_id: work.workId,
+          number: chapter.number,
+          title: chapter.title
+        },
+        {
+          title: work.workTitle,
+          slug: work.workSlug,
+          cover_id: work.coverId
+        },
+        payload.pages,
+        (loaded, total) => {
+          const pct = Math.max(0, Math.min(100, Math.round((loaded / Math.max(1, total)) * 100)));
+          retryingProgress = { ...retryingProgress, [chapter.chapterId]: pct };
+        },
+        controller.signal
+      );
+
+      showToast(`Capítulo ${chLabel} baixado novamente com sucesso!`);
+      await loadDownloadsData();
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        showToast(`Download do capítulo ${chLabel} cancelado.`, 'info');
+      } else {
+        const msg = err?.message || 'Erro ao baixar novamente.';
+        retryErrorById = { ...retryErrorById, [chapter.chapterId]: msg };
+        showToast(`Falha ao baixar Capítulo ${chLabel}: ${msg}`, 'error');
+      }
+    } finally {
+      unregisterDownloadController(chapter.chapterId);
+      const copy = { ...retryingProgress };
+      delete copy[chapter.chapterId];
+      retryingProgress = copy;
+      syncActiveDownloadStates();
+    }
+  }
 
   async function loadDownloadsData() {
     try {
@@ -880,6 +1024,7 @@
 
   let unsubscribeOfflineSync: (() => void) | null = null;
   let unsubscribeReaderSettingsSync: (() => void) | null = null;
+  let activeDownloadPollTimer: ReturnType<typeof setInterval> | null = null;
 
   onMount(() => {
     isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -892,17 +1037,21 @@
     window.addEventListener('scroll', handleOfflineWindowScroll, { passive: true });
     document.addEventListener('fullscreenchange', handleFullscreenChange);
 
-    loadDownloadsData();
+    loadDownloadsData().then(() => syncActiveDownloadStates());
     if (isOnline) {
       void syncOfflineEvents();
     }
+
+    activeDownloadPollTimer = setInterval(() => {
+      syncActiveDownloadStates();
+    }, 1000);
 
     unsubscribeOfflineSync = subscribeOfflineChanges(() => {
       if (offlineReaderChapter) {
         needsLibraryRefreshOnClose = true;
         return;
       }
-      loadDownloadsData();
+      loadDownloadsData().then(() => syncActiveDownloadStates());
     });
     unsubscribeReaderSettingsSync = subscribeReaderSettings((next) => {
       readerSettings = next;
@@ -911,6 +1060,10 @@
 
   onDestroy(() => {
     setOfflineReaderActive(false);
+    if (activeDownloadPollTimer) {
+      clearInterval(activeDownloadPollTimer);
+      activeDownloadPollTimer = null;
+    }
     if (readerHideTimer) {
       clearTimeout(readerHideTimer);
       readerHideTimer = null;
@@ -1062,6 +1215,20 @@
           <span class="toolbar-heading">Obras com Capítulos Baixados</span>
           <span class="toolbar-count">({groupedWorks.length})</span>
         </div>
+
+        {#if globalNextUnread}
+          <button
+            type="button"
+            class="btn-read-offline-mode"
+            onclick={() => handleOpenOfflineReader(globalNextUnread.chapter, globalNextUnread.work)}
+            title="Continuar leitura offline no próximo capítulo não lido"
+          >
+            <BookOpen size={14} />
+            <span>
+              {globalNextUnread.allRead ? 'Reler último' : 'Próximo não lido'} · {globalNextUnread.work.workTitle} (Cap. {chapterDisplayNumber({ number: globalNextUnread.chapter.number, title: globalNextUnread.chapter.title })})
+            </span>
+          </button>
+        {/if}
       </div>
 
       <div class="works-grid">
@@ -1177,6 +1344,19 @@
             <h2 class="hero-title">{selectedWork.workTitle}</h2>
 
             <div class="hero-actions-row">
+              {#if selectedWorkNextUnread}
+                <button
+                  type="button"
+                  class="btn-read-offline-mode"
+                  onclick={() => handleOpenOfflineReader(selectedWorkNextUnread.chapter, selectedWork!)}
+                >
+                  <BookOpen size={15} />
+                  <span>
+                    {selectedWorkNextUnread.allRead ? 'Reler último' : 'Próximo não lido'} · Cap. {chapterDisplayNumber({ number: selectedWorkNextUnread.chapter.number, title: selectedWorkNextUnread.chapter.title })}
+                  </span>
+                </button>
+              {/if}
+
               {#if selectedWork.workSlug}
                 <a
                   href="/obra/{selectedWork.workSlug}"
@@ -1251,6 +1431,8 @@
         <div class="chapters-list">
           {#each sortedChaptersForSelectedWork as chapter (chapter.chapterId)}
             {@const isComplete = chapter.pages && chapter.pages.length > 0 && chapter.pages.every((p) => !!p.blobUrl)}
+            {@const isDownloadingNow = isDownloadActive(chapter.chapterId) || Boolean(activePolledIds[chapter.chapterId]) || retryingProgress[chapter.chapterId] !== undefined}
+            {@const hasRetryError = Boolean(retryErrorById[chapter.chapterId])}
             {@const isChecked = selectedChapterIds.has(chapter.chapterId)}
             {@const chDisplay = chapterDisplayNumber({ number: chapter.number, title: chapter.title })}
             {@const chReaderHref = chapterReaderHref(
@@ -1303,6 +1485,28 @@
 
               <!-- Chapter Actions -->
               <div class="chapter-actions-group">
+                {#if isDownloadingNow}
+                  <button
+                    type="button"
+                    class="btn-cancel-download"
+                    title="Cancelar download em andamento"
+                    onclick={() => handleCancelActiveDownload(chapter.chapterId, chDisplay)}
+                  >
+                    <X size={14} />
+                    <span>Cancelar ({retryingProgress[chapter.chapterId] ?? 0}%)</span>
+                  </button>
+                {:else if !isComplete || hasRetryError}
+                  <button
+                    type="button"
+                    class="btn-retry-download"
+                    title="Tentar baixar este capítulo novamente"
+                    onclick={() => handleRetryChapterDownload(chapter, selectedWork!)}
+                  >
+                    <RotateCw size={14} />
+                    <span>Tentar novamente</span>
+                  </button>
+                {/if}
+
                 <!-- Direct Offline Reader Button -->
                 <button
                   type="button"
@@ -2670,6 +2874,41 @@
   .btn-read-offline-mode:hover {
     transform: translateY(-1px);
     box-shadow: 0 4px 16px rgba(124, 58, 237, 0.5);
+  }
+
+  .btn-cancel-download,
+  .btn-retry-download {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .btn-cancel-download {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    color: #fca5a5;
+  }
+
+  .btn-cancel-download:hover {
+    background: rgba(239, 68, 68, 0.25);
+    color: #ffffff;
+  }
+
+  .btn-retry-download {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.42);
+    color: #fde68a;
+  }
+
+  .btn-retry-download:hover {
+    background: rgba(245, 158, 11, 0.26);
+    color: #ffffff;
   }
 
   .btn-read-online {

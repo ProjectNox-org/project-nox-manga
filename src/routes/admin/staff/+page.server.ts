@@ -8,12 +8,24 @@ import {
 import { executePostgresSql } from '$lib/server/postgres';
 import type { PageServerLoad, Actions } from './$types';
 
+interface StaffMemberRow {
+  userId: string;
+  role: 'ADMIN' | 'MODERATOR' | 'STAFF_SITE';
+  suspended: boolean;
+  updatedAt: string | null;
+  username: string;
+  displayName: string;
+  avatarId: string | null;
+  xp: number;
+  createdAt: string | null;
+}
+
 export const load: PageServerLoad = async ({ locals, platform }: any) => {
   if (!locals.user) throw redirect(303, '/entrar?redirect=/admin/staff');
   // team list (ids, roles, XP) is member management: Líder/Moderador only, same as the sidebar link
   if (!canManageTeamRoles(locals.role)) throw error(403, 'Acesso restrito a Líder e Moderador.');
 
-  const staffList = await withSingleFlightCache(adminStaffCache, adminStaffFlights, 'staff_list', 30_000, async () => {
+  const staffList: StaffMemberRow[] = await withSingleFlightCache(adminStaffCache, adminStaffFlights, 'staff_list', 30_000, async (): Promise<StaffMemberRow[]> => {
     try {
       const res = await executePostgresSql(
         `SELECT ar.user_id, ar.role, ar.suspended,

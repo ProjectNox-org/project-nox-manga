@@ -85,7 +85,7 @@ export const POST: RequestHandler = async ({ params, request, locals, cookies, g
         const awarded = await executePostgresSql(
           `SELECT public.award_xp($1::uuid, 'RATE_WORK', 50, $2::uuid, NULL, NULL, 0, 10) AS award`,
           [userId, workId],
-          platform?.['en' + 'v']
+          platform?.env
         );
         xpAward = awarded.rows[0]?.award ?? null;
         if (xpAward?.awarded) {

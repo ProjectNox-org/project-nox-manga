@@ -375,9 +375,9 @@ describe('Project Nox — Adversarial Reader Consumption & Resource Matrix', () 
       const { readFileSync } = await import('node:fs');
       const readerServerCode = readFileSync('src/routes/ler/[id]/+page.server.ts', 'utf8');
 
-      // 1. Link header preload restrito às 2 primeiras páginas
+      // 1. Link header preload das 4 primeiras páginas
       expect(readerServerCode).toContain('firstPagePreloadHeader');
-      expect(readerServerCode).toContain('.slice(0, 2)');
+      expect(readerServerCode).toContain('.slice(0, 4)');
       expect(readerServerCode).toContain('rel=preload; as=image; fetchpriority=high');
 
       // 2. Cache-Control diferenciado: público para obras gerais, estritamente private no-store para adult 18

@@ -919,7 +919,6 @@ export async function purgeMediaVariants(
       purgePromise = cache.purge({ tags: [tagToPurge], pathPrefixes: [prefixToPurge] });
     } else {
       // Attempt dynamic import in runtime environments supporting cloudflare:workers
-      // @ts-expect-error - optional cloudflare module available in Workers runtime
       const cw = await import('cloudflare:workers').catch(() => null);
       if (cw?.cache && typeof cw.cache.purge === 'function') {
         purgePromise = cw.cache.purge({ tags: [tagToPurge], pathPrefixes: [prefixToPurge] });

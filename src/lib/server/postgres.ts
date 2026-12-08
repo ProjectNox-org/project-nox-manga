@@ -204,12 +204,12 @@ export async function withPostgresLkg<T>(
         `[DATA_PLANE] DATA_SOURCE=POSTGRES DATA_STATE=DEGRADED op=${op} dur=${dur}ms error=${err?.message || err}`
       );
       return fallbackDefault;
-    } finally {
-      if (activeLkgFlights.get(op)?.promise === run) {
-        activeLkgFlights.delete(op);
-      }
     }
-  })();
+  })().finally(() => {
+    if (activeLkgFlights.get(op)?.promise === run) {
+      activeLkgFlights.delete(op);
+    }
+  });
 
   if (cacheTtlMs > 0 && !isTestEnv) {
     activeLkgFlights.set(op, { promise: run, startedAt: Date.now(), supersede: () => { superseded = true; } });
@@ -1001,7 +1001,7 @@ export async function fetchHomeBundleFromPostgres(
         homeWorks: (row?.home_works || []) as PostgresWork[],
         mostRead: (row?.most_read || []) as PostgresWork[],
         recentReleases: (row?.recent_releases || []) as PostgresReleaseRow[],
-        isDegraded: false
+        isDegraded: false as boolean
       };
     },
     { homeWorks: [], mostRead: [], recentReleases: [], isDegraded: true },
@@ -1545,17 +1545,18 @@ export async function fetchFullWorkPageFromPostgres(
   );
 
   if (!base || !base.work) return null;
+  const workId = base.work.id;
 
   // 2. Targeted micro-query for personal user rating if session or visitor identifier present and work has ratings
   let personalUserRating: number | null = null;
   if ((visitorId || userId) && (base.rating?.count ?? 0) > 0) {
     try {
       const uRes = await withPostgresLkg(
-        `work_user_rating_${base.work.id}_${userId || visitorId}`,
+        `work_user_rating_${workId}_${userId || visitorId}`,
         () =>
           executePostgresSql<{ rating: number }>(
             `SELECT rating FROM public.work_ratings WHERE work_id = $1::uuid AND (visitor_id = $2 OR (user_id = $3::uuid AND $3 IS NOT NULL)) LIMIT 1`,
-            [base.work.id, visitorId || '', userId || null],
+            [workId, visitorId || '', userId || null],
             platformEnv
           ),
         { rows: [], rowCount: 0 },

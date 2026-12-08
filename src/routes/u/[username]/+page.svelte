@@ -58,11 +58,22 @@
   // Active public profile tab (Favoritos is always the default landing tab)
   let activeTab = $state<'favorites' | 'reading' | 'achievements' | 'cosmetics' | 'teams'>('favorites');
   let cosmeticFilter = $state<string>('ALL');
+  let scanPrivacyShow = $state(data.member.privacy_show_scans ?? true);
+  let scanPrivacyMode = $state(data.member.privacy_scan_mode ?? 'PRIMARY');
+  let lastScanPrivacyKey = $state('');
 
   $effect(() => {
     isFollowing = data.isFollowing ?? false;
     followersCount = data.followersCount ?? 0;
     followingCount = data.followingCount ?? 0;
+  });
+
+  $effect(() => {
+    const key = `${data.member.privacy_show_scans ?? true}|${data.member.privacy_scan_mode ?? 'PRIMARY'}`;
+    if (key === lastScanPrivacyKey) return;
+    lastScanPrivacyKey = key;
+    scanPrivacyShow = data.member.privacy_show_scans ?? true;
+    scanPrivacyMode = data.member.privacy_scan_mode ?? 'PRIMARY';
   });
 
   function openConnections(tab: 'followers' | 'following') {
@@ -266,10 +277,11 @@
       <div class="profile-banner-wrap">
         {#if data.member.banner_id}
           <img
-            src="/media/{data.member.banner_id}"
+            src="/media/{data.member.banner_id}?w=960"
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
-            use:gifPerf
+            decoding="async"
+            use:gifPerf={{ enabled: true, pauseOnScroll: true }}
             style={(data.member.banner_crop as any) ? `object-position: ${(data.member.banner_crop as any).x ?? 50}% ${(data.member.banner_crop as any).y ?? 50}%; transform: scale(${(data.member.banner_crop as any).zoom ?? 1});` : ''}
           />
         {:else if data.cosmetic_banner?.asset_url}
@@ -277,7 +289,8 @@
             src={data.cosmetic_banner.asset_url}
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
-            use:gifPerf
+            decoding="async"
+            use:gifPerf={{ enabled: true, pauseOnScroll: true }}
             style={getCosmeticImageStyle(data.cosmetic_banner.framing, 'cover')}
           />
         {:else if data.cosmetic_banner?.background}
@@ -961,12 +974,27 @@
                   </div>
                 </div>
 
-                <form method="POST" action="?/toggleScanPrivacy" use:enhance class="privacy-actions-form">
+                <form
+                  method="POST"
+                  action="?/toggleScanPrivacy"
+                  use:enhance={() => {
+                    lastScanPrivacyKey = `${scanPrivacyShow}|${scanPrivacyMode}`;
+                    return async ({ result, update }) => {
+                      if (result.type === 'success') {
+                        await update({ reset: false, invalidateAll: true });
+                      } else {
+                        lastScanPrivacyKey = '';
+                        await update({ reset: false, invalidateAll: false });
+                      }
+                    };
+                  }}
+                  class="privacy-actions-form"
+                >
                   <label class="privacy-checkbox-label">
                     <input
                       type="checkbox"
                       name="show_scans"
-                      checked={data.member.privacy_show_scans ?? true}
+                      bind:checked={scanPrivacyShow}
                       onchange={(e) => (e.currentTarget.form as HTMLFormElement).requestSubmit()}
                     />
                     <span>Exibir emblemas de equipes</span>
@@ -974,7 +1002,7 @@
 
                   <select
                     name="mode"
-                    value={data.member.privacy_scan_mode ?? 'PRIMARY'}
+                    bind:value={scanPrivacyMode}
                     class="privacy-select-field"
                     onchange={(e) => (e.currentTarget.form as HTMLFormElement).requestSubmit()}
                   >
@@ -1141,6 +1169,7 @@
     background: #141724;
     overflow: hidden;
     contain: layout paint;
+    isolation: isolate;
   }
 
   .profile-banner-img {
@@ -1148,7 +1177,8 @@
     height: 100%;
     object-fit: cover;
     display: block;
-    contain: paint;
+    contain: layout paint;
+    isolation: isolate;
   }
 
   .banner-scrim {

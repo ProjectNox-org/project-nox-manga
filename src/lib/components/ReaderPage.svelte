@@ -73,9 +73,13 @@
   let broken = $state(false);
   let ignoreBlob = $state(false);
   let retry = $state(0);
+  let measuredWidth = $state(0);
+  let measuredHeight = $state(0);
 
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
+  const effectiveWidth = $derived(page.width || measuredWidth || 0);
+  const effectiveHeight = $derived(page.height || measuredHeight || 0);
   const imageSrc = $derived(
     !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`
   );
@@ -124,8 +128,9 @@
     const handleLoad = () => {
       loaded = true;
       broken = false;
-      if ('decode' in node) {
-        void node.decode().catch(() => {});
+      if (node.naturalWidth > 0 && node.naturalHeight > 0) {
+        if (!page.width) measuredWidth = node.naturalWidth;
+        if (!page.height) measuredHeight = node.naturalHeight;
       }
       onImgLoad?.(page.media_id, page.position, node);
       onSeen(page.position, visibleNow);
@@ -174,14 +179,14 @@
   bind:this={root}
   id="pagina-{page.position}"
   class="reader-page"
-  style="aspect-ratio:{page.width && page.height ? `${page.width}/${page.height}` : '2/3'};{page.width && page.height ? '' : ' min-height: 350px;'}"
+  style="aspect-ratio:{effectiveWidth && effectiveHeight ? `${effectiveWidth}/${effectiveHeight}` : '2/3'};{effectiveWidth && effectiveHeight ? '' : ' min-height: 350px;'}"
 >
   {#if canRenderImg}<img
       use:setupPageImg={retry}
       src={imageSrc}
       alt="Página {page.position}"
-      width={page.width || 800}
-      height={page.height || 1200}
+      width={effectiveWidth || 800}
+      height={effectiveHeight || 1200}
       decoding="async"
       fetchpriority={eager ? 'high' : 'auto'}
     />{/if}
@@ -205,6 +210,11 @@
     width: 100%;
     position: relative;
     background: #121217;
+    contain: layout style paint;
+  }
+  :global(.webtoon-stack) .reader-page {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 1200px;
   }
   .reader-page img {
     width: 100%;

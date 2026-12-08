@@ -6,7 +6,8 @@
     ArrowRight,
     Check,
     AlertCircle,
-    CheckCheck
+    CheckCheck,
+    Trash2
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { sanitizeSafeHttpUrl } from '$lib/scan-deadlines';
@@ -40,8 +41,11 @@
 
   let selectedFilter = $state<'ALL' | 'ATTENTION' | 'UPDATES'>('ALL');
   let locallyReadIds = $state<Record<string, boolean>>({});
+  let locallyDeletedIds = $state<Record<string, boolean>>({});
   let busyNotifId = $state<string | null>(null);
   let markingAll = $state(false);
+  let clearingMode = $state<'read' | 'unread' | 'all' | null>(null);
+  let confirmClearMode = $state<'read' | 'unread' | 'all' | null>(null);
   let readError = $state('');
 
   function isSafeDeepLink(rawLink?: string | null): string | null {
@@ -51,9 +55,89 @@
     return sanitizeSafeHttpUrl(trimmed);
   }
 
-  let unreadNotifications = $derived(
-    (notifications || []).filter((n: any) => !n.is_read && !locallyReadIds[n.id])
+  let visibleNotifications = $derived(
+    (notifications || []).filter((n: any) => !locallyDeletedIds[n.id])
   );
+
+  let unreadNotifications = $derived(
+    visibleNotifications.filter((n: any) => !n.is_read && !locallyReadIds[n.id])
+  );
+
+  let readNotifications = $derived(
+    visibleNotifications.filter((n: any) => Boolean(n.is_read || locallyReadIds[n.id]))
+  );
+
+  function emitScanNotifSync(nextUnread: number, target: string, bcType: 'SCAN_NOTIF_READ' | 'SCAN_NOTIF_CLEARED') {
+    onUnreadCountChange(nextUnread);
+    onNotificationsRead(target);
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('nox_notifications');
+        bc.postMessage({ type: bcType, scanId, target, unreadCount: nextUnread });
+        bc.close();
+      }
+    } catch {
+      // ignore BroadcastChannel failures in restricted contexts
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('nox:scan-notifications-updated', { detail: { scanId, unreadCount: nextUnread } }));
+    }
+  }
+
+  async function clearScanNotifications(mode: 'one' | 'read' | 'unread' | 'all', notificationId?: string) {
+    if (!scanId) return;
+    if (mode === 'one' && !notificationId) return;
+
+    readError = '';
+    if (mode === 'one' && notificationId) {
+      busyNotifId = notificationId;
+    } else if (mode !== 'one') {
+      clearingMode = mode;
+    }
+
+    try {
+      const res = await fetch('/api/scan/notifications/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ scanId, mode, ...(notificationId ? { notificationId } : {}) })
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.ok) {
+        readError = resData?.error || 'Não foi possível limpar notificações.';
+        return;
+      }
+
+      const nextDeleted: Record<string, boolean> = { ...locallyDeletedIds };
+      if (mode === 'one' && notificationId) {
+        nextDeleted[notificationId] = true;
+      } else if (mode === 'read') {
+        for (const n of readNotifications) {
+          if (n?.id) nextDeleted[n.id] = true;
+        }
+      } else if (mode === 'unread') {
+        for (const n of unreadNotifications) {
+          if (n?.id) nextDeleted[n.id] = true;
+        }
+      } else if (mode === 'all') {
+        for (const n of visibleNotifications) {
+          if (n?.id) nextDeleted[n.id] = true;
+        }
+      }
+      locallyDeletedIds = nextDeleted;
+
+      const remainingUnread = visibleNotifications.filter(
+        (n: any) => !nextDeleted[n.id] && !n.is_read && !locallyReadIds[n.id]
+      ).length;
+      const nextUnread = typeof resData.unreadCount === 'number' ? resData.unreadCount : remainingUnread;
+      emitScanNotifSync(nextUnread, notificationId || mode.toUpperCase(), 'SCAN_NOTIF_CLEARED');
+    } catch {
+      readError = 'Falha de rede ao limpar notificações.';
+    } finally {
+      busyNotifId = null;
+      clearingMode = null;
+      confirmClearMode = null;
+    }
+  }
 
   async function markNotificationRead(notificationId?: string) {
     if (!scanId) return;
@@ -88,21 +172,8 @@
       }
       const nextUnread = typeof resData.unreadCount === 'number'
         ? resData.unreadCount
-        : (notifications || []).filter((n: any) => !n.is_read && !locallyReadIds[n.id]).length;
-      onUnreadCountChange(nextUnread);
-      onNotificationsRead(notificationId || 'ALL');
-      try {
-        if (typeof BroadcastChannel !== 'undefined') {
-          const bc = new BroadcastChannel('nox_notifications');
-          bc.postMessage({ type: 'SCAN_NOTIF_READ', scanId, target: notificationId || 'ALL', unreadCount: nextUnread });
-          bc.close();
-        }
-      } catch {
-        // ignore BroadcastChannel failures in restricted contexts
-      }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('nox:scan-notifications-updated', { detail: { scanId, unreadCount: nextUnread } }));
-      }
+        : visibleNotifications.filter((n: any) => !n.is_read && !locallyReadIds[n.id]).length;
+      emitScanNotifSync(nextUnread, notificationId || 'ALL', 'SCAN_NOTIF_READ');
     } catch {
       readError = 'Falha de rede ao atualizar notificações.';
     } finally {
@@ -213,9 +284,10 @@
   // Other updates: completed tasks, read notices
   let updateItems = $derived(() => {
     const list: any[] = [];
-    for (const notif of notifications.filter((n: any) => n.is_read || locallyReadIds[n.id])) {
+    for (const notif of readNotifications) {
       list.push({
         id: `notif-update-${notif.id}`,
+        notificationId: notif.id,
         title: notif.title,
         desc: notif.body,
         date: notif.created_at,
@@ -249,17 +321,51 @@
       </div>
     </div>
 
-    {#if scanId && unreadNotifications.length > 0}
-      <button
-        type="button"
-        class="btn-mark-all-read"
-        disabled={markingAll}
-        onclick={() => markNotificationRead()}
-      >
-        <CheckCheck size={14} />
-        <span>{markingAll ? 'Marcando...' : `Marcar todas (${unreadNotifications.length})`}</span>
-      </button>
-    {/if}
+    <div class="inbox-header-actions">
+      {#if scanId && unreadNotifications.length > 0}
+        <button
+          type="button"
+          class="btn-mark-all-read"
+          disabled={markingAll || Boolean(clearingMode)}
+          onclick={() => markNotificationRead()}
+        >
+          <CheckCheck size={14} />
+          <span>{markingAll ? 'Marcando...' : `Marcar todas (${unreadNotifications.length})`}</span>
+        </button>
+      {/if}
+
+      {#if scanId && visibleNotifications.length > 0}
+        <div class="inbox-clear-group" role="group" aria-label="Limpar notificações pessoais">
+          <button
+            type="button"
+            class="btn-clear-notifs"
+            disabled={readNotifications.length === 0 || Boolean(clearingMode) || markingAll}
+            onclick={() => (confirmClearMode = 'read')}
+          >
+            <Trash2 size={13} />
+            <span>Limpar lidas ({readNotifications.length})</span>
+          </button>
+          <button
+            type="button"
+            class="btn-clear-notifs"
+            disabled={unreadNotifications.length === 0 || Boolean(clearingMode) || markingAll}
+            onclick={() => (confirmClearMode = 'unread')}
+          >
+            <Trash2 size={13} />
+            <span>Limpar não lidas ({unreadNotifications.length})</span>
+          </button>
+          <button
+            type="button"
+            class="btn-clear-notifs danger"
+            disabled={visibleNotifications.length === 0 || Boolean(clearingMode) || markingAll}
+            onclick={() => (confirmClearMode = 'all')}
+          >
+            <Trash2 size={13} />
+            <span>Limpar todas ({visibleNotifications.length})</span>
+          </button>
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="inbox-toolbar-row">
@@ -353,11 +459,21 @@
                     <button
                       type="button"
                       class="btn-mark-one-read"
-                      disabled={busyNotifId === item.notificationId || markingAll}
+                      disabled={busyNotifId === item.notificationId || markingAll || Boolean(clearingMode)}
                       onclick={() => markNotificationRead(item.notificationId)}
                     >
                       <Check size={13} />
                       <span>{busyNotifId === item.notificationId ? 'Salvando...' : 'Marcar lida'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-delete-one-notif"
+                      title="Excluir notificação pessoal"
+                      aria-label="Excluir notificação"
+                      disabled={busyNotifId === item.notificationId || markingAll || Boolean(clearingMode)}
+                      onclick={() => clearScanNotifications('one', item.notificationId)}
+                    >
+                      <Trash2 size={13} />
                     </button>
                   {/if}
                 </div>
@@ -388,7 +504,21 @@
                 <div class="update-content">
                   <div class="update-header">
                     <span class="update-title">{item.title}</span>
-                    <span class="update-time">{new Date(item.date).toLocaleDateString('pt-BR')}</span>
+                    <div class="update-header-right">
+                      <span class="update-time">{new Date(item.date).toLocaleDateString('pt-BR')}</span>
+                      {#if scanId && item.notificationId}
+                        <button
+                          type="button"
+                          class="btn-delete-one-notif compact"
+                          title="Excluir notificação"
+                          aria-label="Excluir notificação"
+                          disabled={busyNotifId === item.notificationId || Boolean(clearingMode)}
+                          onclick={() => clearScanNotifications('one', item.notificationId)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      {/if}
+                    </div>
                   </div>
                   <p class="update-desc">{item.desc}</p>
                 </div>
@@ -399,6 +529,59 @@
       </section>
     {/if}
   </div>
+
+  {#if confirmClearMode}
+    <div
+      class="inbox-clear-backdrop"
+      role="presentation"
+      onclick={() => (confirmClearMode = null)}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') confirmClearMode = null;
+      }}
+    >
+      <div
+        class="inbox-clear-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inbox-clear-title"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => {
+          if (e.key === 'Escape') confirmClearMode = null;
+        }}
+      >
+        <h3 id="inbox-clear-title" class="inbox-clear-title">
+          {#if confirmClearMode === 'read'}
+            Limpar {readNotifications.length} notificações lidas?
+          {:else if confirmClearMode === 'unread'}
+            Limpar {unreadNotifications.length} notificações não lidas?
+          {:else}
+            Limpar todas as {visibleNotifications.length} notificações pessoais?
+          {/if}
+        </h3>
+        <p class="inbox-clear-desc">
+          Apenas suas notificações pessoais desta Scan serão removidas. Tarefas, capítulos e pendências operacionais da equipe permanecem intactos.
+        </p>
+        <div class="inbox-clear-actions">
+          <button
+            type="button"
+            class="btn-inbox-cancel"
+            onclick={() => (confirmClearMode = null)}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            class="btn-inbox-confirm"
+            disabled={Boolean(clearingMode)}
+            onclick={() => confirmClearMode && clearScanNotifications(confirmClearMode)}
+          >
+            {clearingMode ? 'Limpando...' : 'Confirmar limpeza'}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -753,6 +936,156 @@
   .btn-mark-one-read:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  .inbox-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .inbox-clear-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .btn-clear-notifs {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.42rem 0.72rem;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    min-height: 36px;
+  }
+
+  .btn-clear-notifs:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+
+  .btn-clear-notifs.danger {
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+  }
+
+  .btn-clear-notifs.danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.16);
+    border-color: rgba(239, 68, 68, 0.55);
+  }
+
+  .btn-clear-notifs:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .btn-delete-one-notif {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0.25rem 0.45rem;
+    border-radius: 6px;
+    border: 1px solid rgba(239, 68, 68, 0.28);
+    background: rgba(239, 68, 68, 0.08);
+    color: #fca5a5;
+    cursor: pointer;
+  }
+
+  .btn-delete-one-notif.compact {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0.15rem 0.3rem;
+  }
+
+  .btn-delete-one-notif:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.85);
+    border-color: #ef4444;
+    color: #ffffff;
+  }
+
+  .btn-delete-one-notif:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .update-header-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .inbox-clear-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(4, 6, 12, 0.78);
+    backdrop-filter: blur(5px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+  }
+
+  .inbox-clear-modal {
+    width: 100%;
+    max-width: 410px;
+    background: #10121b;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    padding: 1.35rem;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.65);
+  }
+
+  .inbox-clear-title {
+    margin: 0 0 0.5rem;
+    font-size: 1rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .inbox-clear-desc {
+    margin: 0 0 1.2rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    color: #94a3b8;
+  }
+
+  .inbox-clear-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+
+  .btn-inbox-cancel,
+  .btn-inbox-confirm {
+    min-height: 38px;
+    padding: 0.45rem 0.95rem;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-inbox-cancel {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
+  }
+
+  .btn-inbox-confirm {
+    background: #dc2626;
+    border: 1px solid #ef4444;
+    color: #ffffff;
   }
 
   @media (max-width: 640px) {

@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   writeVaultBuffer: vi.fn(async () => ({ byteSize: 128, sha256: 'abc' })),
   deleteVaultObject: vi.fn(async () => {}),
   validateAttachmentFile: vi.fn(async () => ({ ok: true, resolvedMime: 'image/png', message: '', code: '' })),
-  dispatchScanMentions: vi.fn(async () => ({ count: 0, notifiedUserIds: [] })),
+  dispatchScanMentions: vi.fn(async (_payload?: { deepLink?: string; [key: string]: any }) => ({ count: 0, notifiedUserIds: [] })),
   createScanNotification: vi.fn(async () => ({ created: true })),
   resolveScanSlugById: vi.fn(async () => ({ id: 'scan-1', slug: 'project-nox' }))
 }));
@@ -269,7 +269,7 @@ describe('Phase 1 security: private channel attachment isolation + reactMessage/
     } as any);
     expect(rOk.success).toBe(true);
     expect(mocks.dispatchScanMentions).toHaveBeenCalledTimes(1);
-    expect(mocks.dispatchScanMentions.mock.calls[0][0].deepLink).toBe(
+    expect(mocks.dispatchScanMentions.mock.calls[0]?.[0]?.deepLink).toBe(
       `/scan/project-nox?tab=chat&channelId=${CH_ID}&messageId=${MSG_ID}#msg-${MSG_ID}`
     );
   });

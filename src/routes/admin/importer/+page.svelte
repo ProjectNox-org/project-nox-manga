@@ -90,6 +90,10 @@
         ? data.activePrioritiesCount
         : (data.staffRequests || []).filter((r: any) => ACTIVE_PRIORITY_STATUSES.has(r.status)).length
   );
+  // Real gaps come from Importer V3 lite tasks; loaded only when the tab is opened (heavy query).
+  let liteGaps = $state<any>(null);
+  let liteGapsError = $state('');
+  let liteGapsLoading = $state(false);
   const worksWithGapsCount = $derived(
     liteGaps?.worksWithGaps ?? data.gapsMeta?.worksWithGaps ?? 0
   );
@@ -102,10 +106,6 @@
   );
   let snapshotRefreshing = $state(false);
   let pendingForceRefresh = false;
-  // Real gaps come from Importer V3 lite tasks; loaded only when the tab is opened (heavy query).
-  let liteGaps = $state<any>(null);
-  let liteGapsError = $state('');
-  let liteGapsLoading = $state(false);
   async function loadLiteGaps() {
     liteGapsLoading = true;
     liteGapsError = '';

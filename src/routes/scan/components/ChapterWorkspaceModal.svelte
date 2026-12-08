@@ -7,15 +7,9 @@
     AlertCircle,
     AlertTriangle,
     Eye,
-    Upload,
     BookOpen,
-    MessageSquare,
     CheckSquare,
-    FileText,
-    ArrowRight,
-    Sparkles,
-    Shield,
-    ExternalLink
+    Sparkles
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
 
@@ -30,7 +24,23 @@
     currentUserId = '',
     isOwnerOrAdmin = false,
     onClose = () => {}
+  }: {
+    chapter?: any;
+    work?: any;
+    stages?: any[];
+    qcIssues?: any[];
+    tasks?: any[];
+    files?: any[];
+    glossary?: any[];
+    currentUserId?: string;
+    isOwnerOrAdmin?: boolean;
+    onClose?: () => void;
   } = $props();
+
+  $effect(() => {
+    void files;
+    void currentUserId;
+  });
 
   let activeTab = $state<'overview' | 'stages' | 'tasks' | 'files' | 'qc' | 'checklist'>('overview');
   let isPublishing = $state(false);
@@ -189,7 +199,7 @@
           <div class="stepper-overview-card">
             <h4 class="stepper-hdr">Progresso do Capítulo nas Etapas da Scan:</h4>
             <div class="stepper-horizontal">
-              {#each stages as st, idx}
+              {#each stages as st, idx (st.id || st.slug || idx)}
                 {@const isDone = idx <= stages.findIndex((s: any) => s.slug === currentStageSlug)}
                 <div class="step-point" class:step-active={st.slug === currentStageSlug} class:step-done={isDone}>
                   <div class="point-bubble">
@@ -210,7 +220,7 @@
 
         {:else if activeTab === 'stages'}
           <div class="stages-manager-list">
-            {#each stages as st}
+            {#each stages as st (st.id || st.slug)}
               {@const isCurrent = st.slug === currentStageSlug}
               <div class="stage-control-card" class:current={isCurrent}>
                 <div class="stage-control-header">
@@ -241,7 +251,7 @@
             {#if chapterTasks.length === 0}
               <p class="empty-ws-txt">Nenhuma tarefa criada especificamente para este capítulo.</p>
             {:else}
-              {#each chapterTasks as t}
+              {#each chapterTasks as t (t.id || t.title)}
                 <div class="ws-task-row">
                   <div class="task-info">
                     <span class="task-prio-tag {t.priority.toLowerCase()}">{t.priority}</span>
@@ -261,7 +271,7 @@
                 <p class="zero-text">Nenhuma issue aberta para este capítulo. Qualidade 100% conferida!</p>
               </div>
             {:else}
-              {#each chapterQcIssues as qc}
+              {#each chapterQcIssues as qc (qc.id || `${qc.page_number}-${qc.issue_type}`)}
                 <div class="ws-qc-row" class:resolved={qc.status === 'RESOLVED'}>
                   <div class="qc-info">
                     <span class="qc-page-tag">Pág. {qc.page_number}</span>
@@ -278,7 +288,7 @@
           <div class="checklist-container">
             <h3 class="checklist-heading">Validação Automática de Integridade</h3>
             <div class="checklist-items">
-              {#each checks() as c}
+              {#each checks() as c (c.label)}
                 <div class="check-item-row" class:passed={c.passed}>
                   <div class="check-icon-wrap">
                     {#if c.passed}

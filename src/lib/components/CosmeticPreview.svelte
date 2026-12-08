@@ -116,6 +116,8 @@
     align-items: center;
     justify-content: center;
     padding: 0 0.5rem;
+    min-width: 0;
+    max-width: 100%;
   }
   .color-demo-text {
     font-size: 1.4rem;
@@ -126,16 +128,19 @@
   .title-demo-badge, .badge-demo {
     display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.42rem 0.85rem;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0.28rem 0.65rem;
     background: rgba(223, 194, 141, 0.15);
     border: 1px solid rgba(223, 194, 141, 0.4);
     border-radius: 9999px;
     color: #dfc28d;
-    font-size: 0.82rem;
+    font-size: clamp(0.72rem, 2.8vw, 0.82rem);
     font-weight: 700;
-    line-height: 1.2;
+    line-height: 1.25;
     max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
     text-align: center;
   }
   .title-demo-badge.is-site {

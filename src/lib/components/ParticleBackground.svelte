@@ -508,7 +508,7 @@
       }
     }
 
-    (window as Window & { __noxParticles?: unknown }).__noxParticles = {
+    const particlesApi = {
       pause() {
         userPaused = true;
         try { localStorage.setItem('nox-tracker-animations-paused', '1'); } catch { /* ignore */ }
@@ -520,9 +520,9 @@
         applyMotionState();
       },
       toggle() {
-        if (userPaused) this.resume();
-        else this.pause();
-        return this.isPaused();
+        if (userPaused) particlesApi.resume();
+        else particlesApi.pause();
+        return particlesApi.isPaused();
       },
       isPaused() {
         return reducedMotion || userPaused;
@@ -539,6 +539,8 @@
         };
       }
     };
+
+    (window as Window & { __noxParticles?: typeof particlesApi }).__noxParticles = particlesApi;
 
     cleanupListeners = () => {
       stopLoop();

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isAutomatedTestRuntime, type EmailProviderId } from './email-guard';
-import type { EmailEventCategory, EmailRoutePriority } from './email-router';
+import type {
+  EmailCategory as EmailEventCategory,
+  EmailDispatchPriority as EmailRoutePriority
+} from './email-router';
 import { executePostgresSql, withPostgresTransaction } from './postgres';
 
 export interface ProviderQuotaPolicy {

@@ -98,7 +98,8 @@ export async function dispatchStaleTaskReminders(options: {
       platformEnv
     );
     stagesData = res.rows || [];
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === '42P01') return result;
     console.error('[STALE_REMINDER] Exceção ao consultar etapas:', err);
     return result;
   }
@@ -230,7 +231,8 @@ export async function dispatchUnclaimedStageReminders(options: {
       platformEnv
     );
     stages = res.rows || [];
-  } catch (e) {
+  } catch (e: any) {
+    if (e?.code === '42P01') return { scanned: 0, reminded: 0 };
     console.error('[UNCLAIMED_REMINDER] Error fetching stages:', e);
     return { scanned: 0, reminded: 0 };
   }
@@ -323,7 +325,8 @@ export async function dispatchDeadlineWarnings(options: {
       platformEnv
     );
     rows = res.rows || [];
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === '42P01') return { scanned: 0, reminded: 0 };
     console.error('[DEADLINE_WARNING] Erro ao consultar prazos:', err);
     return { scanned: 0, reminded: 0 };
   }

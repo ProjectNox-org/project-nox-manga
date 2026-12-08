@@ -418,7 +418,19 @@ describe('Wave 3C: Profile Save (N10), Privacy (N11), Staff Shortcuts (§09.3), 
       locals: { user: { id: USER_A } },
       platform: {}
     } as any);
-    expect(res).toEqual({ success: true, action: 'settings' });
+    expect(res).toMatchObject({
+      success: true,
+      action: 'settings',
+      settings: {
+        blur_nsfw: false,
+        privacy_show_achievements: true,
+        privacy_show_cosmetics: false,
+        privacy_show_favorites: false,
+        privacy_show_reading_history: false,
+        privacy_show_scans: true,
+        privacy_scan_mode: 'ALL'
+      }
+    });
 
     const row = (await holder.db!.query(
       `SELECT blur_nsfw, privacy_show_achievements, privacy_show_cosmetics, privacy_show_favorites,

@@ -1539,7 +1539,7 @@
             <p role="alert" style="margin:10px 0 0;font-size:.8rem;color:#fca5a5">{pubError}</p>
           {/if}
           <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
-            <button type="button" onclick={closePubAction} disabled={pubBusy}
+            <button type="button" onclick={() => closePubAction()} disabled={pubBusy}
               style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#d4d4d8;font-weight:600;cursor:pointer">
               Cancelar
             </button>
@@ -1568,7 +1568,7 @@
           <p role="alert" style="margin:10px 0 0;font-size:.8rem;color:#fca5a5">{pubError}</p>
         {/if}
         <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
-          <button type="button" onclick={closePubAction} disabled={pubBusy}
+          <button type="button" onclick={() => closePubAction()} disabled={pubBusy}
             style="padding:.5rem .9rem;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#d4d4d8;font-weight:600;cursor:pointer">
             Cancelar
           </button>

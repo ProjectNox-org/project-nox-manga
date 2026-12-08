@@ -4,6 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 // Keep recent previous bundles so an open tab can finish navigating after deployment.
 // Only immutable public assets are retained; never HTML, server code or user data.
+/**
+ * @param {string} mode
+ * @param {string} [root]
+ */
 export function retainClientAssets(mode, root = process.cwd()) {
   const configuredHistory = process.env.NOX_RETAINED_ASSETS_DIR?.trim();
   const history = configuredHistory

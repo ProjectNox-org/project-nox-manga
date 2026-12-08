@@ -38,7 +38,7 @@ describe('Yugabyte alias search', () => {
 
     expect(result.works).toEqual([{ id: 'work-1', title: 'Solo Leveling', aliases: ['나 혼자만 레벨업'] }]);
     expect(result.total).toBe(1);
-    expect(result.hasMore).toBe(false);
+    expect((result as typeof result & { hasMore?: boolean }).hasMore).toBe(false);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('works.search_text ILIKE $1');
     expect(sql).toContain('matched AS MATERIALIZED');

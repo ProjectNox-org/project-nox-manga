@@ -247,22 +247,28 @@ describe('N16 GIF search proxy endpoint', () => {
     else process.env.GIPHY_API_KEY = prevGiphy;
   });
 
-  it('degrades cleanly without leaking keys when KLIPY_API_KEY / GIPHY_API_KEY are absent', async () => {
+  it('serves free keyless fallback GIFs without requiring KLIPY_API_KEY / GIPHY_API_KEY', async () => {
     delete process.env.KLIPY_API_KEY;
     delete process.env.GIPHY_API_KEY;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ url: 'https://cdn.otakugifs.xyz/gifs/happy/Tkyfzl77pR.gif' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    );
 
     const res = await searchGifs({
-      url: new URL('https://nox.invalid/api/gifs/search?q=anime'),
+      url: new URL('https://nox.invalid/api/gifs/search?q=anime&limit=4'),
       platform: { env: {} }
     } as any);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      available: false,
-      reason: 'provider_not_configured',
-      provider: null,
-      items: []
-    });
+    const body = await res.json();
+    expect(body.ok).toBe(true);
+    expect(body.available).toBe(true);
+    expect(['otakugifs', 'wikimedia', 'curated']).toContain(body.provider);
+    expect(Array.isArray(body.items)).toBe(true);
+    expect(body.items.length).toBeGreaterThan(0);
+    expect(body.items[0].gifUrl).toMatch(/^https:\/\//);
   });
 
   it('proxies sized GIPHY URLs when GIPHY_API_KEY is provided via env without leaking the key', async () => {

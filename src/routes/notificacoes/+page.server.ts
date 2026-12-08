@@ -167,5 +167,50 @@ export const actions: Actions = {
 
     invalidateUserSession(locals.user.id);
     return { success: true, deletedId: id };
+  },
+
+  clearRead: async ({ locals, platform }: any) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    try {
+      const res = await executePostgresSql(
+        `DELETE FROM notifications WHERE user_id = $1 AND read_at IS NOT NULL;`,
+        [locals.user.id],
+        platform?.env
+      );
+      invalidateUserSession(locals.user.id);
+      return { success: true, mode: 'read', deletedCount: res.rowCount ?? 0 };
+    } catch (err: any) {
+      return fail(500, { message: err?.message || 'Falha ao limpar notificações lidas' });
+    }
+  },
+
+  clearUnread: async ({ locals, platform }: any) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    try {
+      const res = await executePostgresSql(
+        `DELETE FROM notifications WHERE user_id = $1 AND read_at IS NULL;`,
+        [locals.user.id],
+        platform?.env
+      );
+      invalidateUserSession(locals.user.id);
+      return { success: true, mode: 'unread', deletedCount: res.rowCount ?? 0 };
+    } catch (err: any) {
+      return fail(500, { message: err?.message || 'Falha ao limpar notificações não lidas' });
+    }
+  },
+
+  clearAll: async ({ locals, platform }: any) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    try {
+      const res = await executePostgresSql(
+        `DELETE FROM notifications WHERE user_id = $1;`,
+        [locals.user.id],
+        platform?.env
+      );
+      invalidateUserSession(locals.user.id);
+      return { success: true, mode: 'all', deletedCount: res.rowCount ?? 0 };
+    } catch (err: any) {
+      return fail(500, { message: err?.message || 'Falha ao limpar todas as notificações' });
+    }
   }
 };

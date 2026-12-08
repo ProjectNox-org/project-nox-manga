@@ -157,7 +157,7 @@ async function finalizePipelinePayload(options: {
     return failAttempt(validation.message, 422, validation.code);
   }
 
-  let deliveryKey = crypto.randomUUID();
+  let deliveryKey: string = crypto.randomUUID();
   let replacedArtifact: { provider: string | null; fileKey: string | null; botRef: string | null; msgId: string | null; chatId: string | null } | undefined;
 
   if (replacementId) {

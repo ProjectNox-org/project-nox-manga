@@ -154,12 +154,12 @@ export async function getTrendingWorks(
     } catch (err: any) {
       console.warn('[TRENDING_WARN]', mode, period, err?.message || err);
       return hit?.works ?? [];
-    } finally {
-      if (inFlight.get(key)?.promise === flight) {
-        inFlight.delete(key);
-      }
     }
-  })();
+  })().finally(() => {
+    if (inFlight.get(key)?.promise === flight) {
+      inFlight.delete(key);
+    }
+  });
   inFlight.set(key, { promise: flight, startedAt: now });
   return flight;
 }

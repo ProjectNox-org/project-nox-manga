@@ -288,7 +288,7 @@ describe('chapter API endpoints and comment notifications reject literal "null" 
   });
 
   it('POST /api/action comment reply never emits /ler/null when chapter_id is "null"', async () => {
-    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation(async (sql = '') => {
       if (sql.includes('INSERT INTO comments')) {
         return {
           rows: [{ id: '55555555-5555-4555-8555-555555555555', user_id: VALID_WORK_ID, work_id: VALID_WORK_ID, chapter_id: null, parent_id: '66666666-6666-4666-8666-666666666666', body: 'oi', removed: false, created_at: new Date().toISOString() }],

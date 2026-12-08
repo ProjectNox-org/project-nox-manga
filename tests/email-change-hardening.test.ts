@@ -11,7 +11,7 @@ vi.mock('$lib/server/session-cache', () => ({ invalidateUserSession }));
 vi.mock('$lib/server/notifications', () => ({ createNotification: vi.fn(async () => ({ notificationId: 'n1', emailQueued: false })) }));
 
 const sendBrevoEmail = vi.fn(async () => ({ success: true, status: 201 }));
-const executePostgresSql = vi.fn(async () => ({ rows: [] }));
+const executePostgresSql = vi.fn(async (): Promise<{ rows: any[] }> => ({ rows: [] }));
 const checkEmailChangeAbuse = vi.fn(async () => 'allowed');
 
 vi.mock('$lib/server/brevo', async (importOriginal) => {

@@ -8,7 +8,7 @@ import { encode as encodePng } from 'fast-png';
 import jpeg from 'jpeg-js';
 
 const mocks = vi.hoisted(() => ({
-  executePostgresSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 }))
+  executePostgresSql: vi.fn(async (_sql?: string, _params?: any[]): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 }))
 }));
 
 vi.mock('$lib/server/postgres', () => ({
@@ -453,7 +453,7 @@ describe('Wave 1 Backend Core: Archive Inspector & WebP Publisher & Private Vaul
     const memberId = '33333333-3333-3333-3333-333333333333';
     const outsiderId = '44444444-4444-4444-4444-444444444444';
 
-    mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[] = []) => {
+    mocks.executePostgresSql.mockImplementation(async (sql = '', params: any[] = []) => {
       if (sql.includes('FROM public.scan_production_chapters')) {
         return {
           rows: [{

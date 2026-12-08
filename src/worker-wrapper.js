@@ -5,12 +5,23 @@ import { manifest, prerendered, base_path } from "./../.svelte-kit/cloudflare-tm
 import { env } from "cloudflare:workers";
 
 // ../../node_modules/.pnpm/worktop@0.8.0-next.18/node_modules/worktop/cache/index.mjs
+/**
+ * @param {Cache} e3
+ * @param {Request | string} t2
+ */
 async function e(e3, t2) {
   let n2 = "string" != typeof t2 && "HEAD" === t2.method;
   n2 && (t2 = new Request(t2, { method: "GET" }));
   let r3 = await e3.match(t2);
   return n2 && r3 && (r3 = new Response(null, r3)), r3;
 }
+/**
+ * @param {Cache} cache
+ * @param {Request | string} req
+ * @param {Response} res
+ * @param {ExecutionContext} ctx
+ * @returns {Response}
+ */
 function t(cache, req, res, ctx) {
   if (typeof req !== 'string' && req.method !== "GET" && req.method !== "HEAD") return res;
   if (!r(res)) return res;
@@ -39,10 +50,14 @@ function t(cache, req, res, ctx) {
     : req.method === 'HEAD'
       ? new Request(req.url, { method: 'GET', headers: req.headers })
       : req;
-  ctx.waitUntil(cache.put(putReq, cacheResponse).catch(err => console.warn('[EDGE_CACHE_PUT_WARN]', err?.message)));
+  ctx.waitUntil(cache.put(putReq, cacheResponse).catch((/** @type {any} */ err) => console.warn('[EDGE_CACHE_PUT_WARN]', err?.message)));
   return clientRes;
 };
 var n = /* @__PURE__ */ new Set([200, 203, 204, 300, 301, 404, 405, 410, 414, 501]);
+/**
+ * @param {Response} res
+ * @returns {boolean}
+ */
 function r(res) {
   if (!n.has(res.status) || res.status >= 400) return false;
   if (res.headers.has("set-cookie")) return false;
@@ -52,32 +67,39 @@ function r(res) {
   if (vary && vary.toLowerCase() !== "accept-encoding") return false;
   return cc.includes("public");
 }
+/**
+ * @param {Cache} n2
+ */
 function o(n2) {
+  /**
+   * @param {Request | string} r3
+   * @param {{ defer: (fn: (res: Response) => void) => void }} o2
+   */
   return async function(r3, o2) {
     let a = await e(n2, r3);
     if (a) return a;
-    o2.defer(((e3) => {
-      t(n2, r3, e3, o2);
+    o2.defer(((/** @type {Response} */ e3) => {
+      t(n2, r3, e3, /** @type {any} */ (o2));
     }));
   };
 }
 
 // ../../node_modules/.pnpm/worktop@0.8.0-next.18/node_modules/worktop/cfw.cache/index.mjs
-var s = caches.default;
+var s = /** @type {Cache} */ (caches.default);
 var c = t.bind(0, s);
 var r2 = e.bind(0, s);
 var e2 = o.bind(0, s);
 
 // src/worker.js
-var server = new Server(manifest);
+var server = new Server(/** @type {any} */ (manifest));
 var app_path = `/${manifest.appPath}`;
 var immutable = `${app_path}/immutable/`;
 var version_file = `${app_path}/version.json`;
-var origin;
+/** @type {string} */
+var origin = '';
 var initialized = server.init({
-  // @ts-expect-error env contains environment variables and bindings
-  env,
-  read: async (file) => {
+  env: /** @type {any} */ (env),
+  read: async (/** @type {string} */ file) => {
     const url = `${origin}/${file}`;
     const response = await /** @type {{ ASSETS: { fetch: typeof fetch } }} */
     env.ASSETS.fetch(
@@ -94,11 +116,19 @@ var initialized = server.init({
 const AUTHENTICATED_SESSION_COOKIE = /(?:^|[;\s])(?:nox-auth(?:-token)?|sb-[a-z0-9_-]+(?:-auth-token|-access-token|-token)?|supabase[-_]auth[-_]token|sb:token|access[-_]token|session|auth[-_]token)(?:\.\d+)?\s*=/i;
 const PERSONALIZED_HOME_COOKIE = /(?:^|[;\s])(?:nox-age-status|nox-blur-nsfw)\s*=/i;
 
+/**
+ * @param {Request} req
+ * @returns {boolean}
+ */
 function shouldBypassSharedCache(req) {
   const cookie = req.headers.get('cookie') || '';
   return AUTHENTICATED_SESSION_COOKIE.test(cookie) || req.headers.has('authorization');
 }
 
+/**
+ * @param {Request} req
+ * @returns {Request | null}
+ */
 function getSharedCacheKey(req) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return null;
   if (shouldBypassSharedCache(req)) return null;
@@ -196,6 +226,10 @@ let workerSyncGeneration = 0;
 let workerPerIdRevocationSeq = new Map();
 let workerGlobalRevocationSeq = 0;
 
+/**
+ * @param {any} kv
+ * @returns {Promise<boolean>}
+ */
 async function syncWorkerManifest(kv) {
   workerLastRevocationSync = Date.now();
   const currentSyncGen = ++workerSyncGeneration;
@@ -498,6 +532,12 @@ async function syncWorkerManifest(kv) {
   }
 }
 
+/**
+ * @param {string} mediaId
+ * @param {any} kv
+ * @param {{ checkTombstone?: boolean; forceFresh?: boolean; failClosed?: boolean }} [options]
+ * @returns {Promise<boolean>}
+ */
 async function checkMediaRevocationWorker(mediaId, kv, options) {
   if (!mediaId) return false;
 
@@ -711,12 +751,22 @@ async function checkMediaRevocationWorker(mediaId, kv, options) {
 }
 
 // APPLICATION_ROUTE_GUARD
+/**
+ * @param {string} pathname
+ * @param {string} filename
+ * @returns {boolean}
+ */
 function isApplicationRoute(pathname, filename) {
   if (pathname === '/' || pathname === '/api' || pathname.startsWith('/api/')) return true;
   return !/\.[a-z0-9]{1,12}$/i.test(filename);
 }
 
 var worker_default = {
+  /**
+   * @param {any} event
+   * @param {Record<string, any>} env2
+   * @param {ExecutionContext} ctx
+   */
   async scheduled(event, env2, ctx) {
     ctx.waitUntil((async () => {
       try {
@@ -740,7 +790,7 @@ var worker_default = {
 
   /**
    * @param {Request} req
-   * @param {{ ASSETS: { fetch: typeof fetch } }} env
+   * @param {{ ASSETS: { fetch: typeof fetch }, [key: string]: any }} env2
    * @param {ExecutionContext} ctx
    * @returns {Promise<Response>}
    */
@@ -948,7 +998,7 @@ var worker_default = {
                 }
               }
 
-              if (evaluateRange) {
+              if (evaluateRange && rangeHeader) {
                 const ab = await cached.arrayBuffer();
                 const total = ab.byteLength;
                 const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
@@ -1009,8 +1059,11 @@ var worker_default = {
     let pragma = req.headers.get("cache-control") || "";
     const cacheBypassRequest = shouldBypassSharedCache(req);
     const sharedCacheKey = !cacheBypassRequest ? getSharedCacheKey(req) : null;
-    let res = !cacheBypassRequest && !pragma.includes("no-cache") && sharedCacheKey && await r2(sharedCacheKey);
-    if (res) {
+    const cachedEdgeRes = !cacheBypassRequest && !pragma.includes("no-cache") && sharedCacheKey ? await r2(sharedCacheKey) : null;
+    /** @type {Response} */
+    let res;
+    if (cachedEdgeRes) {
+      res = cachedEdgeRes;
       const etag = res.headers.get('etag');
       const ifNoneMatch = req.headers.get('if-none-match');
       if (etag && ifNoneMatch) {
@@ -1065,10 +1118,8 @@ var worker_default = {
           ctx,
           context: ctx,
           // deprecated in favor of ctx
-          // @ts-expect-error webworker types from worktop are not compatible with Cloudflare Workers types
-          caches,
-          // @ts-expect-error the type is correct but ts is confused because platform.cf uses the type from index.ts while req.cf uses the type from index.d.ts
-          cf: req.cf
+          caches: /** @type {any} */ (caches),
+          cf: /** @type {any} */ (req.cf)
         },
         getClientAddress() {
           return (

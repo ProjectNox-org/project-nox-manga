@@ -18,7 +18,60 @@
   import { enhance } from '$app/forms';
   import { adminWorkHref } from '$lib/admin-urls';
 
-  let { data } = $props();
+  type ReportStatusFilter = 'ALL' | 'NOVO' | 'EM_ANALISE' | 'ATRIBUIDO' | 'RESOLVIDO' | 'REJEITADO';
+  type ReportTypeFilter = 'ALL' | 'WORK' | 'CHAPTER' | 'COMMENT' | 'USER';
+
+  interface ReportActor {
+    display_name?: string | null;
+    username?: string | null;
+  }
+
+  interface ReportItem {
+    id: string;
+    status: string;
+    target_type: string;
+    reason: string;
+    details?: string | null;
+    resolution_notes?: string | null;
+    created_at: string;
+    reporter?: ReportActor | null;
+    assigned?: ReportActor | null;
+    work?: { id?: string; slug?: string; title?: string } | null;
+    chapter?: { display_number?: string | number | null; number?: string | number | null; title?: string | null } | null;
+    comment?: { body?: string | null } | null;
+  }
+
+  interface ReportCluster {
+    clusterKey: string;
+    status: string;
+    targetType: string;
+    targetTitle: string;
+    targetLink?: string | null;
+    latestCreatedAt: string;
+    count: number;
+    newCount: number;
+    reasons: string[];
+    reportIds: string[];
+    reports: ReportItem[];
+  }
+
+  interface ReportsPageData {
+    statusFilter: ReportStatusFilter | string;
+    typeFilter: ReportTypeFilter | string;
+    statusCounts: {
+      ALL: number;
+      NOVO: number;
+      EM_ANALISE: number;
+      ATRIBUIDO: number;
+      RESOLVIDO: number;
+      REJEITADO: number;
+    };
+    clusters: ReportCluster[];
+    reports: ReportItem[];
+  }
+
+  let { data: routeData } = $props();
+  const data: ReportsPageData = $derived(routeData as ReportsPageData);
 
   let resolvingId = $state<string | null>(null);
   let resolveAction = $state<'RESOLVIDO' | 'REJEITADO'>('RESOLVIDO');
@@ -26,7 +79,7 @@
 
   let viewMode = $state<'CLUSTERED' | 'LIST'>('CLUSTERED');
   let expandedClusters = $state<Record<string, boolean>>({});
-  let batchResolvingCluster = $state<any | null>(null);
+  let batchResolvingCluster = $state<ReportCluster | null>(null);
   let batchAction = $state<'RESOLVIDO' | 'REJEITADO'>('RESOLVIDO');
   let batchNotes = $state('');
 

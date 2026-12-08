@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const mocks = vi.hoisted(() => ({
-  executePostgresSql: vi.fn(async (): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
+  executePostgresSql: vi.fn(async (_sql?: string, _params?: any[]): Promise<{ rows: any[]; rowCount: number }> => ({ rows: [], rowCount: 0 })),
   resolveRecipientContact: vi.fn(async (uid: string) => ({
     email: uid === 'u-no-email' ? null : `${uid}@test.projectnox.local`,
     name: `User ${uid}`
@@ -316,7 +316,7 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
     const roleMemberUuid = '50000000-0000-4000-8000-000000000012';
     const blockedUserUuid = '50000000-0000-4000-8000-000000000013';
 
-    mocks.executePostgresSql.mockImplementation(async (sql: string) => {
+    mocks.executePostgresSql.mockImplementation((async (sql: string) => {
       if (sql.includes('FROM public.members WHERE id = $1')) {
         return { rows: [{ display_name: 'Lider', username: 'lider' }], rowCount: 1 };
       }
@@ -362,7 +362,7 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
         return { rows: [{ id: `out-${Math.random()}` }], rowCount: 1 };
       }
       return { rows: [], rowCount: 0 };
-    });
+    }) as any);
 
     const res = await dispatchScanMentions({
       text: 'Oi @u_allowed e @Tradutor e @u_blocked',
@@ -469,7 +469,7 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
     const posTypeset = '70000000-0000-4000-8000-000000000099';
     const catId = '70000000-0000-4000-8000-000000000050';
 
-    mocks.executePostgresSql.mockImplementation(async (sql: string, params?: any[]) => {
+    mocks.executePostgresSql.mockImplementation((async (sql: string, params?: any[]) => {
       if (sql.includes('FROM public.scan_channels WHERE id=$1')) {
         return {
           rows: [{
@@ -529,7 +529,7 @@ describe('P0 3-Channel Notifications (Global + Scan + Brevo) & Responder != Menc
         return { rows: [{ id: 'out-1' }], rowCount: 1 };
       }
       return { rows: [], rowCount: 0 };
-    });
+    }) as any);
 
     const res = await dispatchScanMentions({
       text: '@Typeset @outsider chequem',

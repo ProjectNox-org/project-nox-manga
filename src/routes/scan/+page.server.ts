@@ -10,7 +10,9 @@ import {
   notifyUnlockedStagesOnCompletion
 } from '$lib/server/scan-pipeline-notifications';
 import { publishProductionChapterToWebp } from '$lib/server/scan-chapter-publisher';
-import { deleteVaultObject } from '$lib/server/private-vault';
+import { deleteVaultObject, writeVaultBuffer } from '$lib/server/private-vault';
+import { validateAttachmentFile } from '$lib/server/archive-inspector';
+import crypto from 'node:crypto';
 import { createNotification, notifyAdminsForScanApplication, notifyAdminsForWorkRequest } from '$lib/server/notifications';
 import { invalidateAdminTicketsCache } from '$lib/server/admin-cache';
 import { withTimeout } from '$lib/server/resilience';
@@ -66,6 +68,75 @@ import {
   resolveUniqueChannelSlug
 } from '$lib/server/scan-chat-admin';
 import type { PageServerLoad, Actions } from './$types';
+
+const MURAL_ALLOWED_CATEGORIES = new Set(['GERAL', 'PRODUCAO', 'ATUALIZACAO', 'AVISO', 'IMPORTANTE']);
+const MURAL_LEADERSHIP_CATEGORIES = new Set(['AVISO', 'IMPORTANTE']);
+
+async function saveMuralPostAttachments(
+  scanId: string,
+  postId: string,
+  userId: string,
+  files: File[],
+  platformEnv: any
+) {
+  const BLOCKED_EXTENSIONS = new Set(['.exe', '.apk', '.bat', '.cmd', '.sh', '.bin', '.dll', '.msi']);
+  for (const f of files) {
+    if (!f || !(f instanceof Blob) || f.size <= 0) continue;
+    const rawFilename = f.name || 'anexo';
+    const ext = rawFilename.lastIndexOf('.') !== -1 ? rawFilename.slice(rawFilename.lastIndexOf('.')).toLowerCase() : '';
+    if (BLOCKED_EXTENSIONS.has(ext)) continue;
+
+    const isVideo = ['.mp4', '.webm', '.mov', '.m4v'].includes(ext) || (f.type || '').startsWith('video/');
+    const maxAllowed = isVideo ? 200 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (f.size > maxAllowed) continue;
+
+    const safeFilename =
+      rawFilename
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .toLowerCase() || 'anexo';
+
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      const inspection = await validateAttachmentFile({
+        fileName: rawFilename,
+        mimeType: f.type || 'application/octet-stream',
+        bytes,
+        maxBytes: maxAllowed
+      });
+      if (!inspection.ok) continue;
+
+      const storageRef = `attachments/${scanId}/MURAL_POST/${crypto.randomUUID()}-${safeFilename}`;
+      const written = await writeVaultBuffer(storageRef, bytes);
+      try {
+        await executePostgresSql(
+          `INSERT INTO public.scan_attachments
+           (scan_id, context_type, context_id, uploaded_by, original_filename, safe_filename,
+            mime_type, size, checksum, storage_reference, storage_provider)
+           VALUES ($1,'MURAL_POST',$2,$3,$4,$5,$6,$7,$8,$9,'PRIVATE_VAULT')`,
+          [
+            scanId,
+            postId,
+            userId,
+            rawFilename,
+            safeFilename,
+            inspection.resolvedMime,
+            written.byteSize,
+            written.sha256,
+            storageRef
+          ],
+          platformEnv
+        );
+      } catch (dbErr) {
+        await deleteVaultObject(storageRef).catch(() => {});
+        throw dbErr;
+      }
+    } catch (err) {
+      console.error('mural_attachment_save_error:', err);
+    }
+  }
+}
 
 async function resolveActionScanId(
   params: Record<string, string | undefined> | undefined,
@@ -145,6 +216,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       currentScan: null,
       userRole: null,
       userPositions: [],
+      memberPositions: [],
       works: [],
       chapters: [],
       team: [],
@@ -255,6 +327,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       currentScan: null,
       userRole: null,
       userPositions: [],
+      memberPositions: [],
       works: [],
       chapters: [],
       team: [],
@@ -328,6 +401,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       currentScan: null,
       userRole: null,
       userPositions: [],
+      memberPositions: [],
       works: [],
       chapters: [],
       team: [],
@@ -382,9 +456,28 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   // Modular tab detection: only execute heavy secondary queries if the requested
   // tab belongs to that module or is accessed directly.
-  const rawTab = url.searchParams.get('tab') || 'home';
+  const rawTab = (url.searchParams.get('tab') || 'home').toLowerCase().trim();
   const stageQueryParam = url.searchParams.get('stage') || '';
-  const requestedTab = rawTab === 'tarefas' || rawTab === 'tasks' ? 'minha_fila' : (rawTab === 'capitulos' || rawTab === 'works' ? 'obras' : rawTab);
+  const initialKnowledgeCategory =
+    rawTab === 'wiki'
+      ? 'wiki'
+      : rawTab === 'glossario'
+        ? 'glossario'
+        : rawTab === 'tutoriais' || rawTab === 'academia' || rawTab === 'academy'
+          ? 'tutoriais'
+          : ['tutoriais', 'wiki', 'glossario'].includes((url.searchParams.get('categoria') || '').toLowerCase())
+            ? (url.searchParams.get('categoria') || '').toLowerCase()
+            : 'all';
+  const requestedTab =
+    rawTab === 'tarefas' || rawTab === 'tasks'
+      ? 'minha_fila'
+      : rawTab === 'capitulos' || rawTab === 'works'
+        ? 'obras'
+        : ['tutoriais', 'academia', 'academy', 'wiki', 'glossario', 'conhecimento'].includes(rawTab)
+          ? 'conhecimento'
+          : rawTab === 'referencias' || rawTab === 'fontes'
+            ? 'fontes'
+            : rawTab;
 
   const isHome = requestedTab === 'home';
   const isPipeline = requestedTab === 'pipeline';
@@ -406,10 +499,10 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const isQc = requestedTab === 'qc' || requestedTab === 'revisor_qc' || requestedTab === 'qc_leitor' || stageQueryParam === 'revisor_qc';
 
   const needsRecruitment = ['recrutamento', 'candidaturas', 'positions'].includes(requestedTab);
-  const needsKnowledge = ['wiki', 'glossario', 'referencias'].includes(requestedTab);
+  const needsKnowledge = ['conhecimento', 'fontes', 'wiki', 'glossario', 'referencias'].includes(requestedTab);
   const needsActivity = requestedTab === 'activity';
   const needsStaffNotes = requestedTab === 'staff_notes';
-  const needsAcademy = ['tutoriais', 'academia', 'academy'].includes(requestedTab);
+  const needsAcademy = ['conhecimento', 'tutoriais', 'academia', 'academy'].includes(requestedTab);
   const needsSettings = requestedTab === 'settings';
   const needsChannelsAdmin = requestedTab === 'canais_config';
   const needsCatalogWorks = isWorks;
@@ -421,6 +514,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
   const needsOverrides = isMyQueue || isPipeline;
   const needsCreditSnapshots = isMyQueue;
   const needsMural = isMural || isHome;
+  const canViewMuralVersions = isScanLeader || ['ADMIN', 'MODERATOR'].includes(locals.role || '');
 
   const publicationBlocksPromise = withTimeout(
     executePostgresSql<{ chapter_id: string; mode: string }>(
@@ -506,7 +600,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
 
   // Chat is loaded by its dedicated endpoint when the Chat tab mounts. This
   // keeps every other workspace tab independent from the chat read model.
-  const chatSnapshotPromise = Promise.resolve(null);
+  const chatSnapshotPromise: Promise<Array<{ rows: any[] }> | null> = Promise.resolve(null);
   /* const requestedTab = url.searchParams.get('tab');
   const legacyChatSnapshotPromise = requestedTab === 'chat' ? withTimeout(
     Promise.all([
@@ -855,6 +949,28 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
         'scan_channels_admin_ysql'
       ).catch(() => [{ rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }, { rows: [], rowCount: 0 }])
     : Promise.resolve(null);
+
+  const muralVersionsPromise =
+    needsMural && canViewMuralVersions
+      ? withTimeout(
+          executePostgresSql<any>(
+            `SELECT v.*,
+               CASE WHEN editor.id IS NULL THEN NULL ELSE jsonb_build_object(
+                 'id', editor.id, 'username', editor.username,
+                 'display_name', editor.display_name, 'avatar_id', editor.avatar_id
+               ) END AS editor
+             FROM public.scan_mural_post_versions v
+             LEFT JOIN public.members editor ON editor.id = v.edited_by
+             WHERE v.scan_id = $1
+             ORDER BY v.version_number DESC, v.created_at DESC`,
+            [currentScan.id],
+            platform?.env
+          ).catch(() => ({ rows: [] as any[] })),
+          2_500,
+          { rows: [] as any[] },
+          'scan_mural_post_versions_ysql'
+        )
+      : Promise.resolve({ rows: [] as any[] });
 
   const emptyScanBatchFallback = Array.from({ length: 42 }, () => ({ data: [] }));
   const [
@@ -1323,11 +1439,20 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     }
   }
 
+  const muralVersionsRes = await muralVersionsPromise;
+  const postVersionsMap = new Map<string, any[]>();
+  if (canViewMuralVersions) {
+    for (const v of muralVersionsRes?.rows || []) {
+      if (!postVersionsMap.has(v.post_id)) postVersionsMap.set(v.post_id, []);
+      postVersionsMap.get(v.post_id)!.push(v);
+    }
+  }
+
   const muralPosts = (muralPostsRes.data || []).map((p: any) => {
     const comments = postCommentsMap.get(p.id) || [];
     const reactions = postReactionsMap.get(p.id) || [];
     const attachments = postAttachmentsMap.get(p.id) || [];
-    return {
+    const basePost = {
       ...p,
       comments,
       scan_mural_comments: comments,
@@ -1336,6 +1461,9 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
       attachments,
       scan_attachments: attachments
     };
+    return canViewMuralVersions
+      ? { ...basePost, versions: postVersionsMap.get(p.id) || [] }
+      : basePost;
   });
 
   // Pipeline delivery state is authoritative in Yugabyte/YSQL. Keep the rest
@@ -1493,6 +1621,7 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     currentScan,
     userRole: currentScan.role,
     userPositions: memberPosMap.get(locals.user.id) || [],
+    memberPositions: memberPositionsRes.data || [],
     works,
     chapters,
     team,
@@ -1541,6 +1670,8 @@ export const load: PageServerLoad = async ({ locals, url, params, platform, depe
     seenStages: seenStagesRes.data || [],
     pendingAppsCount,
     activeTab: requestedTab,
+    initialKnowledgeCategory,
+    isMuralPrivileged: canViewMuralVersions,
     isProductionSite: url.hostname === 'projectnox.org' || url.hostname === 'www.projectnox.org' || (!url.hostname.includes('workers.dev') && !url.hostname.includes('localhost') && !url.hostname.includes('127.0.0.1'))
   };
   }, 4);
@@ -2058,7 +2189,7 @@ export const actions: Actions = {
                 Validade: `${plan.hours}h`
               },
               expiresAt: created.expires_at || new Date(Date.now() + plan.hours * 3600_000).toISOString(),
-              priority: 'HIGH',
+              priority: 'URGENT',
               dedupeKey: `scan_invite:${created.id || created.code}:${invitedUserId}`,
               eventCategory: 'OPERATIONAL',
               platform
@@ -2313,7 +2444,7 @@ export const actions: Actions = {
         scanId,
         context: scanName,
         meta: { Scan: scanName },
-        priority: 'HIGH',
+        priority: 'URGENT',
         dedupeKey: `scan_member_removed:${scanId}:${targetUserId}:${Date.now()}`,
         platform
       }).catch(() => {});
@@ -2942,7 +3073,7 @@ export const actions: Actions = {
               'Função aprovada': roleLabel,
               Status: 'Aprovada'
             },
-            priority: 'HIGH',
+            priority: 'URGENT',
             dedupeKey: `app_approved:${applicationId}`,
             platform
           }).catch(err => console.error('Error notifying approved applicant:', err));
@@ -3343,7 +3474,7 @@ export const actions: Actions = {
             Tarefa: t.title,
             ...(reason ? { Motivo: reason } : {})
           },
-          priority: 'HIGH',
+          priority: 'URGENT',
           dedupeKey: `task_handoff:${taskId}:${targetUserId}:${Date.now()}`,
           eventCategory: 'PIPELINE',
           platform
@@ -5670,27 +5801,41 @@ export const actions: Actions = {
   createMuralPost: async ({ request, locals, platform }) => {
     if (!locals.user) return fail(401, { message: 'Não autenticado' });
     const formData = await request.formData();
-    const scanId = String(formData.get('scan_id') || '');
+    const scanId = String(formData.get('scan_id') || '').trim();
     const title = String(formData.get('title') || '').trim();
     const content = String(formData.get('content') || '').trim();
-    const postType = String(formData.get('post_type') || 'GERAL');
+    const postType = String(formData.get('post_type') || 'GERAL').trim().toUpperCase();
     const isPinned = formData.get('is_pinned') === 'true';
 
     if (!scanId || !title || !content) {
       return fail(400, { message: 'Título e conteúdo são obrigatórios' });
     }
+    if (!MURAL_ALLOWED_CATEGORIES.has(postType)) {
+      return fail(400, { message: 'Categoria de publicação inválida.' });
+    }
 
     const memberResult = await executePostgresSql<{ role: string }>(
-      'SELECT role FROM public.scan_members WHERE scan_id = $1 AND user_id = $2 LIMIT 1',
+      `SELECT role FROM public.scan_members
+       WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false
+       LIMIT 1`,
       [scanId, locals.user.id], platform?.env
     );
     const member = memberResult.rows[0] || null;
+    const isSitePrivileged = ['ADMIN', 'MODERATOR'].includes(locals.role || '');
 
-    if (!member && locals.role !== 'ADMIN') {
+    if (!member && !isSitePrivileged) {
       return fail(403, { message: 'Acesso negado à Scan' });
     }
-    const canPinMural = locals.role === 'ADMIN' || ['OWNER', 'ADMIN'].includes(member?.role || '');
-    const effectiveIsPinned = Boolean(isPinned && canPinMural);
+    const isMuralPrivileged = ['OWNER', 'ADMIN', 'MANAGER'].includes(member?.role || '') || isSitePrivileged;
+    if (!isMuralPrivileged) {
+      if (MURAL_LEADERSHIP_CATEGORIES.has(postType)) {
+        return fail(403, { message: 'Apenas liderança da Scan pode publicar em Avisos Oficiais ou Importante.' });
+      }
+      if (isPinned) {
+        return fail(403, { message: 'Apenas liderança da Scan pode fixar publicações no Mural.' });
+      }
+    }
+    const effectiveIsPinned = Boolean(isPinned && isMuralPrivileged);
 
     const postResult = await executePostgresSql<any>(
       `INSERT INTO public.scan_mural_posts
@@ -5703,28 +5848,7 @@ export const actions: Actions = {
     if (!post) return fail(503, { message: 'Não foi possível publicar no mural agora.' });
 
     const files = formData.getAll('files') as File[];
-    const BLOCKED_EXTENSIONS = ['.exe', '.apk', '.bat', '.cmd', '.sh', '.bin', '.dll', '.msi'];
-
-    for (const f of files) {
-      if (f && f instanceof Blob && f.size > 0) {
-        const rawFilename = f.name || 'anexo';
-        const ext = rawFilename.lastIndexOf('.') !== -1 ? rawFilename.slice(rawFilename.lastIndexOf('.')).toLowerCase() : '';
-        if (BLOCKED_EXTENSIONS.includes(ext)) continue;
-
-        const safeFilename = rawFilename
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/[^a-zA-Z0-9._-]/g, '_')
-          .toLowerCase();
-
-        await executePostgresSql(
-          `INSERT INTO public.scan_attachments
-           (scan_id, context_type, context_id, uploaded_by, original_filename, safe_filename, mime_type, size, storage_reference, storage_provider)
-           VALUES ($1,'MURAL_POST',$2,$3,$4,$5,$6,$7,$8,'PRIVATE_STORAGE')`,
-          [scanId, post.id, locals.user.id, rawFilename, safeFilename, f.type || 'application/octet-stream', f.size, 'att_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8)], platform?.env
-        );
-      }
-    }
+    await saveMuralPostAttachments(scanId, post.id, locals.user.id, files, platform?.env);
 
     const mentionResult = await dispatchScanMentions({
       locals,
@@ -5784,7 +5908,7 @@ export const actions: Actions = {
             },
             entityType: 'SCAN_MURAL',
             entityId: post.id,
-            priority: 'HIGH',
+            priority: 'URGENT',
             dedupeKey: `mural_important:${post.id}:${m.user_id}`,
             eventCategory: 'MURAL',
             skipEmail: false,
@@ -5797,6 +5921,157 @@ export const actions: Actions = {
     }
 
     return { success: true, muralPostCreated: true };
+  },
+
+  editMuralPost: async ({ request, locals, platform }) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const postId = String(formData.get('post_id') || '').trim();
+    const scanId = String(formData.get('scan_id') || '').trim();
+    const title = String(formData.get('title') || '').trim();
+    const content = String(formData.get('content') || '').trim();
+    const postType = String(formData.get('post_type') || 'GERAL').trim().toUpperCase();
+    const pinControlPresent = formData.get('pin_control_present') === '1';
+    const requestedPin = formData.get('is_pinned') === 'true';
+
+    if (!isUuidString(postId) || !title || !content) {
+      return fail(400, { message: 'ID, título e conteúdo são obrigatórios.' });
+    }
+    if (scanId && !isUuidString(scanId)) {
+      return fail(400, { message: 'Scan inválida.' });
+    }
+    if (!MURAL_ALLOWED_CATEGORIES.has(postType)) {
+      return fail(400, { message: 'Categoria de publicação inválida.' });
+    }
+
+    const isSitePrivileged = ['ADMIN', 'MODERATOR'].includes(locals.role || '');
+
+    const txOutcome = await withPostgresTransaction(platform?.env, async (db) => {
+      const existingRes = await db.query(
+        `SELECT * FROM public.scan_mural_posts WHERE id = $1::uuid FOR UPDATE`,
+        [postId]
+      );
+      const existingPost = existingRes.rows[0] || null;
+      if (!existingPost) {
+        return { errorStatus: 404 as const, message: 'Publicação não encontrada.' };
+      }
+      if (scanId && existingPost.scan_id !== scanId) {
+        return { errorStatus: 403 as const, message: 'Publicação não pertence a esta Scan.' };
+      }
+
+      const memberRes = await db.query(
+        `SELECT role FROM public.scan_members
+         WHERE scan_id = $1::uuid AND user_id = $2::uuid AND COALESCE(hidden_by_admin, false) = false
+         LIMIT 1`,
+        [existingPost.scan_id, locals.user!.id]
+      );
+      const member = memberRes.rows[0] || null;
+      if (!member && !isSitePrivileged) {
+        return { errorStatus: 403 as const, message: 'Acesso negado à Scan.' };
+      }
+
+      const isScanLeader = ['OWNER', 'ADMIN', 'MANAGER'].includes(member?.role || '');
+      const isPrivileged = isScanLeader || isSitePrivileged;
+      const isAuthor = existingPost.author_id === locals.user!.id;
+
+      if (!isAuthor && !isPrivileged) {
+        return { errorStatus: 403 as const, message: 'Sem permissão para editar esta publicação.' };
+      }
+
+      const oldPostType = String(existingPost.post_type || 'GERAL').toUpperCase();
+      if (!isPrivileged) {
+        if (MURAL_LEADERSHIP_CATEGORIES.has(oldPostType) || MURAL_LEADERSHIP_CATEGORIES.has(postType)) {
+          return {
+            errorStatus: 403 as const,
+            message: 'Apenas liderança da Scan pode editar ou publicar em Avisos Oficiais ou Importante.'
+          };
+        }
+        if (requestedPin && !existingPost.is_pinned) {
+          return {
+            errorStatus: 403 as const,
+            message: 'Apenas liderança da Scan pode fixar publicações no Mural.'
+          };
+        }
+      }
+
+      const nextIsPinned =
+        isPrivileged && (pinControlPresent || formData.has('is_pinned'))
+          ? requestedPin
+          : Boolean(existingPost.is_pinned);
+
+      const versionRes = await db.query(
+        `SELECT COALESCE(MAX(version_number), 0)::int + 1 AS next_version
+         FROM public.scan_mural_post_versions
+         WHERE post_id = $1::uuid`,
+        [postId]
+      );
+      const nextVersion = Number(versionRes.rows[0]?.next_version || 1);
+
+      await db.query(
+        `INSERT INTO public.scan_mural_post_versions
+         (post_id, scan_id, version_number, title, content, post_type, edited_by)
+         VALUES ($1::uuid, $2::uuid, $3::int, $4, $5, $6, $7::uuid)`,
+        [
+          postId,
+          existingPost.scan_id,
+          nextVersion,
+          existingPost.title,
+          existingPost.content,
+          oldPostType,
+          locals.user!.id
+        ]
+      );
+
+      const updatedRes = await db.query(
+        `UPDATE public.scan_mural_posts
+         SET title = $2,
+             content = $3,
+             post_type = $4,
+             is_pinned = $5::boolean,
+             pinned_at = CASE
+               WHEN $5::boolean AND NOT COALESCE(is_pinned, false) THEN now()
+               WHEN NOT $5::boolean THEN NULL
+               ELSE pinned_at
+             END,
+             pinned_by = CASE
+               WHEN $5::boolean AND NOT COALESCE(is_pinned, false) THEN $6::uuid
+               WHEN NOT $5::boolean THEN NULL
+               ELSE pinned_by
+             END,
+             edited_at = now(),
+             edited_by = $6::uuid,
+             updated_at = now()
+         WHERE id = $1::uuid
+         RETURNING *`,
+        [postId, title, content, postType, nextIsPinned, locals.user!.id]
+      );
+
+      const snippet = content.length > 350 ? `${content.slice(0, 347)}...` : content;
+      await db.query(
+        `UPDATE public.scan_notifications
+         SET title = CASE
+               WHEN type = 'MURAL_POST' THEN CASE WHEN $4::boolean THEN '[Fixado] ' || $3 ELSE $3 END
+               WHEN type IN ('MENTION', 'ROLE_MENTION') THEN 'Menção em publicação editada: "' || $3 || '"'
+               ELSE title
+             END,
+             body = $5
+         WHERE scan_id = $1::uuid
+           AND deep_link LIKE '%postId=' || $2 || '%'
+           AND type IN ('MURAL_POST', 'MENTION', 'ROLE_MENTION')`,
+        [existingPost.scan_id, postId, title, nextIsPinned, snippet]
+      );
+
+      return { errorStatus: null, post: updatedRes.rows[0], scanId: existingPost.scan_id };
+    });
+
+    if (txOutcome.errorStatus) {
+      return fail(txOutcome.errorStatus, { message: txOutcome.message });
+    }
+
+    const files = formData.getAll('files') as File[];
+    await saveMuralPostAttachments(txOutcome.scanId, postId, locals.user.id, files, platform?.env);
+
+    return { success: true, muralPostEdited: true, post: txOutcome.post };
   },
 
   commentMuralPost: async ({ request, locals, platform }) => {
@@ -5898,14 +6173,18 @@ export const actions: Actions = {
     if (!post) return fail(404, { message: 'Post não encontrado' });
 
     const newPinned = !post.is_pinned;
+    const isSitePrivileged = ['ADMIN', 'MODERATOR'].includes(locals.role || '');
     const result = await executePostgresSql(
       `UPDATE public.scan_mural_posts post SET is_pinned = $2,
          pinned_at = CASE WHEN $2 THEN now() ELSE NULL END,
          pinned_by = CASE WHEN $2 THEN $3 ELSE NULL END
-       WHERE post.id = $1 AND EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = post.scan_id AND member.user_id = $3 AND member.role IN ('OWNER','ADMIN')
-       )`,
-      [postId, newPinned, locals.user.id], platform?.env
+       WHERE post.id = $1 AND ($4::boolean OR EXISTS (
+         SELECT 1 FROM public.scan_members member
+         WHERE member.scan_id = post.scan_id AND member.user_id = $3
+           AND member.role IN ('OWNER','ADMIN','MANAGER')
+           AND COALESCE(member.hidden_by_admin, false) = false
+       ))`,
+      [postId, newPinned, locals.user.id, isSitePrivileged], platform?.env
     );
     if (result.rowCount === 0) return fail(403, { message: 'Sem permissão para fixar este post.' });
     return { success: true, pinToggled: true };
@@ -5916,12 +6195,16 @@ export const actions: Actions = {
     const formData = await request.formData();
     const postId = String(formData.get('post_id') || '');
 
+    const isSitePrivileged = ['ADMIN', 'MODERATOR'].includes(locals.role || '');
     const result = await executePostgresSql(
       `DELETE FROM public.scan_mural_posts post
-       WHERE post.id = $1 AND (post.author_id = $2 OR EXISTS (
-         SELECT 1 FROM public.scan_members member WHERE member.scan_id = post.scan_id AND member.user_id = $2 AND member.role IN ('OWNER','ADMIN')
+       WHERE post.id = $1 AND ($3::boolean OR post.author_id = $2 OR EXISTS (
+         SELECT 1 FROM public.scan_members member
+         WHERE member.scan_id = post.scan_id AND member.user_id = $2
+           AND member.role IN ('OWNER','ADMIN','MANAGER')
+           AND COALESCE(member.hidden_by_admin, false) = false
        ))`,
-      [postId, locals.user.id], platform?.env
+      [postId, locals.user.id, isSitePrivileged], platform?.env
     );
     if (result.rowCount === 0) return fail(404, { message: 'Post inexistente ou sem permissão.' });
     return { success: true, muralPostDeleted: true };
@@ -6465,7 +6748,7 @@ export const actions: Actions = {
           entityType: 'STAGE',
           entityId: stageId,
           metadata: { stageId },
-          priority: 'HIGH',
+          priority: 'URGENT',
           dedupeKey: `override_transfer:${stageId}:${targetUserId}:${Date.now()}`,
           eventCategory: 'PIPELINE',
           platform

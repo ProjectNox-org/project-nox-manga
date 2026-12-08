@@ -15,6 +15,16 @@
   --gold: #c9aa73;
   --gold-glow: rgba(201, 170, 115, 0.3);
   --radius: 16px;
+  --z-mobile-nav: 45;
+  --z-header: 50;
+  --z-toast: 900;
+  --z-popover: 1100;
+  --z-modal: 2000;
+  --card-surface: #0d101a;
+  --card-border: rgba(255, 255, 255, 0.08);
+  --card-border-hover: rgba(181, 154, 245, 0.38);
+  --card-radius: 14px;
+  --card-cover-radius: 12px;
   color-scheme: dark;
 }
 * {
@@ -1219,7 +1229,12 @@ td {
     border-top: 1px solid rgba(181, 154, 245, 0.16);
     box-shadow: 0 -8px 26px rgba(0, 0, 0, 0.7);
     padding: 5px max(4px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
-    z-index: 45;
+    z-index: var(--z-mobile-nav);
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .mobile-bottom.nav-hidden {
+    transform: translateY(100%);
+    pointer-events: none;
   }
   .mobile-bottom a {
     min-width: 0;

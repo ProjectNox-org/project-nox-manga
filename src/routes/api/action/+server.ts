@@ -130,6 +130,72 @@ export const POST = async ({ request, locals, platform }: any) => {
     return json({ ok: true, markedCount: res.rowCount });
   }
 
+  // Handle 'delete_notification' action directly on YugabyteDB (personal row only)
+  if (body.scope === 'member' && body.action === 'delete_notification') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+    const notifId = body.data?.id ? String(body.data.id).trim() : '';
+    if (!notifId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(notifId)) {
+      error(400, 'ID da notificação inválido');
+    }
+
+    const res = await executePostgresSql<{ id: string }>(
+      `DELETE FROM public.notifications WHERE id = $1 AND user_id = $2 RETURNING id;`,
+      [notifId, locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [], rowCount: 0 }));
+
+    if (!res.rowCount) {
+      error(404, 'Notificação não encontrada ou não pertence ao usuário');
+    }
+
+    const unreadRes = await executePostgresSql<{ unread: number }>(
+      `SELECT count(*)::int AS unread FROM public.notifications WHERE user_id = $1 AND read_at IS NULL;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [{ unread: 0 }] }));
+
+    const unreadCount = Number(unreadRes.rows[0]?.unread) || 0;
+    invalidateUserSession(locals.user.id);
+    return json({ ok: true, deletedId: notifId, deletedCount: res.rowCount, unreadCount });
+  }
+
+  // Handle 'clear_notifications' bulk personal cleanup directly on YugabyteDB
+  if (body.scope === 'member' && body.action === 'clear_notifications') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+    const mode = typeof body.data?.mode === 'string' ? body.data.mode.trim().toLowerCase() : '';
+    if (mode !== 'read' && mode !== 'unread' && mode !== 'all') {
+      error(400, 'Modo de limpeza inválido');
+    }
+
+    const whereClause =
+      mode === 'read'
+        ? 'AND read_at IS NOT NULL'
+        : mode === 'unread'
+          ? 'AND read_at IS NULL'
+          : '';
+
+    const delRes = await executePostgresSql<{ id: string }>(
+      `DELETE FROM public.notifications WHERE user_id = $1 ${whereClause} RETURNING id;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [], rowCount: 0 }));
+
+    const unreadRes = await executePostgresSql<{ unread: number }>(
+      `SELECT count(*)::int AS unread FROM public.notifications WHERE user_id = $1 AND read_at IS NULL;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [{ unread: 0 }] }));
+
+    const unreadCount = Number(unreadRes.rows[0]?.unread) || 0;
+    invalidateUserSession(locals.user.id);
+    return json({
+      ok: true,
+      mode,
+      deletedCount: delRes.rowCount ?? 0,
+      unreadCount
+    });
+  }
+
   // Handle 'comment_delete' with recursive logical cascade deletion directly on YugabyteDB
   if (body.scope === 'member' && body.action === 'comment_delete') {
     if (!locals.user?.id) error(401, 'Entre em sua conta');
@@ -246,9 +312,22 @@ export const POST = async ({ request, locals, platform }: any) => {
 
       if (!updatedBody) {
         await moderate(`UPDATE comments SET removed = true, deleted = true, updated_at = NOW() WHERE id = $1`, [commentId], 'removed_and_deleted');
+        await redactDeletedCommentNotifications({
+          commentIds: [commentId],
+          platformEnv: platform?.env
+        }).catch((err) => {
+          console.warn('[ACTION] redactDeletedCommentNotifications (media remove) failed:', err);
+        });
         return json({ ok: true, commentId, action: 'removed_and_deleted', empty: true });
       } else {
         await moderate(`UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2`, [updatedBody, commentId], 'removed_media');
+        await syncCommentEditNotifications({
+          commentId,
+          body: updatedBody,
+          platformEnv: platform?.env
+        }).catch((err) => {
+          console.warn('[ACTION] syncCommentEditNotifications (media remove) failed:', err);
+        });
         return json({ ok: true, commentId, action: 'removed_media', newBody: updatedBody });
       }
     } else if (mode === 'spoiler') {
@@ -264,6 +343,13 @@ export const POST = async ({ request, locals, platform }: any) => {
         }
 
         await moderate(`UPDATE comments SET body = $1, updated_at = NOW() WHERE id = $2`, [updatedBody, commentId], 'spoiler_applied');
+        await syncCommentEditNotifications({
+          commentId,
+          body: updatedBody,
+          platformEnv: platform?.env
+        }).catch((err) => {
+          console.warn('[ACTION] syncCommentEditNotifications (media spoiler) failed:', err);
+        });
       }
 
       return json({ ok: true, commentId, action: 'spoiler_applied', newBody: updatedBody });
@@ -734,6 +820,72 @@ export const POST = async ({ request, locals, platform }: any) => {
 
     invalidateUserSession(locals.user.id);
     return json({ ok: true, markedCount: res.rowCount });
+  }
+
+  // Handle 'delete_notification' action directly on YugabyteDB (personal row only)
+  if (body.scope === 'member' && body.action === 'delete_notification') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+    const notifId = body.data?.id ? String(body.data.id).trim() : '';
+    if (!notifId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(notifId)) {
+      error(400, 'ID da notificação inválido');
+    }
+
+    const res = await executePostgresSql<{ id: string }>(
+      `DELETE FROM public.notifications WHERE id = $1 AND user_id = $2 RETURNING id;`,
+      [notifId, locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [], rowCount: 0 }));
+
+    if (!res.rowCount) {
+      error(404, 'Notificação não encontrada ou não pertence ao usuário');
+    }
+
+    const unreadRes = await executePostgresSql<{ unread: number }>(
+      `SELECT count(*)::int AS unread FROM public.notifications WHERE user_id = $1 AND read_at IS NULL;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [{ unread: 0 }] }));
+
+    const unreadCount = Number(unreadRes.rows[0]?.unread) || 0;
+    invalidateUserSession(locals.user.id);
+    return json({ ok: true, deletedId: notifId, deletedCount: res.rowCount, unreadCount });
+  }
+
+  // Handle 'clear_notifications' bulk personal cleanup directly on YugabyteDB
+  if (body.scope === 'member' && body.action === 'clear_notifications') {
+    if (!locals.user?.id) error(401, 'Entre em sua conta');
+    const mode = typeof body.data?.mode === 'string' ? body.data.mode.trim().toLowerCase() : '';
+    if (mode !== 'read' && mode !== 'unread' && mode !== 'all') {
+      error(400, 'Modo de limpeza inválido');
+    }
+
+    const whereClause =
+      mode === 'read'
+        ? 'AND read_at IS NOT NULL'
+        : mode === 'unread'
+          ? 'AND read_at IS NULL'
+          : '';
+
+    const delRes = await executePostgresSql<{ id: string }>(
+      `DELETE FROM public.notifications WHERE user_id = $1 ${whereClause} RETURNING id;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [], rowCount: 0 }));
+
+    const unreadRes = await executePostgresSql<{ unread: number }>(
+      `SELECT count(*)::int AS unread FROM public.notifications WHERE user_id = $1 AND read_at IS NULL;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [{ unread: 0 }] }));
+
+    const unreadCount = Number(unreadRes.rows[0]?.unread) || 0;
+    invalidateUserSession(locals.user.id);
+    return json({
+      ok: true,
+      mode,
+      deletedCount: delRes.rowCount ?? 0,
+      unreadCount
+    });
   }
 
   // Dedicated robust handler for reading progression and chapter completion

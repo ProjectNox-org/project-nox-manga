@@ -8,6 +8,8 @@
     Users,
     Hash,
     Layers,
+    Link2,
+    BookA,
     X,
     CornerDownLeft
   } from '@lucide/svelte';
@@ -19,10 +21,25 @@
     tasks = [],
     tutorials = [],
     wikiPages = [],
+    glossary = [],
+    references = [],
     channels = [],
     team = [],
     onSelect = (_type: string, _id: string) => {},
     onClose = () => {}
+  }: {
+    isOpen?: boolean;
+    works?: any[];
+    chapters?: any[];
+    tasks?: any[];
+    tutorials?: any[];
+    wikiPages?: any[];
+    glossary?: any[];
+    references?: any[];
+    channels?: any[];
+    team?: any[];
+    onSelect?: (type: string, id: string) => void;
+    onClose?: () => void;
   } = $props();
 
   let query = $state('');
@@ -34,7 +51,8 @@
         { type: 'action', id: 'tab-inbox', label: 'Abrir Inbox da Scan', icon: CheckSquare, cat: 'Navegação Rápida' },
         { type: 'action', id: 'tab-chat', label: 'Ir para Canais de Chat', icon: Hash, cat: 'Navegação Rápida' },
         { type: 'action', id: 'tab-pipeline', label: 'Ver Pipeline Editorial', icon: Layers, cat: 'Navegação Rápida' },
-        { type: 'action', id: 'tab-academia', label: 'Consultar Tutoriais da Academia', icon: GraduationCap, cat: 'Navegação Rápida' }
+        { type: 'action', id: 'tab-conhecimento', label: 'Abrir Central de Conhecimento', icon: GraduationCap, cat: 'Navegação Rápida' },
+        { type: 'action', id: 'tab-fontes', label: 'Abrir Fontes e Referências', icon: Link2, cat: 'Navegação Rápida' }
       ];
     }
 
@@ -62,17 +80,31 @@
       }
     }
 
-    // Tutorials
+    // Tutorials (Central de Conhecimento)
     for (const tut of tutorials) {
-      if (tut.title.toLowerCase().includes(q) || tut.category.toLowerCase().includes(q)) {
-        results.push({ type: 'tutorial', id: tut.id, label: tut.title, icon: GraduationCap, cat: 'Academia' });
+      if ((tut.title || '').toLowerCase().includes(q) || (tut.category || '').toLowerCase().includes(q)) {
+        results.push({ type: 'tutorial', id: tut.id, label: tut.title, icon: GraduationCap, cat: 'Central de Conhecimento' });
       }
     }
 
-    // Wiki Pages
+    // Wiki Pages (Central de Conhecimento)
     for (const wp of wikiPages) {
-      if ((wp.title || '').toLowerCase().includes(q)) {
-        results.push({ type: 'wiki', id: wp.id, label: wp.title, icon: FileText, cat: 'Wiki' });
+      if ((wp.title || '').toLowerCase().includes(q) || (wp.category || '').toLowerCase().includes(q)) {
+        results.push({ type: 'wiki', id: wp.id, label: wp.title, icon: FileText, cat: 'Central de Conhecimento' });
+      }
+    }
+
+    // Glossary (Central de Conhecimento)
+    for (const gl of glossary) {
+      if ((gl.source_term || '').toLowerCase().includes(q) || (gl.preferred_translation || '').toLowerCase().includes(q)) {
+        results.push({ type: 'glossary', id: gl.id, label: `${gl.source_term} → ${gl.preferred_translation}`, icon: BookA, cat: 'Glossário' });
+      }
+    }
+
+    // Sources / References (Fontes)
+    for (const rf of references) {
+      if ((rf.title || '').toLowerCase().includes(q) || (rf.content || '').toLowerCase().includes(q)) {
+        results.push({ type: 'reference', id: rf.id, label: rf.title, icon: Link2, cat: 'Fontes' });
       }
     }
 

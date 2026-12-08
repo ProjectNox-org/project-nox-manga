@@ -43,6 +43,7 @@ async function waitForServer() {
 }
 
 test.beforeAll(async () => {
+  test.setTimeout(120_000);
   const { default: path } = await import('node:path');
   server = spawn(process.execPath, [path.resolve('node_modules/vite/bin/vite.js'), 'dev', '--host', '127.0.0.1', '--port', String(PORT), '--strictPort'], {
     cwd: process.cwd(),
@@ -50,7 +51,7 @@ test.beforeAll(async () => {
     stdio: 'ignore'
   });
   await waitForServer();
-}, 120_000);
+});
 
 test.afterAll(() => {
   server?.kill('SIGKILL');

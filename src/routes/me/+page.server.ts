@@ -38,9 +38,13 @@ const DEFAULT_NOTIFICATION_PREFS = {
   inapp_activity: true
 };
 
-export const load: PageServerLoad = async ({ locals, platform }: any) => {
+export const load: PageServerLoad = async ({ locals, platform, setHeaders }: any) => {
   if (!locals.user) {
     redirect(303, '/entrar');
+  }
+
+  if (typeof setHeaders === 'function') {
+    setHeaders({ 'cache-control': 'private, no-cache, no-store, must-revalidate' });
   }
 
   let memberData: any = null;
@@ -1049,6 +1053,18 @@ export const actions: Actions = {
       });
     }
 
+    if (avatarImage?.id && updatedMember.avatar_id) {
+      try {
+        await executePostgresSql(
+          `UPDATE public."user" SET image = $1, "updatedAt" = NOW() WHERE id = $2;`,
+          [`/media/${updatedMember.avatar_id}`, locals.user.id],
+          platform?.env
+        );
+      } catch {
+        // Non-fatal mirror sync when auth user table is absent or mocked in unit tests
+      }
+    }
+
     // The root layout uses this cache for the header avatar. Evict it before
     // SvelteKit invalidates the page so every mounted layout receives the
     // canonical media id immediately, without polling or a page reload.
@@ -1089,7 +1105,19 @@ export const actions: Actions = {
     }
 
     invalidateUserSession(locals.user.id);
-    return { success: true, action: 'settings' };
+    return {
+      success: true,
+      action: 'settings',
+      settings: {
+        blur_nsfw: blurNsfw,
+        privacy_show_achievements: privacyShowAchievements,
+        privacy_show_cosmetics: privacyShowCosmetics,
+        privacy_show_favorites: privacyShowFavorites,
+        privacy_show_reading_history: privacyShowReadingHistory,
+        privacy_show_scans: privacyShowScans,
+        privacy_scan_mode: privacyScanMode
+      }
+    };
   },
 
   markAllNotificationsRead: async ({ locals, platform }: any) => {
@@ -1103,6 +1131,7 @@ export const actions: Actions = {
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao marcar notificações como lidas' });
     }
+    invalidateUserSession(locals.user.id);
     return { success: true, action: 'notifications' };
   },
 
@@ -1120,7 +1149,81 @@ export const actions: Actions = {
     } catch (err: any) {
       return fail(400, { message: err?.message || 'Falha ao marcar notificação' });
     }
+    invalidateUserSession(locals.user.id);
     return { success: true, markedReadId: id };
+  },
+
+  deleteNotification: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const id = String(formData.get('id') || '').trim();
+    if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      return fail(400, { message: 'ID da notificação inválido' });
+    }
+
+    try {
+      const delRes = await executePostgresSql<{ id: string }>(
+        `DELETE FROM public.notifications WHERE id = $1 AND user_id = $2 RETURNING id;`,
+        [id, locals.user.id],
+        platform?.env
+      );
+      if (!delRes?.rows?.length) {
+        return fail(404, { message: 'Notificação não encontrada' });
+      }
+      const unreadRes = await executePostgresSql<{ unread: number }>(
+        `SELECT count(*)::int AS unread FROM public.notifications WHERE user_id = $1 AND read_at IS NULL;`,
+        [locals.user.id],
+        platform?.env
+      );
+      invalidateUserSession(locals.user.id);
+      return {
+        success: true,
+        action: 'deleteNotification',
+        deletedId: id,
+        unreadCount: Number(unreadRes?.rows?.[0]?.unread ?? 0)
+      };
+    } catch (err: any) {
+      return fail(400, { message: err?.message || 'Falha ao excluir notificação' });
+    }
+  },
+
+  clearNotifications: async ({ request, locals, platform }: any) => {
+    if (!locals.user) return fail(401, { message: 'Não autenticado' });
+    const formData = await request.formData();
+    const mode = String(formData.get('mode') || '').trim().toLowerCase();
+    if (mode !== 'read' && mode !== 'unread' && mode !== 'all') {
+      return fail(400, { message: 'Modo de limpeza inválido' });
+    }
+
+    const whereClause =
+      mode === 'read'
+        ? 'AND read_at IS NOT NULL'
+        : mode === 'unread'
+          ? 'AND read_at IS NULL'
+          : '';
+
+    try {
+      const delRes = await executePostgresSql<{ id: string }>(
+        `DELETE FROM public.notifications WHERE user_id = $1 ${whereClause} RETURNING id;`,
+        [locals.user.id],
+        platform?.env
+      );
+      const unreadRes = await executePostgresSql<{ unread: number }>(
+        `SELECT count(*)::int AS unread FROM public.notifications WHERE user_id = $1 AND read_at IS NULL;`,
+        [locals.user.id],
+        platform?.env
+      );
+      invalidateUserSession(locals.user.id);
+      return {
+        success: true,
+        action: 'clearNotifications',
+        mode,
+        deletedCount: delRes?.rows?.length ?? 0,
+        unreadCount: Number(unreadRes?.rows?.[0]?.unread ?? 0)
+      };
+    } catch (err: any) {
+      return fail(400, { message: err?.message || 'Falha ao limpar notificações' });
+    }
   },
 
   updateAvatarCrop: async ({ request, locals, platform }: any) => {

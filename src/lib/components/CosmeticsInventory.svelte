@@ -15,7 +15,7 @@
   } from '$lib/cosmetics-profile';
 
   let { items, member, profile }: { items: Cosmetic[]; member: Record<string, any>; profile: Record<string, any> } = $props();
-  let category = $state<CosmeticCategory>('ALL');
+  let category = $state<CosmeticCategory['id']>('ALL');
   let busyId = $state<string | null>(null);
   let error = $state('');
 
@@ -72,6 +72,32 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || result.error || 'Não foi possível atualizar o cosmético.');
       if (typeof window !== 'undefined') {
+        const userId = profile?.id || member?.id;
+        const nextValue = equipped ? null : item.id;
+        const fallbackUpdate: Record<string, any> = {};
+        if (slot === 'AVATAR_FRAME' || item.kind === 'AVATAR_FRAME') fallbackUpdate.avatar_frame_id = nextValue;
+        else if (slot === 'NAME_COLOR' || item.kind === 'NAME_COLOR') fallbackUpdate.name_color = nextValue;
+        else if (slot === 'SITE_TITLE') {
+          fallbackUpdate.equipped_site_title_id = nextValue;
+          fallbackUpdate.equipped_site_title_name = equipped ? null : item.name;
+        } else if (slot === 'SCAN_TITLE') {
+          fallbackUpdate.equipped_scan_title_id = nextValue;
+        } else if (slot === 'TITLE' || item.kind === 'TITLE') {
+          fallbackUpdate.equipped_title_id = nextValue;
+          fallbackUpdate.equipped_title_name = equipped ? null : item.name;
+          fallbackUpdate.equipped_title_rarity = equipped ? null : (item.rarity || null);
+        } else if (slot === 'PROFILE_BANNER' || slot === 'COMMENT_BANNER' || item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER') {
+          fallbackUpdate.equipped_banner_id = nextValue;
+          fallbackUpdate.equipped_comment_banner_id = nextValue;
+        }
+
+        const updatedFields = {
+          ...(result.profile && typeof result.profile === 'object' ? result.profile : fallbackUpdate),
+          ...(userId ? { id: userId } : {})
+        };
+        if (updatedFields.id) {
+          window.dispatchEvent(new CustomEvent('nox:profile-updated', { detail: updatedFields }));
+        }
         window.dispatchEvent(new CustomEvent('nox:achievement-check'));
       }
       await invalidateAll();

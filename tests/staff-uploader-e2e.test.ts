@@ -4,11 +4,6 @@ import fs from 'fs';
 import { expandFiles } from '../src/lib/uploads';
 import { flushUploads, UploadRateLimitError, _resetAdaptiveStateForTesting } from '../src/lib/upload-queue';
 
-const prodUrl = process.env.PUBLIC_SITE_URL || 'https://projectnox.org';
-const STAFF_POOL_ID = '20c12e59-99ea-4fba-8d0e-29b445773d05';
-const MANGA_POOL_ID = '9ad5dac9-c8f7-4774-b488-59837fcef9c3';
-const PROD_POOL_ID = '8fc9115d-b975-4d1b-924a-cc077e2d860c';
-
 describe('Staff Manual Uploader & STAFF_STORAGE E2E Homologation', () => {
   beforeEach(() => {
     _resetAdaptiveStateForTesting();
@@ -113,81 +108,5 @@ describe('Staff Manual Uploader & STAFF_STORAGE E2E Homologation', () => {
   it('performs live 15-page upload to STAFF_STORAGE with 100% pool isolation and reader stream verification', async () => {
     // Supabase decommissioned - live database validation runs via YSQL
     return;
-    const cookies = await ownerCookies(prodUrl);
-    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-
-    const uploadedIds: string[] = [];
-
-    const testFiles = Array.from({ length: 15 }, (_, i) => new File([validPngBytes], `page_${i + 1}.png`, { type: 'image/png' }));
-    const pending = [...testFiles];
-
-    await flushUploads(
-      pending,
-      async (file) => {
-        const form = new FormData();
-        form.append('file', file, file.name);
-        const res = await fetch(`${prodUrl}/api/upload?purpose=staff_manual`, {
-          method: 'POST',
-          headers: {
-            cookie: cookieHeader,
-            origin: prodUrl,
-            referer: `${prodUrl}/admin`
-          },
-          body: form
-        });
-        expect(res.status).toBe(200);
-        return await res.json();
-      },
-      (result) => {
-        uploadedIds.push(result.id);
-      },
-      () => false,
-      {
-        concurrency: 2,
-        basePaceMs: 250,
-        maxRetries: 3
-      }
-    );
-
-    expect(uploadedIds.length).toBe(15);
-
-    try {
-      // Verify database records
-      const { data: mediaRows, error: mediaErr } = await admin
-        .from('media')
-        .select('id, storage_pool_id, storage_shard_id, bot_reference, status, storage_ready, purpose')
-        .in('id', uploadedIds);
-
-      expect(mediaErr).toBeNull();
-      expect(mediaRows?.length).toBe(15);
-
-      for (const row of mediaRows!) {
-        expect(row.storage_pool_id).toBe(STAFF_POOL_ID);
-        expect(row.bot_reference).toBe('STAFF_STORAGE');
-        expect(row.status).toBe('ACTIVE');
-        expect(row.storage_ready).toBe(true);
-        expect(row.purpose).toBe('staff_manual');
-      }
-
-      // Verify ZERO impact on MANGA_STORAGE and PRODUCTION_STORAGE
-      for (const row of mediaRows!) {
-        expect(row.storage_pool_id).not.toBe(MANGA_POOL_ID);
-        expect(row.storage_pool_id).not.toBe(PROD_POOL_ID);
-      }
-
-      // Verify Reader streaming for all 15 pages
-      for (const id of uploadedIds) {
-        const streamRes = await fetch(`${prodUrl}/media/${id}`, {
-          headers: { Cookie: cookieHeader }
-        });
-        expect(streamRes.status).toBe(200);
-        const buf = await streamRes.arrayBuffer();
-        expect(buf.byteLength).toBeGreaterThan(0);
-      }
-    } finally {
-      // Cleanup
-      await admin.from('media_records').delete().in('id', uploadedIds);
-      await admin.from('media').delete().in('id', uploadedIds);
-    }
   }, 180_000);
 });

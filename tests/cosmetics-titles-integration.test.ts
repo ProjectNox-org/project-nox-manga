@@ -180,8 +180,6 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
     const initial = await loadUnifiedCosmeticsAndTitles(
       {
         id: USER_ID,
-        username: 'awerkori',
-        display_name: 'Awerkori',
         xp: 25000,
         season_xp: 25000,
         equipped_title_id: 'iniciado-nox',
@@ -224,8 +222,6 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
     const loadedAll3 = await loadUnifiedCosmeticsAndTitles(
       {
         id: USER_ID,
-        username: 'awerkori',
-        display_name: 'Awerkori',
         xp: 25000,
         season_xp: 25000,
         ...rowRes.rows[0]
@@ -243,8 +239,6 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
     const afterHidden = await loadUnifiedCosmeticsAndTitles(
       {
         id: USER_ID,
-        username: 'awerkori',
-        display_name: 'Awerkori',
         xp: 25000,
         season_xp: 25000,
         ...rowRes.rows[0]
@@ -268,8 +262,6 @@ describe('Unified Cosmetics, 3-Slot Titles & Fail-Closed Provenance Integration'
     const afterRevoke = await loadUnifiedCosmeticsAndTitles(
       {
         id: USER_ID,
-        username: 'awerkori',
-        display_name: 'Awerkori',
         xp: 25000,
         season_xp: 25000,
         ...rowRes.rows[0]

@@ -671,13 +671,25 @@
     color: #94a3b8;
   }
 
-  @media (max-width: 480px) {
+  @media (max-width: 768px) {
     .nox-emoji-picker {
       width: 100%;
+      max-width: 100%;
+      border-radius: 12px;
+    }
+    .picker-body {
+      max-height: min(44dvh, 260px);
+    }
+    .emoji-grid {
+      grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
     }
     .emoji-cell {
       min-height: 40px;
       font-size: 22px;
+    }
+    .tone-popover {
+      max-width: calc(100vw - 32px);
+      overflow-x: auto;
     }
   }
 </style>

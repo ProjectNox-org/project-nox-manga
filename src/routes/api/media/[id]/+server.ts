@@ -376,7 +376,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
       'Content-Range': `bytes ${start}-${actualEnd}/${total}`,
       'Content-Length': String(sliced.byteLength)
     };
-    return new Response(sliced, { status: 206, headers: rangeHeaders });
+    return new Response(new Uint8Array(sliced), { status: 206, headers: rangeHeaders });
   }
 
   return new Response(body, { status: 200, headers });

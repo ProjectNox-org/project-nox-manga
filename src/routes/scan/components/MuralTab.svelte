@@ -9,7 +9,10 @@
     Upload,
     MessageCircle,
     Trash2,
-    Send
+    Send,
+    Edit3,
+    History,
+    ShieldAlert
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import { relativeTime } from '$lib/types';
@@ -19,14 +22,53 @@
     scanId,
     userProfile,
     userRole = 'MEMBER',
+    isMuralPrivileged = false,
     muralPosts = [],
     positions = [],
     team = []
   } = $props();
   $effect(() => {
     void positions;
-    void team;
   });
+
+  let canPublishPrivileged = $derived(
+    Boolean(isMuralPrivileged) || ['OWNER', 'ADMIN', 'MANAGER'].includes(userRole)
+  );
+  let canViewVersions = $derived(canPublishPrivileged);
+
+  function canEditPost(post: any): boolean {
+    if (!post) return false;
+    if (canPublishPrivileged) return true;
+    const cat = String(post.post_type || 'GERAL').toUpperCase();
+    if (cat === 'AVISO' || cat === 'IMPORTANTE') return false;
+    return Boolean(userProfile?.id && post.author_id === userProfile.id);
+  }
+
+  function resolveMemberLabel(userId?: string | null, memberObj?: any): string {
+    if (memberObj?.display_name || memberObj?.username) {
+      return memberObj.display_name || memberObj.username;
+    }
+    if (userId && Array.isArray(team)) {
+      const m = team.find((t: any) => t.id === userId || t.user_id === userId);
+      if (m) return m.display_name || m.username || 'Membro da Staff';
+    }
+    return 'Membro da Staff';
+  }
+
+  function formatDateTime(iso?: string | null): string {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    } catch {
+      return '';
+    }
+  }
 
   let filterType = $state<'ALL' | 'AVISO' | 'IMPORTANTE' | 'PRODUCAO' | 'ATUALIZACAO' | 'GERAL'>('ALL');
   let filteredPosts = $derived(
@@ -42,6 +84,21 @@
   let postType = $state<'GERAL' | 'AVISO' | 'IMPORTANTE' | 'PRODUCAO' | 'ATUALIZACAO'>('GERAL');
   let postPinned = $state(false);
   let isSubmitting = $state(false);
+  let createError = $state('');
+
+  // Edit Post Modal State
+  let editingPost = $state<any>(null);
+  let editTitle = $state('');
+  let editContent = $state('');
+  let editPostType = $state<'GERAL' | 'AVISO' | 'IMPORTANTE' | 'PRODUCAO' | 'ATUALIZACAO'>('GERAL');
+  let editPinned = $state(false);
+  let isEditingSubmitting = $state(false);
+  let editError = $state('');
+  let editUploadedFiles = $state<Array<{ name: string; size: number; type: string; file: File; progress: number; status: 'ready' | 'uploading' | 'done' | 'error' }>>([]);
+  let isEditDragging = $state(false);
+
+  // Version History Modal State (Leadership / Admin / Mod ONLY)
+  let historyPost = $state<any>(null);
 
   // File Upload State in Modal
   let uploadedFiles = $state<Array<{ name: string; size: number; type: string; file: File; progress: number; status: 'ready' | 'uploading' | 'done' | 'error' }>>([]);
@@ -53,42 +110,78 @@
   // Image Lightbox Preview
   let lightboxUrl = $state<string | null>(null);
 
-  function handleFileSelect(event: Event) {
+  function openCreateModal() {
+    postTitle = '';
+    postContent = '';
+    postType = 'GERAL';
+    postPinned = false;
+    uploadedFiles = [];
+    createError = '';
+    showCreateModal = true;
+  }
+
+  function openEditModal(post: any) {
+    editingPost = post;
+    editTitle = post.title || '';
+    editContent = post.content || '';
+    const rawCat = String(post.post_type || 'GERAL').toUpperCase();
+    if (['GERAL', 'PRODUCAO', 'ATUALIZACAO', 'AVISO', 'IMPORTANTE'].includes(rawCat)) {
+      editPostType = rawCat as any;
+    } else {
+      editPostType = 'GERAL';
+    }
+    editPinned = Boolean(post.is_pinned);
+    editUploadedFiles = [];
+    editError = '';
+  }
+
+  function handleFileSelect(event: Event, targetList: 'create' | 'edit' = 'create') {
     const target = event.target as HTMLInputElement;
     if (target.files) {
-      addFiles(Array.from(target.files));
+      addFiles(Array.from(target.files), targetList);
+      target.value = '';
     }
   }
 
-  function handleDrop(event: DragEvent) {
+  function handleDrop(event: DragEvent, targetList: 'create' | 'edit' = 'create') {
     event.preventDefault();
-    isDragging = false;
+    if (targetList === 'edit') isEditDragging = false;
+    else isDragging = false;
     if (event.dataTransfer?.files) {
-      addFiles(Array.from(event.dataTransfer.files));
+      addFiles(Array.from(event.dataTransfer.files), targetList);
     }
   }
 
-  function addFiles(files: File[]) {
+  function addFiles(files: File[], targetList: 'create' | 'edit' = 'create') {
     const BLOCKED_EXTENSIONS = ['.exe', '.apk', '.bat', '.cmd', '.sh', '.bin', '.dll', '.msi'];
     for (const f of files) {
-      const ext = f.name.slice(f.name.lastIndexOf('.')).toLowerCase();
+      const ext = f.name.includes('.') ? f.name.slice(f.name.lastIndexOf('.')).toLowerCase() : '';
       if (BLOCKED_EXTENSIONS.includes(ext)) {
         alert(`Arquivo "${f.name}" bloqueado: executáveis não são permitidos por segurança.`);
         continue;
       }
-      uploadedFiles.push({
+      const entry = {
         name: f.name,
         size: f.size,
         type: f.type,
         file: f,
         progress: 100,
-        status: 'ready'
-      });
+        status: 'ready' as const
+      };
+      if (targetList === 'edit') {
+        editUploadedFiles.push(entry);
+      } else {
+        uploadedFiles.push(entry);
+      }
     }
   }
 
-  function removeFile(index: number) {
-    uploadedFiles = uploadedFiles.filter((_, i) => i !== index);
+  function removeFile(index: number, targetList: 'create' | 'edit' = 'create') {
+    if (targetList === 'edit') {
+      editUploadedFiles = editUploadedFiles.filter((_, i) => i !== index);
+    } else {
+      uploadedFiles = uploadedFiles.filter((_, i) => i !== index);
+    }
   }
 
   function formatBytes(bytes: number): string {
@@ -112,7 +205,7 @@
     </div>
 
     <div class="header-right">
-      <button type="button" class="btn-create-post" onclick={() => (showCreateModal = true)}>
+      <button type="button" class="btn-create-post" onclick={openCreateModal}>
         <Plus size={16} />
         <span>Novo Post no Mural</span>
       </button>
@@ -186,7 +279,19 @@
               />
               <div class="author-meta">
                 <span class="author-name">{post.author?.display_name || 'Membro da Staff'}</span>
-                <span class="post-timestamp">{relativeTime(post.created_at)}</span>
+                <div class="post-timestamp-row">
+                  <span class="post-timestamp" title={formatDateTime(post.created_at)}>
+                    {relativeTime(post.created_at)}
+                  </span>
+                  {#if post.edited_at}
+                    <span
+                      class="edited-badge"
+                      title={`Editado em ${formatDateTime(post.edited_at)} por ${resolveMemberLabel(post.edited_by)}`}
+                    >
+                      Editado
+                    </span>
+                  {/if}
+                </div>
               </div>
             </div>
 
@@ -201,7 +306,31 @@
                 {post.post_type || 'GERAL'}
               </span>
 
-              {#if ['OWNER', 'ADMIN'].includes(userRole)}
+              {#if canViewVersions && ((post.versions && post.versions.length > 0) || post.edited_at)}
+                <button
+                  type="button"
+                  class="btn-icon-action"
+                  title="Histórico imutável de edições (liderança)"
+                  aria-label="Ver histórico de edições"
+                  onclick={() => (historyPost = post)}
+                >
+                  <History size={14} />
+                </button>
+              {/if}
+
+              {#if canEditPost(post)}
+                <button
+                  type="button"
+                  class="btn-icon-action"
+                  title="Editar publicação"
+                  aria-label="Editar publicação"
+                  onclick={() => openEditModal(post)}
+                >
+                  <Edit3 size={14} />
+                </button>
+              {/if}
+
+              {#if canPublishPrivileged}
                 <form method="POST" action="?/togglePinMuralPost" use:enhance>
                   <input type="hidden" name="post_id" value={post.id} />
                   <input type="hidden" name="scan_id" value={scanId} />
@@ -215,7 +344,7 @@
                 </form>
               {/if}
 
-              {#if post.author_id === userProfile?.id || ['OWNER', 'ADMIN'].includes(userRole)}
+              {#if post.author_id === userProfile?.id || canPublishPrivileged}
                 <form method="POST" action="?/deleteMuralPost" use:enhance>
                   <input type="hidden" name="post_id" value={post.id} />
                   <input type="hidden" name="scan_id" value={scanId} />
@@ -260,7 +389,7 @@
                         onclick={() => (lightboxUrl = `/api/scan/attachments/${att.id}`)}
                       >
                         <img
-                          src="/media/{att.storage_reference || 'sample'}"
+                          src="/api/scan/attachments/{att.id}"
                           alt={att.original_filename}
                           class="preview-thumbnail"
                           onerror={(e) => {
@@ -391,7 +520,7 @@
         <h3>Nenhum aviso encontrado no Mural</h3>
         <p>Publique diretrizes, comunicados oficiais ou padrões de produção com arquivos anexos para a equipe.</p>
         {#if filterType === 'ALL'}
-          <button type="button" class="btn-create-post" onclick={() => (showCreateModal = true)}>
+          <button type="button" class="btn-create-post" onclick={openCreateModal}>
             <Plus size={15} />
             <span>Novo Post no Mural</span>
           </button>
@@ -427,8 +556,44 @@
         </button>
       </header>
 
-      <form method="POST" action="?/createMuralPost" use:enhance class="modal-form">
+      <form
+        method="POST"
+        action="?/createMuralPost"
+        enctype="multipart/form-data"
+        use:enhance={({ formData }) => {
+          isSubmitting = true;
+          createError = '';
+          formData.delete('files');
+          for (const f of uploadedFiles) {
+            formData.append('files', f.file, f.name);
+          }
+          return async ({ result, update }) => {
+            isSubmitting = false;
+            if (result.type === 'failure') {
+              createError = String((result.data as any)?.message || 'Não foi possível publicar no mural.');
+              await update();
+              return;
+            }
+            if (result.type === 'error') {
+              createError = 'Erro ao comunicar com o servidor. Tente novamente.';
+              return;
+            }
+            showCreateModal = false;
+            postTitle = '';
+            postContent = '';
+            postType = 'GERAL';
+            postPinned = false;
+            uploadedFiles = [];
+            await update();
+          };
+        }}
+        class="modal-form"
+      >
         <input type="hidden" name="scan_id" value={scanId} />
+
+        {#if createError}
+          <div class="modal-error-banner" role="alert">{createError}</div>
+        {/if}
 
         <div class="form-group">
           <label for="post-title">Título do Aviso / Post *</label>
@@ -448,14 +613,16 @@
             <label for="post-type">Categoria do Post</label>
             <select id="post-type" name="post_type" bind:value={postType} class="form-select">
               <option value="GERAL">💬 Geral</option>
-              <option value="AVISO">📢 Aviso Oficial</option>
-              <option value="IMPORTANTE">🚨 Importante & Prioritário</option>
               <option value="PRODUCAO">⚙️ Produção & Diretrizes</option>
               <option value="ATUALIZACAO">✨ Atualização de Projeto</option>
+              {#if canPublishPrivileged}
+                <option value="AVISO">📢 Aviso Oficial (Liderança)</option>
+                <option value="IMPORTANTE">🚨 Importante & Prioritário (Liderança)</option>
+              {/if}
             </select>
           </div>
 
-          {#if ['OWNER', 'ADMIN'].includes(userRole)}
+          {#if canPublishPrivileged}
             <div class="form-group pin-toggle-group">
               <label for="post-pinned" class="checkbox-label">
                 <input id="post-pinned" type="checkbox" name="is_pinned" bind:checked={postPinned} value="true" />
@@ -480,20 +647,20 @@
 
         <!-- File Upload Drag & Drop Area -->
         <div class="form-group">
-          <label>Anexos (PDFs, Imagens, GIFs, ZIPs, Docs)</label>
+          <label for="mural-create-files">Anexos (PDFs, Imagens, GIFs, ZIPs, Docs)</label>
           <div
             class="drag-drop-zone"
             class:is-dragging={isDragging}
             ondragover={(e) => { e.preventDefault(); isDragging = true; }}
             ondragleave={() => (isDragging = false)}
-            ondrop={handleDrop}
+            ondrop={(e) => handleDrop(e, 'create')}
           >
             <Upload size={24} class="text-purple-400" />
             <div class="drag-text">
               <span>Arraste e solte arquivos aqui, ou</span>
               <label class="btn-browse-files">
                 <span>Selecionar arquivos</span>
-                <input type="file" multiple onchange={handleFileSelect} class="hidden-file-input" />
+                <input id="mural-create-files" type="file" multiple onchange={(e) => handleFileSelect(e, 'create')} class="hidden-file-input" />
               </label>
             </div>
             <span class="format-hints">Imagens, GIFs, PDFs, TXTs, ZIPs, PSDs (máx 50MB)</span>
@@ -506,7 +673,7 @@
                 <div class="file-chip">
                   <span class="file-name truncate">{f.name}</span>
                   <span class="file-bytes">({formatBytes(f.size)})</span>
-                  <button type="button" class="btn-remove-chip" onclick={() => removeFile(i)}>
+                  <button type="button" class="btn-remove-chip" onclick={() => removeFile(i, 'create')}>
                     <X size={12} />
                   </button>
                 </div>
@@ -520,10 +687,215 @@
             Cancelar
           </button>
           <button type="submit" class="btn-submit" disabled={isSubmitting || !postTitle.trim() || !postContent.trim()}>
-            <span>Publicar no Mural</span>
+            <span>{isSubmitting ? 'Publicando...' : 'Publicar no Mural'}</span>
           </button>
         </footer>
       </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Edit Mural Post Modal -->
+{#if editingPost}
+  <div class="modal-backdrop" onclick={() => (editingPost = null)}>
+    <div class="modal-window" onclick={(e) => e.stopPropagation()}>
+      <header class="modal-header">
+        <div class="modal-title-box">
+          <Edit3 size={18} class="text-purple-400" />
+          <h2>Editar Publicação no Mural</h2>
+        </div>
+        <button type="button" class="btn-close-modal" onclick={() => (editingPost = null)}>
+          <X size={18} />
+        </button>
+      </header>
+
+      <form
+        method="POST"
+        action="?/editMuralPost"
+        enctype="multipart/form-data"
+        use:enhance={({ formData }) => {
+          isEditingSubmitting = true;
+          editError = '';
+          formData.delete('files');
+          for (const f of editUploadedFiles) {
+            formData.append('files', f.file, f.name);
+          }
+          return async ({ result, update }) => {
+            isEditingSubmitting = false;
+            if (result.type === 'failure') {
+              editError = String((result.data as any)?.message || 'Não foi possível salvar a edição.');
+              await update();
+              return;
+            }
+            if (result.type === 'error') {
+              editError = 'Erro ao comunicar com o servidor. Tente novamente.';
+              return;
+            }
+            editingPost = null;
+            editUploadedFiles = [];
+            await update();
+          };
+        }}
+        class="modal-form"
+      >
+        <input type="hidden" name="post_id" value={editingPost.id} />
+        <input type="hidden" name="scan_id" value={scanId} />
+
+        {#if editError}
+          <div class="modal-error-banner" role="alert">{editError}</div>
+        {/if}
+
+        <div class="form-group">
+          <label for="edit-post-title">Título *</label>
+          <input
+            id="edit-post-title"
+            type="text"
+            name="title"
+            bind:value={editTitle}
+            class="form-input"
+            required
+          />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label for="edit-post-type">Categoria do Post</label>
+            <select id="edit-post-type" name="post_type" bind:value={editPostType} class="form-select">
+              <option value="GERAL">💬 Geral</option>
+              <option value="PRODUCAO">⚙️ Produção & Diretrizes</option>
+              <option value="ATUALIZACAO">✨ Atualização de Projeto</option>
+              {#if canPublishPrivileged}
+                <option value="AVISO">📢 Aviso Oficial (Liderança)</option>
+                <option value="IMPORTANTE">🚨 Importante & Prioritário (Liderança)</option>
+              {/if}
+            </select>
+          </div>
+
+          {#if canPublishPrivileged}
+            <input type="hidden" name="pin_control_present" value="1" />
+            <div class="form-group pin-toggle-group">
+              <label for="edit-post-pinned" class="checkbox-label">
+                <input id="edit-post-pinned" type="checkbox" name="is_pinned" bind:checked={editPinned} value="true" />
+                <span>Fixar no topo do Mural</span>
+              </label>
+            </div>
+          {/if}
+        </div>
+
+        <div class="form-group">
+          <label for="edit-post-content">Conteúdo *</label>
+          <textarea
+            id="edit-post-content"
+            name="content"
+            bind:value={editContent}
+            rows={5}
+            class="form-textarea"
+            required
+          ></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="mural-edit-files">Adicionar Novos Anexos (Opcional)</label>
+          <div
+            class="drag-drop-zone"
+            class:is-dragging={isEditDragging}
+            ondragover={(e) => { e.preventDefault(); isEditDragging = true; }}
+            ondragleave={() => (isEditDragging = false)}
+            ondrop={(e) => handleDrop(e, 'edit')}
+          >
+            <Upload size={20} class="text-purple-400" />
+            <div class="drag-text">
+              <span>Arraste arquivos ou</span>
+              <label class="btn-browse-files">
+                <span>Selecionar</span>
+                <input id="mural-edit-files" type="file" multiple onchange={(e) => handleFileSelect(e, 'edit')} class="hidden-file-input" />
+              </label>
+            </div>
+          </div>
+
+          {#if editUploadedFiles.length > 0}
+            <div class="files-preview-list">
+              {#each editUploadedFiles as f, i (`edit:${f.name}:${i}`)}
+                <div class="file-chip">
+                  <span class="file-name truncate">{f.name}</span>
+                  <span class="file-bytes">({formatBytes(f.size)})</span>
+                  <button type="button" class="btn-remove-chip" onclick={() => removeFile(i, 'edit')}>
+                    <X size={12} />
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <footer class="modal-footer">
+          <button type="button" class="btn-cancel" onclick={() => (editingPost = null)}>
+            Cancelar
+          </button>
+          <button type="submit" class="btn-submit" disabled={isEditingSubmitting || !editTitle.trim() || !editContent.trim()}>
+            <span>{isEditingSubmitting ? 'Salvando...' : 'Salvar Alterações'}</span>
+          </button>
+        </footer>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- Immutable Version History Modal (Leadership / Admin / Moderator ONLY) -->
+{#if canViewVersions && historyPost}
+  <div class="modal-backdrop" onclick={() => (historyPost = null)}>
+    <div class="modal-window history-modal" onclick={(e) => e.stopPropagation()}>
+      <header class="modal-header">
+        <div class="modal-title-box">
+          <History size={18} class="text-amber-400" />
+          <h2>Histórico de Edições</h2>
+        </div>
+        <button type="button" class="btn-close-modal" onclick={() => (historyPost = null)}>
+          <X size={18} />
+        </button>
+      </header>
+
+      <div class="modal-form">
+        <div class="history-audit-notice">
+          <ShieldAlert size={15} />
+          <span>Registro imutável restrito à liderança e moderação. Versões anteriores não podem ser apagadas.</span>
+        </div>
+
+        <div class="history-current-box">
+          <div class="history-version-meta">
+            <span class="history-version-badge current">Versão Atual</span>
+            <span class="type-pill {(historyPost.post_type || 'GERAL').toLowerCase()}">{historyPost.post_type || 'GERAL'}</span>
+            <span class="history-date">
+              {historyPost.edited_at ? `Editado em ${formatDateTime(historyPost.edited_at)}` : formatDateTime(historyPost.created_at)}
+            </span>
+          </div>
+          <h3 class="history-title">{historyPost.title}</h3>
+          <p class="history-content">{historyPost.content}</p>
+        </div>
+
+        {#if !historyPost.versions || historyPost.versions.length === 0}
+          <p class="history-empty">Nenhuma versão anterior registrada para esta publicação.</p>
+        {:else}
+          <div class="history-versions-list">
+            {#each historyPost.versions as ver (ver.id)}
+              <div class="history-version-card">
+                <div class="history-version-meta">
+                  <span class="history-version-badge">v{ver.version_number}</span>
+                  <span class="type-pill {(ver.post_type || 'GERAL').toLowerCase()}">{ver.post_type || 'GERAL'}</span>
+                  <span class="history-editor">Editado por {resolveMemberLabel(ver.edited_by, ver.editor)}</span>
+                  <span class="history-date">{formatDateTime(ver.created_at)}</span>
+                </div>
+                <h4 class="history-title">{ver.title}</h4>
+                <p class="history-content">{ver.content}</p>
+              </div>
+            {/each}
+          </div>
+        {/if}
+
+        <footer class="modal-footer">
+          <button type="button" class="btn-submit" onclick={() => (historyPost = null)}>Fechar</button>
+        </footer>
+      </div>
     </div>
   </div>
 {/if}
@@ -590,6 +962,11 @@
   }
 
   @media (max-width: 640px) {
+    .mural-container {
+      padding: 14px 12px;
+      gap: 14px;
+    }
+
     .mural-header {
       flex-direction: column;
       align-items: stretch;
@@ -598,6 +975,11 @@
     .btn-create-post {
       width: 100%;
       min-height: 44px;
+    }
+
+    .mural-post-card {
+      padding: 14px;
+      gap: 12px;
     }
   }
 
@@ -655,6 +1037,7 @@
     flex-direction: column;
     gap: 16px;
     transition: border-color 0.15s;
+    min-width: 0;
   }
 
   .mural-post-card.is-pinned {
@@ -665,20 +1048,24 @@
 
   .post-card-header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+    min-width: 0;
   }
 
   .author-lockup {
     display: flex;
     align-items: center;
     gap: 10px;
+    min-width: 0;
   }
 
   .author-meta {
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
 
   .author-name {
@@ -687,15 +1074,36 @@
     color: #f1f5f9;
   }
 
+  .post-timestamp-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .post-timestamp {
     font-size: 11px;
     color: var(--scan-text-muted, #94a3b8);
   }
 
+  .edited-badge {
+    font-size: 10px;
+    font-weight: 700;
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    padding: 1px 6px;
+    border-radius: 4px;
+    line-height: 1.3;
+  }
+
   .post-badge-group {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .pinned-indicator-pill {
@@ -746,12 +1154,17 @@
   }
 
   /* Body */
+  .post-body {
+    min-width: 0;
+  }
+
   .post-title {
     font-size: 16px;
     font-weight: 800;
     color: #f8fafc;
     margin: 0 0 8px;
     letter-spacing: -0.01em;
+    overflow-wrap: anywhere;
   }
 
   .post-text-content {
@@ -759,6 +1172,7 @@
     color: #cbd5e1;
     line-height: 1.6;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   /* Attachments */
@@ -781,7 +1195,7 @@
 
   .attachments-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
     gap: 10px;
   }
 
@@ -903,20 +1317,28 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 12px;
     border-top: 1px solid rgba(255, 255, 255, 0.04);
     padding-top: 12px;
+    min-width: 0;
   }
 
   .reactions-cluster {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .reactions-form {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
+    max-width: 100%;
   }
 
   .btn-reaction {
@@ -1023,11 +1445,16 @@
   .comment-input-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
+    width: 100%;
+    min-width: 0;
   }
 
   .comment-input {
-    flex: 1;
+    flex: 1 1 180px;
+    min-width: 0;
+    width: 100%;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 6px;
@@ -1035,6 +1462,7 @@
     color: #f8fafc;
     font-size: 12.5px;
     outline: none;
+    box-sizing: border-box;
   }
 
   .comment-input:focus {
@@ -1101,8 +1529,113 @@
     border-radius: 12px;
     width: 100%;
     max-width: 640px;
+    max-height: 90dvh;
+    overflow-y: auto;
     box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
-    overflow: hidden;
+  }
+
+  .modal-window.history-modal {
+    max-width: 720px;
+  }
+
+  .modal-error-banner {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fecaca;
+    font-size: 12.5px;
+  }
+
+  .history-audit-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    color: #fde68a;
+    font-size: 12px;
+  }
+
+  .history-current-box,
+  .history-version-card {
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .history-current-box {
+    border-color: rgba(139, 92, 246, 0.35);
+  }
+
+  .history-versions-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 45dvh;
+    overflow-y: auto;
+  }
+
+  .history-version-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11px;
+  }
+
+  .history-version-badge {
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+  }
+
+  .history-version-badge.current {
+    background: rgba(139, 92, 246, 0.22);
+    color: #c4b5fd;
+  }
+
+  .history-editor {
+    color: #cbd5e1;
+    font-weight: 600;
+  }
+
+  .history-date {
+    color: #94a3b8;
+    margin-left: auto;
+  }
+
+  .history-title {
+    margin: 2px 0 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #f8fafc;
+    overflow-wrap: anywhere;
+  }
+
+  .history-content {
+    margin: 0;
+    font-size: 12.5px;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .history-empty {
+    font-size: 12.5px;
+    color: #94a3b8;
+    text-align: center;
+    padding: 14px;
+    margin: 0;
   }
 
   .modal-header {
@@ -1146,6 +1679,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
   }
 
   .form-group label {
@@ -1157,10 +1691,16 @@
   .form-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
+    width: 100%;
+    min-width: 0;
   }
 
-  .flex-1 { flex: 1; }
+  .flex-1 {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
 
   .pin-toggle-group {
     padding-top: 18px;

@@ -20,6 +20,48 @@ import {
 import { isMediaRevoked, purgeMediaVariants, classifyMediaAccess } from '$lib/server/media-revocation';
 import { isSiteStaffRole } from '$lib/role-labels';
 
+const ALLOWED_VARIANT_WIDTHS = new Set([96, 128, 192, 256, 325, 384, 512, 650, 750, 900, 960]);
+
+type SharpLike = ((
+  input: Uint8Array,
+  options?: { animated?: boolean; page?: number; failOn?: string }
+) => {
+  rotate: () => any;
+  resize: (opts: { width: number; withoutEnlargement?: boolean; fit?: string }) => any;
+  webp: (opts: { quality?: number; effort?: number }) => any;
+  toBuffer: () => Promise<Buffer>;
+}) & {
+  concurrency?: (n?: number) => number;
+  cache?: (opts?: { memory?: number; files?: number; items?: number } | boolean) => unknown;
+};
+
+let sharpLoadAttempted = false;
+let cachedSharp: SharpLike | null = null;
+
+async function getOptionalSharp(): Promise<SharpLike | null> {
+  if (sharpLoadAttempted) return cachedSharp;
+  sharpLoadAttempted = true;
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    cachedSharp = null;
+    return null;
+  }
+  try {
+    const pkgName = 'sharp';
+    const mod = await import(/* @vite-ignore */ pkgName);
+    const factory = (mod?.default || mod) as SharpLike;
+    if (typeof factory === 'function') {
+      factory.concurrency?.(1);
+      factory.cache?.({ memory: 24, files: 10, items: 50 });
+      cachedSharp = factory;
+    } else {
+      cachedSharp = null;
+    }
+  } catch {
+    cachedSharp = null;
+  }
+  return cachedSharp;
+}
+
 function safeTokenCompare(provided: string, expected: string): boolean {
   if (!provided || !expected) return false;
   const encoder = new TextEncoder();
@@ -171,6 +213,11 @@ async function toUint8Array(body: BodyInit, idleTimeoutMs = COVER_BODY_IDLE_TIME
   return new Uint8Array();
 }
 
+function toResponseBodyInit(val: ReadableStream<Uint8Array> | Uint8Array): BodyInit {
+  if (val instanceof Uint8Array) return new Uint8Array(val);
+  return val as ReadableStream<Uint8Array<ArrayBuffer>>;
+}
+
 async function downloadTelegramMedia(
   client: { download: (fileId: string) => Promise<ReadableStream<Uint8Array>> },
   providerKey: string
@@ -230,6 +277,10 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   const url = new URL(request.url);
   const sizeParam = url.searchParams.get('size');
   const coverVariant = sizeParam === 'thumb' || sizeParam === 'hero' ? sizeParam : null;
+  const posterParam = url.searchParams.get('poster');
+  const isPosterRequest = posterParam === '1' || posterParam === 'true';
+  const rawW = Number(url.searchParams.get('w') || 0);
+  const requestedWidth = ALLOWED_VARIANT_WIDTHS.has(rawW) ? rawW : 0;
   const expectedWarmToken = platform?.env?.NOX_STORAGE_BRIDGE_TOKEN;
   const auth = request.headers.get('authorization') || '';
   const internalCoverWarm = Boolean(
@@ -238,7 +289,16 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   );
   // Do not reuse immutable v1/v2 thumbnails. v3 also avoids the old cold path
   // that buffered a complete small original merely to make a thumbnail.
-  const canonicalUrl = coverVariant ? `${url.origin}/media/${params.id}?size=${coverVariant}&v=3` : `${url.origin}/media/${params.id}`;
+  let canonicalUrl: string;
+  if (isPosterRequest || requestedWidth > 0) {
+    const vq = new URLSearchParams();
+    if (coverVariant) vq.set('size', coverVariant);
+    if (requestedWidth > 0) vq.set('w', String(requestedWidth));
+    if (isPosterRequest) vq.set('poster', '1');
+    canonicalUrl = `${url.origin}/media/${params.id}?${vq.toString()}`;
+  } else {
+    canonicalUrl = coverVariant ? `${url.origin}/media/${params.id}?size=${coverVariant}&v=3` : `${url.origin}/media/${params.id}`;
+  }
   const cacheKey = new Request(canonicalUrl, { method: 'GET' });
   const cache = platform?.caches?.default || (typeof caches !== 'undefined' && (caches as any).default ? (caches as any).default : null);
   const hasAuth = Boolean(auth) || Boolean(extractFullAuthCookie(cookies.getAll()));
@@ -348,7 +408,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
           rangeHeaders.set('Content-Length', String(rangeLen));
           rangeHeaders.set('X-Media-Cache', 'HIT');
           const sliced = ab.slice(start, actualEnd + 1);
-          return new Response(sliced, { status: 206, headers: rangeHeaders });
+          return new Response(new Uint8Array(sliced), { status: 206, headers: rangeHeaders });
         }
 
         const res = new Response(cached.body, cached);
@@ -512,7 +572,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
   // Cover thumbnails are derived public media. When verified active and public via authoritative DB,
   // prewarmed KV thumbnails eliminate cold Telegram round-trips and CPU resize operations.
   // Never serve KV thumbnails for private, restricted, or unverified media.
-  if (coverVariant && isPublic && platform?.env?.COVER_THUMBNAILS) {
+  if (coverVariant && !isPosterRequest && !requestedWidth && isPublic && platform?.env?.COVER_THUMBNAILS) {
     const prewarmed = await readCoverThumbnail(
       platform.env.COVER_THUMBNAILS,
       params.id,
@@ -523,7 +583,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
       const etag = prewarmed.headers.get('ETag');
       const ifMatch = request.headers.get('if-match');
       if (ifMatch && ifMatch !== '*' && etag) {
-        const matchEtags = ifMatch.split(',').map((s) => s.trim());
+        const matchEtags = ifMatch.split(',').map((s: string) => s.trim());
         if (!matchEtags.includes(etag.trim()) || etag.startsWith('W/')) {
           return new Response(null, { status: 412, headers: prewarmed.headers });
         }
@@ -577,7 +637,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
         rangeHeaders.set('Content-Range', `bytes ${start}-${actualEnd}/${total}`);
         rangeHeaders.set('Content-Length', String(rangeLen));
         const sliced = ab.slice(start, actualEnd + 1);
-        return new Response(sliced, { status: 206, headers: rangeHeaders });
+        return new Response(new Uint8Array(sliced), { status: 206, headers: rangeHeaders });
       }
 
       // Populate edge cache so subsequent requests hit Worker edge cache with 0 KV reads and 0 YSQL queries
@@ -612,7 +672,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
 
   const ifMatch = request.headers.get('if-match');
   if (ifMatch && ifMatch !== '*' && headers.ETag) {
-    const matchEtags = ifMatch.split(',').map((s) => s.trim());
+    const matchEtags = ifMatch.split(',').map((s: string) => s.trim());
     if (!matchEtags.includes(headers.ETag.trim()) || headers.ETag.startsWith('W/')) {
       return new Response(null, { status: 412, headers });
     }
@@ -739,7 +799,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
       });
     }
 
-    body = downloaded;
+    body = toResponseBodyInit(downloaded);
     downloadBotRef = resolvedBotRef;
     if (resolvedBotRef !== botRef && resolvedBotRef !== 'PRODUCTION_STORAGE' && resolvedBotRef !== 'MANGA_STORAGE_01_LEGACY') {
       // Self-heal DB mapping asynchronously/safely within request lifecycle
@@ -755,7 +815,74 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
     }
   }
 
-  if (coverVariant) {
+  if (isPosterRequest || requestedWidth > 0) {
+    const mime = String(media.mime || '').toLowerCase();
+    const targetWidth =
+      requestedWidth ||
+      (coverVariant === 'hero' ? 650 : coverVariant === 'thumb' ? 325 : isPosterRequest ? 325 : 0);
+    let handledVariant = false;
+
+    if (mime.startsWith('image/')) {
+      const sharp = await getOptionalSharp();
+      if (sharp) {
+        const rawBytes = body instanceof Uint8Array ? body : await toUint8Array(body);
+        try {
+          if (isPosterRequest) {
+            let pipeline = sharp(rawBytes, { page: 0 }).rotate();
+            if (targetWidth > 0) {
+              pipeline = pipeline.resize({ width: targetWidth, withoutEnlargement: true, fit: 'inside' });
+            }
+            const encoded = await pipeline.webp({ quality: 72, effort: 4 }).toBuffer();
+            if (encoded.length > 0) {
+              body = new Uint8Array(encoded);
+              headers['Content-Type'] = 'image/webp';
+              headers['Content-Length'] = String(encoded.length);
+              headers['ETag'] = `"${media.sha256}-w${targetWidth || 'orig'}-poster"`;
+              headers['X-Thumbnail-Strategy'] = 'webp-poster';
+              handledVariant = true;
+            }
+          } else if (targetWidth > 0) {
+            const isAnimatedFormat = mime === 'image/gif' || mime === 'image/webp';
+            const pipeline = isAnimatedFormat
+              ? sharp(rawBytes, { animated: true }).resize({ width: targetWidth, withoutEnlargement: true, fit: 'inside' })
+              : sharp(rawBytes).rotate().resize({ width: targetWidth, withoutEnlargement: true, fit: 'inside' });
+            const encoded = await pipeline.webp({ quality: 75, effort: 2 }).toBuffer();
+            if (encoded.length > 0 && encoded.length < rawBytes.byteLength) {
+              body = new Uint8Array(encoded);
+              headers['Content-Type'] = 'image/webp';
+              headers['Content-Length'] = String(encoded.length);
+              headers['ETag'] = `"${media.sha256}-w${targetWidth}"`;
+              headers['X-Thumbnail-Strategy'] = isAnimatedFormat ? 'webp-anim' : 'webp';
+              handledVariant = true;
+            }
+          }
+        } catch (variantErr) {
+          console.warn('[MEDIA_VARIANT_FALLBACK_ORIGINAL]', {
+            id: params.id,
+            reason: (variantErr as Error)?.message
+          });
+        }
+        if (!handledVariant) {
+          body = new Uint8Array(rawBytes);
+          headers['Content-Length'] = String(rawBytes.byteLength);
+          headers['X-Thumbnail-Strategy'] = 'fallback-original';
+          handledVariant = true;
+        }
+      }
+    }
+
+    if (!handledVariant) {
+      if (media.bytes && Number(media.bytes) > 0) {
+        headers['Content-Length'] = String(media.bytes);
+      } else if (body instanceof Uint8Array) {
+        headers['Content-Length'] = String(body.byteLength);
+      } else if (body instanceof ArrayBuffer) {
+        headers['Content-Length'] = String(body.byteLength);
+      } else if (body instanceof Blob) {
+        headers['Content-Length'] = String(body.size);
+      }
+    }
+  } else if (coverVariant) {
     const bytes = Number(media.bytes) || 0;
     const mime = String(media.mime || '').toLowerCase();
     const pixels = Math.max(0, Number(media.width) || 0) * Math.max(0, Number(media.height) || 0);
@@ -785,7 +912,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
         const rawBytes = await toUint8Array(body);
         const thumb = await generateThumbnail(rawBytes, media.mime,
           coverVariant === 'hero' ? { maxWidth: 720, maxHeight: 1020 } : undefined);
-        body = thumb.data;
+        body = new Uint8Array(thumb.data);
         headers['Content-Type'] = thumb.mime;
         headers['Content-Length'] = String(thumb.data.length);
         if (thumb.resized) {
@@ -802,8 +929,8 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
           reason: (thumbErr as Error)?.message
         });
         try {
-          const retryClient = resolveBotDownloadClient(downloadBotRef);
-          body = await downloadTelegramMedia(retryClient, media.provider_key);
+          const retryClient = resolveBotDownloadClient(downloadBotRef || media.bot_reference || 'PRODUCTION_STORAGE');
+          body = toResponseBodyInit(await downloadTelegramMedia(retryClient, media.provider_key));
           headers['X-Thumbnail-Strategy'] = 'fallback-original';
           if (bytes > 0) headers['Content-Length'] = String(bytes);
         } catch {
@@ -976,7 +1103,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
       'Content-Range': `bytes ${start}-${actualEnd}/${total}`,
       'Content-Length': String(sliced.byteLength)
     };
-    return new Response(sliced, { status: 206, headers: rangeHeaders });
+    return new Response(new Uint8Array(sliced), { status: 206, headers: rangeHeaders });
   }
 
   const response = new Response(body, { status: 200, headers });
@@ -994,7 +1121,7 @@ export const GET = async ({ locals: _locals, params, request, platform, cookies 
         contentType: headers['Content-Type'],
         etag: headers['ETag'],
         contentLength: headers['Content-Length']
-      }, coverVariant))
+      }, coverVariant ?? undefined))
       .catch(() => 'skipped');
     // The event endpoint observes a completed warm only after this single KV
     // write is done; user-facing media never waits for it.

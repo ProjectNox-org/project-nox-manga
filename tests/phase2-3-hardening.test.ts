@@ -78,7 +78,8 @@ describe('Phase 2-3 Security, Email & Notification Hardening', () => {
       recipientUserId: 'u1',
       type: 'NEW_CHAPTER',
       title: 'Novo capítulo',
-      body: 'Cap 10'
+      body: 'Cap 10',
+      deepLink: '/obra/demo'
     });
     expect(suppressed).toEqual({ notificationId: null, emailQueued: false });
 
@@ -93,6 +94,7 @@ describe('Phase 2-3 Security, Email & Notification Hardening', () => {
       type: 'SECURITY_PASSWORD_CHANGED',
       title: 'Senha alterada',
       body: 'Sua senha foi redefinida.',
+      deepLink: '/me?tab=settings',
       skipEmail: true
     });
     expect(secResult.notificationId).toBe('notif-sec-1');
@@ -113,7 +115,7 @@ describe('Phase 2-3 Security, Email & Notification Hardening', () => {
     });
 
     const result = await dispatchMentions({
-      locals: { user: { id: 'author-user', username: 'author' } },
+      locals: { user: { id: 'author-user', username: 'author' }, role: null, authState: 'AUTHENTICATED' },
       authorId: 'author-user',
       title: 'Menção em comentário',
       text: 'Veja isso @alice',

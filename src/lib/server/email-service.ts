@@ -7,7 +7,12 @@ import {
   type EmailProviderId,
   type ProviderSendResult
 } from './email-guard';
-import { assertProviderPolicyBoundary, isProviderAllowedForCategory, resolveEmailRoute, type EmailEventRoute } from './email-router';
+import {
+  assertProviderPolicyBoundary,
+  isProviderAllowedForCategory,
+  resolveEmailRoute,
+  type EmailRouteDecision as EmailEventRoute
+} from './email-router';
 import {
   checkRecipientSuppression,
   releaseProviderQuota,

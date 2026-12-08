@@ -18,8 +18,13 @@
   import { resolveCoverUrl, resolveOriginalCoverUrl, coverVariantUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
 
+  type HeroWork = Work & {
+    chapter_count?: number | null;
+    tags?: Array<string | { slug?: string; name?: string }>;
+  };
+
   type Props = {
-    works: Work[];
+    works: HeroWork[];
     continueReading?: Array<{
       workId: string;
       chapterId: string;
@@ -60,6 +65,7 @@
 
   let isPaused = $state(false);
   let touchStartX = $state(0);
+  let touchStartY = $state(0);
   let touchEndX = $state(0);
   let prefersReducedMotion = $state(false);
   let isDocHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
@@ -299,15 +305,24 @@
   }
 
   function handleTouchStart(e: TouchEvent) {
-    touchStartX = e.changedTouches[0].screenX;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    touchStartX = touch.screenX;
+    touchStartY = touch.screenY;
     pauseAutoplay();
   }
 
   function handleTouchEnd(e: TouchEvent) {
-    touchEndX = e.changedTouches[0].screenX;
-    const diff = touchStartX - touchEndX;
-    if (Math.abs(diff) > 40) {
-      if (diff > 0) {
+    const touch = e.changedTouches[0];
+    if (!touch) {
+      resumeAutoplay();
+      return;
+    }
+    touchEndX = touch.screenX;
+    const diffX = touchStartX - touchEndX;
+    const diffY = touchStartY - touch.screenY;
+    if (Math.abs(diffX) > 44 && Math.abs(diffX) > Math.abs(diffY) * 1.25) {
+      if (diffX > 0) {
         nextSlide(true);
       } else {
         prevSlide(true);
@@ -401,6 +416,7 @@
     onmouseleave={resumeAutoplay}
     ontouchstart={handleTouchStart}
     ontouchend={handleTouchEnd}
+    ontouchcancel={resumeAutoplay}
   >
     <!-- Subtle Atmospheric Backdrop without Blocking Canvas Particles -->
     <div class="backdrop-wrapper" aria-hidden="true">
@@ -660,6 +676,17 @@
     display: flex;
     align-items: center;
     contain: layout style;
+    touch-action: pan-y;
+  }
+
+  .hero-carousel:focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  .hero-carousel:focus-visible {
+    outline: 2px solid rgba(181, 154, 245, 0.75);
+    outline-offset: 4px;
+    border-radius: 16px;
   }
 
   /* Full-Bleed Atmospheric Backdrop */
@@ -936,6 +963,7 @@
   /* Right Editorial Column */
   .hero-info-slot {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     width: 100%;
     min-width: 0;
     align-items: center;
@@ -947,6 +975,7 @@
     flex-direction: column;
     gap: 1.35rem;
     max-width: 880px;
+    min-width: 0;
   }
 
   .badges-row {
@@ -1207,6 +1236,16 @@
     box-shadow: 0 4px 14px rgba(139, 92, 246, 0.3);
   }
 
+  .nav-arrow-btn:focus-visible,
+  .btn-primary-hero:focus-visible,
+  .btn-secondary-hero:focus-visible,
+  .deck-prev:focus-visible,
+  .deck-next:focus-visible,
+  .active-card-inner:focus-visible {
+    outline: 2px solid #c084fc;
+    outline-offset: 3px;
+  }
+
   /* Responsive Breakpoints */
   @media (max-width: 1024px) {
     .hero-stage {
@@ -1309,11 +1348,20 @@
         0 0 0 1px rgba(255, 255, 255, 0.12);
     }
 
+    .hero-info-slot {
+      align-items: start;
+    }
+
     .hero-info-col {
       align-items: center;
       gap: 0.75rem;
       max-width: 100%;
       width: 100%;
+    }
+
+    .hero-tags {
+      justify-content: center;
+      max-width: 100%;
     }
 
     .badges-row {

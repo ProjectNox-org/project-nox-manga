@@ -81,7 +81,7 @@ export function evaluateRoleChangePermission(params: {
 
   if (actorCanonical === 'MODERATOR') {
     // Moderators can ONLY grant STAFF_SITE or revoke STAFF_SITE back to USER.
-    if (currentCanonical === 'ADMIN' || currentCanonical === 'MODERATOR') {
+    if (currentCanonical === 'MODERATOR') {
       return {
         allowed: false,
         status: 403,

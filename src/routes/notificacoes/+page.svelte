@@ -19,6 +19,7 @@
     Inbox,
     Compass,
     Layers,
+    Trash2,
     X
   } from '@lucide/svelte';
   import type { PageData } from './$types';
@@ -29,6 +30,8 @@
   let activeTab = $state<'todas' | 'nao-lidas' | 'lidas'>('todas');
   let categoryFilter = $state<'todas' | 'capitulos' | 'mencoes' | 'seguranca' | 'outras'>('todas');
   let busyAll = $state(false);
+  let busyClear = $state(false);
+  let confirmClearMode = $state<'read' | 'unread' | 'all' | null>(null);
   let busyIds = new SvelteSet<string>();
 
   // Optimistic local state
@@ -67,6 +70,16 @@
               t.isRead = true;
               t.readAt = new Date().toISOString();
               localNotifications = [...localNotifications];
+            }
+          } else if (ev.data?.type === 'DELETED' && ev.data?.id) {
+            localNotifications = localNotifications.filter((n) => n.id !== ev.data.id);
+          } else if (ev.data?.type === 'CLEARED' && ev.data?.mode) {
+            if (ev.data.mode === 'read') {
+              localNotifications = localNotifications.filter((n) => !n.isRead);
+            } else if (ev.data.mode === 'unread') {
+              localNotifications = localNotifications.filter((n) => n.isRead);
+            } else if (ev.data.mode === 'all') {
+              localNotifications = [];
             }
           }
         };
@@ -240,6 +253,200 @@
 
     return result;
   });
+
+  function emitNotificationsSync(nextUnread: number, bcMessage?: Record<string, any>) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('nox:notifications-updated', {
+          detail: { unread: nextUnread, unreadCount: nextUnread }
+        })
+      );
+    }
+    if (bcMessage) {
+      try {
+        notifsBc?.postMessage(bcMessage);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Delete single notification
+  async function deleteNotification(id: string, e?: Event) {
+    if (e) e.stopPropagation();
+    const idx = localNotifications.findIndex((n) => n.id === id);
+    if (idx === -1 || busyIds.has(id)) return;
+
+    const prevNotifications = localNotifications.map((n) => ({ ...n }));
+    const prevUnreadCount = unreadCount;
+    const removed = localNotifications[idx];
+
+    localNotifications = localNotifications.filter((n) => n.id !== id);
+    const optimisticUnread = localNotifications.filter((n) => !n.isRead).length;
+    emitNotificationsSync(optimisticUnread);
+
+    busyIds.add(id);
+    let persisted = false;
+    let authoritativeUnread = optimisticUnread;
+
+    try {
+      const res = await fetch('/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'member',
+          action: 'delete_notification',
+          data: { id }
+        })
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (body.ok) {
+          persisted = true;
+          if (typeof body.unreadCount === 'number') {
+            authoritativeUnread = body.unreadCount;
+          }
+        }
+      }
+
+      if (!persisted) {
+        const form = new FormData();
+        form.set('id', id);
+        const fbRes = await fetch('?/delete', { method: 'POST', body: form });
+        if (fbRes.ok) {
+          const fbBody = await fbRes.json().catch(() => ({}));
+          const successData = fbBody?.data ? (typeof fbBody.data === 'string' ? JSON.parse(fbBody.data) : fbBody.data) : fbBody;
+          if (fbBody.type === 'success' || successData?.success) {
+            persisted = true;
+          }
+        }
+      }
+
+      if (persisted) {
+        emitNotificationsSync(authoritativeUnread, {
+          type: 'DELETED',
+          id,
+          unreadCount: authoritativeUnread
+        });
+        if (!removed.isRead) {
+          try {
+            notifsBc?.postMessage(authoritativeUnread === 0 ? { type: 'ALL_READ' } : { type: 'ONE_READ', id });
+          } catch {
+            // ignore
+          }
+        }
+        showToast('Notificação excluída.');
+      } else {
+        throw new Error('Falha ao excluir');
+      }
+    } catch (err) {
+      console.warn('[NOTIF] Erro ao excluir notificação:', err);
+      localNotifications = prevNotifications;
+      emitNotificationsSync(prevUnreadCount);
+      showToast('Não foi possível excluir a notificação. Tente novamente.');
+    } finally {
+      busyIds.delete(id);
+    }
+  }
+
+  // Bulk cleanup confirmation & execution
+  function requestClearNotifications(mode: 'read' | 'unread' | 'all') {
+    if (busyClear || busyAll) return;
+    if (mode === 'read' && readCount === 0) return;
+    if (mode === 'unread' && unreadCount === 0) return;
+    if (mode === 'all' && totalCount === 0) return;
+    confirmClearMode = mode;
+  }
+
+  async function confirmClearNotifications() {
+    const mode = confirmClearMode;
+    if (!mode || busyClear) return;
+    confirmClearMode = null;
+    busyClear = true;
+
+    const prevNotifications = localNotifications.map((n) => ({ ...n }));
+    const prevUnreadCount = unreadCount;
+
+    if (mode === 'read') {
+      localNotifications = localNotifications.filter((n) => !n.isRead);
+    } else if (mode === 'unread') {
+      localNotifications = localNotifications.filter((n) => n.isRead);
+    } else {
+      localNotifications = [];
+    }
+
+    const optimisticUnread = localNotifications.filter((n) => !n.isRead).length;
+    emitNotificationsSync(optimisticUnread);
+
+    let persisted = false;
+    let authoritativeUnread = optimisticUnread;
+
+    try {
+      const res = await fetch('/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'member',
+          action: 'clear_notifications',
+          data: { mode }
+        })
+      });
+
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (body.ok) {
+          persisted = true;
+          if (typeof body.unreadCount === 'number') {
+            authoritativeUnread = body.unreadCount;
+          }
+        }
+      }
+
+      if (!persisted) {
+        const actionName = mode === 'read' ? 'clearRead' : mode === 'unread' ? 'clearUnread' : 'clearAll';
+        const fbRes = await fetch(`?/${actionName}`, { method: 'POST' });
+        if (fbRes.ok) {
+          const fbBody = await fbRes.json().catch(() => ({}));
+          const successData = fbBody?.data ? (typeof fbBody.data === 'string' ? JSON.parse(fbBody.data) : fbBody.data) : fbBody;
+          if (fbBody.type === 'success' || successData?.success) {
+            persisted = true;
+          }
+        }
+      }
+
+      if (persisted) {
+        emitNotificationsSync(authoritativeUnread, {
+          type: 'CLEARED',
+          mode,
+          unreadCount: authoritativeUnread
+        });
+        if (authoritativeUnread === 0 && prevUnreadCount > 0) {
+          try {
+            notifsBc?.postMessage({ type: 'ALL_READ' });
+          } catch {
+            // ignore
+          }
+        }
+        const msg =
+          mode === 'read'
+            ? 'Notificações lidas removidas.'
+            : mode === 'unread'
+              ? 'Notificações não lidas removidas.'
+              : 'Todas as notificações foram removidas.';
+        showToast(msg);
+        await invalidateAll();
+      } else {
+        throw new Error('Falha na limpeza');
+      }
+    } catch (err) {
+      console.warn('[NOTIF] Erro ao limpar notificações:', err);
+      localNotifications = prevNotifications;
+      emitNotificationsSync(prevUnreadCount);
+      showToast('Não foi possível limpar as notificações. Tente novamente.');
+    } finally {
+      busyClear = false;
+    }
+  }
 
   // Mark single as read
   async function markAsRead(id: string, e?: Event) {
@@ -581,13 +788,13 @@
         </p>
       </div>
 
-      <!-- Mark All Read Action -->
+      <!-- Mark All Read + Bulk Cleanup Actions -->
       <div class="header-actions">
         <a href="/me?tab=notifications#preferencias" class="btn-prefs-link">Preferências</a>
         <button
           type="button"
           class="btn-mark-all"
-          disabled={unreadCount === 0 || busyAll}
+          disabled={unreadCount === 0 || busyAll || busyClear}
           onclick={markAllAsRead}
           title="Marcar todas as notificações como lidas"
         >
@@ -596,6 +803,41 @@
         </button>
       </div>
     </header>
+
+    {#if totalCount > 0}
+      <div class="bulk-cleanup-bar" role="group" aria-label="Limpeza em massa de notificações">
+        <span class="bulk-cleanup-label">Limpeza rápida:</span>
+        <div class="bulk-cleanup-buttons">
+          <button
+            type="button"
+            class="btn-bulk-clear"
+            disabled={readCount === 0 || busyClear || busyAll}
+            onclick={() => requestClearNotifications('read')}
+          >
+            <Trash2 size={14} />
+            <span>Limpar lidas ({readCount})</span>
+          </button>
+          <button
+            type="button"
+            class="btn-bulk-clear"
+            disabled={unreadCount === 0 || busyClear || busyAll}
+            onclick={() => requestClearNotifications('unread')}
+          >
+            <Trash2 size={14} />
+            <span>Limpar não lidas ({unreadCount})</span>
+          </button>
+          <button
+            type="button"
+            class="btn-bulk-clear danger"
+            disabled={totalCount === 0 || busyClear || busyAll}
+            onclick={() => requestClearNotifications('all')}
+          >
+            <Trash2 size={14} />
+            <span>Limpar todas ({totalCount})</span>
+          </button>
+        </div>
+      </div>
+    {/if}
 
     <!-- Navigation / Filter Tabs -->
     <nav class="notif-tabs-nav" aria-label="Filtro de notificações">
@@ -797,6 +1039,16 @@
                           <CheckCheck size={16} />
                         </span>
                       {/if}
+                      <button
+                        type="button"
+                        class="btn-delete-single"
+                        title="Excluir notificação"
+                        aria-label="Excluir notificação"
+                        disabled={busyIds.has(item.id) || busyClear}
+                        onclick={(e) => deleteNotification(item.id, e)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
                     </div>
                   </article>
                 {/each}
@@ -807,6 +1059,67 @@
       {/if}
     </div>
   </div>
+
+  {#if confirmClearMode}
+    <div
+      class="clear-modal-backdrop"
+      role="presentation"
+      onclick={() => (confirmClearMode = null)}
+      onkeydown={(e) => {
+        if (e.key === 'Escape') confirmClearMode = null;
+      }}
+    >
+      <div
+        class="clear-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="clear-modal-title"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => {
+          if (e.key === 'Escape') confirmClearMode = null;
+        }}
+      >
+        <div class="clear-modal-icon">
+          <Trash2 size={22} />
+        </div>
+        <h2 id="clear-modal-title" class="clear-modal-title">
+          {#if confirmClearMode === 'read'}
+            Limpar {readCount} {readCount === 1 ? 'notificação lida' : 'notificações lidas'}?
+          {:else if confirmClearMode === 'unread'}
+            Limpar {unreadCount} {unreadCount === 1 ? 'notificação não lida' : 'notificações não lidas'}?
+          {:else}
+            Limpar todas as {totalCount} notificações?
+          {/if}
+        </h2>
+        <p class="clear-modal-desc">
+          {#if confirmClearMode === 'read'}
+            Apenas as notificações já lidas serão removidas da sua central pessoal.
+          {:else if confirmClearMode === 'unread'}
+            Suas notificações não lidas serão removidas permanentemente da sua central pessoal.
+          {:else}
+            Todas as suas notificações pessoais (lidas e não lidas) serão removidas permanentemente.
+          {/if}
+        </p>
+        <div class="clear-modal-actions">
+          <button
+            type="button"
+            class="btn-clear-cancel"
+            onclick={() => (confirmClearMode = null)}
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            class="btn-clear-confirm"
+            onclick={confirmClearNotifications}
+          >
+            Confirmar limpeza
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1441,6 +1754,179 @@
   .btn-mark-single:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+  }
+
+  .btn-delete-single {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: rgba(239, 68, 68, 0.08);
+    border: 1px solid rgba(239, 68, 68, 0.25);
+    color: #fca5a5;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .btn-delete-single:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.85);
+    border-color: #ef4444;
+    color: #ffffff;
+    transform: scale(1.06);
+  }
+
+  .btn-delete-single:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .bulk-cleanup-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    margin-bottom: 1.25rem;
+    padding: 0.65rem 0.9rem;
+    border-radius: 12px;
+    background: rgba(15, 18, 30, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .bulk-cleanup-label {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #94a3b8;
+    letter-spacing: 0.02em;
+  }
+
+  .bulk-cleanup-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .btn-bulk-clear {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 36px;
+    padding: 0.38rem 0.8rem;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-bulk-clear:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+  }
+
+  .btn-bulk-clear.danger {
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+  }
+
+  .btn-bulk-clear.danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.18);
+    border-color: rgba(239, 68, 68, 0.6);
+    color: #fee2e2;
+  }
+
+  .btn-bulk-clear:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .clear-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    background: rgba(4, 6, 12, 0.78);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+  }
+
+  .clear-modal-card {
+    width: 100%;
+    max-width: 420px;
+    background: #10131f;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 1.5rem;
+    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.65);
+    text-align: center;
+  }
+
+  .clear-modal-icon {
+    width: 48px;
+    height: 48px;
+    margin: 0 auto 0.9rem;
+    border-radius: 14px;
+    background: rgba(239, 68, 68, 0.16);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #f87171;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .clear-modal-title {
+    margin: 0 0 0.5rem;
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .clear-modal-desc {
+    margin: 0 0 1.35rem;
+    font-size: 0.86rem;
+    line-height: 1.5;
+    color: #94a3b8;
+  }
+
+  .clear-modal-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+
+  .btn-clear-cancel,
+  .btn-clear-confirm {
+    min-height: 40px;
+    padding: 0.55rem 1.1rem;
+    border-radius: 10px;
+    font-size: 0.86rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-clear-cancel {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
+  }
+
+  .btn-clear-confirm {
+    background: #dc2626;
+    border: 1px solid #ef4444;
+    color: #ffffff;
+  }
+
+  .btn-clear-confirm:hover {
+    background: #b91c1c;
   }
 
   .read-indicator-icon {

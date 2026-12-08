@@ -14,8 +14,33 @@ const sent: any[] = [];
 vi.mock('../src/lib/server/brevo', () => ({
   sendBrevoEmail: async (params: any) => {
     sent.push(params);
-    return { success: true, status: 201 };
-  }
+    return { success: true, status: 201, provider: 'brevo', messageId: 'mock-brevo-id' };
+  },
+  getBrevoAccountQuota: async () => ({
+    ok: true,
+    credits: null,
+    planType: 'mock',
+    resetWindowUtc: '00:00 UTC (21:00 BRT)',
+    checkedAt: new Date().toISOString()
+  }),
+  clearBrevoQuotaCache: () => {}
+}));
+vi.mock('../src/lib/server/providers/resend', () => ({
+  sendResendEmail: async (params: any) => {
+    sent.push(params);
+    return { success: true, status: 200, provider: 'resend', messageId: 'mock-resend-id' };
+  },
+  getResendAccountHealth: async () => ({
+    ok: true,
+    configured: true,
+    domainVerified: true,
+    region: 'sa-east-1',
+    dailyQuotaUsed: null,
+    monthlyQuotaUsed: null,
+    rateLimitRemaining: null,
+    checkedAt: new Date().toISOString()
+  }),
+  clearResendHealthCache: () => {}
 }));
 
 import { withPostgresTransaction } from '../src/lib/server/postgres';

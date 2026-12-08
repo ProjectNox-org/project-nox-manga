@@ -94,7 +94,7 @@ async function verifySvixSignature(
 
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
-      keyBytes,
+      new Uint8Array(keyBytes),
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['sign']

@@ -366,11 +366,11 @@ export async function loadHomePage(
   }
 
   // Cold cache or explicit refresh: run singleflight public fetch + personal reading in parallel
-  let coldResult: PublicHomeResult | null = null;
+  const coldRef: { result: PublicHomeResult | null } = { result: null };
   const [cachedPayload, readingRes] = await Promise.all([
     runHomeSingleflight(mode, async () => {
       const built = await fetchPublicHomeResult(heroEnv, mode);
-      coldResult = built.result;
+      coldRef.result = built.result;
       if (built.cachePayload) {
         writeHomePublicCache(built.cachePayload, mode);
       }
@@ -381,8 +381,9 @@ export async function loadHomePage(
       : Promise.resolve({ data: [] })
   ]);
 
+  const coldResult = coldRef.result;
   let works = coldResult?.works ?? cachedPayload?.works ?? [];
-  let featuredList = coldResult?.featuredList ?? [];
+  const featuredList = coldResult?.featuredList ?? [];
   let recentReleases = coldResult?.recentReleases ?? cachedPayload?.recentReleases ?? [];
   let mostReadWorks = coldResult?.mostReadWorks ?? cachedPayload?.mostReadWorks ?? [];
   const isDegraded = coldResult?.isDegraded ?? !cachedPayload;
@@ -511,9 +512,6 @@ export async function loadHomePage(
     works = homePublicCache.works.filter((item: any) => matchesMode(item, mode));
     recentReleases = homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
     mostReadWorks = homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode));
-    if (homePublicCache.featuredList?.length) {
-      featuredList = homePublicCache.featuredList.filter((item: any) => matchesMode(item, mode));
-    }
     isStale = true;
   }
 

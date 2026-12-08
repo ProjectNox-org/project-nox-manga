@@ -27,6 +27,12 @@ const SCAN_MIGRATION = fileURLToPath(
 const RELAY_MIGRATION = fileURLToPath(
   new URL('../supabase/migrations/20261201090000_chapter_email_relay.sql', import.meta.url)
 );
+const SCAN_RETENTION_MIGRATION = fileURLToPath(
+  new URL('../supabase/migrations/20261205190000_scan_email_outbox_retention.sql', import.meta.url)
+);
+const MULTI_PROVIDER_MIGRATION = fileURLToPath(
+  new URL('../supabase/migrations/20261206120000_multi_provider_email_outbox.sql', import.meta.url)
+);
 const U1 = '11111111-1111-4111-8111-111111111111';
 const env = { HYPERDRIVE: { connectionString: DATABASE_URL } };
 const platform = { env };
@@ -44,12 +50,33 @@ let POST: any;
 let GET: any;
 let pool: pg.Pool;
 let fetchMock: any;
+const savedEnv: Record<string, string | undefined> = {};
+
+const defaultFetchResponse = () =>
+  new Response(
+    JSON.stringify({ id: 'fake-msg', messageId: 'fake-msg', access_token: 'tok', expires_in: 3600, result: true }),
+    { status: 201 }
+  );
 
 beforeAll(async () => {
-  process.env.BREVO_API_KEY = process.env.BREVO_API_KEY || 'test-brevo-key';
-  process.env.BREVO_FROM_EMAIL = process.env.BREVO_FROM_EMAIL || 'noreply@example.test';
-  // Stub only the network boundary; the real sendBrevoEmail() builds the request.
-  fetchMock = vi.fn(async () => new Response(JSON.stringify({ messageId: 'fake-msg' }), { status: 201 }));
+  const testEnv: Record<string, string> = {
+    BREVO_API_KEY: 'test-brevo-key',
+    BREVO_FROM_EMAIL: 'noreply@example.test',
+    RESEND_API_KEY: 'test-resend-key',
+    RESEND_FROM_EMAIL: 'noreply@example.test',
+    SENDPULSE_CLIENT_ID: 'test-sp-id',
+    SENDPULSE_CLIENT_SECRET: 'test-sp-secret',
+    SENDPULSE_FROM_EMAIL: 'noreply@example.test',
+    MAILJET_API_KEY: 'test-mj-key',
+    MAILJET_SECRET_KEY: 'test-mj-secret',
+    MAILJET_FROM_EMAIL: 'noreply@example.test'
+  };
+  for (const [k, v] of Object.entries(testEnv)) {
+    savedEnv[k] = process.env[k];
+    process.env[k] = process.env[k] || v;
+  }
+  // Stub only the network boundary; the real provider adapters build the request.
+  fetchMock = vi.fn(async () => defaultFetchResponse());
   vi.stubGlobal('fetch', fetchMock);
 
   ({ POST, GET } = await import('../src/routes/api/internal/email-processor/+server'));
@@ -62,10 +89,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   vi.unstubAllGlobals();
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   await pool?.end();
 });
 
 beforeEach(async () => {
+  fetchMock.mockImplementation(async () => defaultFetchResponse());
   await pool.query('DELETE FROM public.account_email_outbox');
   await pool.query(`INSERT INTO auth.users (id, email) VALUES ($1, 'old@example.com') ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`, [U1]);
   await pool.query(
@@ -132,14 +164,16 @@ suite('email processor endpoint against isolated real PostgreSQL', () => {
         UNIQUE(user_id, dedupe_key)
       )`);
       await pool.query(readFileSync(RELAY_MIGRATION, 'utf8'));
+      await pool.query(readFileSync(SCAN_RETENTION_MIGRATION, 'utf8'));
+      await pool.query(readFileSync(MULTI_PROVIDER_MIGRATION, 'utf8'));
     });
 
     beforeEach(async () => {
       await pool.query('DELETE FROM public.scan_email_outbox_ysql');
       await pool.query('INSERT INTO public.members (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [U1]);
       await pool.query(
-        `INSERT INTO public.scan_email_outbox_ysql (recipient_user_id, recipient_email, subject, html_body, idempotency_key)
-         VALUES ($1, 'scan@example.com', 'Scan', '<p>scan</p>', 'scan-1')`,
+        `INSERT INTO public.scan_email_outbox_ysql (recipient_user_id, recipient_email, subject, html_body, idempotency_key, event_type)
+         VALUES ($1, 'scan@example.com', '[SCAN] Scan', '<p>scan</p>', 'scan-1', 'LEGACY_SCAN_OR_STAFF')`,
         [U1]
       );
     });
@@ -169,8 +203,8 @@ suite('email processor endpoint against isolated real PostgreSQL', () => {
     it('never requeues an uncertain scan row: it stays untouched and is only counted as waiting', async () => {
       await pool.query(
         `INSERT INTO public.scan_email_outbox_ysql
-           (recipient_user_id, recipient_email, subject, html_body, idempotency_key, status, delivery_status, send_started_at, lease_expires_at)
-         VALUES ($1, 'uncertain@example.com', 'S', '<p>x</p>', 'uncertain-1', 'PROCESSING', 'DELIVERY_UNCERTAIN', now() - interval '6 minutes', now() - interval '1 minute')`,
+           (recipient_user_id, recipient_email, subject, html_body, idempotency_key, status, delivery_status, send_started_at, lease_expires_at, event_type)
+         VALUES ($1, 'uncertain@example.com', '[SCAN] S', '<p>x</p>', 'uncertain-1', 'PROCESSING', 'DELIVERY_UNCERTAIN', now() - interval '6 minutes', now() - interval '1 minute', 'LEGACY_SCAN_OR_STAFF')`,
         [U1]
       );
 
@@ -252,17 +286,28 @@ suite('email processor endpoint against isolated real PostgreSQL', () => {
       expect(JSON.stringify(body)).not.toContain('@');
     });
 
-    it('returns 503 in the SAME POST when the scan drain creates a terminal FAILED row (Brevo 400)', async () => {
+    it('returns 503 in the SAME POST when the scan drain creates a terminal FAILED row (provider 400)', async () => {
       await pool.query(`DELETE FROM public.account_email_outbox`);
       await pool.query(`DELETE FROM public.scan_email_outbox_ysql`);
       await pool.query(
         `INSERT INTO public.scan_email_outbox_ysql
-           (recipient_user_id, recipient_email, subject, html_body, idempotency_key)
-         VALUES ($1, 'reject@example.com', 'S', '<p>x</p>', 'scan-400')`,
+           (recipient_user_id, recipient_email, subject, html_body, idempotency_key, event_type)
+         VALUES ($1, 'reject@example.com', '[SCAN] Reject', '<p>x</p>', 'scan-400', 'LEGACY_SCAN_OR_STAFF')`,
         [U1]
       );
-      // 400 is a permanent rejection in brevo.ts (isPermanentFailure → FAILED).
-      fetchMock.mockImplementationOnce(async () => new Response('{}', { status: 400 }));
+      // 400 is a permanent rejection (isPermanentFailure → FAILED).
+      let sentIntercepted = false;
+      fetchMock.mockImplementation(async (input: any) => {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (url.includes('/oauth/access_token')) {
+          return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+        }
+        if (!sentIntercepted && url.includes('/smtp/emails')) {
+          sentIntercepted = true;
+          return new Response('{}', { status: 400 });
+        }
+        return defaultFetchResponse();
+      });
 
       const res = await POST(event('POST') as any);
       const body = await res.json();
@@ -274,25 +319,69 @@ suite('email processor endpoint against isolated real PostgreSQL', () => {
       expect(row.rows[0].status).toBe('FAILED');
     });
 
-    it('does not treat a transient scan retry as terminal (Brevo 500 → PENDING → 200)', async () => {
+    it('does not treat a transient scan retry as terminal (429 → PENDING → 200)', async () => {
       await pool.query(`DELETE FROM public.account_email_outbox`);
       await pool.query(`DELETE FROM public.scan_email_outbox_ysql`);
       await pool.query(
         `INSERT INTO public.scan_email_outbox_ysql
-           (recipient_user_id, recipient_email, subject, html_body, idempotency_key)
-         VALUES ($1, 'retry@example.com', 'S', '<p>x</p>', 'scan-500')`,
+           (recipient_user_id, recipient_email, subject, html_body, idempotency_key, event_type)
+         VALUES ($1, 'retry@example.com', '[SCAN] Retry', '<p>x</p>', 'scan-429', 'LEGACY_SCAN_OR_STAFF')`,
         [U1]
       );
-      fetchMock.mockImplementationOnce(async () => new Response('{}', { status: 500 }));
+      let sentIntercepted = false;
+      fetchMock.mockImplementation(async (input: any) => {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (url.includes('/oauth/access_token')) {
+          return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+        }
+        if (!sentIntercepted && url.includes('/smtp/emails')) {
+          sentIntercepted = true;
+          return new Response(JSON.stringify({ message: 'Too Many Requests' }), { status: 429 });
+        }
+        return defaultFetchResponse();
+      });
 
       const res = await POST(event('POST') as any);
       const body = await res.json();
 
       expect(res.status).toBe(200);
       expect(body.outstandingFailures.scan).toBe(0);
-      expect(body.details).toEqual([expect.objectContaining({ status: 'RETRYING' })]);
-      const row = await pool.query(`SELECT status FROM public.scan_email_outbox_ysql WHERE idempotency_key = 'scan-500'`);
+      expect(body.details).toEqual([expect.objectContaining({ status: 'PENDING', deliveryStatus: 'DEFERRED' })]);
+      const row = await pool.query(`SELECT status FROM public.scan_email_outbox_ysql WHERE idempotency_key = 'scan-429'`);
       expect(row.rows[0].status).toBe('PENDING');
+    });
+
+    it('marks an ambiguous provider 500 as DELIVERY_UNCERTAIN without blind requeue', async () => {
+      await pool.query(`DELETE FROM public.account_email_outbox`);
+      await pool.query(`DELETE FROM public.scan_email_outbox_ysql`);
+      await pool.query(
+        `INSERT INTO public.scan_email_outbox_ysql
+           (recipient_user_id, recipient_email, subject, html_body, idempotency_key, event_type)
+         VALUES ($1, 'ambig@example.com', '[SCAN] Ambig', '<p>x</p>', 'scan-500', 'LEGACY_SCAN_OR_STAFF')`,
+        [U1]
+      );
+      let sentIntercepted = false;
+      fetchMock.mockImplementation(async (input: any) => {
+        const url = typeof input === 'string' ? input : input?.url || '';
+        if (url.includes('/oauth/access_token')) {
+          return new Response(JSON.stringify({ access_token: 'tok', expires_in: 3600 }), { status: 200 });
+        }
+        if (!sentIntercepted && url.includes('/smtp/emails')) {
+          sentIntercepted = true;
+          return new Response('{}', { status: 500 });
+        }
+        return defaultFetchResponse();
+      });
+
+      const res = await POST(event('POST') as any);
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.outstandingFailures.scan).toBe(0);
+      expect(body.details).toEqual([expect.objectContaining({ status: 'DELIVERY_UNCERTAIN', failureClass: 'DELIVERY_UNCERTAIN' })]);
+      const row = await pool.query(`SELECT status, delivery_status FROM public.scan_email_outbox_ysql WHERE idempotency_key = 'scan-500'`);
+      expect(row.rows[0].status).toBe('PROCESSING');
+      expect(row.rows[0].delivery_status).toBe('DELIVERY_UNCERTAIN');
     });
   });
 

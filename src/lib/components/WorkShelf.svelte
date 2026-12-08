@@ -496,6 +496,7 @@
               <strong class="card-work-title" title={titleText}>
                 {titleText}
               </strong>
+              <span class="card-kind-badge mobile-kind-chip">{kindLabels[work.kind] || work.kind || 'Mangá'}</span>
               {#if work.status || work.year}
                 <div class="card-sub">
                   {#if work.status}
@@ -746,8 +747,8 @@
       align-items: center;
       gap: 0.85rem;
       padding: 0.75rem;
-      border-radius: 14px;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: var(--card-radius, 14px);
+      border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
       box-sizing: border-box;
     }
 
@@ -756,12 +757,14 @@
       min-width: 96px;
       flex-shrink: 0;
       aspect-ratio: 5 / 7;
-      border-radius: 10px;
+      border-radius: var(--card-cover-radius, 12px);
+      border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
     }
 
     .shelf-track.is-expanded .shelf-card:last-child:nth-child(odd) .card-info {
       flex: 1;
       min-width: 0;
+      padding: 0;
       margin-top: 0;
       min-height: 0;
       justify-content: center;
@@ -799,31 +802,31 @@
     min-width: 0;
     scroll-snap-align: start;
     text-decoration: none;
-    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    background: var(--card-surface, #0d101a);
+    border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
+    border-radius: var(--card-radius, 14px);
+    overflow: hidden;
+    transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s ease, box-shadow 0.25s ease;
   }
 
   .shelf-card:hover {
     transform: translateY(-5px);
+    border-color: var(--card-border-hover, rgba(181, 154, 245, 0.38));
+    box-shadow:
+      0 16px 36px -8px rgba(109, 40, 217, 0.28),
+      0 0 20px rgba(181, 154, 245, 0.12);
   }
 
   .card-cover-box {
     position: relative;
-    width: 205px;
+    width: 100%;
     height: auto;
     aspect-ratio: 5 / 7;
-    border-radius: 14px;
+    border-radius: 0;
     overflow: hidden;
     background: #0f111c;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
-    transition: border-color 0.25s ease, box-shadow 0.25s ease;
-  }
-
-  .shelf-card:hover .card-cover-box {
-    border-color: rgba(181, 154, 245, 0.38);
-    box-shadow:
-      0 12px 30px -4px rgba(0, 0, 0, 0.85),
-      0 0 20px -2px rgba(181, 154, 245, 0.16);
+    border: none;
+    border-bottom: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
   }
 
   .card-img {
@@ -888,6 +891,12 @@
     white-space: nowrap;
   }
 
+  .mobile-kind-chip {
+    display: none;
+    margin-left: 0;
+    align-self: flex-start;
+  }
+
   .adult-badge-bottom-left {
     position: absolute;
     bottom: 9px;
@@ -946,20 +955,22 @@
   .card-info {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    margin-top: 9px;
-    min-height: 2.7em;
+    gap: 5px;
+    padding: 10px 12px 12px;
+    margin-top: 0;
+    min-height: 2.6em;
     min-width: 0;
     max-width: 100%;
     width: 100%;
+    box-sizing: border-box;
   }
 
   .card-work-title {
     color: #f1f5f9;
     font-size: 14px;
     font-weight: 750;
-    line-height: 1.35;
-    min-height: 2.7em;
+    line-height: 1.3;
+    min-height: 2.6em;
     min-width: 0;
     max-width: 100%;
     display: -webkit-box;
@@ -1145,10 +1156,10 @@
     }
 
     .card-cover-box {
-      width: 144px;
+      width: 100%;
       height: auto;
       aspect-ratio: 5 / 7;
-      border-radius: 10px;
+      border-radius: 0;
     }
 
     .card-top-badges {
@@ -1163,10 +1174,19 @@
       border-radius: 5px;
     }
 
-    .card-kind-badge {
+    .card-top-badges .card-kind-badge,
+    .card-scan-badge {
+      display: none;
+    }
+
+    .mobile-kind-chip {
+      display: inline-flex;
       padding: 2px 6px;
       font-size: 9.5px;
       border-radius: 5px;
+      color: #dfc28d;
+      background: rgba(223, 194, 141, 0.1);
+      border: 1px solid rgba(223, 194, 141, 0.3);
     }
 
     .adult-badge-bottom-left {
@@ -1176,18 +1196,11 @@
       font-size: 9.5px;
     }
 
-    .card-scan-badge {
-      bottom: 6px;
-      right: 6px;
-      padding: 2px 6px;
-      font-size: 9.5px;
-      max-width: 82px;
-    }
-
     .card-info {
-      margin-top: 7px;
+      padding: 9px 10px 11px;
+      margin-top: 0;
       min-height: 2.6em;
-      gap: 4px;
+      gap: 5px;
     }
 
     .card-work-title {
@@ -1222,7 +1235,7 @@
     }
 
     .card-cover-box {
-      width: 134px;
+      width: 100%;
       height: auto;
       aspect-ratio: 5 / 7;
     }
@@ -1354,7 +1367,7 @@
   .skeleton-box {
     aspect-ratio: 5 / 7;
     width: 100%;
-    border-radius: 12px;
+    border-radius: var(--card-cover-radius, 12px);
     background: linear-gradient(100deg, rgba(255, 255, 255, 0.05) 30%, rgba(255, 255, 255, 0.11) 50%, rgba(255, 255, 255, 0.05) 70%);
     background-size: 220% 100%;
     animation: skeleton-shimmer 1.4s ease-in-out infinite;

@@ -196,9 +196,9 @@
     width: 100%;
     min-width: 0;
     container-type: inline-size;
-    border-radius: 14px;
-    background: #0d101a;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--card-radius, 14px);
+    background: var(--card-surface, #0d101a);
+    border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
     overflow: hidden;
     text-decoration: none;
     transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s cubic-bezier(0.16, 1, 0.3, 1);
@@ -227,7 +227,7 @@
 
   .editorial-card:hover {
     transform: translateY(-5px);
-    border-color: rgba(181, 154, 245, 0.38);
+    border-color: var(--card-border-hover, rgba(181, 154, 245, 0.38));
     box-shadow: 0 16px 36px -8px rgba(109, 40, 217, 0.28), 0 0 20px rgba(181, 154, 245, 0.12);
   }
 
@@ -237,6 +237,7 @@
     aspect-ratio: 5 / 7;
     overflow: hidden;
     background: linear-gradient(135deg, #0f111c, #191c32);
+    border-bottom: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
   }
 
   .card-img {
@@ -484,8 +485,8 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     text-overflow: ellipsis;
-    line-height: 1.35;
-    min-height: 2.7em;
+    line-height: 1.3;
+    min-height: 2.6em;
     min-width: 0;
     word-break: break-word;
     overflow-wrap: anywhere;
@@ -562,6 +563,10 @@
       display: inline-flex;
       font-size: 9.5px;
       padding: 2px 6px;
+      border-radius: 5px;
+      color: #dfc28d;
+      background: rgba(223, 194, 141, 0.1);
+      border: 1px solid rgba(223, 194, 141, 0.3);
     }
 
     .card-meta {

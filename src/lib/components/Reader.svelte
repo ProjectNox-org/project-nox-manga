@@ -85,7 +85,8 @@
   let chapterFilter = $state('');
   let isCommentsFocused = $state(false);
 
-  const visible = new SvelteSet<number>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal visibility tracking
+  const visible = new Set<number>();
   let sending = false;
   let maxSeenPage = $state(1);
 
@@ -97,16 +98,38 @@
   let preloadProgressPct = $state(0);
   let turboActive = $state(false);
   let turboFinished = $state(false);
-  const fetchedPages = new SvelteSet<string>();
-  const inFlightDownloads = new SvelteMap<string, Promise<void>>();
-  const inFlightControllers = new SvelteMap<string, { controller: AbortController; position: number }>();
-  const domPagePending = new SvelteMap<
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal preloader bookkeeping
+  const fetchedPages = new Set<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal preloader bookkeeping
+  const inFlightDownloads = new Map<string, Promise<void>>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal preloader bookkeeping
+  const inFlightControllers = new Map<string, { controller: AbortController; position: number }>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal preloader bookkeeping
+  const domPagePending = new Map<
     string,
     { promise: Promise<void>; resolve: () => void; reject: (err?: unknown) => void }
   >();
   const DECODED_IMAGE_WINDOW = 14;
-  const decodedImageCache = new SvelteMap<string, HTMLImageElement>();
-  const inFlightDecodes = new SvelteMap<string, Promise<void>>();
+  const MAX_CONCURRENT_DECODES = 2;
+  const TURBO_SCROLL_IDLE_MS = 185;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal decode cache
+  const decodedImageCache = new Map<string, HTMLImageElement>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal decode tracking
+  const inFlightDecodes = new Map<string, Promise<void>>();
+  type DecodeQueueItem = {
+    pageItem: { position: number; media_id: string; blobUrl?: string };
+    priority: number;
+    resolve: () => void;
+    reject: (err?: unknown) => void;
+  };
+  let decodeQueue: DecodeQueueItem[] = [];
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal decode queue
+  const queuedDecodeIds = new Set<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal decode controllers
+  const activeDecodeControllers = new Map<string, { controller: AbortController; position: number }>();
+  let activeDecodeCount = 0;
+  let lastScrollAt = 0;
+  let turboIdleTimer: ReturnType<typeof setTimeout> | null = null;
   const ADULT_BLOB_LRU_MAX = 20;
   const adultBlobUrls = new SvelteMap<string, string>();
   const adultFallbackDirect = new SvelteSet<string>();
@@ -174,7 +197,8 @@
 
   // Reactive Priority Queue
   let pendingQueue: Array<{ page: any; priority: number }> = [];
-  const queuedMediaIds = new SvelteSet<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal queue bookkeeping
+  const queuedMediaIds = new Set<string>();
 
   function calculatePagePriority(pagePos: number, currentPos: number, targetPos: number | null = priorityTargetPage): number {
     if (targetPos !== null && pagePos === targetPos) return 0;
@@ -269,9 +293,57 @@
   }
 
   function isInDecodeWindow(pagePos: number, currentPos: number, targetPos: number | null = priorityTargetPage): boolean {
-    if (pagePos >= currentPos - 2 && pagePos <= currentPos + 8) return true;
-    if (targetPos !== null && Math.abs(pagePos - targetPos) <= 4) return true;
-    return false;
+    const anchor = targetPos ?? currentPos;
+    return pagePos >= anchor - 1 && pagePos <= anchor + 3;
+  }
+
+  function calculateDecodePriority(pagePos: number, currentPos: number, targetPos: number | null = priorityTargetPage): number {
+    const anchor = targetPos ?? currentPos;
+    if (pagePos === anchor) return 0;
+    if (pagePos === anchor + 1) return 1;
+    if (pagePos === anchor + 2) return 2;
+    if (pagePos === anchor - 1) return 3;
+    if (pagePos > anchor + 2) return 4 + (pagePos - anchor - 2);
+    return 10 + (anchor - pagePos);
+  }
+
+  function pruneStaleDecodes(currentPos: number, targetPos: number | null = priorityTargetPage) {
+    const anchor = targetPos ?? currentPos;
+    for (const [mediaId, entry] of activeDecodeControllers.entries()) {
+      if (Math.abs(entry.position - anchor) > 4) {
+        entry.controller.abort();
+        activeDecodeControllers.delete(mediaId);
+      }
+    }
+    if (decodeQueue.length > 0) {
+      const kept: DecodeQueueItem[] = [];
+      for (const item of decodeQueue) {
+        if (isInDecodeWindow(item.pageItem.position, currentPos, targetPos)) {
+          item.priority = calculateDecodePriority(item.pageItem.position, currentPos, targetPos);
+          kept.push(item);
+        } else {
+          queuedDecodeIds.delete(item.pageItem.media_id);
+          inFlightDecodes.delete(item.pageItem.media_id);
+          item.resolve();
+        }
+      }
+      kept.sort((a, b) => a.priority - b.priority);
+      decodeQueue = kept;
+    }
+  }
+
+  function clearDecodeQueue() {
+    for (const entry of activeDecodeControllers.values()) {
+      entry.controller.abort();
+    }
+    activeDecodeControllers.clear();
+    for (const item of decodeQueue) {
+      queuedDecodeIds.delete(item.pageItem.media_id);
+      inFlightDecodes.delete(item.pageItem.media_id);
+      item.resolve();
+    }
+    decodeQueue = [];
+    activeDecodeCount = 0;
   }
 
   function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
@@ -350,12 +422,71 @@
     });
   }
 
+  function pumpDecodeQueue() {
+    if (!browser) return;
+    const parentSignal = preloadAbortController?.signal;
+    if (parentSignal?.aborted) return;
+
+    pruneStaleDecodes(current, priorityTargetPage);
+
+    while (activeDecodeCount < MAX_CONCURRENT_DECODES && decodeQueue.length > 0) {
+      const next = decodeQueue.shift();
+      if (!next) break;
+      const { pageItem, resolve } = next;
+      const mediaId = pageItem.media_id;
+      queuedDecodeIds.delete(mediaId);
+
+      if (
+        !mediaId ||
+        decodedImageCache.has(mediaId) ||
+        !isInDecodeWindow(pageItem.position, current, priorityTargetPage)
+      ) {
+        inFlightDecodes.delete(mediaId);
+        resolve();
+        continue;
+      }
+
+      const blobUrl = resolveEffectiveBlobUrl(pageItem);
+      if (isAdultChapter && !blobUrl && !adultFallbackDirect.has(mediaId)) {
+        inFlightDecodes.delete(mediaId);
+        resolve();
+        continue;
+      }
+
+      const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
+      const src = blobUrl || `${mediaBaseUrl}/media/${mediaId}`;
+
+      const reqController = new AbortController();
+      const onParentAbort = () => reqController.abort();
+      parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+      activeDecodeControllers.set(mediaId, { controller: reqController, position: pageItem.position });
+      activeDecodeCount++;
+
+      void loadAndDecodeImageUrl(src, mediaId, reqController.signal)
+        .then(() => {})
+        .catch(() => {})
+        .finally(() => {
+          parentSignal?.removeEventListener('abort', onParentAbort);
+          activeDecodeControllers.delete(mediaId);
+          activeDecodeCount = Math.max(0, activeDecodeCount - 1);
+          inFlightDecodes.delete(mediaId);
+          resolve();
+          if (!parentSignal?.aborted) {
+            pumpDecodeQueue();
+          }
+        });
+    }
+  }
+
   async function ensureDecoded(pageItem: { position: number; media_id: string; blobUrl?: string }, signal?: AbortSignal): Promise<void> {
     if (!browser || !pageItem?.media_id || signal?.aborted) return;
     const mediaId = pageItem.media_id;
     const existing = decodedImageCache.get(mediaId);
     if (existing) {
       trackDecodedImage(mediaId, existing);
+      return;
+    }
+    if (!isInDecodeWindow(pageItem.position, current, priorityTargetPage)) {
       return;
     }
     const existingDecode = inFlightDecodes.get(mediaId);
@@ -369,17 +500,22 @@
       return;
     }
 
-    const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
-    const src = blobUrl || `${mediaBaseUrl}/media/${mediaId}`;
-
-    const decodePromise = loadAndDecodeImageUrl(src, mediaId, signal)
-      .then(() => {})
-      .catch(() => {})
-      .finally(() => {
-        inFlightDecodes.delete(mediaId);
-      });
+    let resolveFn!: () => void;
+    let rejectFn!: (err?: unknown) => void;
+    const decodePromise = new Promise<void>((resolve, reject) => {
+      resolveFn = resolve;
+      rejectFn = reject;
+    });
 
     inFlightDecodes.set(mediaId, decodePromise);
+    queuedDecodeIds.add(mediaId);
+    decodeQueue.push({
+      pageItem,
+      priority: calculateDecodePriority(pageItem.position, current, priorityTargetPage),
+      resolve: resolveFn,
+      reject: rejectFn
+    });
+    pumpDecodeQueue();
     await decodePromise;
   }
 
@@ -404,6 +540,9 @@
       domPagePending.delete(mediaId);
       inFlightDownloads.delete(mediaId);
       pending.resolve();
+      if (pendingQueue.length > 0 && !preloadAbortController?.signal.aborted) {
+        pumpPrefetchQueue();
+      }
     }
   }
 
@@ -414,6 +553,9 @@
       domPagePending.delete(mediaId);
       inFlightDownloads.delete(mediaId);
       pending.reject(new Error('ReaderPage img load error'));
+      if (pendingQueue.length > 0 && !preloadAbortController?.signal.aborted) {
+        pumpPrefetchQueue();
+      }
     }
   }
 
@@ -502,9 +644,11 @@
             if (isAdultChapter) {
               const fetchTimeout = AbortSignal.timeout(12000);
               const fetchSignal = (AbortSignal as any).any ? (AbortSignal as any).any([reqSignal, fetchTimeout]) : reqSignal;
+              const isNear = isInDecodeWindow(pageItem.position, current, priorityTargetPage);
               const res = await fetch(mediaUrl, {
                 signal: fetchSignal,
-                credentials: 'same-origin'
+                credentials: 'same-origin',
+                priority: (isNear ? 'high' : 'low') as any
               });
               if (!res.ok) {
                 throw new Error(`HTTP ${res.status}`);
@@ -524,7 +668,7 @@
             }
 
             if (isInDecodeWindow(pageItem.position, current, priorityTargetPage)) {
-              await loadAndDecodeImageUrl(mediaUrl, mediaId, reqSignal);
+              await ensureDecoded(pageItem, reqSignal);
             } else {
               const fetchTimeout = AbortSignal.timeout(12000);
               const fetchSignal = (AbortSignal as any).any ? (AbortSignal as any).any([reqSignal, fetchTimeout]) : reqSignal;
@@ -564,12 +708,34 @@
     return downloadPromise;
   }
 
+  function isTurboScrollIdle(): boolean {
+    return lastScrollAt === 0 || performance.now() - lastScrollAt > 180;
+  }
+
+  function isFarTurboPage(pagePos: number, curPos: number, targetPos: number | null = priorityTargetPage): boolean {
+    const anchor = targetPos ?? curPos;
+    return pagePos > anchor + 5 || pagePos < anchor - 1;
+  }
+
+  function scheduleTurboIdlePump() {
+    if (typeof window === 'undefined' || preloadAbortController?.signal.aborted) return;
+    if (turboIdleTimer) clearTimeout(turboIdleTimer);
+    const elapsed = lastScrollAt > 0 ? performance.now() - lastScrollAt : TURBO_SCROLL_IDLE_MS;
+    const delay = Math.max(20, TURBO_SCROLL_IDLE_MS - elapsed);
+    turboIdleTimer = setTimeout(() => {
+      turboIdleTimer = null;
+      if (!preloadAbortController?.signal.aborted) {
+        pumpPrefetchQueue();
+      }
+    }, delay);
+  }
+
   function enqueueChapterPages(curPos: number, targetPos: number | null = priorityTargetPage) {
     if (typeof window === 'undefined' || !data.pages?.length) return;
     const isEco = readerSettings.preloadMode === 'eco';
     const anchor = targetPos ?? curPos;
     const minPos = isEco ? anchor - 1 : anchor - 2;
-    const maxPos = isEco ? anchor + 3 : anchor + 25;
+    const maxPos = isEco ? anchor + 3 : anchor + 20;
 
     // Prune stale queue items outside the bounded sliding window
     if (pendingQueue.length > 0) {
@@ -609,24 +775,39 @@
     const signal = preloadAbortController.signal;
     const maxConcurrency = getAdaptiveConcurrency();
 
-    if (pendingQueue.length > 0) {
-      turboActive = true;
-    }
-
     while (activePreloadWorkers < maxConcurrency && pendingQueue.length > 0 && !signal.aborted) {
+      const peek = pendingQueue[0];
+      if (!peek) break;
+
+      const peekMediaId = peek.page?.media_id;
+      if (
+        !peekMediaId ||
+        (fetchedPages.has(peekMediaId) &&
+          (!isInDecodeWindow(peek.page.position, current, priorityTargetPage) || decodedImageCache.has(peekMediaId)))
+      ) {
+        pendingQueue.shift();
+        if (peekMediaId) queuedMediaIds.delete(peekMediaId);
+        continue;
+      }
+
+      if (isFarTurboPage(peek.page.position, current, priorityTargetPage)) {
+        if (!isTurboScrollIdle()) {
+          scheduleTurboIdlePump();
+          break;
+        }
+        if (activePreloadWorkers >= 2 || inFlightDownloads.size >= 2) {
+          break;
+        }
+      }
+
       const nextItem = pendingQueue.shift();
       if (!nextItem) break;
       const mediaId = nextItem.page?.media_id;
       if (mediaId) queuedMediaIds.delete(mediaId);
       if (!mediaId) continue;
-      if (
-        fetchedPages.has(mediaId) &&
-        (!isInDecodeWindow(nextItem.page.position, current, priorityTargetPage) || decodedImageCache.has(mediaId))
-      ) {
-        continue;
-      }
 
       activePreloadWorkers++;
+      turboActive = true;
       updateTurboTelemetry();
 
       void streamPreloadPage(nextItem.page, signal).finally(() => {
@@ -634,11 +815,16 @@
         if (!signal.aborted) {
           pumpPrefetchQueue();
         }
-        if (activePreloadWorkers === 0 && pendingQueue.length === 0) {
+        if (activePreloadWorkers === 0) {
           turboActive = false;
           updateTurboTelemetry();
         }
       });
+    }
+
+    if (activePreloadWorkers === 0) {
+      turboActive = false;
+      updateTurboTelemetry();
     }
   }
 
@@ -710,6 +896,7 @@
         inFlightDownloads.delete(mediaId);
       }
     }
+    pruneStaleDecodes(current, targetPos);
     enqueueChapterPages(current, targetPos);
     reorderTurboQueue(current, targetPos);
     pumpPrefetchQueue();
@@ -717,19 +904,29 @@
 
   function updateSlidingWindowPreload(curPos: number) {
     if (typeof window === 'undefined' || !data.pages?.length) return;
+    pruneStaleDecodes(curPos, priorityTargetPage);
     enqueueChapterPages(curPos, priorityTargetPage);
     reorderTurboQueue(curPos, priorityTargetPage);
     pumpPrefetchQueue();
 
-    // Ensure already-fetched/cached pages inside the active decode window are pre-decoded
+    // Ensure already-fetched/cached pages inside the active decode window are pre-decoded in priority order
     const signal = preloadAbortController?.signal;
+    const decodeCandidates: any[] = [];
     for (const p of data.pages) {
       if (!p?.media_id) continue;
       if (isInDecodeWindow(p.position, curPos, priorityTargetPage)) {
         if ((fetchedPages.has(p.media_id) || resolveEffectiveBlobUrl(p)) && !decodedImageCache.has(p.media_id)) {
-          void ensureDecoded(p, signal);
+          decodeCandidates.push(p);
         }
       }
+    }
+    decodeCandidates.sort(
+      (a, b) =>
+        calculateDecodePriority(a.position, curPos, priorityTargetPage) -
+        calculateDecodePriority(b.position, curPos, priorityTargetPage)
+    );
+    for (const p of decodeCandidates) {
+      void ensureDecoded(p, signal);
     }
 
     void maybePrefetchNextChapter(curPos);
@@ -942,12 +1139,18 @@
   // CONTROLS VISIBILITY & TIMERS
   // =========================================================================
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastHideTimerResetAt = 0;
 
   function resetHideTimer() {
     uiVisible = true;
-    if (hideTimer) clearTimeout(hideTimer);
+    lastHideTimerResetAt = typeof performance !== 'undefined' ? performance.now() : 0;
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
     if (!showSettingsModal && !showChaptersDrawer && readerSettings.autoHideControls) {
       hideTimer = setTimeout(() => {
+        hideTimer = null;
         uiVisible = false;
       }, 2500);
     }
@@ -956,7 +1159,10 @@
   function toggleUi() {
     if (uiVisible) {
       uiVisible = false;
-      if (hideTimer) clearTimeout(hideTimer);
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
     } else {
       resetHideTimer();
     }
@@ -974,7 +1180,8 @@
     viewRecorded = true;
   }
 
-  const viewTrackedIds = new SvelteSet<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal view tracking
+  const viewTrackedIds = new Set<string>();
 
   async function trackChapterView(): Promise<void> {
     if (data.preview) return;
@@ -1294,10 +1501,13 @@
     }
   }
 
+  const isRtl = $derived(readerSettings.mode === 'paginated' && readerSettings.pagedDirection === 'rtl');
+
   const paginatedWindowPages = $derived.by(() => {
     const pages = data.pages || [];
     if (!pages.length) return [];
-    const indices = new SvelteSet<number>();
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- temporary local set inside $derived.by
+    const indices = new Set<number>();
     const curIdx = Math.max(0, Math.min(pages.length - 1, current - 1));
     if (curIdx > 0) indices.add(curIdx - 1);
     indices.add(curIdx);
@@ -1370,6 +1580,13 @@
     const unsubscribeSettingsSync = subscribeReaderSettings((next) => {
       const prevMode = readerSettings.mode;
       readerSettings = next;
+      if (!next.autoHideControls) {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        uiVisible = true;
+      }
       if (next.mode === 'paginated' && prevMode !== 'paginated') {
         visible.clear();
       }
@@ -1472,6 +1689,16 @@
     };
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('resize', invalidateScrollHeightCache, { passive: true });
+    let docResizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      docResizeObserver = new ResizeObserver(() => {
+        invalidateScrollHeightCache();
+      });
+      docResizeObserver.observe(document.documentElement);
+    }
+    requestAnimationFrame(() => {
+      if (!cancelled) invalidateScrollHeightCache();
+    });
 
     // Dedicated observer on conclusion section to guarantee completion detection
     let endObserver: IntersectionObserver | null = null;
@@ -1561,11 +1788,17 @@
       }
       endObserver?.disconnect();
       reactionsObserver?.disconnect();
+      docResizeObserver?.disconnect();
       if (unsubscribeOfflineSync) {
         unsubscribeOfflineSync();
         unsubscribeOfflineSync = null;
       }
+      if (turboIdleTimer) {
+        clearTimeout(turboIdleTimer);
+        turboIdleTimer = null;
+      }
       preloadAbortController?.abort();
+      clearDecodeQueue();
       for (const entry of inFlightControllers.values()) {
         entry.controller.abort();
       }
@@ -1574,7 +1807,10 @@
       domPagePending.clear();
       inFlightDecodes.clear();
       decodedImageCache.clear();
-      if (hideTimer) clearTimeout(hideTimer);
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
     };
   });
 
@@ -1582,7 +1818,12 @@
     // onDestroy executes during SSR in Svelte 5 after ssr_context is popped;
     // browser-only cleanup and progress flushing must never run on the server.
     if (!browser) return;
+    if (turboIdleTimer) {
+      clearTimeout(turboIdleTimer);
+      turboIdleTimer = null;
+    }
     preloadAbortController?.abort();
+    clearDecodeQueue();
     for (const entry of inFlightControllers.values()) {
       entry.controller.abort();
     }
@@ -1622,31 +1863,35 @@
 
   let scrollRafId: number | null = null;
   let cachedDocHeight = 0;
-  let cachedDocHeightAt = 0;
+  let cachedInnerHeight = 0;
 
   function invalidateScrollHeightCache() {
-    cachedDocHeight = 0;
-    cachedDocHeightAt = 0;
-  }
-
-  function getCachedScrollHeight(): number {
-    const now = performance.now();
-    if (!cachedDocHeight || now - cachedDocHeightAt > 500) {
-      cachedDocHeight = document.documentElement.scrollHeight;
-      cachedDocHeightAt = now;
-    }
-    return cachedDocHeight;
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    cachedDocHeight = document.documentElement.scrollHeight;
+    cachedInnerHeight = window.innerHeight;
   }
 
   function handleReaderScroll() {
+    lastScrollAt = performance.now();
+    if (turboIdleTimer || pendingQueue.length > 0) {
+      scheduleTurboIdlePump();
+    }
     if (scrollRafId !== null) return;
     scrollRafId = requestAnimationFrame(() => {
       scrollRafId = null;
-      if (readerSettings.autoHideControls && uiVisible && !showSettingsModal && !showChaptersDrawer) {
+      const now = performance.now();
+      if (
+        readerSettings.autoHideControls &&
+        uiVisible &&
+        !showSettingsModal &&
+        !showChaptersDrawer &&
+        now - lastHideTimerResetAt > 300
+      ) {
         resetHideTimer();
       }
-      const scrollPos = window.scrollY + window.innerHeight;
-      const docHeight = getCachedScrollHeight();
+      const viewportH = cachedInnerHeight || window.innerHeight;
+      const scrollPos = window.scrollY + viewportH;
+      const docHeight = cachedDocHeight;
       if (docHeight > 0 && scrollPos >= docHeight - 200) {
         void trackChapterView();
       }
@@ -1943,7 +2188,7 @@
             page={resolvePageForRender(page)}
             onSeen={handleSeen}
             eager={index < 2 && current <= 12}
-            activeWindow={Math.abs(page.position - current) <= 10}
+            activeWindow={page.position >= current - 14 && page.position <= current + 20}
             deferDirectSrc={shouldDeferDirectSrc(page)}
             mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
             onImgStart={handleReaderPageImgStart}
@@ -1985,15 +2230,23 @@
           </div>
         {/if}
 
-        <nav class="paginated-footer-controls" aria-label="Navegação de páginas">
+        <nav class="paginated-footer-controls" class:is-rtl={isRtl} aria-label="Navegação de páginas">
           <button
             type="button"
             class="paginated-foot-btn"
-            onclick={() => prevPaginatedPage()}
-            disabled={current <= 1 && !prevHref}
+            onclick={() => (isRtl ? nextPaginatedPage() : prevPaginatedPage())}
+            disabled={isRtl ? current >= data.pages.length && !nextHref : current <= 1 && !prevHref}
           >
             <ChevronLeft size={16} />
-            <span>{current <= 1 && prevHref ? 'Cap. Anterior' : 'Página Anterior'}</span>
+            <span>
+              {isRtl
+                ? current >= data.pages.length && nextHref
+                  ? 'Próx. Capítulo'
+                  : 'Próxima Página'
+                : current <= 1 && prevHref
+                  ? 'Cap. Anterior'
+                  : 'Página Anterior'}
+            </span>
           </button>
 
           <span class="paginated-foot-indicator">
@@ -2003,10 +2256,18 @@
           <button
             type="button"
             class="paginated-foot-btn"
-            onclick={() => nextPaginatedPage()}
-            disabled={current >= data.pages.length && !nextHref}
+            onclick={() => (isRtl ? prevPaginatedPage() : nextPaginatedPage())}
+            disabled={isRtl ? current <= 1 && !prevHref : current >= data.pages.length && !nextHref}
           >
-            <span>{current >= data.pages.length && nextHref ? 'Próx. Capítulo' : 'Próxima Página'}</span>
+            <span>
+              {isRtl
+                ? current <= 1 && prevHref
+                  ? 'Cap. Anterior'
+                  : 'Página Anterior'
+                : current >= data.pages.length && nextHref
+                  ? 'Próx. Capítulo'
+                  : 'Próxima Página'}
+            </span>
             <ChevronRight size={16} />
           </button>
         </nav>
@@ -2322,6 +2583,13 @@
         const prevPreload = readerSettings.preloadMode;
         readerSettings = s;
         saveReaderSettings(s);
+        if (!s.autoHideControls) {
+          if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+          }
+          uiVisible = true;
+        }
         if (s.mode !== prevMode) {
           visible.clear();
           invalidateScrollHeightCache();
@@ -2351,7 +2619,7 @@
     <ReportModal
       workId={data.chapter.work_id}
       chapterId={data.chapter.id}
-      page={current}
+      pageNumber={current}
       onclose={() => (showReportModal = false)}
     />
   {/if}

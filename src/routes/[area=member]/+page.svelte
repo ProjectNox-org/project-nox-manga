@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { SvelteSet } from 'svelte/reactivity';
   import { action } from '$lib/actions';
+  import { gifPerf } from '$lib/actions/gif-perf';
   import Empty from '$lib/components/Empty.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import WorkCard from '$lib/components/WorkCard.svelte';
@@ -61,6 +62,41 @@
   let previewAvatar = $state<string | null>(null);
   let generatedMihonToken = $state('');
   let copiedToken = $state(false);
+  const pendingPreviewRevokes = new SvelteSet<string>();
+
+  function revokePreviewUrl(url: string | null | undefined) {
+    if (!url || !url.startsWith('blob:')) return;
+    pendingPreviewRevokes.delete(url);
+    URL.revokeObjectURL(url);
+  }
+
+  function deferRevokePreviewUrl(url: string | null | undefined, canonicalAvatarId?: string | null) {
+    if (!url || !url.startsWith('blob:')) return;
+    if (!canonicalAvatarId || typeof Image === 'undefined') {
+      revokePreviewUrl(url);
+      return;
+    }
+    pendingPreviewRevokes.add(url);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      revokePreviewUrl(url);
+    };
+    const img = new Image();
+    img.onload = finish;
+    img.onerror = finish;
+    img.src = `/media/${canonicalAvatarId}?w=256`;
+    setTimeout(finish, 8_000);
+  }
+
+  onDestroy(() => {
+    revokePreviewUrl(previewAvatar);
+    for (const url of pendingPreviewRevokes) {
+      URL.revokeObjectURL(url);
+    }
+    pendingPreviewRevokes.clear();
+  });
 
   const tabs = [
     { path: 'biblioteca', label: 'Biblioteca', icon: Library },
@@ -85,6 +121,19 @@
       await action('member', 'equip_title', { title_id: titleId });
       noticeType = 'success';
       notice = 'Título equipado com sucesso!';
+      if (typeof window !== 'undefined' && data.profile?.id) {
+        const matched = NOX_TITLES.find((t) => t.id === titleId);
+        window.dispatchEvent(
+          new CustomEvent('nox:profile-updated', {
+            detail: {
+              id: data.profile.id,
+              equipped_title_id: titleId,
+              equipped_title_name: matched?.name || titleId,
+              equipped_title_rarity: matched?.tier ? matched.tier.toUpperCase() : null
+            }
+          })
+        );
+      }
       await invalidateAll();
     } catch (e) {
       noticeType = 'error';
@@ -102,6 +151,16 @@
       await action('member', 'equip_badge', { badge_id: badgeId });
       noticeType = 'success';
       notice = 'Insígnia equipada com sucesso!';
+      if (typeof window !== 'undefined' && data.profile?.id) {
+        window.dispatchEvent(
+          new CustomEvent('nox:profile-updated', {
+            detail: {
+              id: data.profile.id,
+              equipped_badge_id: badgeId
+            }
+          })
+        );
+      }
       await invalidateAll();
     } catch (e) {
       noticeType = 'error';
@@ -122,8 +181,10 @@
     notice = '';
 
     // Instant local preview
+    const prevBlob = previewAvatar;
     const localUrl = URL.createObjectURL(file);
     previewAvatar = localUrl;
+    if (prevBlob && prevBlob !== localUrl) revokePreviewUrl(prevBlob);
 
     try {
       if (file.size > 50_000_000) throw new Error('Selecione uma imagem de até 50 MB.');
@@ -136,9 +197,23 @@
       if (!response.ok) throw new Error(result.message);
       noticeType = 'success';
       notice = 'Avatar atualizado com sucesso!';
+      if (typeof window !== 'undefined' && data.profile?.id) {
+        window.dispatchEvent(
+          new CustomEvent('nox:profile-updated', {
+            detail: {
+              id: data.profile.id,
+              avatar_id: result.id,
+              avatar_crop: result.avatar_crop ?? null
+            }
+          })
+        );
+      }
       await invalidateAll();
+      deferRevokePreviewUrl(localUrl, result.id);
+      if (previewAvatar === localUrl) previewAvatar = null;
     } catch (e) {
-      previewAvatar = null;
+      revokePreviewUrl(localUrl);
+      if (previewAvatar === localUrl) previewAvatar = null;
       noticeType = 'error';
       notice = (e as Error).message;
     } finally {
@@ -147,15 +222,14 @@
     }
   }
 
-  let title = $derived(
-    {
-      biblioteca: 'Sua biblioteca',
-      favoritos: 'Histórias favoritas',
-      historico: 'Histórico de leitura',
-      notificacoes: 'Notificações',
-      perfil: 'Meu perfil'
-    }[data.area] || 'Meu espaço'
-  );
+  const areaTitles: Record<string, string> = {
+    biblioteca: 'Sua biblioteca',
+    favoritos: 'Histórias favoritas',
+    historico: 'Histórico de leitura',
+    notificacoes: 'Notificações',
+    perfil: 'Meu perfil'
+  };
+  let title = $derived(areaTitles[String(data.area || '')] || 'Meu espaço');
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -429,6 +503,8 @@
                 src={previewAvatar}
                 alt="Prévia do seu avatar"
                 class="avatar-large-img"
+                decoding="async"
+                use:gifPerf={{ enabled: true, pauseOnScroll: true }}
               />
             {:else if data.profile.avatar_id}
               <UserAvatar
@@ -1241,9 +1317,8 @@
 
   .profile-card {
     border-radius: 20px;
-    background: rgba(13, 16, 26, 0.7);
+    background: rgba(13, 16, 26, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(20px);
     padding: 32px 28px;
   }
 
@@ -1269,6 +1344,8 @@
     height: 96px;
     border-radius: 50%;
     overflow: hidden;
+    contain: layout paint;
+    isolation: isolate;
     border: 2.5px solid #b59af5;
     background: #1a1d33;
     display: grid;

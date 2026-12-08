@@ -27,6 +27,8 @@ const PRE = fixture('chapter-email-schema-pre.sql');
 const HISTORICAL_EMAIL = migration('20260912030000_notification_email_trigger_and_chapter_pub.sql');
 const HISTORICAL_SUBJECT = migration('20261103190100_restore_legacy_notification_subject.sql');
 const RELAY = migration('20261201090000_chapter_email_relay.sql');
+const SCAN_RETENTION = migration('20261205190000_scan_email_outbox_retention.sql');
+const MULTI_PROVIDER = migration('20261206120000_multi_provider_email_outbox.sql');
 const ACCOUNT_MIGRATIONS = [
   migration('20261130120000_account_email_outbox.sql'),
   migration('20261130140000_account_email_outbox_text_body.sql'),
@@ -52,6 +54,7 @@ let GET: any;
 let fetchMock: any;
 let legacyFive: Capture[];
 let legacyOther: Capture[];
+const savedEnv: Record<string, string | undefined> = {};
 
 interface Capture {
   type: string;
@@ -152,9 +155,28 @@ const resetDatabase = async () => {
 };
 
 beforeAll(async () => {
-  process.env.BREVO_API_KEY = process.env.BREVO_API_KEY || 'test-brevo-key';
-  process.env.BREVO_FROM_EMAIL = process.env.BREVO_FROM_EMAIL || 'noreply@example.test';
-  fetchMock = vi.fn(async () => new Response(JSON.stringify({ messageId: 'fake-msg' }), { status: 201 }));
+  const testEnv: Record<string, string> = {
+    BREVO_API_KEY: 'test-brevo-key',
+    BREVO_FROM_EMAIL: 'noreply@example.test',
+    RESEND_API_KEY: 'test-resend-key',
+    RESEND_FROM_EMAIL: 'noreply@example.test',
+    SENDPULSE_CLIENT_ID: 'test-sp-id',
+    SENDPULSE_CLIENT_SECRET: 'test-sp-secret',
+    SENDPULSE_FROM_EMAIL: 'noreply@example.test',
+    MAILJET_API_KEY: 'test-mj-key',
+    MAILJET_SECRET_KEY: 'test-mj-secret',
+    MAILJET_FROM_EMAIL: 'noreply@example.test'
+  };
+  for (const [k, v] of Object.entries(testEnv)) {
+    savedEnv[k] = process.env[k];
+    process.env[k] = process.env[k] || v;
+  }
+  fetchMock = vi.fn(async () =>
+    new Response(
+      JSON.stringify({ id: 'fake-msg', messageId: 'fake-msg', access_token: 'tok', expires_in: 3600, result: true }),
+      { status: 201 }
+    )
+  );
   vi.stubGlobal('fetch', fetchMock);
 
   client = new pg.Client({ connectionString: DATABASE_URL });
@@ -165,6 +187,12 @@ beforeAll(async () => {
   await client.query(readFileSync(HISTORICAL_EMAIL, 'utf8'));
   await client.query(readFileSync(HISTORICAL_SUBJECT, 'utf8'));
   for (const file of ACCOUNT_MIGRATIONS) await client.query(readFileSync(file, 'utf8'));
+  // Ensure nox_app privileges on account_email_outbox match production migrations.
+  await client.query(`
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_email_outbox TO nox_app;
+    GRANT EXECUTE ON FUNCTION public.claim_account_email_outbox(integer, text, integer) TO nox_app;
+    GRANT EXECUTE ON FUNCTION public.purge_account_email_outbox(integer) TO nox_app;
+  `);
 
   legacyFive = await captureLegacy(
     ['MENTION', 'LEVEL_UP', 'NEW_CHAPTER', 'BULK_CHAPTERS', 'TASK_ASSIGNED'],
@@ -177,11 +205,17 @@ beforeAll(async () => {
 
   // Phase B.
   await applyMigration();
+  await client.query(readFileSync(SCAN_RETENTION, 'utf8'));
+  await client.query(readFileSync(MULTI_PROVIDER, 'utf8'));
   ({ GET } = await import('../src/routes/api/internal/email-processor/+server'));
 });
 
 afterAll(async () => {
   vi.unstubAllGlobals();
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   await client?.end();
 });
 

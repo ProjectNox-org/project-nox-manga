@@ -1431,7 +1431,7 @@
               if (result.type === 'failure') {
                 noteFeedback = {
                   type: 'error',
-                  text: result.data?.message || 'Não foi possível salvar a observação.'
+                  text: String(result.data?.message || 'Não foi possível salvar a observação.')
                 };
               } else {
                 newNoteBody = '';

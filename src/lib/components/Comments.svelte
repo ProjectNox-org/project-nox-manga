@@ -29,7 +29,8 @@
     Maximize2,
     Smile,
     Film,
-    RotateCcw
+    RotateCcw,
+    Crown
   } from '@lucide/svelte';
   import ReportModal from '$lib/components/ReportModal.svelte';
   import MentionAutocomplete from '$lib/components/MentionAutocomplete.svelte';
@@ -37,9 +38,12 @@
   import GifPicker, { type SelectedGif } from '$lib/components/GifPicker.svelte';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
+  import { portalToBody } from '$lib/actions/portal';
+  import '$lib/styles/cosmetic-banner.css';
   import { getNameColorInfo } from '$lib/name-colors';
-  import { resolveBannerVisual } from '$lib/cosmetic-banners';
+  import { resolveEquippedCommentBannerVisual } from '$lib/comment-banner';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
+  import { getTitleById } from '$lib/levels';
 
   export type ReactionCountEntry = {
     emoji: string;
@@ -73,6 +77,8 @@
       equipped_comment_banner_id?: string | null;
       equipped_banner_id?: string | null;
       equipped_title_id?: string | null;
+      equipped_title_name?: string | null;
+      privacy_show_cosmetics?: boolean | null;
     } | null;
     comment_likes: { user_id: string }[];
     comment_reactions?: CommentReactionsSummary;
@@ -163,13 +169,152 @@
   let inlineReplyComposerEl = $state<HTMLTextAreaElement>();
   let replyMentionRef = $state<any>();
 
-  // Shared Emoji & GIF Pickers
+  // Shared Emoji & GIF Pickers (portaled onto document.body)
   const QUICK_REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '😡', '🔥'] as const;
   let activeComposerPicker = $state<'main-emoji' | 'main-gif' | 'reply-emoji' | 'reply-gif' | null>(null);
   let openReactionPickerFor = $state<string | null>(null);
+  let openReactionTargetComment = $state<Comment | null>(null);
+  let isMobilePickerViewport = $state(false);
+  let pickerTriggerEl = $state<HTMLElement | null>(null);
+  let pickerPortalEl = $state<HTMLElement | null>(null);
+  let desktopPickerStyle = $state<string>('position: fixed; top: 0; left: 0; visibility: hidden;');
   const reactionsByComment = new SvelteMap<string, CommentReactionsSummary>();
   const reactionSeqMap = new SvelteMap<string, number>();
   let reactionHydrateSeq = 0;
+
+  function closeAllPickers() {
+    activeComposerPicker = null;
+    openReactionPickerFor = null;
+    openReactionTargetComment = null;
+    pickerTriggerEl = null;
+  }
+
+  function toggleComposerPicker(
+    next: 'main-emoji' | 'main-gif' | 'reply-emoji' | 'reply-gif',
+    triggerEl: HTMLElement | null
+  ) {
+    if (activeComposerPicker === next) {
+      closeAllPickers();
+      return;
+    }
+    openReactionPickerFor = null;
+    openReactionTargetComment = null;
+    activeComposerPicker = next;
+    pickerTriggerEl = triggerEl;
+  }
+
+  function toggleReactionPicker(comment: Comment, triggerEl: HTMLElement | null) {
+    if (openReactionPickerFor === comment.id) {
+      closeAllPickers();
+      return;
+    }
+    activeComposerPicker = null;
+    openReactionPickerFor = comment.id;
+    openReactionTargetComment = comment;
+    pickerTriggerEl = triggerEl;
+  }
+
+  function updateDesktopPickerPosition() {
+    if (isMobilePickerViewport || !pickerTriggerEl || !pickerPortalEl || typeof window === 'undefined') return;
+    const rect = pickerTriggerEl.getBoundingClientRect();
+    const pw = pickerPortalEl.offsetWidth || 340;
+    const ph = pickerPortalEl.offsetHeight || 360;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const spaceBelow = vh - rect.bottom;
+    const spaceAbove = rect.top;
+    const openAbove = spaceBelow < ph + 12 && spaceAbove > spaceBelow;
+    const top = openAbove
+      ? Math.max(8, rect.top - ph - 8)
+      : Math.min(Math.max(8, vh - ph - 8), rect.bottom + 8);
+    const left = Math.max(12, Math.min(rect.left, vw - pw - 12));
+    desktopPickerStyle = `position: fixed; top: ${Math.round(top)}px; left: ${Math.round(left)}px;`;
+  }
+
+  $effect(() => {
+    const isOpen = Boolean(activeComposerPicker || openReactionPickerFor);
+    if (!isOpen || typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    if (isMobilePickerViewport) {
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => {
+        document.body.style.overflow = prevOverflow;
+      };
+    }
+
+    let rafId = 0;
+    void tick().then(() => {
+      updateDesktopPickerPosition();
+      rafId = requestAnimationFrame(updateDesktopPickerPosition);
+    });
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (pickerPortalEl?.contains(target) || pickerTriggerEl?.contains(target)) return;
+      closeAllPickers();
+    };
+    const onAncestorScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && pickerPortalEl?.contains(target)) return;
+      closeAllPickers();
+    };
+    const onResize = () => {
+      if (window.innerWidth <= 768) {
+        isMobilePickerViewport = true;
+      } else {
+        updateDesktopPickerPosition();
+      }
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('scroll', onAncestorScroll, true);
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('scroll', onAncestorScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  });
+
+  function resolveCommentAuthorBanner(members: Comment['members']) {
+    if (!members || members.privacy_show_cosmetics === false) return null;
+    const explicitComment = members.equipped_comment_banner_id;
+    if (explicitComment === 'none' || explicitComment === 'default') return null;
+    const effectiveId =
+      typeof explicitComment === 'string' && explicitComment.trim() !== ''
+        ? explicitComment
+        : members.equipped_banner_id;
+    return resolveEquippedCommentBannerVisual({
+      equipped_comment_banner_id: effectiveId,
+      privacy_show_cosmetics: members.privacy_show_cosmetics
+    });
+  }
+
+  function resolveAuthorTitleName(members: Comment['members'], isAuthor: boolean): string | null {
+    if (!members || members.privacy_show_cosmetics === false) return null;
+    const explicitName =
+      members.equipped_title_name ||
+      (isAuthor ? (profile as any)?.equipped_title_name : null);
+    if (typeof explicitName === 'string' && explicitName.trim() !== '') {
+      return explicitName.trim();
+    }
+    const rawId = members.equipped_title_id;
+    if (!rawId || rawId === 'none' || rawId === 'default') return null;
+    const resolved = getTitleById(rawId);
+    if (resolved && resolved.id !== 'custom') return resolved.name;
+    if (rawId.startsWith('title_')) {
+      return rawId
+        .replace(/^title_/, '')
+        .split('_')
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+    }
+    return rawId;
+  }
 
   // In-Place Inline Edit
   let editingCommentId = $state<string | null>(null);
@@ -398,7 +543,7 @@
     } else {
       mainMedia = mediaObj;
     }
-    activeComposerPicker = null;
+    closeAllPickers();
   }
 
   function insertEmojiAtCursor(emoji: string, isInline: boolean) {
@@ -922,7 +1067,7 @@
     }
 
     notice = '';
-    openReactionPickerFor = null;
+    closeAllPickers();
 
     const seqKey = `${comment.id}:${emoji}`;
     const nextSeq = (reactionSeqMap.get(seqKey) ?? 0) + 1;
@@ -1081,13 +1226,15 @@
   function handleGlobalKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       if (lightboxMedia) closeLightbox();
-      else if (openReactionPickerFor) openReactionPickerFor = null;
-      else if (activeComposerPicker) activeComposerPicker = null;
+      else if (openReactionPickerFor || activeComposerPicker) closeAllPickers();
       else if (commentToDelete) commentToDelete = null;
       else if (activeReplyId) cancelInlineReply();
       else if (editingCommentId) cancelInlineEdit();
     }
   }
+
+  let pickerMediaQuery: MediaQueryList | null = null;
+  let handlePickerMediaChange: ((e: MediaQueryListEvent) => void) | null = null;
 
   onMount(() => {
     if (typeof window !== 'undefined') {
@@ -1101,6 +1248,14 @@
       } catch {
         // ignore URL parse error in constrained environments
       }
+      if (typeof window.matchMedia === 'function') {
+        pickerMediaQuery = window.matchMedia('(max-width: 768px)');
+        isMobilePickerViewport = pickerMediaQuery.matches;
+        handlePickerMediaChange = (e: MediaQueryListEvent) => {
+          isMobilePickerViewport = e.matches;
+        };
+        pickerMediaQuery.addEventListener('change', handlePickerMediaChange);
+      }
     }
     checkHashAndScroll();
     window.addEventListener('hashchange', checkHashAndScroll);
@@ -1111,6 +1266,9 @@
     if (typeof window !== 'undefined') {
       window.removeEventListener('hashchange', checkHashAndScroll);
       window.removeEventListener('keydown', handleGlobalKeydown);
+      if (pickerMediaQuery && handlePickerMediaChange) {
+        pickerMediaQuery.removeEventListener('change', handlePickerMediaChange);
+      }
     }
   });
 
@@ -1492,8 +1650,7 @@
             type="button"
             class="helper-btn"
             class:is-active={activeComposerPicker === 'main-gif'}
-            onclick={() =>
-              (activeComposerPicker = activeComposerPicker === 'main-gif' ? null : 'main-gif')}
+            onclick={(e) => toggleComposerPicker('main-gif', e.currentTarget as HTMLElement)}
             title="Buscar e anexar GIF"
           >
             <Film size={13} />
@@ -1503,8 +1660,7 @@
             type="button"
             class="helper-btn"
             class:is-active={activeComposerPicker === 'main-emoji'}
-            onclick={() =>
-              (activeComposerPicker = activeComposerPicker === 'main-emoji' ? null : 'main-emoji')}
+            onclick={(e) => toggleComposerPicker('main-emoji', e.currentTarget as HTMLElement)}
             title="Inserir emoji"
           >
             <Smile size={13} />
@@ -1532,24 +1688,6 @@
           </button>
         </div>
       </div>
-
-      {#if activeComposerPicker === 'main-emoji'}
-        <div class="composer-picker-anchor">
-          <EmojiPicker
-            mode="insert"
-            onselect={(emoji) => insertEmojiAtCursor(emoji, false)}
-            onclose={() => (activeComposerPicker = null)}
-          />
-        </div>
-      {:else if activeComposerPicker === 'main-gif'}
-        <div class="composer-picker-anchor">
-          <GifPicker
-            onselect={(gif) => attachGifFromPicker(gif, false)}
-            onclose={() => (activeComposerPicker = null)}
-            onuploadclick={() => mainFileInputRef?.click()}
-          />
-        </div>
-      {/if}
     </form>
   {:else}
     <div class="guest-auth-card">
@@ -1569,14 +1707,14 @@
   {#snippet renderCommentNode(node: CommentNode)}
     {@const comment = node.comment}
     {@const isCollapsed = collapsedThreads.has(comment.id)}
-    {@const authorColor = getNameColorInfo(comment.members?.name_color)}
-    {@const bannerKey = comment.members?.equipped_comment_banner_id || comment.members?.equipped_banner_id}
-    {@const commentBanner = resolveBannerVisual(bannerKey)}
+    {@const authorColor = getNameColorInfo(comment.members?.privacy_show_cosmetics === false ? null : comment.members?.name_color)}
+    {@const commentBanner = resolveCommentAuthorBanner(comment.members)}
     {@const commentReactions = getCommentReactions(comment)}
     {@const extraReactionCounts = commentReactions.counts.filter(
       (entry) => !QUICK_REACTION_EMOJIS.includes(entry.emoji as any) && entry.count > 0
     )}
     {@const isAuthor = profile && profile.id === comment.user_id}
+    {@const authorTitle = resolveAuthorTitleName(comment.members, Boolean(isAuthor))}
     {@const isEditing = editingCommentId === comment.id}
     {@const descCount = countDescendants(node)}
 
@@ -1623,20 +1761,22 @@
           class:is-level-deep={node.depth >= 2}
         >
           {#if commentBanner}
-            {#if commentBanner.assetUrl}
-              <div class="comment-banner-bg" aria-hidden="true">
-                <img
-                  src={commentBanner.assetUrl}
-                  alt=""
-                  class="comment-banner-img"
-                  style={getCosmeticImageStyle(commentBanner.framing, 'cover')}
-                  use:gifPerf={{ enabled: Boolean(isGifUrl(commentBanner.assetUrl)) }}
-                />
-              </div>
-            {:else if commentBanner.background}
-              <div class="comment-banner-bg" style="background: {commentBanner.background};" aria-hidden="true"></div>
-            {/if}
-            <div class="comment-banner-mask" aria-hidden="true"></div>
+            <div class="cosmetic-banner-backdrop-wrap" aria-hidden="true">
+              {#if commentBanner.assetUrl}
+                <div class="comment-banner-bg cosmetic-banner-bg">
+                  <img
+                    src={commentBanner.assetUrl}
+                    alt=""
+                    class="comment-banner-img cosmetic-banner-img"
+                    style={getCosmeticImageStyle(commentBanner.framing, 'cover')}
+                    use:gifPerf={{ enabled: Boolean(isGifUrl(commentBanner.assetUrl)) }}
+                  />
+                </div>
+              {:else if commentBanner.background}
+                <div class="comment-banner-bg cosmetic-banner-bg" style="background: {commentBanner.background};"></div>
+              {/if}
+              <div class="comment-banner-mask cosmetic-banner-mask"></div>
+            </div>
           {/if}
 
           <div class="comment-content-wrap">
@@ -1665,6 +1805,12 @@
                       {comment.members?.display_name || 'Leitor'}
                     </a>
                     <span class="author-tag">@{comment.members?.username || 'leitor'}</span>
+                    {#if authorTitle}
+                      <span class="comment-title-badge cosmetic-title-pill" title={authorTitle}>
+                        <Crown size={10} />
+                        <span>{authorTitle}</span>
+                      </span>
+                    {/if}
                     {#if isAuthor}
                       <span class="badge-self">Você</span>
                     {/if}
@@ -1898,9 +2044,7 @@
                             type="button"
                             class="btn-add-reaction"
                             class:is-active={openReactionPickerFor === comment.id}
-                            onclick={() =>
-                              (openReactionPickerFor =
-                                openReactionPickerFor === comment.id ? null : comment.id)}
+                            onclick={(e) => toggleReactionPicker(comment, e.currentTarget as HTMLElement)}
                             title="Adicionar outra reação"
                             aria-label="Adicionar reação com emoji"
                             aria-expanded={openReactionPickerFor === comment.id}
@@ -1908,16 +2052,6 @@
                             <Smile size={14} />
                             <Plus size={10} />
                           </button>
-
-                          {#if openReactionPickerFor === comment.id}
-                            <div class="reaction-picker-popover">
-                              <EmojiPicker
-                                mode="reaction"
-                                onselect={(emoji) => void toggleReaction(comment, emoji)}
-                                onclose={() => (openReactionPickerFor = null)}
-                              />
-                            </div>
-                          {/if}
                         </div>
                       {/if}
                     </div>
@@ -2157,8 +2291,7 @@
                     type="button"
                     class="helper-btn-sm"
                     class:is-active={activeComposerPicker === 'reply-gif'}
-                    onclick={() =>
-                      (activeComposerPicker = activeComposerPicker === 'reply-gif' ? null : 'reply-gif')}
+                    onclick={(e) => toggleComposerPicker('reply-gif', e.currentTarget as HTMLElement)}
                     title="Buscar e anexar GIF"
                   >
                     <Film size={12} />
@@ -2168,8 +2301,7 @@
                     type="button"
                     class="helper-btn-sm"
                     class:is-active={activeComposerPicker === 'reply-emoji'}
-                    onclick={() =>
-                      (activeComposerPicker = activeComposerPicker === 'reply-emoji' ? null : 'reply-emoji')}
+                    onclick={(e) => toggleComposerPicker('reply-emoji', e.currentTarget as HTMLElement)}
                     title="Inserir emoji"
                   >
                     <Smile size={12} />
@@ -2206,24 +2338,6 @@
                   </button>
                 </div>
               </div>
-
-              {#if activeComposerPicker === 'reply-emoji'}
-                <div class="composer-picker-anchor">
-                  <EmojiPicker
-                    mode="insert"
-                    onselect={(emoji) => insertEmojiAtCursor(emoji, true)}
-                    onclose={() => (activeComposerPicker = null)}
-                  />
-                </div>
-              {:else if activeComposerPicker === 'reply-gif'}
-                <div class="composer-picker-anchor">
-                  <GifPicker
-                    onselect={(gif) => attachGifFromPicker(gif, true)}
-                    onclose={() => (activeComposerPicker = null)}
-                    onuploadclick={() => replyFileInputRef?.click()}
-                  />
-                </div>
-              {/if}
             </div>
           </div>
         {/if}
@@ -2290,7 +2404,7 @@
     <ReportModal
       targetType="COMMENT"
       workId={workId}
-      chapterId={chapterId}
+      chapterId={chapterId ?? undefined}
       commentId={reportingTarget.commentId}
       mediaUrls={reportingTarget.mediaUrls || (reportingTarget.mediaUrl ? [reportingTarget.mediaUrl] : [])}
       reportedMediaUrl={reportingTarget.mediaUrl || (reportingTarget.mediaUrls && reportingTarget.mediaUrls.length === 1 ? reportingTarget.mediaUrls[0] : undefined)}
@@ -2549,6 +2663,73 @@
         {/if}
       </div>
     </div>
+  {/if}
+  {#if activeComposerPicker || (openReactionPickerFor && openReactionTargetComment)}
+    {#snippet pickerBody()}
+      {#if activeComposerPicker === 'main-emoji'}
+        <EmojiPicker
+          mode="insert"
+          onselect={(emoji) => insertEmojiAtCursor(emoji, false)}
+          onclose={closeAllPickers}
+        />
+      {:else if activeComposerPicker === 'main-gif'}
+        <GifPicker
+          onselect={(gif) => attachGifFromPicker(gif, false)}
+          onclose={closeAllPickers}
+          onuploadclick={() => mainFileInputRef?.click()}
+        />
+      {:else if activeComposerPicker === 'reply-emoji'}
+        <EmojiPicker
+          mode="insert"
+          onselect={(emoji) => insertEmojiAtCursor(emoji, true)}
+          onclose={closeAllPickers}
+        />
+      {:else if activeComposerPicker === 'reply-gif'}
+        <GifPicker
+          onselect={(gif) => attachGifFromPicker(gif, true)}
+          onclose={closeAllPickers}
+          onuploadclick={() => replyFileInputRef?.click()}
+        />
+      {:else if openReactionTargetComment}
+        <EmojiPicker
+          mode="reaction"
+          onselect={(emoji) => void toggleReaction(openReactionTargetComment!, emoji)}
+          onclose={closeAllPickers}
+        />
+      {/if}
+    {/snippet}
+
+    {#if isMobilePickerViewport}
+      <div
+        class="nox-comments-picker-backdrop"
+        use:portalToBody
+        onclick={(e) => {
+          if (e.target === e.currentTarget) closeAllPickers();
+        }}
+        role="presentation"
+      >
+        <div
+          bind:this={pickerPortalEl}
+          class="nox-comments-picker-sheet"
+          role="dialog"
+          aria-modal="true"
+          tabindex="-1"
+          aria-label={activeComposerPicker?.endsWith('gif') ? 'Seletor de GIF' : 'Seletor de emojis'}
+        >
+          <div class="nox-comments-picker-handle" aria-hidden="true"></div>
+          {@render pickerBody()}
+        </div>
+      </div>
+    {:else}
+      <div
+        bind:this={pickerPortalEl}
+        class="nox-comments-picker-portal"
+        style={desktopPickerStyle}
+        use:portalToBody
+      >
+        {@render pickerBody()}
+      </div>
+    {/if}
   {/if}
 </section>
 
@@ -3169,8 +3350,8 @@
   .comment-banner-mask {
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(10, 14, 26, 0.34) 0%, rgba(10, 14, 26, 0.54) 100%);
-    z-index: 0;
+    background: var(--cosmetic-banner-mask-gradient);
+    z-index: 1;
     pointer-events: none;
   }
 
@@ -3198,7 +3379,7 @@
   :global([data-theme='light']) .comment-card-modern.has-comment-banner .comment-banner-mask,
   :global(.theme-light) .comment-card-modern.has-comment-banner .comment-banner-mask,
   :global(.theme-sepia) .comment-card-modern.has-comment-banner .comment-banner-mask {
-    background: linear-gradient(180deg, rgba(10, 14, 26, 0.38) 0%, rgba(10, 14, 26, 0.58) 100%);
+    background: var(--cosmetic-banner-mask-gradient);
   }
 
   :global([data-theme='light']) .comment-card-modern.has-comment-banner .comment-text-body,
@@ -4887,5 +5068,47 @@
     .reply-target-label {
       display: none;
     }
+  }
+
+  /* Portaled Emoji & GIF Pickers (Desktop popover + Mobile bottom sheet) */
+  .nox-comments-picker-portal {
+    z-index: var(--z-popover, 1100);
+    max-width: calc(100vw - 24px);
+  }
+
+  .nox-comments-picker-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-popover, 1100);
+    background: rgba(4, 6, 14, 0.65);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .nox-comments-picker-sheet {
+    width: 100%;
+    max-width: 100%;
+    background: rgba(16, 17, 26, 0.99);
+    border-top: 1px solid rgba(168, 85, 247, 0.35);
+    border-radius: 18px 18px 0 0;
+    padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+    box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.78);
+    max-height: min(76dvh, 520px);
+    overflow-y: auto;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .nox-comments-picker-handle {
+    width: 40px;
+    height: 4px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.22);
+    margin: 2px auto 4px;
+    flex-shrink: 0;
   }
 </style>

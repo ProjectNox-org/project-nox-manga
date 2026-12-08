@@ -1,12 +1,16 @@
 import { existsSync } from 'node:fs';
 import crypto from 'node:crypto';
 
+/** @type {((url: string, key: string, opts?: any) => any) | null} */
 let createClient = null;
+/** @type {((url: string, key: string, opts?: any) => any) | null} */
 let createServerClient = null;
 try {
-  const sbJs = await import('@supabase/supabase-js');
+  const supabaseJsPkg = '@supabase/supabase-js';
+  const sbJs = await import(supabaseJsPkg);
   createClient = sbJs.createClient;
-  const sbSsr = await import('@supabase/ssr');
+  const supabaseSsrPkg = '@supabase/ssr';
+  const sbSsr = await import(supabaseSsrPkg);
   createServerClient = sbSsr.createServerClient;
 } catch {
   // Supabase Zero mode: running fully decoupled on native YugabyteDB
@@ -17,6 +21,21 @@ if (!process.env.PUBLIC_SUPABASE_URL && existsSync('.dev.vars.preview_full')) {
   process.loadEnvFile('.dev.vars.preview_full');
 }
 
+/**
+ * @typedef {{
+ *   name: string;
+ *   value: string;
+ *   url: string;
+ *   httpOnly: boolean;
+ *   sameSite: 'Lax' | 'Strict' | 'None';
+ *   secure: boolean;
+ * }} OwnerCookie
+ */
+
+/**
+ * @param {string} origin
+ * @returns {OwnerCookie[] | null}
+ */
 function createNativeOwnerCookie(origin) {
   const secret = process.env.AUTH_SECRET || process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_JWT_SECRET;
   if (!secret) return null;
@@ -60,7 +79,7 @@ function createNativeOwnerCookie(origin) {
       value: cookieVal,
       url: origin,
       httpOnly: true,
-      sameSite: 'Lax',
+      sameSite: /** @type {'Lax'} */ ('Lax'),
       secure: origin.startsWith('https:')
     },
     {
@@ -68,14 +87,18 @@ function createNativeOwnerCookie(origin) {
       value: cookieVal,
       url: origin,
       httpOnly: true,
-      sameSite: 'Lax',
+      sameSite: /** @type {'Lax'} */ ('Lax'),
       secure: origin.startsWith('https:')
     }
   ];
 }
 
+/**
+ * @param {string} [origin]
+ * @returns {Promise<OwnerCookie[]>}
+ */
 export async function ownerCookies(origin = 'http://127.0.0.1:5173') {
-  if (!createClient || !process.env.PUBLIC_SUPABASE_URL || !process.env.PUBLIC_SUPABASE_ANON_KEY || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (!createClient || !createServerClient || !process.env.PUBLIC_SUPABASE_URL || !process.env.PUBLIC_SUPABASE_ANON_KEY || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
     const fallback = createNativeOwnerCookie(origin);
     if (fallback) return fallback;
     throw new Error('OWNER_SESSION_UNAVAILABLE: configure a legitimate Supabase QA session; synthetic JWTs are prohibited.');
@@ -86,6 +109,7 @@ export async function ownerCookies(origin = 'http://127.0.0.1:5173') {
     });
     let email = 'awerkori@gmail.com';
     let link = null;
+    /** @type {any} */
     let lastError = null;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -108,11 +132,12 @@ export async function ownerCookies(origin = 'http://127.0.0.1:5173') {
       throw new Error(`OWNER_SESSION_UNAVAILABLE: magic-link generation failed (${lastError?.message || 'no link'}).`);
     }
 
+    /** @type {Array<{ name: string; value: string }>} */
     const cookies = [];
     const client = createServerClient(process.env.PUBLIC_SUPABASE_URL, process.env.PUBLIC_SUPABASE_ANON_KEY, {
       cookies: {
         getAll: () => cookies,
-        setAll: (values) => {
+        setAll: (/** @type {Array<{ name: string; value: string }>} */ values) => {
           cookies.push(...values);
         }
       }
@@ -132,7 +157,7 @@ export async function ownerCookies(origin = 'http://127.0.0.1:5173') {
       value: c.value,
       url: origin,
       httpOnly: true,
-      sameSite: 'Lax',
+      sameSite: /** @type {'Lax'} */ ('Lax'),
       secure: origin.startsWith('https:')
     }));
   } catch (error) {
@@ -146,17 +171,29 @@ export async function ownerCookies(origin = 'http://127.0.0.1:5173') {
   }
 }
 
+/**
+ * @param {string} email
+ * @param {string} [origin]
+ * @returns {Promise<OwnerCookie[]>}
+ */
 export async function userCookies(email, origin = 'http://127.0.0.1:5173') {
-  const admin = createClient(process.env.PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+  if (!createClient || !createServerClient) {
+    throw new Error('Supabase client packages unavailable');
+  }
+  const supabaseUrl = process.env.PUBLIC_SUPABASE_URL || '';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const anonKey = process.env.PUBLIC_SUPABASE_ANON_KEY || '';
+  const admin = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
   const { data: link, error } = await admin.auth.admin.generateLink({ type: 'magiclink', email });
   if (error) throw error;
+  /** @type {Array<{ name: string; value: string }>} */
   const cookies = [];
-  const client = createServerClient(process.env.PUBLIC_SUPABASE_URL, process.env.PUBLIC_SUPABASE_ANON_KEY, {
+  const client = createServerClient(supabaseUrl, anonKey, {
     cookies: {
       getAll: () => cookies,
-      setAll: (values) => {
+      setAll: (/** @type {Array<{ name: string; value: string }>} */ values) => {
         cookies.push(...values);
       }
     }
@@ -171,13 +208,19 @@ export async function userCookies(email, origin = 'http://127.0.0.1:5173') {
     value: c.value,
     url: origin,
     httpOnly: true,
-    sameSite: 'Lax',
+    sameSite: /** @type {'Lax'} */ ('Lax'),
     secure: origin.startsWith('https:')
   }));
 }
 
 export async function getOwnerClient(origin = 'http://127.0.0.1:5173') {
-  const admin = createClient(process.env.PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+  if (!createClient || !createServerClient) {
+    throw new Error('Supabase client packages unavailable');
+  }
+  const supabaseUrl = process.env.PUBLIC_SUPABASE_URL || '';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const anonKey = process.env.PUBLIC_SUPABASE_ANON_KEY || '';
+  const admin = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
   let email = 'awerkori@gmail.com';
@@ -194,16 +237,17 @@ export async function getOwnerClient(origin = 'http://127.0.0.1:5173') {
       if (user?.email) email = user.email;
     }
   } catch (err) {
-    console.warn('[owner-session] Using default owner email fallback in getOwnerClient:', email, err?.message || err);
+    console.warn('[owner-session] Using default owner email fallback in getOwnerClient:', email, (/** @type {{ message?: string }} */ (err))?.message || err);
   }
 
   const { data: link, error } = await admin.auth.admin.generateLink({ type: 'magiclink', email });
   if (error) throw error;
+  /** @type {Array<{ name: string; value: string }>} */
   const cookies = [];
-  const ssrClient = createServerClient(process.env.PUBLIC_SUPABASE_URL, process.env.PUBLIC_SUPABASE_ANON_KEY, {
+  const ssrClient = createServerClient(supabaseUrl, anonKey, {
     cookies: {
       getAll: () => cookies,
-      setAll: (values) => {
+      setAll: (/** @type {Array<{ name: string; value: string }>} */ values) => {
         cookies.push(...values);
       }
     }
@@ -214,7 +258,7 @@ export async function getOwnerClient(origin = 'http://127.0.0.1:5173') {
   });
   if (authError) throw authError;
 
-  const authenticatedClient = createClient(process.env.PUBLIC_SUPABASE_URL, process.env.PUBLIC_SUPABASE_ANON_KEY, {
+  const authenticatedClient = createClient(supabaseUrl, anonKey, {
     global: {
       headers: {
         Authorization: `Bearer ${authData.session.access_token}`
@@ -227,7 +271,7 @@ export async function getOwnerClient(origin = 'http://127.0.0.1:5173') {
     value: c.value,
     url: origin,
     httpOnly: true,
-    sameSite: 'Lax',
+    sameSite: /** @type {'Lax'} */ ('Lax'),
     secure: origin.startsWith('https:')
   }));
 
@@ -240,17 +284,28 @@ export async function getOwnerClient(origin = 'http://127.0.0.1:5173') {
   };
 }
 
+/**
+ * @param {string} email
+ * @param {string} [origin]
+ */
 export async function getUserClient(email, origin = 'http://127.0.0.1:5173') {
-  const admin = createClient(process.env.PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+  if (!createClient || !createServerClient) {
+    throw new Error('Supabase client packages unavailable');
+  }
+  const supabaseUrl = process.env.PUBLIC_SUPABASE_URL || '';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+  const anonKey = process.env.PUBLIC_SUPABASE_ANON_KEY || '';
+  const admin = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false }
   });
   const { data: link, error } = await admin.auth.admin.generateLink({ type: 'magiclink', email });
   if (error) throw error;
+  /** @type {Array<{ name: string; value: string }>} */
   const cookies = [];
-  const ssrClient = createServerClient(process.env.PUBLIC_SUPABASE_URL, process.env.PUBLIC_SUPABASE_ANON_KEY, {
+  const ssrClient = createServerClient(supabaseUrl, anonKey, {
     cookies: {
       getAll: () => cookies,
-      setAll: (values) => {
+      setAll: (/** @type {Array<{ name: string; value: string }>} */ values) => {
         cookies.push(...values);
       }
     }
@@ -261,7 +316,7 @@ export async function getUserClient(email, origin = 'http://127.0.0.1:5173') {
   });
   if (authError) throw authError;
 
-  const authenticatedClient = createClient(process.env.PUBLIC_SUPABASE_URL, process.env.PUBLIC_SUPABASE_ANON_KEY, {
+  const authenticatedClient = createClient(supabaseUrl, anonKey, {
     global: {
       headers: {
         Authorization: `Bearer ${authData.session.access_token}`

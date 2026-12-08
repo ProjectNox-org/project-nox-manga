@@ -27,7 +27,8 @@
     ArrowDown,
     Download,
     ExternalLink,
-    FileText
+    FileText,
+    Crown
   } from '@lucide/svelte';
   import { onMount, onDestroy, tick } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -36,6 +37,7 @@
   import EmojiPicker from '$lib/components/EmojiPicker.svelte';
   import GifPicker, { type SelectedGif } from '$lib/components/GifPicker.svelte';
   import ChatPermissionsEditor from './ChatPermissionsEditor.svelte';
+  import { portalToBody } from '$lib/actions/portal';
   import '$lib/styles/cosmetic-banner.css';
   import {
     appendGranularPermissionsToFormData,
@@ -49,6 +51,7 @@
   import { resolveEquippedCommentBannerVisual } from '$lib/comment-banner';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
+  import { getTitleById } from '$lib/levels';
 
   let {
     channels = [],
@@ -126,8 +129,140 @@
   let activeEmojiPickerMsgId = $state<string | null>(null);
   let showComposerEmojiPicker = $state(false);
   let showComposerGifPicker = $state(false);
+  let isMobilePickerViewport = $state(false);
+  let pickerTriggerEl = $state<HTMLElement | null>(null);
+  let pickerPortalEl = $state<HTMLElement | null>(null);
+  let desktopPickerStyle = $state<string>('position: fixed; top: 0; left: 0; visibility: hidden;');
+  let pickerPreferAbove = $state(false);
+  let pickerAlignRight = $state(false);
   let chatFileInputEl = $state<HTMLInputElement | null>(null);
   const QUICK_REACTION_EMOJIS = ['👍', '❤️', '🎉', '😂', '🔥', '👀'] as const;
+
+  function closeChatPickers() {
+    activeEmojiPickerMsgId = null;
+    showComposerEmojiPicker = false;
+    showComposerGifPicker = false;
+    pickerTriggerEl = null;
+  }
+
+  function openMessageReactionPicker(msgId: string, triggerEl: HTMLElement | null) {
+    if (activeEmojiPickerMsgId === msgId) {
+      closeChatPickers();
+      return;
+    }
+    showComposerEmojiPicker = false;
+    showComposerGifPicker = false;
+    activeEmojiPickerMsgId = msgId;
+    pickerTriggerEl = triggerEl;
+    pickerPreferAbove = false;
+    pickerAlignRight = true;
+  }
+
+  function toggleComposerEmojiPicker(triggerEl: HTMLElement | null) {
+    if (showComposerEmojiPicker) {
+      closeChatPickers();
+      return;
+    }
+    activeEmojiPickerMsgId = null;
+    showComposerGifPicker = false;
+    showMentionMenu = false;
+    showComposerEmojiPicker = true;
+    pickerTriggerEl = triggerEl;
+    pickerPreferAbove = true;
+    pickerAlignRight = false;
+  }
+
+  function toggleComposerGifPicker(triggerEl: HTMLElement | null) {
+    if (showComposerGifPicker) {
+      closeChatPickers();
+      return;
+    }
+    activeEmojiPickerMsgId = null;
+    showComposerEmojiPicker = false;
+    showMentionMenu = false;
+    showComposerGifPicker = true;
+    pickerTriggerEl = triggerEl;
+    pickerPreferAbove = true;
+    pickerAlignRight = false;
+  }
+
+  function updateDesktopChatPickerPosition() {
+    if (isMobilePickerViewport || !pickerPortalEl || typeof window === 'undefined') return;
+    const anchorEl =
+      pickerTriggerEl && pickerTriggerEl.isConnected
+        ? pickerTriggerEl
+        : activeEmojiPickerMsgId
+          ? document.getElementById(`msg-${activeEmojiPickerMsgId}`)
+          : textareaEl;
+    if (!anchorEl) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const pw = pickerPortalEl.offsetWidth || 344;
+    const ph = pickerPortalEl.offsetHeight || 380;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const spaceBelow = vh - rect.bottom;
+    const spaceAbove = rect.top;
+    const openAbove = pickerPreferAbove
+      ? spaceAbove >= ph + 12 || spaceAbove >= spaceBelow
+      : spaceBelow < ph + 12 && spaceAbove > spaceBelow;
+    const top = openAbove
+      ? Math.max(8, rect.top - ph - 8)
+      : Math.min(Math.max(8, vh - ph - 8), rect.bottom + 8);
+    const rawLeft = pickerAlignRight ? rect.right - pw : rect.left;
+    const left = Math.max(12, Math.min(rawLeft, vw - pw - 12));
+    desktopPickerStyle = `position: fixed; top: ${Math.round(top)}px; left: ${Math.round(left)}px;`;
+  }
+
+  $effect(() => {
+    const isOpen = Boolean(activeEmojiPickerMsgId || showComposerEmojiPicker || showComposerGifPicker);
+    if (!isOpen || typeof window === 'undefined' || typeof document === 'undefined') return;
+
+    if (isMobilePickerViewport) {
+      const prevOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      const onKeydown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') closeChatPickers();
+      };
+      window.addEventListener('keydown', onKeydown);
+      return () => {
+        document.body.style.overflow = prevOverflow;
+        window.removeEventListener('keydown', onKeydown);
+      };
+    }
+
+    let rafId = 0;
+    void tick().then(() => {
+      updateDesktopChatPickerPosition();
+      rafId = requestAnimationFrame(updateDesktopChatPickerPosition);
+    });
+
+    const onAncestorScroll = (e: Event) => {
+      const target = e.target as Node | null;
+      if (target && pickerPortalEl?.contains(target)) return;
+      closeChatPickers();
+    };
+    const onResize = () => {
+      if (window.innerWidth <= 768) {
+        isMobilePickerViewport = true;
+      } else {
+        updateDesktopChatPickerPosition();
+      }
+    };
+    const onKeydown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeChatPickers();
+    };
+
+    window.addEventListener('scroll', onAncestorScroll, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKeydown);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', onAncestorScroll, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeydown);
+    };
+  });
 
   // Desktop right-click & Mobile long-press Discord context menus
   let desktopContextMenu = $state<{ msg: any; x: number; y: number } | null>(null);
@@ -418,6 +553,8 @@
   let handleGlobalPointerDown: ((e: PointerEvent) => void) | null = null;
   let handleWindowBlurOrResize: (() => void) | null = null;
   let handleWindowFocus: (() => void) | null = null;
+  let pickerMediaQuery: MediaQueryList | null = null;
+  let handlePickerMediaChange: ((e: MediaQueryListEvent) => void) | null = null;
 
   function scheduleNextChatPoll() {
     if (chatPollTimer) {
@@ -476,6 +613,15 @@
       handleChatActivity = () => {
         lastChatInteraction = Date.now();
       };
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        pickerMediaQuery = window.matchMedia('(max-width: 768px)');
+        isMobilePickerViewport = pickerMediaQuery.matches;
+        handlePickerMediaChange = (e: MediaQueryListEvent) => {
+          isMobilePickerViewport = e.matches;
+        };
+        pickerMediaQuery.addEventListener('change', handlePickerMediaChange);
+      }
+
       handleGlobalPointerDown = (e: PointerEvent) => {
         const targetNode = e.target as HTMLElement | null;
         if (desktopContextMenu && desktopMenuEl && !desktopMenuEl.contains(targetNode)) {
@@ -486,12 +632,14 @@
         }
         if (
           activeEmojiPickerMsgId &&
+          !pickerPortalEl?.contains(targetNode) &&
           !targetNode?.closest('.emoji-picker-popover, .hover-action-btn, .btn-add-reaction-pill')
         ) {
           activeEmojiPickerMsgId = null;
         }
         if (
           (showComposerEmojiPicker || showComposerGifPicker) &&
+          !pickerPortalEl?.contains(targetNode) &&
           !targetNode?.closest('.composer-picker-anchor, .btn-composer-emoji, .btn-composer-gif')
         ) {
           showComposerEmojiPicker = false;
@@ -534,6 +682,9 @@
       }
       if (handleWindowFocus) {
         window.removeEventListener('focus', handleWindowFocus);
+      }
+      if (pickerMediaQuery && handlePickerMediaChange) {
+        pickerMediaQuery.removeEventListener('change', handlePickerMediaChange);
       }
     }
     for (const item of Object.values(typingUsers)) {
@@ -1067,6 +1218,8 @@
           ? explicitProfileBanner
           : null;
     const rawColor = 'name_color' in u ? u.name_color : (teamMember?.name_color ?? null);
+    const rawTitleId = 'equipped_title_id' in u ? u.equipped_title_id : (teamMember?.equipped_title_id ?? null);
+    const rawTitleName = 'equipped_title_name' in u ? u.equipped_title_name : (teamMember?.equipped_title_name ?? null);
     return {
       id: uid || null,
       username: u?.username || teamMember?.username || null,
@@ -1077,8 +1230,32 @@
       equipped_comment_banner_id: privacyAllowed ? rawBanner : null,
       equipped_banner_id: privacyAllowed ? explicitProfileBanner ?? null : null,
       name_color: privacyAllowed ? rawColor : null,
+      equipped_title_id: privacyAllowed ? rawTitleId : null,
+      equipped_title_name: privacyAllowed ? rawTitleName : null,
       privacy_show_cosmetics: privacyAllowed
     };
+  }
+
+  function resolveChatAuthorTitleName(
+    authorProfile: ReturnType<typeof resolveMessageAuthorProfile>
+  ): string | null {
+    if (!authorProfile || authorProfile.privacy_show_cosmetics === false) return null;
+    if (typeof authorProfile.equipped_title_name === 'string' && authorProfile.equipped_title_name.trim() !== '') {
+      return authorProfile.equipped_title_name.trim();
+    }
+    const rawId = authorProfile.equipped_title_id;
+    if (!rawId || rawId === 'none' || rawId === 'default') return null;
+    const resolved = getTitleById(rawId);
+    if (resolved && resolved.id !== 'custom') return resolved.name;
+    if (typeof rawId === 'string' && rawId.startsWith('title_')) {
+      return rawId
+        .replace(/^title_/, '')
+        .split('_')
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+        .join(' ');
+    }
+    return String(rawId);
   }
 
   let effectivePositions = $derived.by(() => {
@@ -1585,6 +1762,7 @@
         authorProfile: ReturnType<typeof resolveMessageAuthorProfile>;
         authorCommentBanner: ReturnType<typeof resolveEquippedCommentBannerVisual>;
         authorColor: ReturnType<typeof getNameColorInfo>;
+        authorTitleName: string | null;
         groupedReactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
       }>;
     }> = [];
@@ -1618,6 +1796,7 @@
               authorProfile: resolveMessageAuthorProfile(msg),
               authorCommentBanner: null,
               authorColor: getNameColorInfo(null),
+              authorTitleName: null,
               groupedReactions: []
             }
           ]
@@ -1635,6 +1814,7 @@
         authorProfile,
         authorCommentBanner,
         authorColor: getNameColorInfo(authorProfile.name_color),
+        authorTitleName: resolveChatAuthorTitleName(authorProfile),
         groupedReactions: getGroupedReactions(msg.reactions || [])
       };
 
@@ -2147,7 +2327,11 @@
                 class:is-multi-grouped={group.items.length > 1}
               >
                 {#if group.bannerVisual}
-                  <div class="chat-banner-backdrop-wrap cosmetic-banner-backdrop-wrap" aria-hidden="true">
+                  <div
+                    class="chat-banner-backdrop-wrap cosmetic-banner-backdrop-wrap"
+                    class:is-stack-capped={group.items.length > 1}
+                    aria-hidden="true"
+                  >
                     {#if group.bannerVisual.assetUrl}
                       <div class="chat-comment-banner-bg cosmetic-banner-bg">
                         <img
@@ -2245,6 +2429,12 @@
                         </a>
                       {:else}
                         <span class="author-name {authorColor.className}" style={authorColor.style}>{authorDisplay}</span>
+                      {/if}
+                      {#if item.authorTitleName}
+                        <span class="chat-title-badge cosmetic-title-pill" title={item.authorTitleName}>
+                          <Crown size={10} />
+                          <span>{item.authorTitleName}</span>
+                        </span>
                       {/if}
                       <span class="msg-timestamp">{new Date(msg.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
                       {#if msg.is_edited}
@@ -2424,7 +2614,7 @@
                         type="button"
                         class="btn-add-reaction-pill"
                         title="Adicionar reação"
-                        onclick={() => (activeEmojiPickerMsgId = activeEmojiPickerMsgId === msg.id ? null : msg.id)}
+                        onclick={(e) => openMessageReactionPicker(msg.id, e.currentTarget as HTMLElement)}
                       >
                         <Smile size={12} />
                         <span>+</span>
@@ -2439,7 +2629,7 @@
                     type="button"
                     class="hover-action-btn"
                     title="Reagir"
-                    onclick={() => (activeEmojiPickerMsgId = activeEmojiPickerMsgId === msg.id ? null : msg.id)}
+                    onclick={(e) => openMessageReactionPicker(msg.id, e.currentTarget as HTMLElement)}
                   >
                     <Smile size={14} />
                   </button>
@@ -2533,29 +2723,6 @@
                     {/if}
                   </div>
                 </div>
-
-                <!-- Emoji Picker Popover (Quick Reactions + Full EmojiPicker) -->
-                {#if activeEmojiPickerMsgId === msg.id}
-                  <div class="emoji-picker-popover">
-                    <div class="quick-reactions-bar" aria-label="Reações rápidas">
-                      {#each QUICK_REACTION_EMOJIS as em (em)}
-                        <button
-                          type="button"
-                          class="emoji-picker-btn"
-                          onclick={() => toggleReaction(msg.id, em)}
-                        >
-                          {em}
-                        </button>
-                      {/each}
-                    </div>
-                    <EmojiPicker
-                      mode="reaction"
-                      align="right"
-                      onselect={(em) => toggleReaction(msg.id, em)}
-                      onclose={() => (activeEmojiPickerMsgId = null)}
-                    />
-                  </div>
-                {/if}
               </div>
             </div>
                 {/each}
@@ -2636,34 +2803,6 @@
           </div>
         {/if}
 
-        {#if showComposerEmojiPicker}
-          <div class="composer-picker-anchor" data-testid="chat-composer-emoji-picker">
-            <EmojiPicker
-              mode="insert"
-              align="left"
-              onselect={(em) => {
-                void insertEmojiAtCursor(em);
-              }}
-              onclose={() => (showComposerEmojiPicker = false)}
-            />
-          </div>
-        {/if}
-
-        {#if showComposerGifPicker}
-          <div class="composer-picker-anchor" data-testid="chat-composer-gif-picker">
-            <GifPicker
-              onselect={(gif) => {
-                void insertGifIntoComposer(gif);
-              }}
-              onclose={() => (showComposerGifPicker = false)}
-              onuploadclick={() => {
-                showComposerGifPicker = false;
-                chatFileInputEl?.click();
-              }}
-            />
-          </div>
-        {/if}
-
         <form
           method="POST"
           action="?/postMessage&id={currentScanId}&tab=chat"
@@ -2739,14 +2878,7 @@
                   title="Inserir emoji"
                   aria-label="Inserir emoji"
                   aria-expanded={showComposerEmojiPicker}
-                  onclick={() => {
-                    const next = !showComposerEmojiPicker;
-                    showComposerEmojiPicker = next;
-                    if (next) {
-                      showComposerGifPicker = false;
-                      showMentionMenu = false;
-                    }
-                  }}
+                  onclick={(e) => toggleComposerEmojiPicker(e.currentTarget as HTMLElement)}
                 >
                   <Smile size={14} />
                   <span class="tool-label">Emoji</span>
@@ -2759,14 +2891,7 @@
                   title="Inserir GIF"
                   aria-label="Inserir GIF"
                   aria-expanded={showComposerGifPicker}
-                  onclick={() => {
-                    const next = !showComposerGifPicker;
-                    showComposerGifPicker = next;
-                    if (next) {
-                      showComposerEmojiPicker = false;
-                      showMentionMenu = false;
-                    }
-                  }}
+                  onclick={(e) => toggleComposerGifPicker(e.currentTarget as HTMLElement)}
                 >
                   <span class="gif-tool-badge">GIF</span>
                 </button>
@@ -2838,8 +2963,9 @@
         role="menuitem"
         class="context-menu-item"
         onclick={() => {
-          activeEmojiPickerMsgId = ctxMsg.id;
+          const id = ctxMsg.id;
           closeDesktopContextMenu();
+          openMessageReactionPicker(id, document.getElementById(`msg-${id}`));
         }}
       >
         <Smile size={14} />
@@ -2907,7 +3033,7 @@
             <span>Copiar texto</span>
           </button>
         {/if}
-        <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { activeEmojiPickerMsgId = mobileLongPressMsg.id; closeMobileMsgMenu(); }}>
+        <button type="button" role="menuitem" class="mobile-menu-item" onclick={() => { const id = mobileLongPressMsg.id; closeMobileMsgMenu(); openMessageReactionPicker(id, document.getElementById(`msg-${id}`)); }}>
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
           <span>Reagir</span>
         </button>
@@ -3252,6 +3378,7 @@
     {@const threadAuthorProfile = resolveMessageAuthorProfile(activeThreadMessage)}
     {@const threadAuthorBanner = resolveEquippedCommentBannerVisual(threadAuthorProfile)}
     {@const threadAuthorColor = getNameColorInfo(threadAuthorProfile.name_color)}
+    {@const threadAuthorTitle = resolveChatAuthorTitleName(threadAuthorProfile)}
     <aside class="chat-thread-drawer">
       <div class="thread-header">
         <div class="thread-header-title">
@@ -3301,7 +3428,15 @@
             />
           </a>
           <div class="thread-parent-body">
-            <a href="/u/{threadAuthorUsername}" class="thread-author author-name-link {threadAuthorColor.className}" style={threadAuthorColor.style}>{threadAuthorDisplay}</a>
+            <div class="thread-author-row">
+              <a href="/u/{threadAuthorUsername}" class="thread-author author-name-link {threadAuthorColor.className}" style={threadAuthorColor.style}>{threadAuthorDisplay}</a>
+              {#if threadAuthorTitle}
+                <span class="chat-title-badge cosmetic-title-pill" title={threadAuthorTitle}>
+                  <Crown size={10} />
+                  <span>{threadAuthorTitle}</span>
+                </span>
+              {/if}
+            </div>
             <p class="thread-parent-text">{activeThreadMessage.content}</p>
           </div>
         {:else}
@@ -3314,7 +3449,15 @@
             size={30}
           />
           <div class="thread-parent-body">
-            <span class="thread-author {threadAuthorColor.className}" style={threadAuthorColor.style}>{threadAuthorDisplay}</span>
+            <div class="thread-author-row">
+              <span class="thread-author {threadAuthorColor.className}" style={threadAuthorColor.style}>{threadAuthorDisplay}</span>
+              {#if threadAuthorTitle}
+                <span class="chat-title-badge cosmetic-title-pill" title={threadAuthorTitle}>
+                  <Crown size={10} />
+                  <span>{threadAuthorTitle}</span>
+                </span>
+              {/if}
+            </div>
             <p class="thread-parent-text">{activeThreadMessage.content}</p>
           </div>
         {/if}
@@ -3668,6 +3811,90 @@
       </div>
     </div>
   </div>
+{/if}
+
+<!-- Portaled Emoji & GIF Pickers (Desktop popover + Mobile bottom sheet) -->
+{#if activeEmojiPickerMsgId || showComposerEmojiPicker || showComposerGifPicker}
+  {#snippet chatPickerContent()}
+    {#if activeEmojiPickerMsgId}
+      {@const targetMsgId = activeEmojiPickerMsgId}
+      <div class="emoji-picker-popover nox-chat-reaction-popover-inner">
+        <div class="quick-reactions-bar" aria-label="Reações rápidas">
+          {#each QUICK_REACTION_EMOJIS as em (em)}
+            <button
+              type="button"
+              class="emoji-picker-btn"
+              onclick={() => toggleReaction(targetMsgId, em)}
+            >
+              {em}
+            </button>
+          {/each}
+        </div>
+        <EmojiPicker
+          mode="reaction"
+          align="right"
+          onselect={(em) => toggleReaction(targetMsgId, em)}
+          onclose={closeChatPickers}
+        />
+      </div>
+    {:else if showComposerEmojiPicker}
+      <div class="composer-picker-anchor nox-chat-composer-picker-inner" data-testid="chat-composer-emoji-picker">
+        <EmojiPicker
+          mode="insert"
+          align="left"
+          onselect={(em) => {
+            void insertEmojiAtCursor(em);
+          }}
+          onclose={closeChatPickers}
+        />
+      </div>
+    {:else if showComposerGifPicker}
+      <div class="composer-picker-anchor nox-chat-composer-picker-inner" data-testid="chat-composer-gif-picker">
+        <GifPicker
+          onselect={(gif) => {
+            void insertGifIntoComposer(gif);
+          }}
+          onclose={closeChatPickers}
+          onuploadclick={() => {
+            closeChatPickers();
+            chatFileInputEl?.click();
+          }}
+        />
+      </div>
+    {/if}
+  {/snippet}
+
+  {#if isMobilePickerViewport}
+    <div
+      class="nox-chat-picker-sheet-backdrop"
+      use:portalToBody
+      onclick={(e) => {
+        if (e.target === e.currentTarget) closeChatPickers();
+      }}
+      role="presentation"
+    >
+      <div
+        bind:this={pickerPortalEl}
+        class="nox-chat-picker-sheet-panel"
+        role="dialog"
+        aria-modal="true"
+        tabindex="-1"
+        aria-label={showComposerGifPicker ? 'Seletor de GIF' : 'Seletor de emojis'}
+      >
+        <div class="nox-chat-picker-sheet-handle" aria-hidden="true"></div>
+        {@render chatPickerContent()}
+      </div>
+    </div>
+  {:else}
+    <div
+      bind:this={pickerPortalEl}
+      class="nox-chat-picker-desktop-portal"
+      style={desktopPickerStyle}
+      use:portalToBody
+    >
+      {@render chatPickerContent()}
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -4087,10 +4314,12 @@
   }
 
   .chat-message-group.has-comment-banner {
-    border: 1px solid rgba(139, 92, 246, 0.32);
+    border: 1px solid var(--cosmetic-banner-surface-border, rgba(139, 92, 246, 0.32));
     border-radius: 10px;
     margin: 4px 0;
     padding: 0.25rem 0.15rem;
+    background: var(--cosmetic-banner-surface-bg, #0d101c);
+    overflow: hidden;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), 0 0 14px rgba(139, 92, 246, 0.12);
   }
 
@@ -4153,12 +4382,7 @@
   .chat-comment-banner-mask {
     position: absolute;
     inset: 0;
-    background: linear-gradient(
-      90deg,
-      rgba(10, 12, 22, 0.54) 0%,
-      rgba(10, 12, 22, 0.30) 58%,
-      rgba(10, 12, 22, 0.20) 100%
-    );
+    background: var(--cosmetic-banner-mask-gradient);
     pointer-events: none;
   }
 
@@ -4553,25 +4777,29 @@
     color: #fca5a5;
   }
 
-  /* Emoji Picker Popover */
+  /* Emoji Picker Popover (portaled inside .nox-chat-picker-desktop-portal or mobile sheet) */
   .emoji-picker-popover {
-    position: absolute;
-    top: 24px;
-    right: 8px;
+    position: relative;
     background: transparent;
     border: none;
     padding: 0;
-    z-index: 45;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
     gap: 6px;
   }
 
+  .nox-chat-picker-sheet-panel .emoji-picker-popover {
+    width: 100%;
+    align-items: stretch;
+  }
+
   .quick-reactions-bar {
     display: flex;
     align-items: center;
-    gap: 3px;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px;
     padding: 4px 6px;
     background: rgba(16, 17, 26, 0.98);
     border: 1px solid rgba(168, 85, 247, 0.3);
@@ -4599,11 +4827,56 @@
   }
 
   .composer-picker-anchor {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 1.25rem;
-    z-index: 50;
-    max-width: calc(100% - 2.5rem);
+    position: relative;
+    max-width: 100%;
+  }
+
+  .nox-chat-picker-desktop-portal {
+    z-index: var(--z-popover, 1100);
+    max-width: calc(100vw - 24px);
+  }
+
+  .nox-chat-picker-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-popover, 1100);
+    background: rgba(4, 6, 14, 0.65);
+    backdrop-filter: blur(4px);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .nox-chat-picker-sheet-panel {
+    width: 100%;
+    max-width: 100%;
+    background: rgba(16, 17, 26, 0.99);
+    border-top: 1px solid rgba(168, 85, 247, 0.35);
+    border-radius: 18px 18px 0 0;
+    padding: 8px 12px max(12px, env(safe-area-inset-bottom));
+    box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.78);
+    max-height: min(76dvh, 520px);
+    overflow-y: auto;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .nox-chat-picker-sheet-handle {
+    width: 40px;
+    height: 4px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.22);
+    margin: 2px auto 4px;
+    flex-shrink: 0;
+  }
+
+  .thread-author-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
   }
 
   .chat-gif-attachment-card {

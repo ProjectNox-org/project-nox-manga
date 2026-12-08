@@ -186,13 +186,14 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     ]);
   });
 
-  it('enforces MURAL_POST anti-spam & is_pinned RBAC, sending Sender emails only on AVISO/IMPORTANTE or leader-pinned posts without duplicating @mentions', async () => {
+  it('enforces MURAL_POST anti-spam & is_pinned/AVISO RBAC, sending Sender emails only when leader publishes AVISO/IMPORTANTE without duplicating @mentions', async () => {
     const insertedPosts: any[] = [];
     const scanOutbox: any[] = [];
+    let callerScanRole = 'MEMBER';
 
     mocks.executePostgresSql.mockImplementation(async (sql: string, params: any[]) => {
       if (sql.includes('SELECT role FROM public.scan_members')) {
-        return { rows: [{ role: 'MEMBER' }] };
+        return { rows: [{ role: callerScanRole }] };
       }
       if (sql.includes('INSERT INTO public.scan_mural_posts')) {
         const post = { id: `post-${insertedPosts.length + 1}`, is_pinned: params[5] };
@@ -218,13 +219,27 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
       return { rows: [] };
     });
 
-    // 1. Regular member tries GERAL + sneaky is_pinned='true' -> RBAC forces is_pinned=false -> ZERO emails
+    // 1. Regular member tries GERAL + sneaky is_pinned='true' OR AVISO -> RBAC blocks with 403 and sends ZERO emails
+    const sneakyPinFd = new FormData();
+    sneakyPinFd.set('scan_id', SCAN_ID);
+    sneakyPinFd.set('title', 'Bom dia equipe');
+    sneakyPinFd.set('content', 'Tentando fixar');
+    sneakyPinFd.set('post_type', 'GERAL');
+    sneakyPinFd.set('is_pinned', 'true');
+    const rPinBlocked: any = await scanActions.createMuralPost({
+      request: new Request('http://localhost/scan', { method: 'POST', body: sneakyPinFd }),
+      locals: { user: { id: ACTOR_ID }, role: 'USER' },
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://test' } } }
+    } as any);
+    expect(rPinBlocked?.status).toBe(403);
+    expect(insertedPosts).toHaveLength(0);
+
+    // 2. Regular member posts unpinned GERAL -> succeeds with is_pinned=false and ZERO emails
     const casualFd = new FormData();
     casualFd.set('scan_id', SCAN_ID);
     casualFd.set('title', 'Bom dia equipe');
     casualFd.set('content', 'Passando para dar oi');
     casualFd.set('post_type', 'GERAL');
-    casualFd.set('is_pinned', 'true');
     const rCasual = await scanActions.createMuralPost({
       request: new Request('http://localhost/scan', { method: 'POST', body: casualFd }),
       locals: { user: { id: ACTOR_ID }, role: 'USER' },
@@ -234,7 +249,22 @@ describe('Sections 02–06 Final Closure Operational Flows & RBAC', () => {
     expect(insertedPosts[0].is_pinned).toBe(false);
     expect(scanOutbox).toHaveLength(0);
 
-    // 2. AVISO post where ADMIN_ID was already directly @mentioned -> MURAL_POST email ONLY goes to MEMBER_B (deduped!)
+    // 3. Regular member tries AVISO -> RBAC blocks with 403 and sends ZERO emails
+    const memberAvisoFd = new FormData();
+    memberAvisoFd.set('scan_id', SCAN_ID);
+    memberAvisoFd.set('title', 'Aviso não autorizado');
+    memberAvisoFd.set('content', 'Sem permissão de liderança.');
+    memberAvisoFd.set('post_type', 'AVISO');
+    const rAvisoBlocked: any = await scanActions.createMuralPost({
+      request: new Request('http://localhost/scan', { method: 'POST', body: memberAvisoFd }),
+      locals: { user: { id: ACTOR_ID }, role: 'USER' },
+      platform: { env: { HYPERDRIVE: { connectionString: 'postgres://test' } } }
+    } as any);
+    expect(rAvisoBlocked?.status).toBe(403);
+    expect(scanOutbox).toHaveLength(0);
+
+    // 4. Scan ADMIN posts AVISO where ADMIN_ID was already directly @mentioned -> MURAL_POST email ONLY goes to MEMBER_B (deduped!)
+    callerScanRole = 'ADMIN';
     mocks.dispatchScanMentions.mockResolvedValueOnce({ count: 1, notifiedUserIds: [ADMIN_ID] });
     const avisoFd = new FormData();
     avisoFd.set('scan_id', SCAN_ID);

@@ -261,7 +261,7 @@ export async function executeSeasonReset(opts: ExecuteSeasonResetOptions): Promi
     return { status: 200, body: result };
   });
 
-  if (out.status === 200 && !out.body?.skipped) {
+  if (out.status === 200 && !('skipped' in out.body && out.body.skipped)) {
     invalidateRankingCache();
     adminAuxPanelCache.clear();
   }

@@ -5,7 +5,12 @@ export type ScanMutationAction =
   | 'claimStage'
   | 'extendStageDeadline'
   | 'releaseStage'
-  | 'deleteProductionChapter';
+  | 'deleteProductionChapter'
+  | 'claimTask'
+  | 'releaseTask'
+  | 'updateTaskStatus'
+  | 'handoffTask'
+  | 'deleteTask';
 
 export async function submitScanAction(
   actionName: ScanMutationAction,

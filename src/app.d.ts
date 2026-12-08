@@ -22,6 +22,28 @@ declare global {
       sessionCache?: any;
       profile?: any;
     }
+    interface Platform {
+      env?: Record<string, any>;
+      context?: { waitUntil?(promise: Promise<unknown>): void };
+      ctx?: { waitUntil?(promise: Promise<unknown>): void };
+      caches?: CacheStorage & { default?: Cache };
+    }
+  }
+  interface CacheStorage {
+    default?: Cache;
+  }
+  interface Cache {
+    purge?(opts: { tags?: string[]; pathPrefixes?: string[] }): Promise<any>;
+  }
+  interface ExecutionContext {
+    waitUntil(promise: Promise<any>): void;
+    passThroughOnException?(): void;
+    cache?: {
+      purge?(opts: { tags?: string[]; pathPrefixes?: string[] }): Promise<any>;
+    };
+  }
+  interface Request {
+    cf?: Record<string, any>;
   }
 }
 export {};

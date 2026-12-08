@@ -13,13 +13,37 @@ function patchGeneratedWorker() {
   // 1. Sanitize Worktop Cache Functions for Cloudflare Cache API Compliance
   // Cloudflare Workers Cache API strictly rejects any Vary header other than Accept-Encoding,
   // forbids Set-Cookie in cached responses, and requires body teeing to avoid locked stream errors.
+  const rawWorktopE = `async function e(e3, t2) {
+  let n2 = "string" != typeof t2 && "HEAD" === t2.method;
+  n2 && (t2 = new Request(t2, { method: "GET" }));
+  let r3 = await e3.match(t2);
+  return n2 && r3 && (r3 = new Response(null, r3)), r3;
+}`;
+  const typedWorktopE = `/**
+ * @param {Cache} e3
+ * @param {Request | string} t2
+ */
+async function e(e3, t2) {
+  let n2 = "string" != typeof t2 && "HEAD" === t2.method;
+  n2 && (t2 = new Request(t2, { method: "GET" }));
+  let r3 = await e3.match(t2);
+  return n2 && r3 && (r3 = new Response(null, r3)), r3;
+}`;
+  if (content.includes(rawWorktopE) && !content.includes('@param {Cache} e3')) {
+    content = content.replace(rawWorktopE, typedWorktopE);
+  }
+
   const rawWorktopR = `function r(e3) {
   if (!n.has(e3.status)) return false;
   if (~(e3.headers.get("Vary") || "").indexOf("*")) return false;
   let t2 = e3.headers.get("Cache-Control") || "";
   return !/(private|no-cache|no-store)/i.test(t2);
 }`;
-  const sanitizedWorktopR = `function r(res) {
+  const sanitizedWorktopR = `/**
+ * @param {Response} res
+ * @returns {boolean}
+ */
+function r(res) {
   if (!n.has(res.status) || res.status >= 400) return false;
   if (res.headers.has("set-cookie")) return false;
   let cc = res.headers.get("Cache-Control") || "";
@@ -35,7 +59,14 @@ function patchGeneratedWorker() {
   const rawWorktopT = `function t(e3, t2, n2, o2) {
   return ("string" == typeof t2 || "GET" === t2.method) && r(n2) && (n2.headers.has("Set-Cookie") && (n2 = new Response(n2.body, n2)).headers.append("Cache-Control", "private=Set-Cookie"), o2.waitUntil(e3.put(t2, n2.clone()))), n2;
 }`;
-  const sanitizedWorktopT = `function t(cache, req, res, ctx) {
+  const sanitizedWorktopT = `/**
+ * @param {Cache} cache
+ * @param {Request | string} req
+ * @param {Response} res
+ * @param {ExecutionContext} ctx
+ * @returns {Response}
+ */
+function t(cache, req, res, ctx) {
   if (typeof req !== 'string' && req.method !== "GET" && req.method !== "HEAD") return res;
   if (!r(res)) return res;
 
@@ -63,22 +94,79 @@ function patchGeneratedWorker() {
     : req.method === 'HEAD'
       ? new Request(req.url, { method: 'GET', headers: req.headers })
       : req;
-  ctx.waitUntil(cache.put(putReq, cacheResponse).catch(err => console.warn('[EDGE_CACHE_PUT_WARN]', err?.message)));
+  ctx.waitUntil(cache.put(putReq, cacheResponse).catch((/** @type {any} */ err) => console.warn('[EDGE_CACHE_PUT_WARN]', err?.message)));
   return clientRes;
 };`;
   if (content.includes(rawWorktopT)) {
     content = content.replace(rawWorktopT, sanitizedWorktopT);
   }
 
+  const rawWorktopO = `function o(n2) {
+  return async function(r3, o2) {
+    let a = await e(n2, r3);
+    if (a) return a;
+    o2.defer(((e3) => {
+      t(n2, r3, e3, o2);
+    }));
+  };
+}`;
+  const typedWorktopO = `/**
+ * @param {Cache} n2
+ */
+function o(n2) {
+  /**
+   * @param {Request | string} r3
+   * @param {{ defer: (fn: (res: Response) => void) => void }} o2
+   */
+  return async function(r3, o2) {
+    let a = await e(n2, r3);
+    if (a) return a;
+    o2.defer(((/** @type {Response} */ e3) => {
+      t(n2, r3, e3, /** @type {any} */ (o2));
+    }));
+  };
+}`;
+  if (content.includes(rawWorktopO) && !content.includes('@param {Cache} n2')) {
+    content = content.replace(rawWorktopO, typedWorktopO);
+  }
+
+  content = content.replace(
+    'var s = caches.default;',
+    'var s = /** @type {Cache} */ (caches.default);'
+  );
+  content = content.replace(
+    'var server = new Server(manifest);',
+    'var server = new Server(/** @type {any} */ (manifest));'
+  );
+  if (content.includes('\nvar origin;\n') && !content.includes("/** @type {string} */\nvar origin = '';")) {
+    content = content.replace('\nvar origin;\n', "\n/** @type {string} */\nvar origin = '';\n");
+  }
+  content = content.replace(
+    '  // @ts-expect-error env contains environment variables and bindings\n  env,\n  read: async (file) => {',
+    '  env: /** @type {any} */ (env),\n  read: async (/** @type {string} */ file) => {'
+  );
+  content = content.replace(
+    '  read: async (file) => {',
+    '  read: async (/** @type {string} */ file) => {'
+  );
+
   // 2. Shared Edge Cache Segmentation & Private Session Bypass
   const sharedCacheLogic = `const AUTHENTICATED_SESSION_COOKIE = /(?:^|[;\\s])(?:nox-auth(?:-token)?|sb-[a-z0-9_-]+(?:-auth-token|-access-token|-token)?|supabase[-_]auth[-_]token|sb:token|access[-_]token|session|auth[-_]token)(?:\\.\\d+)?\\s*=/i;
 const PERSONALIZED_HOME_COOKIE = /(?:^|[;\\s])(?:nox-age-status|nox-blur-nsfw)\\s*=/i;
 
+/**
+ * @param {Request} req
+ * @returns {boolean}
+ */
 function shouldBypassSharedCache(req) {
   const cookie = req.headers.get('cookie') || '';
   return AUTHENTICATED_SESSION_COOKIE.test(cookie) || req.headers.has('authorization');
 }
 
+/**
+ * @param {Request} req
+ * @returns {Request | null}
+ */
 function getSharedCacheKey(req) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return null;
   if (shouldBypassSharedCache(req)) return null;
@@ -176,6 +264,10 @@ let workerSyncGeneration = 0;
 let workerPerIdRevocationSeq = new Map();
 let workerGlobalRevocationSeq = 0;
 
+/**
+ * @param {any} kv
+ * @returns {Promise<boolean>}
+ */
 async function syncWorkerManifest(kv) {
   workerLastRevocationSync = Date.now();
   const currentSyncGen = ++workerSyncGeneration;
@@ -478,6 +570,12 @@ async function syncWorkerManifest(kv) {
   }
 }
 
+/**
+ * @param {string} mediaId
+ * @param {any} kv
+ * @param {{ checkTombstone?: boolean; forceFresh?: boolean; failClosed?: boolean }} [options]
+ * @returns {Promise<boolean>}
+ */
 async function checkMediaRevocationWorker(mediaId, kv, options) {
   if (!mediaId) return false;
 
@@ -695,10 +793,14 @@ async function checkMediaRevocationWorker(mediaId, kv, options) {
     content = content.replace('var worker_default = {', `${sharedCacheLogic}\n\nvar worker_default = {`);
   }
 
-  if (!content.includes('!cacheBypassRequest && !pragma.includes("no-cache")')) {
+  if (!content.includes('cachedEdgeRes')) {
+    content = content.replace(
+      /(?:const cacheBypassRequest = shouldBypassSharedCache\(req\);\s*)?(?:const sharedCacheKey = !cacheBypassRequest \? getSharedCacheKey\(req\) : null;\s*)?let res = !cacheBypassRequest && !pragma\.includes\("no-cache"\) && sharedCacheKey && await r2\(sharedCacheKey\);/g,
+      'const cacheBypassRequest = shouldBypassSharedCache(req);\n    const sharedCacheKey = !cacheBypassRequest ? getSharedCacheKey(req) : null;\n    const cachedEdgeRes = !cacheBypassRequest && !pragma.includes("no-cache") && sharedCacheKey ? await r2(sharedCacheKey) : null;'
+    );
     content = content.replace(
       /(?:const sharedCacheKey = getSharedCacheKey\(req\);\s*)?let res = (?:!cacheBypassRequest && )?!pragma\.includes\("no-cache"\) && await r2\((?:req|sharedCacheKey)\);/g,
-      'const cacheBypassRequest = shouldBypassSharedCache(req);\n    const sharedCacheKey = !cacheBypassRequest ? getSharedCacheKey(req) : null;\n    let res = !cacheBypassRequest && !pragma.includes("no-cache") && sharedCacheKey && await r2(sharedCacheKey);'
+      'const cacheBypassRequest = shouldBypassSharedCache(req);\n    const sharedCacheKey = !cacheBypassRequest ? getSharedCacheKey(req) : null;\n    const cachedEdgeRes = !cacheBypassRequest && !pragma.includes("no-cache") && sharedCacheKey ? await r2(sharedCacheKey) : null;'
     );
   }
   if (!content.includes('return !cacheBypassRequest && sharedCacheKey')) {
@@ -708,7 +810,8 @@ async function checkMediaRevocationWorker(mediaId, kv, options) {
     );
   }
 
-  const edgeCacheHitBlock = `if (res) {
+  const edgeCacheHitBlock = `if (cachedEdgeRes) {
+      res = cachedEdgeRes;
       const etag = res.headers.get('etag');
       const ifNoneMatch = req.headers.get('if-none-match');
       if (etag && ifNoneMatch) {
@@ -732,11 +835,19 @@ async function checkMediaRevocationWorker(mediaId, kv, options) {
 
   if (!content.includes('X-Nox-Edge-Cache')) {
     content = content.replace('if (res) return res;', edgeCacheHitBlock);
-  } else if (!content.includes("headers.delete('content-length');")) {
+  } else if (!content.includes('if (cachedEdgeRes)')) {
     content = content.replace(
       /if \(res\) \{\s*const etag = res\.headers\.get\('etag'\);[\s\S]*?return res;\s*\}/m,
       edgeCacheHitBlock
     );
+  } else if (content.includes('const etag = cachedEdgeRes.headers.get')) {
+    content = content.replace(
+      /if \(cachedEdgeRes\) \{[\s\S]*?return hitRes;\s*\}\s*\/\*\* @type \{Response\} \*\/\s*let res;/m,
+      `/** @type {Response} */\n    let res;\n    ${edgeCacheHitBlock}`
+    );
+  }
+  if (!content.includes('/** @type {Response} */\n    let res;')) {
+    content = content.replace('if (cachedEdgeRes) {', '/** @type {Response} */\n    let res;\n    if (cachedEdgeRes) {');
   }
 
   const mediaFastPathSnippet = `    // 3. Media Edge Cache Fast-Path: public pages and covers served in <1ms without SvelteKit SSR
@@ -835,7 +946,7 @@ async function checkMediaRevocationWorker(mediaId, kv, options) {
                 }
               }
 
-              if (evaluateRange) {
+              if (evaluateRange && rangeHeader) {
                 const ab = await cached.arrayBuffer();
                 const total = ab.byteLength;
                 const match = rangeHeader.match(/bytes=(\\d*)-(\\d*)/);
@@ -1017,6 +1128,11 @@ ${mediaFastPathSnippet}
   if (!content.includes('APPLICATION_ROUTE_GUARD')) {
     const routeGuardMarker = 'var worker_default = {';
     const routeGuard = `// APPLICATION_ROUTE_GUARD
+/**
+ * @param {string} pathname
+ * @param {string} filename
+ * @returns {boolean}
+ */
 function isApplicationRoute(pathname, filename) {
   if (pathname === '/' || pathname === '/api' || pathname.startsWith('/api/')) return true;
   return !/\\.[a-z0-9]{1,12}$/i.test(filename);
@@ -1025,6 +1141,11 @@ function isApplicationRoute(pathname, filename) {
 var worker_default = {`;
     if (!content.includes(routeGuardMarker)) throw new Error('Worker route handler changed; inspect adapter output');
     content = content.replace(routeGuardMarker, routeGuard);
+  } else if (!content.includes('@param {string} pathname\n * @param {string} filename')) {
+    content = content.replace(
+      'function isApplicationRoute(pathname, filename) {',
+      '/**\n * @param {string} pathname\n * @param {string} filename\n * @returns {boolean}\n */\nfunction isApplicationRoute(pathname, filename) {'
+    );
   }
 
   const assetRouteCondition = 'if (is_static_asset || prerendered.has(pathname) || pathname === version_file || pathname.startsWith(immutable)) {';
@@ -1048,7 +1169,12 @@ var worker_default = {`;
       }`);
   }
 
-  const scheduledHandler = `  async scheduled(event, env2, ctx) {
+  const scheduledHandler = `  /**
+   * @param {any} event
+   * @param {Record<string, any>} env2
+   * @param {ExecutionContext} ctx
+   */
+  async scheduled(event, env2, ctx) {
     ctx.waitUntil((async () => {
       try {
         await initialized;
@@ -1072,7 +1198,18 @@ var worker_default = {`;
     content = content.replace('async scheduled(event, env, ctx) {},', scheduledHandler);
   } else if (!content.includes('async scheduled(')) {
     content = content.replace('var worker_default = {', `var worker_default = {\n${scheduledHandler}\n`);
+  } else if (!content.includes('@param {Record<string, any>} env2')) {
+    content = content.replace('  async scheduled(event, env2, ctx) {', scheduledHandler);
   }
+
+  content = content.replace(
+    '   * @param {{ ASSETS: { fetch: typeof fetch } }} env\n   * @param {ExecutionContext} ctx\n   * @returns {Promise<Response>}\n   */\n  async fetch(req, env2, ctx) {',
+    '   * @param {{ ASSETS: { fetch: typeof fetch }, [key: string]: any }} env2\n   * @param {ExecutionContext} ctx\n   * @returns {Promise<Response>}\n   */\n  async fetch(req, env2, ctx) {'
+  );
+  content = content.replace(
+    '          // @ts-expect-error webworker types from worktop are not compatible with Cloudflare Workers types\n          caches,\n          // @ts-expect-error the type is correct but ts is confused because platform.cf uses the type from index.ts while req.cf uses the type from index.d.ts\n          cf: req.cf',
+    '          caches: /** @type {any} */ (caches),\n          cf: /** @type {any} */ (req.cf)'
+  );
 
   fs.writeFileSync(target, content, 'utf8');
 }

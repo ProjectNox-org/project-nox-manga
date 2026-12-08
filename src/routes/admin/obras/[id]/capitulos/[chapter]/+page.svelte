@@ -423,7 +423,7 @@
       <span>/</span>
       <span>{data.chapter ? `Capítulo ${number || 'Especial'}` : 'Adicionar capítulo'}</span>
       {#if data.chapter}
-        <button type="button" class="btn-copy" data-testid="copiar-id-capitulo" onclick={() => copyText(data.chapter.id, 'ID do capítulo')}>Copiar ID</button>
+        <button type="button" class="btn-copy" data-testid="copiar-id-capitulo" onclick={() => copyText(String(data.chapter?.id || ''), 'ID do capítulo')}>Copiar ID</button>
         {#if copyMsg}<span class="copy-msg" role="status">{copyMsg}</span>{/if}
       {/if}
     </div>

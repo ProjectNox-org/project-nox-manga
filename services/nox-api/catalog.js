@@ -9,12 +9,30 @@ import {
 
 const LIM_MAX = 100;
 
+/**
+ * @typedef {{ query: Record<string, any>, params: Record<string, string>, cookies?: Record<string, string | undefined> }} CatalogRequest
+ * @typedef {{ code: (status: number) => { send: (body: any) => any }, header?: (name: string, value: string) => any }} CatalogReply
+ * @typedef {{ query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> }} CatalogPool
+ * @typedef {{ get: (path: string, opts: any, handler: (req: CatalogRequest, reply: CatalogReply) => Promise<any>) => void }} CatalogApp
+ */
+
+/**
+ * @param {any} v
+ * @param {number} d
+ * @param {number} min
+ * @param {number} max
+ */
 function intOr(v, d, min, max) {
   const n = Number.parseInt(v, 10);
   if (!Number.isFinite(n)) return d;
   return Math.min(Math.max(n, min), max);
 }
 
+/**
+ * @param {any} v
+ * @param {number} min
+ * @param {number} max
+ */
 function optInt(v, min, max) {
   if (v === undefined || v === null || v === '') return null;
   const n = Number.parseInt(String(v).trim(), 10);
@@ -24,6 +42,10 @@ function optInt(v, min, max) {
 
 const NORMAL_WORK_SQL = "w.content_rating::text <> 'ADULT_18' AND COALESCE(w.age_rating, 0) < 18";
 
+/**
+ * @param {CatalogRequest} req
+ * @param {CatalogPool} pool
+ */
 async function isAdultAuthorized(req, pool) {
   const tok = req.cookies?.['nox-auth-token'];
   if (tok) {
@@ -44,6 +66,10 @@ async function isAdultAuthorized(req, pool) {
   return req.cookies?.['nox-age-status'] === 'ADULT';
 }
 
+/**
+ * @param {CatalogApp} app
+ * @param {CatalogPool} pool
+ */
 export default async function catalog(app, pool) {
   // lista com busca opcional, paginação por offset
   // nox:filtros-v2
@@ -83,6 +109,7 @@ export default async function catalog(app, pool) {
     if (!allowAdult) {
       cond.push(NORMAL_WORK_SQL);
     }
+    /** @type {any[]} */
     const fp = [];
     if (q) {
       const parsed = normalizeSearchTokens(q);
