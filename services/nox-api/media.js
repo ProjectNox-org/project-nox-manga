@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { telegramTransportRequest } from './telegram-h2.js';
+import { telegramTransportRequest, getTelegramTransportStats } from './telegram-h2.js';
 
 const ALLOWED_MEDIA_STATUS = new Set(['ACTIVE', 'READY']);
 const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -41,6 +41,39 @@ const touchThrottleMap = new Map();
 const gifSkipWebpCache = new Set();
 const pendingDiskWrites = new Set();
 let diskWriteWarned = false;
+
+// Bounded hot RAM LRU for raw buffers so concurrent or immediate Nginx follow-up requests
+// never re-hit Telegram while persistBufferAtomic is still flushing to disk.
+const HOT_MEM_MAX_BYTES = Math.max(16 * 1024 * 1024, Number(process.env.NOX_MEDIA_RAM_BYTES || 128 * 1024 * 1024));
+const HOT_MEM_ITEM_MAX_BYTES = 8 * 1024 * 1024;
+const hotMemCache = new Map();
+let hotMemBytes = 0;
+
+function getHotMem(id) {
+  const buf = hotMemCache.get(id);
+  if (!buf) return null;
+  hotMemCache.delete(id);
+  hotMemCache.set(id, buf);
+  return buf;
+}
+
+function setHotMem(id, buf) {
+  if (!id || !Buffer.isBuffer(buf) || buf.length === 0 || buf.length > HOT_MEM_ITEM_MAX_BYTES) return;
+  const prev = hotMemCache.get(id);
+  if (prev) {
+    hotMemBytes -= prev.length;
+    hotMemCache.delete(id);
+  }
+  while (hotMemBytes + buf.length > HOT_MEM_MAX_BYTES && hotMemCache.size > 0) {
+    const oldestKey = hotMemCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestBuf = hotMemCache.get(oldestKey);
+    hotMemCache.delete(oldestKey);
+    if (oldestBuf) hotMemBytes -= oldestBuf.length;
+  }
+  hotMemCache.set(id, buf);
+  hotMemBytes += buf.length;
+}
 
 function uniqueTmpPath(targetPath) {
   return `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
@@ -831,6 +864,119 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
   reply.header('x-content-type-options', 'nosniff');
 }
 
+  // Shared singleflight Telegram + disk-cache fetch for both /midia/:id and /internal/warm-media
+  async function loadOrFetchRawBuffer(id, row, log) {
+    const hot = getHotMem(id);
+    if (hot) return { buffer: hot, cacheHit: 'HIT', memHit: true };
+
+    const cachePath = path.join(cacheDir, id);
+    try {
+      const diskBuf = await fsp.readFile(cachePath);
+      if (diskBuf && diskBuf.length > 0) {
+        touchFileAsync(cachePath);
+        setHotMem(id, diskBuf);
+        return { buffer: diskBuf, cacheHit: 'HIT', memHit: false };
+      }
+    } catch {}
+
+    const curTokens = getTokens();
+    const token = curTokens[row.bot_reference];
+    if (!token && Object.keys(curTokens).length === 0) {
+      const noCredErr = new Error('midia_sem_credencial');
+      noCredErr.status = 503;
+      noCredErr.isNoCred = true;
+      throw noCredErr;
+    }
+
+    const recoveryToken = curTokens[RECOVERY_SRC_TOKEN];
+    let buffer = await inflight.get(id);
+    if (!buffer) {
+      const p = withSlot(async () => {
+        const cachedPath = getPathCache(id);
+        const tryTokenDownload = async (activeToken) => {
+          const filePath = cachedPath || (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
+          setPathCache(id, filePath);
+          try {
+            return await downloadFn(activeToken, filePath);
+          } catch (dlErr) {
+            if (cachedPath) {
+              pathCache.delete(id);
+              const freshPath = (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
+              setPathCache(id, freshPath);
+              return await downloadFn(activeToken, freshPath);
+            }
+            throw dlErr;
+          }
+        };
+
+        try {
+          if (token) {
+            try {
+              return await tryTokenDownload(token);
+            } catch (primaryErr) {
+              pathCache.delete(id);
+              if (!isInvalidFileIdError(primaryErr)) throw primaryErr;
+              const fallbacks = orderedFallbackBots(curTokens, row.bot_reference, token);
+              for (const fb of fallbacks) {
+                if (isFallbackNegative(fb.token, row.provider_key)) continue;
+                try {
+                  const got = await tgRetryFn(fb.token, 'getFile', { file_id: row.provider_key });
+                  if (got && got.file_path) {
+                    const dl = await downloadFn(fb.token, got.file_path);
+                    if (dl && dl.length) {
+                      log?.info?.({ id, bot: row.bot_reference, fallbackBot: fb.botRef }, 'midia recuperada por bot fallback');
+                      return dl;
+                    }
+                  }
+                } catch (fbErr) {
+                  if (isInvalidFileIdError(fbErr)) markFallbackNegative(fb.token, row.provider_key);
+                }
+              }
+              throw primaryErr;
+            }
+          }
+          const fallbacks = orderedFallbackBots(curTokens, row.bot_reference, null);
+          for (const fb of fallbacks) {
+            if (isFallbackNegative(fb.token, row.provider_key)) continue;
+            try {
+              const got = await tgRetryFn(fb.token, 'getFile', { file_id: row.provider_key });
+              if (got && got.file_path) {
+                const dl = await downloadFn(fb.token, got.file_path);
+                if (dl && dl.length) return dl;
+              }
+            } catch (fbErr) {
+              if (isInvalidFileIdError(fbErr)) markFallbackNegative(fb.token, row.provider_key);
+            }
+          }
+          const missingErr = new Error('midia_sem_credencial');
+          missingErr.status = 400;
+          missingErr.code = 'wrong file identifier';
+          throw missingErr;
+        } catch (err) {
+          pathCache.delete(id);
+          if (!isRecoverable(err) || !recoveryToken) throw err;
+          return await withRecoverySlot(() => recoverMedia(id, row, log));
+        }
+      }, row.bot_reference || 'default');
+      const tracked = p.then((buf) => {
+        if (buf && buf.length > 0) {
+          setHotMem(id, buf);
+          void persistBufferAtomic(cachePath, buf).then(() => {
+            cacheBytes += buf.length;
+            if (cacheBytes > CACHE_MAX) cacheSweep(cacheDir).catch(() => {});
+          });
+        }
+        return buf;
+      }).finally(() => inflight.delete(id));
+      tracked.catch(() => {});
+      inflight.set(id, tracked);
+      buffer = await tracked;
+    }
+    if (!buffer || buffer.length === 0) throw new Error('vazio');
+    setHotMem(id, buffer);
+    return { buffer, cacheHit: 'MISS', memHit: false };
+  }
+
   app.get('/midia/:id', async (req, reply) => {
     const id = String(req.params.id || '');
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
@@ -882,7 +1028,22 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       } catch {}
     }
 
-    // 2. Check original file in cacheDir
+    // 2. Check hot RAM LRU cache (prevents double Telegram download right after cold MISS or warm-media)
+    const hotRaw = getHotMem(id);
+    if (hotRaw) {
+      setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
+      if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+      if (variantWidth) {
+        const sent = await sendVariant(reply, id, row.sha256, variantWidth, null, hotRaw, { poster: variantPoster, animated: variantAnimated, variantDir });
+        if (sent) return;
+        resetVariantHeaders(reply, row, id);
+      }
+      reply.header('content-length', String(hotRaw.length));
+      reply.header('x-nox-cache', 'HIT');
+      return reply.send(hotRaw);
+    }
+
+    // 3. Check original file in cacheDir
     const cachePath = path.join(cacheDir, id);
     try {
       const st = await fsp.stat(cachePath);
@@ -899,102 +1060,18 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       return reply.send(fs.createReadStream(cachePath));
     } catch {}
 
-    const curTokens = getTokens();
-    const token = curTokens[row.bot_reference];
-    if (!token && Object.keys(curTokens).length === 0) {
-      return sendNoStoreError(reply, 503, { erro: 'midia_sem_credencial', bot: row.bot_reference });
-    }
-
-    const recoveryToken = curTokens[RECOVERY_SRC_TOKEN];
     let buffer;
     try {
-      buffer = await inflight.get(id);
-      if (!buffer) {
-        const p = withSlot(async () => {
-          const cachedPath = getPathCache(id);
-          const tryTokenDownload = async (activeToken) => {
-            const filePath = cachedPath || (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
-            setPathCache(id, filePath);
-            try {
-              return await downloadFn(activeToken, filePath);
-            } catch (dlErr) {
-              if (cachedPath) {
-                pathCache.delete(id);
-                const freshPath = (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
-                setPathCache(id, freshPath);
-                return await downloadFn(activeToken, freshPath);
-              }
-              throw dlErr;
-            }
-          };
-
-          try {
-            if (token) {
-              try {
-                return await tryTokenDownload(token);
-              } catch (primaryErr) {
-                pathCache.delete(id);
-                if (!isInvalidFileIdError(primaryErr)) throw primaryErr;
-                const fallbacks = orderedFallbackBots(curTokens, row.bot_reference, token);
-                for (const fb of fallbacks) {
-                  if (isFallbackNegative(fb.token, row.provider_key)) continue;
-                  try {
-                    const got = await tgRetryFn(fb.token, 'getFile', { file_id: row.provider_key });
-                    if (got && got.file_path) {
-                      const dl = await downloadFn(fb.token, got.file_path);
-                      if (dl && dl.length) {
-                        req.log?.info?.({ id, bot: row.bot_reference, fallbackBot: fb.botRef }, 'midia recuperada por bot fallback');
-                        return dl;
-                      }
-                    }
-                  } catch (fbErr) {
-                    if (isInvalidFileIdError(fbErr)) markFallbackNegative(fb.token, row.provider_key);
-                  }
-                }
-                throw primaryErr;
-              }
-            }
-            const fallbacks = orderedFallbackBots(curTokens, row.bot_reference, null);
-            for (const fb of fallbacks) {
-              if (isFallbackNegative(fb.token, row.provider_key)) continue;
-              try {
-                const got = await tgRetryFn(fb.token, 'getFile', { file_id: row.provider_key });
-                if (got && got.file_path) {
-                  const dl = await downloadFn(fb.token, got.file_path);
-                  if (dl && dl.length) return dl;
-                }
-              } catch (fbErr) {
-                if (isInvalidFileIdError(fbErr)) markFallbackNegative(fb.token, row.provider_key);
-              }
-            }
-            const missingErr = new Error('midia_sem_credencial');
-            missingErr.status = 400;
-            missingErr.code = 'wrong file identifier';
-            throw missingErr;
-          } catch (err) {
-            pathCache.delete(id);
-            if (!isRecoverable(err) || !recoveryToken) throw err;
-            // no maximo 1 encaminhamento por requisicao, no maximo 2 recuperacoes simultaneas
-            return await withRecoverySlot(() => recoverMedia(id, row, req.log));
-          }
-        }, row.bot_reference || 'default');
-        const tracked = p.finally(() => inflight.delete(id));
-        tracked.catch(() => {});
-        inflight.set(id, tracked);
-        buffer = await tracked;
-      }
-      if (!buffer || buffer.length === 0) throw new Error('vazio');
+      const loaded = await loadOrFetchRawBuffer(id, row, req.log);
+      buffer = loaded.buffer;
     } catch (err) {
+      if (err?.isNoCred) {
+        return sendNoStoreError(reply, 503, { erro: 'midia_sem_credencial', bot: row.bot_reference });
+      }
       metaCache.delete(id);
       req.log.warn({ id, bot: row.bot_reference, status: err?.status, code: scrubToken(err?.code), desc: scrubToken(err?.desc), recovery: err?.shaOk }, 'falha ao buscar midia');
       return sendNoStoreError(reply, 502, { erro: 'midia_indisponivel', detalhe: err?.shaOk === false ? 'sha256_divergente' : 'midia_indisponivel' });
     }
-
-    // Persist original non-blocking after response buffer is ready (race-free unique tmp path)
-    void persistBufferAtomic(cachePath, buffer).then(() => {
-      cacheBytes += buffer.length;
-      if (cacheBytes > CACHE_MAX) cacheSweep(cacheDir).catch(() => {});
-    });
 
     const mimeLower = String(row.mime || '').toLowerCase();
     const isCoverOrRaw = (!variantWidth && (!row.purpose || row.purpose === 'cover' || row.purpose === 'work_cover')) || row.purpose === 'cover' || row.purpose === 'work_cover' || req.query?.purpose === 'cover' || req.query?.warm === '1';
@@ -1024,6 +1101,8 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const idsRaw = Array.isArray(body.ids) ? body.ids : [];
       const itemsRaw = Array.isArray(body.items) ? body.items : [];
+      const warmMode = body.mode === 'raw' ? 'raw' : 'variants';
+      const warmConcurrency = Math.max(1, Math.min(12, Number(body.concurrency || 6) || 6));
       const defaultWidths = Array.isArray(body.widths)
         ? body.widths.map((w) => Number(w)).filter((w) => VARIANT_WIDTHS.has(w))
         : [192, 325, 650];
@@ -1039,38 +1118,33 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       }
       const bounded = jobs.slice(0, 100);
       setImmediate(async () => {
-        for (const job of bounded) {
-          try {
-            let row = getCachedPublicMedia(job.id);
-            if (!row) {
-              const q = await pool.query(
-                'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = $1',
-                [job.id]
-              );
-              row = q.rows[0];
-              if (row && ALLOWED_MEDIA_STATUS.has(row.status) && row.access_class === 'PUBLIC') setCachedPublicMedia(job.id, row);
-            }
-            if (!row || !row.provider_key || !ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') continue;
-            const cPath = path.join(cacheDir, job.id);
-            let buf = null;
-            try { buf = await fsp.readFile(cPath); } catch {}
-            if (!buf) {
-              const curTokens = getTokens();
-              const tk = curTokens[row.bot_reference];
-              if (!tk) continue;
-              buf = await withSlot(async () => {
-                const got = await tgFn(tk, 'getFile', { file_id: row.provider_key });
-                return await downloadFn(tk, got.file_path);
-              }, row.bot_reference || 'default');
-              if (buf && buf.length) void persistBufferAtomic(cPath, buf);
-            }
-            if (buf && buf.length) {
-              await warmCoverVariants(job.id, buf, { sha256: row.sha256, mime: row.mime, variantDir, widths: job.widths });
-            }
-          } catch {}
-        }
+        let cursor = 0;
+        const workerCount = Math.min(warmConcurrency, bounded.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (cursor < bounded.length) {
+            const job = bounded[cursor++];
+            if (!job) break;
+            try {
+              let row = getCachedPublicMedia(job.id);
+              if (!row) {
+                const q = await pool.query(
+                  'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = $1',
+                  [job.id]
+                );
+                row = q.rows[0];
+                if (row && ALLOWED_MEDIA_STATUS.has(row.status) && row.access_class === 'PUBLIC') setCachedPublicMedia(job.id, row);
+              }
+              if (!row || !row.provider_key || !ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') continue;
+              const { buffer: buf } = await loadOrFetchRawBuffer(job.id, row, req.log);
+              if (warmMode === 'variants' && buf && buf.length) {
+                await warmCoverVariants(job.id, buf, { sha256: row.sha256, mime: row.mime, variantDir, widths: job.widths });
+              }
+            } catch {}
+          }
+        });
+        await Promise.allSettled(workers);
       });
-      return reply.code(202).send({ ok: true, queued: bounded.length });
+      return reply.code(202).send({ ok: true, queued: bounded.length, mode: warmMode, concurrency: warmConcurrency });
     });
   }
 
@@ -1091,7 +1165,11 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       variant_dir: variantDir,
       cache_bytes: cacheBytes,
       cache_max: CACHE_MAX,
+      ram_cache_bytes: hotMemBytes,
+      ram_cache_items: hotMemCache.size,
+      ram_cache_max: HOT_MEM_MAX_BYTES,
       concorrencia: CONCURRENCY,
+      transport: getTelegramTransportStats(),
       recuperacoes
     };
   });

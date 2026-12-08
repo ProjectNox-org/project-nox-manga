@@ -21,7 +21,9 @@ if (cluster.isPrimary) {
   const respawnBackoff = new Map();
   let pgListenClient = null;
   let pgReconnectTimer = null;
+  let pgKeepaliveTimer = null;
   let pgReconnectAttempt = 0;
+  let pgHasConnectedOnce = false;
 
   console.log(`[nox-web-cluster] primary=${process.pid} spawning workers=${WORKER_COUNT} cpus=${cpuCount}`);
 
@@ -40,6 +42,10 @@ if (cluster.isPrimary) {
 
   const startPgReleasesListener = async () => {
     if (shuttingDown || !process.env.DATABASE_URL) return;
+    if (pgKeepaliveTimer) {
+      clearInterval(pgKeepaliveTimer);
+      pgKeepaliveTimer = null;
+    }
     if (pgReconnectTimer) {
       clearTimeout(pgReconnectTimer);
       pgReconnectTimer = null;
@@ -52,8 +58,16 @@ if (cluster.isPrimary) {
     });
     pgListenClient = client;
 
+    const clearPgKeepalive = () => {
+      if (pgKeepaliveTimer) {
+        clearInterval(pgKeepaliveTimer);
+        pgKeepaliveTimer = null;
+      }
+    };
+
     const scheduleReconnect = () => {
       if (shuttingDown) return;
+      clearPgKeepalive();
       if (pgListenClient === client) {
         pgListenClient = null;
       }
@@ -85,8 +99,30 @@ if (cluster.isPrimary) {
 
     try {
       await client.connect();
+      await client.query("SET idle_session_timeout = '0'");
+      await client.query("SET statement_timeout = '5000'");
       await client.query('LISTEN nox_releases_changed');
+      const reconnected = pgHasConnectedOnce;
+      pgHasConnectedOnce = true;
       pgReconnectAttempt = 0;
+      clearPgKeepalive();
+      pgKeepaliveTimer = setInterval(() => {
+        if (pgListenClient !== client || shuttingDown) {
+          clearPgKeepalive();
+          return;
+        }
+        client.query('SELECT 1').catch(() => {
+          scheduleReconnect();
+        });
+      }, 60_000);
+      pgKeepaliveTimer.unref?.();
+      if (reconnected) {
+        broadcastToAllWorkers({
+          type: 'nox:invalidate',
+          channel: 'releases_event',
+          key: JSON.stringify({ op: 'RESYNC', mode: 'ALL' })
+        });
+      }
       console.log('[nox-web-cluster] PG LISTEN nox_releases_changed active');
     } catch (err) {
       console.warn(`[nox-web-cluster] PG LISTEN connect failed: ${err?.message || err}`);
@@ -134,6 +170,10 @@ if (cluster.isPrimary) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[nox-web-cluster] received ${sig}, shutting down workers cleanly`);
+    if (pgKeepaliveTimer) {
+      clearInterval(pgKeepaliveTimer);
+      pgKeepaliveTimer = null;
+    }
     if (pgReconnectTimer) {
       clearTimeout(pgReconnectTimer);
       pgReconnectTimer = null;

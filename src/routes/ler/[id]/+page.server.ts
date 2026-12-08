@@ -22,11 +22,12 @@ import {
   READER_PREFS_COOKIE,
   parseReaderSettingsCookie
 } from '$lib/reader-settings';
+import { warmChapterPagesInBackground } from '$lib/server/chapter-media-warm';
 
 function firstPagePreloadHeader(
   pages: Array<{ media_id?: string | null }>,
   mediaBaseUrl = '',
-  maxCount = 2
+  maxCount = 3
 ): string | undefined {
   if (!pages || pages.length === 0 || maxCount <= 0) return undefined;
   const base = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
@@ -34,23 +35,34 @@ function firstPagePreloadHeader(
     .slice(0, maxCount)
     .map((p) => p?.media_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
-    .map((id) => `<${base}/media/${id}>; rel=preload; as=image; fetchpriority=high`);
+    .map(
+      (id, idx) =>
+        `<${base}/media/${id}>${idx === 0 ? '; rel=preload; as=image; fetchpriority=high' : '; rel=preload; as=image; fetchpriority=auto'}`
+    );
   return links.length > 0 ? links.join(', ') : undefined;
+}
+
+function getResumeSlice(
+  pages: Array<{ media_id?: string | null }>,
+  userProgress: { page?: number | null; completed_at?: string | null } | null,
+  count: number
+): Array<{ media_id?: string | null }> {
+  if (!pages || pages.length === 0 || count <= 0) return [];
+  const rawPage = userProgress?.page && !userProgress?.completed_at ? Number(userProgress.page) : 1;
+  const resumeIdx =
+    Number.isFinite(rawPage) && rawPage > 1
+      ? Math.min(pages.length - 1, Math.max(0, Math.trunc(rawPage) - 1))
+      : 0;
+  return pages.slice(resumeIdx, resumeIdx + count);
 }
 
 function computeResumePreloadLink(
   pages: Array<{ media_id?: string | null }>,
   userProgress: { page?: number | null; completed_at?: string | null } | null,
   mediaBaseUrl: string,
-  maxCount = 2
+  maxCount = 3
 ): string | undefined {
-  if (!pages || pages.length === 0 || maxCount <= 0) return undefined;
-  const rawPage = userProgress?.page && !userProgress?.completed_at ? Number(userProgress.page) : 1;
-  const resumeIdx =
-    Number.isFinite(rawPage) && rawPage > 1
-      ? Math.min(pages.length - 1, Math.max(0, Math.trunc(rawPage) - 1))
-      : 0;
-  return firstPagePreloadHeader(pages.slice(resumeIdx, resumeIdx + maxCount), mediaBaseUrl, maxCount);
+  return firstPagePreloadHeader(getResumeSlice(pages, userProgress, maxCount), mediaBaseUrl, maxCount);
 }
 
 type ReaderCacheEntry = {
@@ -309,7 +321,11 @@ export async function _loadReaderByChapterId(
     const isAdultChapter = entry.chapter.works?.content_rating === 'ADULT_18';
     const isAdultAuthorized = (resolvedAgeStatus || userAgeStatus) === 'ADULT';
     const saveData = request?.headers?.get?.('save-data') === 'on';
-    const preloadCount = saveData ? 1 : 2;
+    const preloadCount = saveData ? 1 : 3;
+    if (!isAdultChapter || isAdultAuthorized) {
+      const warmIds = getResumeSlice(entry.pages, userProgress, 8).map((p) => p?.media_id);
+      warmChapterPagesInBackground(entry.chapter.id, warmIds, { maxPages: 8, concurrency: 6 });
+    }
     const link =
       !isAdultChapter || isAdultAuthorized
         ? computeResumePreloadLink(entry.pages, userProgress, mediaBaseUrl, preloadCount)

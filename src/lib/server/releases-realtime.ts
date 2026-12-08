@@ -171,6 +171,14 @@ export function handleReleaseChangeEvent(
   rawOrObj?: string | ReleaseEventInput,
   options?: { broadcast?: boolean }
 ): ReleaseChangeEvent {
+  if (typeof rawOrObj === 'string' && rawOrObj.includes('"ALL"') && rawOrObj.includes('"RESYNC"')) {
+    const evNorm = handleReleaseChangeEvent({ op: 'RESYNC', mode: 'NORMAL' }, { broadcast: false });
+    handleReleaseChangeEvent({ op: 'RESYNC', mode: 'ADULT' }, { broadcast: false });
+    if (options?.broadcast) {
+      broadcastClusterInvalidation('releases_event', JSON.stringify({ op: 'RESYNC', mode: 'ALL' }));
+    }
+    return evNorm;
+  }
   const parsed = parseReleaseEventPayload(rawOrObj);
   applySelectiveReleaseInvalidation(parsed);
   if (parsed.workId && parsed.op !== 'PROBE' && parsed.op !== 'PROBE2' && parsed.op !== 'DELETE') {

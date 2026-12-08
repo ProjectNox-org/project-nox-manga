@@ -314,4 +314,29 @@ describe('Adendo Final: Realtime Lançamentos & HeroCarousel', () => {
     expect(gestaoView).toContain('{#if !isMobileGestao}');
     expect(gestaoView).not.toContain('invalidateAll');
   });
+
+  it('enforces Reader Page-1-first gate, server-side warm hook, and resilient PG LISTEN keepalive', () => {
+    const reader = fs.readFileSync(path.join(rootDir, 'src/lib/components/Reader.svelte'), 'utf8');
+    expect(reader).toContain('initialPageReady');
+    expect(reader).toContain('isFirstPriority');
+    expect(reader).toContain('ultraLowNetWidth');
+    expect(reader).toContain("version: 'V6'");
+
+    const readerPage = fs.readFileSync(path.join(rootDir, 'src/lib/components/ReaderPage.svelte'), 'utf8');
+    expect(readerPage).toContain('ultraLowNetWidth');
+    expect(readerPage).toContain("fetchpriority={isFirstPriority ? 'high' : 'auto'}");
+
+    const lerSrv = fs.readFileSync(path.join(rootDir, 'src/routes/ler/[id]/+page.server.ts'), 'utf8');
+    expect(lerSrv).toContain('warmChapterPagesInBackground');
+
+    const pagesApi = fs.readFileSync(path.join(rootDir, 'src/routes/api/chapters/[id]/pages/+server.ts'), 'utf8');
+    expect(pagesApi).toContain('warmChapterPagesInBackground');
+
+    const cluster = fs.readFileSync(path.join(rootDir, 'infra/vps/serve-cluster.mjs'), 'utf8');
+    expect(cluster).toContain("idle_session_timeout = '0'");
+    expect(cluster).toContain("op: 'RESYNC', mode: 'ALL'");
+
+    const rt = fs.readFileSync(path.join(rootDir, 'src/lib/server/releases-realtime.ts'), 'utf8');
+    expect(rt).toContain('RESYNC');
+  });
 });
