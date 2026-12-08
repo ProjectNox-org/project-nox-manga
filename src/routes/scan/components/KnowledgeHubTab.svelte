@@ -1717,6 +1717,8 @@
     padding: 4px 10px;
     border-radius: 6px;
     cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .btn-view-all:hover {

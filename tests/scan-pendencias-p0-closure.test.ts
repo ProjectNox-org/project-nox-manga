@@ -191,7 +191,7 @@ describe('P0 1.4 — Immediate outbox burst capacity & drain', () => {
 describe('P2 visual polish & catalog policy source invariants', () => {
   it('positions AchievementNotifier at top-center so header Fixadas and bottom chat composer are unobstructed (3.1)', () => {
     const src = readSrc('src/lib/components/AchievementNotifier.svelte');
-    expect(src).toContain('top: calc(12px + env(safe-area-inset-top));');
+    expect(src).toContain('top: calc(76px + env(safe-area-inset-top));');
     expect(src).toContain('left: 50%;');
     expect(src).not.toContain('top: calc(86px + env(safe-area-inset-top));');
     expect(src).not.toContain('bottom: calc(82px + env(safe-area-inset-bottom));');
