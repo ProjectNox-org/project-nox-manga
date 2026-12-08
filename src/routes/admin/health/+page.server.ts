@@ -4,9 +4,7 @@ import { executePostgresSql, withPostgresReadSession } from '$lib/server/postgre
 import { isSiteAdminRole } from '$lib/role-labels';
 
 export type HealthSeverity = 'OTIMO' | 'BOM' | 'ATENCAO' | 'RUIM' | 'CRITICO' | 'SEM_DADOS';
-let cached: { at: number; payload: any } | null = null;
 let flight: Promise<any> | null = null;
-const HEALTH_STALE_TTL_MS = 120_000;
 const missing = 'Não medido';
 
 const numberOrNull = (v: unknown) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
@@ -55,13 +53,22 @@ const emptyPayload = (message: string) => ({
 });
 
 type ProbeResult = { ok: boolean; status: number; ms: number; bytes: number; text?: string; error?: string };
-async function probe(target: string, ua: string): Promise<ProbeResult> {
+async function probe(target: string, ua: string, needText = false): Promise<ProbeResult> {
   const t0 = performance.now();
   try {
     const res = await fetch(target, { headers: { 'user-agent': ua }, redirect: 'manual', signal: AbortSignal.timeout(8000) });
-    const isText = /json|text/.test(res.headers.get('content-type') || '');
-    const buf = await res.arrayBuffer();
-    return { ok: res.status < 400, status: res.status, ms: Math.round(performance.now() - t0), bytes: buf.byteLength, text: isText ? new TextDecoder().decode(buf) : undefined };
+    if (needText) {
+      const text = await res.text();
+      return { ok: res.status < 400, status: res.status, ms: Math.round(performance.now() - t0), bytes: text.length, text };
+    }
+    const headerLen = Number(res.headers.get('content-length') || 0);
+    await res.body?.cancel().catch(() => {});
+    return {
+      ok: res.status < 400,
+      status: res.status,
+      ms: Math.round(performance.now() - t0),
+      bytes: Number.isFinite(headerLen) && headerLen > 0 ? headerLen : 0,
+    };
   } catch (e: any) {
     const error = e?.name === 'TimeoutError' ? 'sem resposta em 8 s' : e?.message || 'falha de rede';
     return { ok: false, status: 0, ms: Math.round(performance.now() - t0), bytes: 0, error };
@@ -88,13 +95,6 @@ export const load = async ({ locals, platform, url }: { locals: App.Locals; plat
   if (!locals.user || !isSiteAdminRole(locals.role))
     error(403, 'Acesso exclusivo para administradores globais.');
 
-  const now = Date.now();
-  // "Atualizar" asks for a fresh collection; still at most one per 10 s so repeated clicks cannot load the database
-  const forced = Boolean(url?.searchParams.has('atualizar'));
-  if (cached) {
-    const age = now - cached.at;
-    if (age < (forced ? 10_000 : HEALTH_STALE_TTL_MS)) return cached.payload;
-  }
   if (flight) return flight;
 
   flight = buildHealthPayload(locals, platform, url);
@@ -112,11 +112,11 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
       async (sessionEnv) => {
         const sessionPlatform = platform ? { ...platform, env: sessionEnv } : { env: sessionEnv };
         const pingStart = Date.now();
-        const pingMs = await executePostgresSql('SELECT 1', [], sessionEnv).then(
-          () => Date.now() - pingStart,
-          () => null,
-        );
-        const [hb, relRows, connRows, opsRows] = await Promise.all([
+        const [pingMs, hb, relRows, connRows, opsRows] = await Promise.all([
+          executePostgresSql('SELECT 1', [], sessionEnv).then(
+            () => Date.now() - pingStart,
+            () => null,
+          ),
           loadYsqlImporterHeartbeat(sessionPlatform),
           executePostgresSql(
             `SELECT relname, GREATEST(0, reltuples::bigint)::int AS est
@@ -196,7 +196,7 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
           ops: opsRows.rows?.[0] || null,
         };
       },
-      1,
+      4,
     ).catch(() => null);
 
     const raw: any = null;
@@ -370,7 +370,7 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
     const [deskRes, mobRes, pagesRes] = await Promise.all([
       probe(`${site}/`, UA_DESKTOP),
       probe(`${site}/`, UA_MOBILE),
-      ops?.probe_chapter ? probe(`${site}/api/chapters/${ops.probe_chapter}/pages`, UA_DESKTOP) : Promise.resolve(null),
+      ops?.probe_chapter ? probe(`${site}/api/chapters/${ops.probe_chapter}/pages`, UA_DESKTOP, true) : Promise.resolve(null),
     ]);
     const web = component('web', 'Web & Desktop', 'Globe');
     rateProbe(web, deskRes, 'Página inicial (desktop)', 1200, 3000);
@@ -511,7 +511,6 @@ async function buildHealthPayload(locals: App.Locals, platform?: App.Platform, u
       fetchedAt: new Date().toISOString(),
     };
 
-    cached = { at: Date.now(), payload };
     return payload;
   } catch (e) {
     console.error(e);

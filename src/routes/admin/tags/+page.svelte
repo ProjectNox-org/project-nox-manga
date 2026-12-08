@@ -1,6 +1,6 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { invalidateAll } from '$app/navigation';
+  import { invalidate } from '$app/navigation';
   import { slugify } from '$lib/types';
   import { Search, Plus, X, Pencil, Trash2, AlertTriangle, ShieldCheck } from '@lucide/svelte';
   import { isSiteAdminRole } from '$lib/role-labels';
@@ -92,7 +92,7 @@
       id = '';
       name = '';
       notice = wasEdit ? 'Alteração salva com sucesso.' : 'Nova tag adicionada ao catálogo.';
-      await invalidateAll();
+      await invalidate('admin:tags');
       setTimeout(() => {
         if (notice.startsWith('Alteração') || notice.startsWith('Nova')) {
           notice = '';
@@ -123,7 +123,7 @@
         ? `${selectedTerm.name} foi excluído e removido de ${removed} obra${removed === 1 ? '' : 's'}.`
         : `${selectedTerm.name} foi excluído do catálogo.`;
       cancelEdit();
-      await invalidateAll();
+      await invalidate('admin:tags');
     } catch (error) {
       notice = (error as Error).message;
     } finally {

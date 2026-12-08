@@ -1,7 +1,8 @@
 <script lang="ts">
   /* eslint-disable */
-  import { invalidateAll } from '$app/navigation';
+  import { invalidate } from '$app/navigation';
   import { action } from '$lib/actions';
+  import { resolveMediaResizeUrl } from '$lib/covers';
   import ScrollableTabsRow from '$lib/components/ScrollableTabsRow.svelte';
   import {
     ShoppingBag,
@@ -743,7 +744,7 @@
         create: editingItem == null
       });
 
-      await invalidateAll();
+      await invalidate('admin:loja');
       showModal = false;
       notice = `Cosmético "${formName}" salvo com sucesso!`;
       noticeType = 'success';
@@ -773,7 +774,7 @@
         status: isNowActive ? 'ACTIVE' : 'ARCHIVED',
         is_active: isNowActive
       });
-      await invalidateAll();
+      await invalidate('admin:loja');
       notice = isNowActive ? `Item "${it.name}" reativado na Loja!` : `Item "${it.name}" desativado/arquivado da Loja.`;
       noticeType = 'success';
     } catch (err: any) {
@@ -797,7 +798,7 @@
     busy = true;
     try {
       await action('editor', 'shop_order', { ids: list.map((i) => i.id) });
-      await invalidateAll();
+      await invalidate('admin:loja');
       notice = 'Ordem salva';
       noticeType = 'success';
     } catch (err: any) {
@@ -834,7 +835,7 @@
     busy = true;
     try {
       const res = await action('editor', 'delete_shop_item', { id: it.id });
-      await invalidateAll();
+      await invalidate('admin:loja');
       notice = res.message || `Item "${it.name}" processado com sucesso.`;
       noticeType = 'success';
     } catch (err: any) {
@@ -1069,8 +1070,10 @@
             >
               {#if item.asset_url}
                 <img
-                  src={item.asset_url}
+                  src={resolveMediaResizeUrl(item.asset_url, 384)}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   class="card-banner-media"
                   style={getCosmeticImageStyle(style.media_framing, 'cover')}
                 />
@@ -1082,8 +1085,10 @@
               {#if item.asset_url}
                 <span class="badge-card-media-box">
                   <img
-                    src={item.asset_url}
+                    src={resolveMediaResizeUrl(item.asset_url, 192)}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     class="badge-card-icon"
                     style={getCosmeticImageStyle(style.media_framing, 'contain')}
                   />
@@ -1292,8 +1297,10 @@
               <div class="modal-comment-banner-preview has-media-layer" style={formAssetUrl ? 'background: #141624;' : modalBannerStyle}>
                 {#if formAssetUrl}
                   <img
-                    src={formAssetUrl}
+                    src={resolveMediaResizeUrl(formAssetUrl, 384)}
                     alt=""
+                    loading="lazy"
+                    decoding="async"
                     class="preview-banner-media-img"
                     style={getCosmeticImageStyle(formMediaFraming, 'cover')}
                   />
@@ -1319,8 +1326,10 @@
                 <div class="banner-preview banner-preview-320 has-media-layer" data-testid="preview-banner-320" style={formAssetUrl ? 'background: #141624;' : modalBannerStyle}>
                   {#if formAssetUrl}
                     <img
-                      src={formAssetUrl}
+                      src={resolveMediaResizeUrl(formAssetUrl, 384)}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       class="preview-banner-media-img"
                       style={getCosmeticImageStyle(formMediaFraming, 'cover')}
                     />
@@ -1330,8 +1339,10 @@
                 <div class="banner-preview banner-preview-desktop has-media-layer" data-testid="preview-banner-desktop" style={formAssetUrl ? 'background: #141624;' : modalBannerStyle}>
                   {#if formAssetUrl}
                     <img
-                      src={formAssetUrl}
+                      src={resolveMediaResizeUrl(formAssetUrl, 384)}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       class="preview-banner-media-img"
                       style={getCosmeticImageStyle(formMediaFraming, 'cover')}
                     />
@@ -1377,8 +1388,10 @@
                 {#if formAssetUrl}
                   <span class="modal-badge-media-box">
                     <img
-                      src={formAssetUrl}
+                      src={resolveMediaResizeUrl(formAssetUrl, 192)}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       class="modal-badge-img"
                       style={getCosmeticImageStyle(formMediaFraming, 'contain')}
                     />

@@ -81,7 +81,7 @@
           return;
         }
         const kindQs = selectedKind !== 'ALL' ? `&kind=${encodeURIComponent(selectedKind)}` : '';
-        const res = await fetch(`/api/releases?mode=NORMAL&limit=${maxItems}${kindQs}`, {
+        const res = await fetch(`/api/releases?mode=NORMAL&limit=${maxItems}${kindQs}&_ts=${Date.now()}`, {
           cache: 'no-store',
           credentials: 'same-origin'
         });
@@ -113,7 +113,9 @@
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
-      if (node.src.includes('size=thumb') || node.src.includes('size=hero')) {
+      node.removeAttribute('srcset');
+      node.removeAttribute('sizes');
+      if (node.src.includes('size=thumb') || node.src.includes('size=hero') || /[?&]w=\d+/.test(node.src)) {
         node.src = resolveOriginalCoverUrl(node.src);
         return;
       }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
-  import { fade } from 'svelte/transition';
   import { SvelteSet } from 'svelte/reactivity';
+  import { getAdaptiveBudget, subscribePerfTier, type AdaptiveBudget } from '$lib/perf-tier';
   import {
     BookOpen,
     ChevronLeft,
@@ -69,6 +69,11 @@
   let touchEndX = $state(0);
   let prefersReducedMotion = $state(false);
   let isDocHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
+  let isMobileViewport = $state(false);
+  let perfBudget = $state<AdaptiveBudget>(getAdaptiveBudget());
+  let slideDirection = $state<1 | -1>(1);
+  let tiltRafId: number | null = null;
+  let activeCardEl: HTMLElement | null = null;
 
   // Smooth continuous progress & auto-advance (3.8s per slide via pure CSS keyframe + single setTimeout)
   const SLIDE_DURATION_MS = 3800;
@@ -80,13 +85,7 @@
   let animationActive = $derived(
     !isPaused && isIntersecting && !prefersReducedMotion && !isDocHidden && works.length > 1
   );
-
-  // 3D Card Interactive Tilt
-  let cardTiltX = $state(3);
-  let cardTiltY = $state(1);
-  let glareOpacity = $state(0);
-  let glareX = $state(50);
-  let glareY = $state(50);
+  const isLowTier = $derived(perfBudget.tier <= 1 || prefersReducedMotion || isMobileViewport);
 
   // Active work & adjacent works for multi-depth 3D stage
   let currentWork = $derived(works.length > 0 ? works[currentIndex % works.length] : null);
@@ -167,32 +166,63 @@
   }
 
   const preloadedCovers = new SvelteSet<string>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bounded internal Image decode cache
+  const decodedHeroCache = new Map<string, HTMLImageElement>();
+  const MAX_DECODED_HERO_CACHE = 8;
 
-  function preloadCover(work: Work | null | undefined) {
-    if (!work || typeof window === 'undefined') return;
-    const width: 325 | 650 = window.innerWidth <= 640 ? 325 : 650;
-    const url = resolveHeroCoverVariant(work, width);
-    if (url && !preloadedCovers.has(url) && typeof Image !== 'undefined') {
-      preloadedCovers.add(url);
-      const img = new Image();
-      img.src = url;
+  function preloadCoverUrl(url: string) {
+    if (!url || typeof window === 'undefined' || typeof Image === 'undefined') return;
+    if (decodedHeroCache.has(url)) {
+      const hit = decodedHeroCache.get(url)!;
+      decodedHeroCache.delete(url);
+      decodedHeroCache.set(url, hit);
+      return;
     }
+    preloadedCovers.add(url);
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = url;
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => {});
+    }
+    if (decodedHeroCache.size >= MAX_DECODED_HERO_CACHE) {
+      const oldest = decodedHeroCache.keys().next().value;
+      if (oldest) decodedHeroCache.delete(oldest);
+    }
+    decodedHeroCache.set(url, img);
+  }
+
+  function preloadCover(work: Work | null | undefined, widthOverride?: 325 | 650) {
+    if (!work || typeof window === 'undefined') return;
+    const width: 325 | 650 = widthOverride ?? (window.innerWidth <= 640 ? 325 : 650);
+    preloadCoverUrl(resolveHeroCoverVariant(work, width));
   }
 
   function preloadWindow(index: number) {
     if (!works || works.length === 0) return;
-    // 1. Preload active work
-    preloadCover(works[index % works.length]);
-    // 2. Preload upcoming work in sequence
-    preloadCover(works[(index + 1) % works.length]);
-    // 3. On desktop, preload previous work in 3D deck
-    if (typeof window !== 'undefined' && window.innerWidth > 768 && works.length > 2) {
-      preloadCover(works[(index - 1 + works.length) % works.length]);
+    const len = works.length;
+    const lowNetOrTier0 = perfBudget.tier === 0 || perfBudget.saveData || perfBudget.isUltraSlowNetwork;
+    // Active slide at adaptive width
+    preloadCover(works[index % len], lowNetOrTier0 || isMobileViewport ? 325 : 650);
+    if (len <= 1) return;
+
+    const nextIdx = (index + 1) % len;
+    if (lowNetOrTier0 || isMobileViewport) {
+      preloadCover(works[nextIdx], 325);
+      return;
+    }
+    // Desktop non-SaveData: warm next slide at both 325w (deck) & 650w (hero)
+    preloadCover(works[nextIdx], 325);
+    preloadCover(works[nextIdx], 650);
+    if (perfBudget.tier >= 2 && len > 2) {
+      preloadCover(works[(index - 1 + len) % len], 325);
+      if (len > 3) preloadCover(works[(index + 2) % len], 325);
     }
   }
 
   function nextSlide(userTriggered = true) {
     if (works.length <= 1) return;
+    slideDirection = 1;
     currentIndex = (currentIndex + 1) % works.length;
     resetCardTilt();
     remainingMs = SLIDE_DURATION_MS;
@@ -206,6 +236,7 @@
 
   function prevSlide(userTriggered = true) {
     if (works.length <= 1) return;
+    slideDirection = -1;
     currentIndex = (currentIndex - 1 + works.length) % works.length;
     resetCardTilt();
     remainingMs = SLIDE_DURATION_MS;
@@ -225,32 +256,45 @@
     }
   }
 
-  function resetCardTilt() {
-    cardTiltX = 3;
-    cardTiltY = 1;
-    glareOpacity = 0;
+  function resetCardTilt(card?: HTMLElement | null) {
+    if (tiltRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(tiltRafId);
+      tiltRafId = null;
+    }
+    const target = card || activeCardEl;
+    if (!target) return;
+    target.style.setProperty('--tilt-x', isLowTier ? '0deg' : '3deg');
+    target.style.setProperty('--tilt-y', isLowTier ? '0deg' : '1deg');
+    target.style.setProperty('--glare-opacity', '0');
   }
 
   function handleCardMouseMove(e: MouseEvent) {
-    if (prefersReducedMotion) return;
+    if (isLowTier) return;
     const card = e.currentTarget as HTMLElement;
+    activeCardEl = card;
     const rect = card.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    const centerX = rect.width / 2;
-    const centerY = rect.height / 2;
-
-    // Subtle 3D tilt: max 9 degrees
-    cardTiltX = -((y - centerY) / centerY) * 7;
-    cardTiltY = ((x - centerX) / centerX) * 8;
-
-    glareX = (x / rect.width) * 100;
-    glareY = (y / rect.height) * 100;
-    glareOpacity = 0.28;
+    if (tiltRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(tiltRafId);
+    }
+    tiltRafId = requestAnimationFrame(() => {
+      tiltRafId = null;
+      const centerX = rect.width / 2;
+      const centerY = rect.height / 2;
+      const tiltX = -((y - centerY) / centerY) * 7;
+      const tiltY = ((x - centerX) / centerX) * 8;
+      card.style.setProperty('--tilt-x', `${tiltX.toFixed(2)}deg`);
+      card.style.setProperty('--tilt-y', `${tiltY.toFixed(2)}deg`);
+      card.style.setProperty('--glare-x', `${((x / rect.width) * 100).toFixed(1)}%`);
+      card.style.setProperty('--glare-y', `${((y / rect.height) * 100).toFixed(1)}%`);
+      card.style.setProperty('--glare-opacity', '0.28');
+    });
   }
 
-  function handleCardMouseLeave() {
-    resetCardTilt();
+  function handleCardMouseLeave(e: MouseEvent) {
+    resetCardTilt(e.currentTarget as HTMLElement);
   }
 
   function shouldAnimate(): boolean {
@@ -343,11 +387,24 @@
 
   let carouselObserver: IntersectionObserver | null = null;
   let motionMediaQuery: MediaQueryList | null = null;
+  let mobileMediaQuery: MediaQueryList | null = null;
   let handleMotionChange: ((ev: MediaQueryListEvent) => void) | null = null;
+  let handleMobileChange: ((ev: MediaQueryListEvent) => void) | null = null;
+  let unsubPerfTier: (() => void) | null = null;
 
   onMount(() => {
-    preloadWindow(currentIndex);
+    perfBudget = getAdaptiveBudget();
+    unsubPerfTier = subscribePerfTier((_, b) => {
+      perfBudget = b;
+    });
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      mobileMediaQuery = window.matchMedia('(max-width: 768px)');
+      isMobileViewport = mobileMediaQuery.matches;
+      handleMobileChange = (ev: MediaQueryListEvent) => {
+        isMobileViewport = ev.matches;
+      };
+      mobileMediaQuery.addEventListener('change', handleMobileChange);
+
       motionMediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
       prefersReducedMotion = motionMediaQuery.matches;
       handleMotionChange = (ev: MediaQueryListEvent) => {
@@ -361,6 +418,7 @@
       };
       motionMediaQuery.addEventListener('change', handleMotionChange);
     }
+    preloadWindow(currentIndex);
     isDocHidden = document.hidden;
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -379,11 +437,25 @@
   });
 
   onDestroy(() => {
+    if (tiltRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(tiltRafId);
+      tiltRafId = null;
+    }
+    if (unsubPerfTier) {
+      unsubPerfTier();
+      unsubPerfTier = null;
+    }
+    decodedHeroCache.clear();
     if (carouselObserver) {
       carouselObserver.disconnect();
       carouselObserver = null;
     }
     stopAutoplayTimer(false);
+    if (mobileMediaQuery && handleMobileChange) {
+      mobileMediaQuery.removeEventListener('change', handleMobileChange);
+      mobileMediaQuery = null;
+      handleMobileChange = null;
+    }
     if (motionMediaQuery && handleMotionChange) {
       motionMediaQuery.removeEventListener('change', handleMotionChange);
       motionMediaQuery = null;
@@ -404,11 +476,13 @@
 {#if currentWork}
   <section
     class="hero-carousel"
+    class:low-tier={perfBudget.tier <= 1 || prefersReducedMotion}
     bind:this={carouselSection}
     aria-label="Destaques da Plataforma"
     tabindex="0"
     role="region"
     aria-roledescription="carousel"
+    style="--slide-dir: {slideDirection};"
     onkeydown={handleKeyDown}
     onmouseenter={pauseAutoplay}
     onmouseleave={resumeAutoplay}
@@ -425,27 +499,29 @@
       <div class="hero-stage">
         <!-- LEFT: 3D Spatial Deck (Previous, Active, Next in 3D Depth) -->
         <div class="hero-cover-stage" aria-label="Apresentação em profundidade 3D">
-          {#if prevWork && works.length > 2}
-            <!-- PREVIOUS COVER (Background Left) -->
-            <button
-              type="button"
-              class="deck-card deck-prev"
-              onclick={() => prevSlide(true)}
-              aria-label={`Ver obra anterior: ${decodeHtmlEntities(prevWork.title)}`}
-            >
-              <img
-                src={prevCover}
-                alt={decodeHtmlEntities(prevWork.title)}
-                width="260"
-                height="372"
-                class="deck-img"
-                class:blurred-cover={prevEffectiveBlur}
-                loading="lazy"
-                decoding="async"
-                use:fallbackCover
-              />
-              <div class="deck-shadow-veil"></div>
-            </button>
+          {#if !isMobileViewport && prevWork && works.length > 2}
+            {#key prevWork.id}
+              <!-- PREVIOUS COVER (Background Left) -->
+              <button
+                type="button"
+                class="deck-card deck-prev"
+                onclick={() => prevSlide(true)}
+                aria-label={`Ver obra anterior: ${decodeHtmlEntities(prevWork.title)}`}
+              >
+                <img
+                  src={prevCover}
+                  alt={decodeHtmlEntities(prevWork.title)}
+                  width="260"
+                  height="372"
+                  class="deck-img"
+                  class:blurred-cover={prevEffectiveBlur}
+                  loading="eager"
+                  decoding="async"
+                  use:fallbackCover
+                />
+                <div class="deck-shadow-veil"></div>
+              </button>
+            {/key}
           {/if}
 
           <!-- ACTIVE FEATURED COVER (Foreground Center) -->
@@ -453,11 +529,8 @@
             {#key currentWork.id}
               <div
                 class="deck-card deck-active hero-active-card"
-                in:fade={{ duration: prefersReducedMotion ? 0 : 260 }}
-                out:fade={{ duration: prefersReducedMotion ? 0 : 200 }}
                 onmousemove={handleCardMouseMove}
                 onmouseleave={handleCardMouseLeave}
-                style="--tilt-x: {cardTiltX}deg; --tilt-y: {cardTiltY}deg;"
               >
                 <a
                   href="/obra/{currentWork.slug}"
@@ -477,15 +550,14 @@
                     height="465"
                     loading="eager"
                     fetchpriority="high"
-                    decoding="sync"
+                    decoding="async"
                     use:fallbackCover
                   />
 
                   <!-- Glare Overlay -->
-                  <div
-                    class="cover-glare"
-                    style="--glare-x: {glareX}%; --glare-y: {glareY}%; --glare-opacity: {glareOpacity};"
-                  ></div>
+                  {#if !isLowTier}
+                    <div class="cover-glare"></div>
+                  {/if}
 
                   <!-- Badges on Cover -->
                   {#if isAdult}
@@ -515,38 +587,36 @@
             {/key}
           </div>
 
-          {#if nextWork && works.length > 1}
-            <!-- NEXT COVER (Background Right) -->
-            <button
-              type="button"
-              class="deck-card deck-next"
-              onclick={() => nextSlide(true)}
-              aria-label={`Ver próxima obra: ${decodeHtmlEntities(nextWork.title)}`}
-            >
-              <img
-                src={nextCover}
-                alt={decodeHtmlEntities(nextWork.title)}
-                width="260"
-                height="372"
-                class="deck-img"
-                class:blurred-cover={nextEffectiveBlur}
-                loading="lazy"
-                decoding="async"
-                use:fallbackCover
-              />
-              <div class="deck-shadow-veil"></div>
-            </button>
+          {#if !isMobileViewport && nextWork && works.length > 1}
+            {#key nextWork.id}
+              <!-- NEXT COVER (Background Right) -->
+              <button
+                type="button"
+                class="deck-card deck-next"
+                onclick={() => nextSlide(true)}
+                aria-label={`Ver próxima obra: ${decodeHtmlEntities(nextWork.title)}`}
+              >
+                <img
+                  src={nextCover}
+                  alt={decodeHtmlEntities(nextWork.title)}
+                  width="260"
+                  height="372"
+                  class="deck-img"
+                  class:blurred-cover={nextEffectiveBlur}
+                  loading="eager"
+                  decoding="async"
+                  use:fallbackCover
+                />
+                <div class="deck-shadow-veil"></div>
+              </button>
+            {/key}
           {/if}
         </div>
 
-        <!-- RIGHT: Editorial Info, Badges, Title, Synopsis, and CTAs (Synchronized Crossfade) -->
+        <!-- RIGHT: Editorial Info, Badges, Title, Synopsis, and CTAs (Synchronized Single-Node Enter) -->
         <div class="hero-info-slot">
           {#key currentWork.id}
-            <div
-              class="hero-info-col"
-              in:fade={{ duration: prefersReducedMotion ? 0 : 260 }}
-              out:fade={{ duration: prefersReducedMotion ? 0 : 200 }}
-            >
+            <div class="hero-info-col">
               <!-- Badges Cluster -->
               <div class="badges-row">
                 <span class="badge-destaque">
@@ -832,6 +902,11 @@
   }
 
   .deck-active {
+    --tilt-x: 3deg;
+    --tilt-y: 1deg;
+    --glare-x: 50%;
+    --glare-y: 50%;
+    --glare-opacity: 0;
     grid-area: 1 / 1;
     position: relative;
     width: 100%;
@@ -844,6 +919,44 @@
       0 0 45px -4px rgba(139, 92, 246, 0.28),
       0 0 25px -2px rgba(99, 102, 241, 0.2),
       0 0 0 1px rgba(255, 255, 255, 0.12);
+    animation: heroCardEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .hero-info-col {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1.35rem;
+    max-width: 880px;
+    min-width: 0;
+    animation: heroInfoEnter 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes heroCardEnter {
+    from {
+      opacity: 0;
+      transform: translate3d(calc(var(--slide-dir, 1) * 18px), 0, 40px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateZ(40px) rotateX(var(--tilt-x, 3deg)) rotateY(var(--tilt-y, 1deg));
+    }
+  }
+
+  @keyframes heroInfoEnter {
+    from {
+      opacity: 0;
+      transform: translate3d(calc(var(--slide-dir, 1) * 14px), 0, 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+
+  @keyframes heroFadeEnter {
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
 
   .deck-active:hover {
@@ -969,15 +1082,6 @@
     width: 100%;
     min-width: 0;
     align-items: center;
-  }
-
-  .hero-info-col {
-    grid-area: 1 / 1;
-    display: flex;
-    flex-direction: column;
-    gap: 1.35rem;
-    max-width: 880px;
-    min-width: 0;
   }
 
   .badges-row {
@@ -1342,12 +1446,17 @@
       width: 100%;
       height: 100%;
       transform: none !important;
+      animation: heroFadeEnter 130ms ease-out both;
       margin: 0;
       border-radius: 14px;
       box-shadow:
         0 14px 34px -4px rgba(0, 0, 0, 0.85),
         0 0 24px rgba(139, 92, 246, 0.28),
         0 0 0 1px rgba(255, 255, 255, 0.12);
+    }
+
+    .hero-info-col {
+      animation: heroFadeEnter 130ms ease-out both;
     }
 
     .hero-info-slot {
@@ -1484,14 +1593,40 @@
     line-height: 1.25;
   }
 
+  .hero-carousel.low-tier .hero-cover-stage {
+    perspective: none;
+  }
+
+  .hero-carousel.low-tier .deck-card {
+    transform-style: flat;
+  }
+
+  .hero-carousel.low-tier .deck-active {
+    transform: none;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    animation: heroFadeEnter 130ms ease-out both;
+  }
+
+  .hero-carousel.low-tier .hero-info-col {
+    animation: heroFadeEnter 130ms ease-out both;
+  }
+
+  .hero-carousel.low-tier .nsfw-overlay-hero {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(6, 7, 12, 0.88);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .deck-card,
     .deck-active,
+    .hero-info-col,
     .btn-primary-hero,
     .btn-secondary-hero,
     .nav-arrow-btn,
     .progress-fill {
       transition: none;
+      animation: none;
     }
 
     .deck-active {

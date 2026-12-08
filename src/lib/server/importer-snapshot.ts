@@ -601,7 +601,10 @@ async function buildSnapshot(
             ),
             safeSql(
               'ysql_sources',
-              `SELECT s.*,
+              `SELECT s.id, s.name, s.base_url, s.enabled, s.status, s.rate_limit_per_second,
+                      s.sync_interval_minutes, s.cooldown_until, s.last_sync_at, s.last_health_check_at,
+                      s.blocked_reason, s.blocked_details, s.chapter_ingestion_enabled, s.catalog_discovery_enabled,
+                      s.created_at, s.updated_at,
                       s.cooldown_until AS source_cooldown_until,
                       h.consecutive_failures,
                       h.cooldown_until,
@@ -669,13 +672,20 @@ async function buildSnapshot(
             ),
             safeSql(
               'gaps_meta',
-              `SELECT computed_at,
-                      (SELECT count(*)::int FROM public.importer_gaps_summary WHERE gaps > 0) AS works_with_gaps,
-                      (SELECT coalesce(sum(gaps), 0)::int FROM public.importer_gaps_summary WHERE gaps > 0) AS total_gaps,
-                      (SELECT coalesce(sum(blocked), 0)::int FROM public.importer_gaps_summary) AS total_blocked,
-                      (SELECT coalesce(sum(reconciling), 0)::int FROM public.importer_gaps_summary) AS total_reconciling
-               FROM public.importer_gaps_summary_meta
-               WHERE id = 1
+              `SELECT m.computed_at,
+                      g.works_with_gaps,
+                      g.total_gaps,
+                      g.total_blocked,
+                      g.total_reconciling
+               FROM public.importer_gaps_summary_meta m
+               CROSS JOIN (
+                 SELECT count(*) FILTER (WHERE gaps > 0)::int AS works_with_gaps,
+                        coalesce(sum(gaps) FILTER (WHERE gaps > 0), 0)::int AS total_gaps,
+                        coalesce(sum(blocked), 0)::int AS total_blocked,
+                        coalesce(sum(reconciling), 0)::int AS total_reconciling
+                 FROM public.importer_gaps_summary
+               ) g
+               WHERE m.id = 1
                LIMIT 1`,
             ),
           ]);
@@ -980,8 +990,8 @@ async function buildSnapshot(
       }
     }
 
-    // config is Importer-internal (API/CDN endpoints, audit notes): never sent to the browser
-    const sourcesWithBlockedCounts = sourcesList.map(({ config: _config, ...s }: any) => ({
+    // config is omitted from SQL; keep mapping clean without unused config property
+    const sourcesWithBlockedCounts = sourcesList.map((s: any) => ({
       ...s,
       last_sync_at: s.health_last_success_at || s.last_sync_at || null,
       blockedJobsCount: blockedCountBySource[s.id] || 0,

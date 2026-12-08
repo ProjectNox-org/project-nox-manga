@@ -27,9 +27,23 @@ export default async function admin3(app, pool) {
          from public.works w where w.id = $1`, [id]);
       if (!w.rows[0]) return reply.code(404).send({ ok: false, erro: 'obra_nao_encontrada' });
       const caps = await pool.query(
-        `select id, number, display_number, title, language, published_at,
-                (select count(*)::int from public.pages p where p.chapter_id = c.id) as paginas
-         from public.chapters c where c.work_id = $1 order by number desc limit 100`, [id]);
+        `WITH caps AS (
+           SELECT id, number, display_number, title, language, published_at
+           FROM public.chapters
+           WHERE work_id = $1
+           ORDER BY number DESC
+           LIMIT 100
+         ), page_counts AS (
+           SELECT p.chapter_id, count(*)::int AS paginas
+           FROM public.pages p
+           WHERE p.chapter_id IN (SELECT id FROM caps)
+           GROUP BY p.chapter_id
+         )
+         SELECT caps.id, caps.number, caps.display_number, caps.title, caps.language, caps.published_at,
+                COALESCE(pc.paginas, 0) AS paginas
+         FROM caps
+         LEFT JOIN page_counts pc ON pc.chapter_id = caps.id
+         ORDER BY caps.number DESC`, [id]);
       return { ok: true, obra: w.rows[0], capitulos: caps.rows };
     } catch (e) {
       req.log.error({ e: String(e && e.message) }, 'admin obra detalhe');

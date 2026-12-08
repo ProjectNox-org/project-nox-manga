@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { beforeNavigate, goto, invalidateAll } from '$app/navigation';
   import { adminWorkHref, adminChapterHref } from '$lib/admin-urls';
+  import { resolveMediaResizeUrl } from '$lib/covers';
   import { action } from '$lib/actions';
   import { canonicalChapterKey, chapterKindForInput, chapterOrderKey, chapterIdentityLabel } from '$lib/chapter-identity';
   import { expandFiles, preparePage } from '$lib/uploads';
@@ -747,9 +748,10 @@
           {#each pages as page, index (`${index}:${page.id}`)}<!-- B-078: position in the key; the same media can repeat in a chapter (4k cases in production) -->
             <div class="page-tile">
               <img
-                src="/media/{page.id}"
+                src={resolveMediaResizeUrl(page.id, 256)}
                 alt="Página {index + 1}: {page.name}"
                 loading="lazy"
+                decoding="async"
                 width="160"
                 height="220"
               />

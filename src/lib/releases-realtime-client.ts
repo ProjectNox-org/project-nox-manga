@@ -200,8 +200,8 @@ export function connectReleasesRealtime({
       }
       if (!source) {
         openSource();
-        scheduleRefresh();
       }
+      scheduleRefresh();
     }
   };
 

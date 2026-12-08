@@ -39,7 +39,8 @@ async function partnerFollowUp(platform: any, adminId: string, id: string, actio
   return { success: true, message: ok };
 }
 
-export const load: PageServerLoad = async ({ locals, platform }) => {
+export const load: PageServerLoad = async ({ locals, platform, depends }) => {
+  depends?.('admin:scans');
   // STRICT ACCESS: Only global ADMIN can access Global Scan Management
   if (locals.role !== 'ADMIN') {
     throw error(403, 'Acesso restrito exclusivamente a Administradores Globais do Project Nox.');
@@ -49,7 +50,7 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
     adminScansCache,
     adminScansFlights,
     'admin:scans:all',
-    20_000,
+    0,
     async () => {
       const [
         scansYsql,
@@ -59,28 +60,59 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         usersRes
       ] = await Promise.all([
         executePostgresSql<any>(
-          `SELECT scan.*,
-             (SELECT count(*)::int FROM public.work_scans ws WHERE ws.scan_id = scan.id) AS works_count,
-             (SELECT count(*)::int FROM public.chapter_scans cs WHERE cs.scan_id = scan.id) AS chapters_count,
-             (SELECT count(*)::int FROM public.scan_members sm WHERE sm.scan_id = scan.id) AS members_count,
-             (SELECT count(*)::int FROM public.scan_recruitment_openings so WHERE so.scan_id = scan.id AND so.status = 'OPEN') AS openings_count,
-             (SELECT count(*)::int FROM public.scan_production_chapters spc WHERE spc.scan_id = scan.id) AS pipeline_count,
-             (SELECT count(*)::int FROM public.scan_applications sa WHERE sa.scan_id = scan.id) AS applications_count,
-             (SELECT jsonb_build_object('id', member.id, 'username', member.username,
-                                        'display_name', member.display_name, 'avatar_id', member.avatar_id,
-                                        'avatar_crop', member.avatar_crop)
-                FROM public.scan_members owner_members
-                JOIN public.members member ON member.id = owner_members.user_id
-               WHERE owner_members.scan_id = scan.id AND owner_members.role = 'OWNER'
-               ORDER BY owner_members.created_at ASC LIMIT 1) AS owner
-            FROM public.scans scan
-            ORDER BY scan.is_official DESC, scan.name ASC`,
+          `WITH ws_counts AS (
+             SELECT scan_id, count(*)::int AS cnt FROM public.work_scans GROUP BY scan_id
+           ), cs_counts AS (
+             SELECT scan_id, count(*)::int AS cnt FROM public.chapter_scans GROUP BY scan_id
+           ), sm_counts AS (
+             SELECT scan_id, count(*)::int AS cnt FROM public.scan_members GROUP BY scan_id
+           ), so_counts AS (
+             SELECT scan_id, count(*)::int AS cnt FROM public.scan_recruitment_openings WHERE status = 'OPEN' GROUP BY scan_id
+           ), spc_counts AS (
+             SELECT scan_id, count(*)::int AS cnt FROM public.scan_production_chapters GROUP BY scan_id
+           ), sa_counts AS (
+             SELECT scan_id, count(*)::int AS cnt FROM public.scan_applications GROUP BY scan_id
+           ), owners AS (
+             SELECT DISTINCT ON (om.scan_id) om.scan_id,
+                    jsonb_build_object(
+                      'id', member.id,
+                      'username', member.username,
+                      'display_name', member.display_name,
+                      'avatar_id', member.avatar_id,
+                      'avatar_crop', member.avatar_crop
+                    ) AS owner
+             FROM public.scan_members om
+             JOIN public.members member ON member.id = om.user_id
+             WHERE om.role = 'OWNER'
+             ORDER BY om.scan_id, om.created_at ASC
+           )
+           SELECT scan.*,
+             COALESCE(ws.cnt, 0) AS works_count,
+             COALESCE(cs.cnt, 0) AS chapters_count,
+             COALESCE(sm.cnt, 0) AS members_count,
+             COALESCE(so.cnt, 0) AS openings_count,
+             COALESCE(spc.cnt, 0) AS pipeline_count,
+             COALESCE(sa.cnt, 0) AS applications_count,
+             o.owner AS owner
+           FROM public.scans scan
+           LEFT JOIN ws_counts ws ON ws.scan_id = scan.id
+           LEFT JOIN cs_counts cs ON cs.scan_id = scan.id
+           LEFT JOIN sm_counts sm ON sm.scan_id = scan.id
+           LEFT JOIN so_counts so ON so.scan_id = scan.id
+           LEFT JOIN spc_counts spc ON spc.scan_id = scan.id
+           LEFT JOIN sa_counts sa ON sa.scan_id = scan.id
+           LEFT JOIN owners o ON o.scan_id = scan.id
+           ORDER BY scan.is_official DESC, scan.name ASC`,
           [],
           platform?.env
         ).catch(() => ({ rows: [] })),
 
         executePostgresSql(
-          `SELECT spr.*, to_jsonb(m.*) AS members,
+          `SELECT spr.*,
+                  CASE WHEN m.id IS NOT NULL THEN jsonb_build_object(
+                    'id', m.id, 'username', m.username, 'display_name', m.display_name,
+                    'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop
+                  ) ELSE NULL END AS members,
                   (SELECT coalesce(json_agg(json_build_object('action', a.action, 'at', a.created_at, 'by', am.username, 'text', a.metadata->>'text') ORDER BY a.created_at), '[]')
                      FROM public.audit_log a LEFT JOIN public.members am ON am.id = a.actor_id
                     WHERE a.target_id = spr.id AND a.action LIKE 'scan_partner_%') AS history
@@ -94,9 +126,16 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
 
         executePostgresSql(
           `SELECT spj.*,
-                  to_jsonb(s.*) AS scans,
-                  to_jsonb(w.*) AS works,
-                  to_jsonb(m.*) AS members
+                  CASE WHEN s.id IS NOT NULL THEN jsonb_build_object(
+                    'id', s.id, 'name', s.name, 'slug', s.slug, 'logo_id', s.logo_id
+                  ) ELSE NULL END AS scans,
+                  CASE WHEN w.id IS NOT NULL THEN jsonb_build_object(
+                    'id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id
+                  ) ELSE NULL END AS works,
+                  CASE WHEN m.id IS NOT NULL THEN jsonb_build_object(
+                    'id', m.id, 'username', m.username, 'display_name', m.display_name,
+                    'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop
+                  ) ELSE NULL END AS members
            FROM public.scan_project_requests spj
            LEFT JOIN public.scans s ON s.id = spj.scan_id
            LEFT JOIN public.works w ON w.id = spj.work_id
@@ -108,7 +147,11 @@ export const load: PageServerLoad = async ({ locals, platform }) => {
         ).catch(() => ({ rows: [] })),
 
         executePostgresSql(
-          `SELECT sga.*, to_jsonb(m.*) AS admin
+          `SELECT sga.*,
+                  CASE WHEN m.id IS NOT NULL THEN jsonb_build_object(
+                    'id', m.id, 'username', m.username, 'display_name', m.display_name,
+                    'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop
+                  ) ELSE NULL END AS admin
            FROM public.scan_global_audit_log sga
            LEFT JOIN public.members m ON m.id = sga.admin_id
            ORDER BY sga.created_at DESC
@@ -212,7 +255,6 @@ export const actions: Actions = {
 
         return scan.rows[0];
       });
-      invalidateAdminScansCache();
       invalidateScansDirectoryCache();
       invalidateAdminScansCache();
       invalidateAdminTicketsCache();
@@ -459,7 +501,6 @@ export const actions: Actions = {
         await client.query('DELETE FROM public.scans WHERE id = $1', [scanId]);
         return { deleted_scan_name: scanName, public_content_preserved: true, member_ids: members.map((m: any) => m.user_id) };
       });
-      invalidateAdminScansCache();
       invalidateScansDirectoryCache();
       invalidateAdminScansCache();
       invalidateAdminTicketsCache();

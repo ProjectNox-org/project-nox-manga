@@ -12,10 +12,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // already published (by another task or source) is resolved and leaves the list; its count is reported instead.
 // Grouping by normalised reason runs in ~130 ms over the ~12k error rows of production (2026-12-04).
 const FILTERED = `
-WITH e AS (
+WITH raw_e AS (
   SELECT t.id, t.task_type, t.state, t.attempts, t.max_attempts, t.reason, t.next_run_at, t.updated_at, t.created_at,
-         t.work_id, t.payload->>'displayNumber' AS chapter_number,
-         coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource', cs_fb.source) AS source,
+         t.work_id, t.chapter_key, t.payload->>'displayNumber' AS chapter_number,
+         coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource') AS explicit_source,
          t.checkpoint->>'rateLimitedUntil' AS rate_limited_until,
          t.checkpoint->'coolingSources' AS cooling_sources,
          ${PATTERN_SQL} AS pattern,
@@ -28,10 +28,17 @@ WITH e AS (
               AND c.published_at IS NOT NULL
               AND EXISTS (SELECT 1 FROM public.pages p WHERE p.chapter_id = c.id))) AS resolved
   FROM public.importer_lite_tasks t
+  WHERE ${ERROR_TASK_SQL}
+), e_unresolved AS (
+  SELECT t.id, t.task_type, t.state, t.attempts, t.max_attempts, t.reason, t.next_run_at, t.updated_at, t.created_at,
+         t.work_id, t.chapter_number,
+         coalesce(t.explicit_source, cs_fb.source) AS source,
+         t.rate_limited_until, t.cooling_sources, t.pattern, t.kind, t.unsafe
+  FROM raw_e t
   LEFT JOIN LATERAL (
     SELECT cs.source
     FROM public.importer_lite_chapter_sources cs
-    WHERE coalesce(t.payload->>'source', t.checkpoint->>'rateLimitedSource', t.checkpoint->>'lastFailedSource', t.checkpoint->>'selectedSource') IS NULL
+    WHERE t.explicit_source IS NULL
       AND t.work_id IS NOT NULL
       AND t.chapter_key IS NOT NULL
       AND cs.work_id = t.work_id
@@ -39,21 +46,25 @@ WITH e AS (
     ORDER BY cs.confirmed DESC, cs.source_rank ASC
     LIMIT 1
   ) cs_fb ON true
-  WHERE ${ERROR_TASK_SQL}
+  WHERE NOT t.resolved
 ), base AS (
-  SELECT * FROM e
-  WHERE NOT resolved
-    AND ($1::text IS NULL OR state = $1)
+  SELECT * FROM e_unresolved
+  WHERE ($1::text IS NULL OR state = $1)
     AND ($2::text IS NULL OR kind = $2)
     AND ($3::text IS NULL OR source = $3)
 ), f AS (
   SELECT * FROM base
   WHERE ($4::text IS NULL OR pattern = $4)
+), paged_f AS (
+  SELECT * FROM f
+  WHERE ($5::timestamptz IS NULL OR (updated_at, id) < ($5::timestamptz, $6::uuid))
+  ORDER BY updated_at DESC, id DESC
+  LIMIT ${PAGE + 1}
 )`;
 
 const SQL = `${FILTERED}
 SELECT
-  (SELECT count(*)::int FROM e WHERE resolved) AS resolved,
+  (SELECT count(*)::int FROM raw_e WHERE resolved) AS resolved,
   (SELECT count(*)::int FROM public.importer_lite_tasks WHERE state IN ('READY', 'RUNNING') AND monitoring = false AND (checkpoint ? 'manualRecoveryRunId' OR checkpoint ? 'recoveryAttempts')) AS recovery_in_flight,
   (SELECT json_build_object('total', count(*), 'blocked', count(*) FILTER (WHERE state = 'BLOCKED'),
      'retry', count(*) FILTER (WHERE state = 'RETRY_WAIT'), 'limite', count(*) FILTER (WHERE kind = 'limite'),
@@ -61,7 +72,7 @@ SELECT
   (SELECT coalesce(json_agg(g ORDER BY g.n DESC), '[]') FROM (
      SELECT pattern, kind, count(*)::int AS n, count(DISTINCT source)::int AS sources FROM base GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 30) g) AS groups,
   (SELECT coalesce(json_agg(s ORDER BY s.n DESC), '[]') FROM (
-     SELECT coalesce(source, '(sem fonte fixa)') AS source, count(*)::int AS n FROM e WHERE NOT resolved GROUP BY 1) s) AS sources,
+     SELECT coalesce(source, '(sem fonte fixa)') AS source, count(*)::int AS n FROM e_unresolved GROUP BY 1) s) AS sources,
   (SELECT coalesce(json_agg(p ORDER BY p.updated_at DESC, p.id DESC), '[]') FROM (
      SELECT f.id, f.task_type, f.state, f.attempts, f.max_attempts, f.reason, f.next_run_at, f.updated_at, f.created_at,
             f.work_id, w.title AS work_title, w.slug AS work_slug, f.chapter_number, f.source,
@@ -69,13 +80,11 @@ SELECT
             CASE WHEN src.base_url ~ '^https://[^\\s"<>]+$' THEN src.base_url END AS source_home,
             f.rate_limited_until, f.cooling_sources, f.pattern, f.kind,
             greatest(src.cooldown_until, h.cooldown_until) AS source_waiting_until
-     FROM f
+     FROM paged_f f
      LEFT JOIN public.works w ON w.id = f.work_id
      LEFT JOIN public.importer_sources src ON src.id = f.source
      LEFT JOIN public.importer_lite_source_health h ON h.source = f.source
-     WHERE ($5::timestamptz IS NULL OR (f.updated_at, f.id) < ($5::timestamptz, $6::uuid))
-     ORDER BY f.updated_at DESC, f.id DESC
-     LIMIT ${PAGE + 1}) p) AS items,
+     ORDER BY f.updated_at DESC, f.id DESC) p) AS items,
   now() AS computed_at`;
 
 const pick = (url: URL, key: string, allowed?: readonly string[]) => {

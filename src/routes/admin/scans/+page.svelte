@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { invalidateAll } from '$app/navigation';
+  import { invalidate } from '$app/navigation';
+  import { resolveMediaResizeUrl } from '$lib/covers';
   import { slugify } from '$lib/types';
   import {
     Users,
@@ -49,6 +50,10 @@
   let membersList = $state<any[] | null>(null);
   let membersLoading = $state(false);
 
+  async function refreshScansState() {
+    await Promise.all([invalidate('admin:scans'), invalidate('admin:layout')]);
+  }
+
   function setActionNotice(text: string, type: 'success' | 'error') {
     actionNotice = text;
     actionNoticeType = type;
@@ -82,7 +87,7 @@
         (result as any).error?.message ||
         (ok ? 'Operação concluída.' : 'Não foi possível concluir a operação.');
       setActionNotice(message, ok ? 'success' : 'error');
-      if (ok) await invalidateAll();
+      if (ok) await refreshScansState();
       return ok;
     } catch {
       setActionNotice('Falha de rede ao executar a ação.', 'error');
@@ -383,7 +388,7 @@
         }
       }
 
-      await invalidateAll();
+      await refreshScansState();
       showModal = false;
       notice = `Scan "${formName}" salva com sucesso.`;
       noticeType = 'success';
@@ -814,12 +819,12 @@
               <div class="req-media-preview-strip">
                 {#if req.meta?.banner_id}
                   <div class="req-banner-thumb">
-                    <img src="/media/{req.meta.banner_id}" alt="Banner proposto" />
+                    <img src={resolveMediaResizeUrl(req.meta.banner_id, 650)} alt="Banner proposto" loading="lazy" decoding="async" />
                   </div>
                 {/if}
                 {#if req.meta?.logo_id}
                   <div class="req-logo-thumb">
-                    <img src="/media/{req.meta.logo_id}" alt="Logo proposto" />
+                    <img src={resolveMediaResizeUrl(req.meta.logo_id, 96)} alt="Logo proposto" loading="lazy" decoding="async" />
                   </div>
                 {/if}
               </div>
@@ -1035,7 +1040,7 @@
           <div class="request-header">
             <div class="request-user">
               {#if req.scans?.logo_id}
-                <img src="/media/{req.scans.logo_id}" alt="" class="scan-mini-logo" />
+                <img src={resolveMediaResizeUrl(req.scans.logo_id, 96)} alt="" loading="lazy" decoding="async" class="scan-mini-logo" />
               {:else}
                 <div class="scan-mini-fallback"><Users size={16} /></div>
               {/if}
@@ -1214,7 +1219,7 @@
           <!-- Mock Banner Stage -->
           <div class="admin-mock-banner-stage">
             {#if previewPartnerReq.meta?.banner_id}
-              <img src="/media/{previewPartnerReq.meta.banner_id}" alt="Banner" class="admin-mock-banner-img" />
+              <img src={resolveMediaResizeUrl(previewPartnerReq.meta.banner_id, 650)} alt="Banner" decoding="async" class="admin-mock-banner-img" />
             {:else}
               <div class="admin-mock-banner-fallback">
                 <span>Sem banner personalizado anexado</span>
@@ -1226,7 +1231,7 @@
           <div class="admin-mock-identity-box">
             <div class="admin-mock-logo-frame">
               {#if previewPartnerReq.meta?.logo_id}
-                <img src="/media/{previewPartnerReq.meta.logo_id}" alt="Logo" class="admin-mock-logo-img" />
+                <img src={resolveMediaResizeUrl(previewPartnerReq.meta.logo_id, 96)} alt="Logo" decoding="async" class="admin-mock-logo-img" />
               {:else}
                 <div class="admin-mock-logo-fallback">
                   {previewPartnerReq.scan_name.charAt(0).toUpperCase()}

@@ -17,6 +17,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { relativeTime } from '$lib/types';
   import { getSiteRoleLabel } from '$lib/role-labels';
+  import { resolveMediaResizeUrl } from '$lib/covers';
 
   let { data, form } = $props();
 
@@ -266,8 +267,10 @@
             <div class="avatar-wrap" class:admin-glow={member.role === 'ADMIN'}>
               {#if member.avatarId && !failedAvatars.has(member.avatarId)}
                 <img
-                  src="/media/{member.avatarId}"
+                  src={resolveMediaResizeUrl(member.avatarId, 96)}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   class="avatar-img"
                   onerror={() => {
                     if (member.avatarId) failedAvatars.add(member.avatarId);
@@ -458,8 +461,10 @@
                 <div class="user-result-avatar">
                   {#if user.avatar_id && !failedAvatars.has(user.avatar_id)}
                     <img
-                      src="/media/{user.avatar_id}"
+                      src={resolveMediaResizeUrl(user.avatar_id, 96)}
                       alt=""
+                      loading="lazy"
+                      decoding="async"
                       class="avatar-img"
                       onerror={() => failedAvatars.add(user.avatar_id)}
                     />
@@ -491,8 +496,10 @@
             <div class="selected-user-avatar">
               {#if selectedUser.avatar_id && !failedAvatars.has(selectedUser.avatar_id)}
                 <img
-                  src="/media/{selectedUser.avatar_id}"
+                  src={resolveMediaResizeUrl(selectedUser.avatar_id, 96)}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
                   class="avatar-img"
                   onerror={() => failedAvatars.add(selectedUser.avatar_id)}
                 />

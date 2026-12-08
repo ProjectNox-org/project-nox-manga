@@ -3,9 +3,10 @@ import { adminLayoutCache, adminLayoutFlights, withSingleFlightCache } from '$li
 import { executePostgresSql } from '$lib/server/postgres';
 import { isSiteAdminRole, isSiteStaffRole } from '$lib/role-labels';
 
-const ADMIN_LAYOUT_COUNTS_TTL_MS = 30_000;
+const ADMIN_LAYOUT_COUNTS_TTL_MS = 0;
 
-export const load = async ({ locals, platform }: any) => {
+export const load = async ({ locals, platform, depends }: any) => {
+  depends?.('admin:layout');
   if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin');
   }
@@ -19,57 +20,27 @@ export const load = async ({ locals, platform }: any) => {
   // Hides editorial shortcuts only; the server guards (editor(), /api/action) are what enforce it.
   const canEdit = isSiteStaffRole(locals.role);
   const counts = await withSingleFlightCache(adminLayoutCache, adminLayoutFlights, cacheKey, ADMIN_LAYOUT_COUNTS_TTL_MS, async () => {
-    const [reportsRes, scansRes, modRes, workReqsRes] = await Promise.all([
-      executePostgresSql(
-        `SELECT count(*)::int AS cnt
-         FROM public.reports
-         WHERE status IN ('NOVO', 'EM_ANALISE')
-           AND (target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER'));`,
-        [],
-        platform?.env
-      ).catch(() => ({ rows: [{ cnt: 0 }] })),
+    const res = await executePostgresSql(
+      `SELECT
+         COUNT(*) FILTER (WHERE status IN ('NOVO', 'EM_ANALISE') AND (target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER')))::int AS pending_reports,
+         COUNT(*) FILTER (WHERE status IN ('NOVO', 'EM_ANALISE') AND target_type IN ('COMMENT', 'USER'))::int AS pending_moderation,
+         CASE WHEN $1::boolean THEN COALESCE((SELECT count(*)::int FROM public.scan_partner_requests WHERE status = 'PENDING'), 0) ELSE 0 END AS pending_scans,
+         CASE WHEN $2::boolean THEN COALESCE((SELECT count(*)::int FROM public.scan_project_requests WHERE status = 'PENDING'), 0) ELSE 0 END AS pending_work_requests
+       FROM public.reports;`,
+      [isAdmin, isSiteManager],
+      platform?.env
+    ).catch(() => ({ rows: [{ pending_reports: 0, pending_moderation: 0, pending_scans: 0, pending_work_requests: 0 }] }));
 
-      isAdmin
-        ? executePostgresSql(
-            `SELECT count(*)::int AS cnt
-             FROM public.scan_partner_requests
-             WHERE status = 'PENDING';`,
-            [],
-            platform?.env
-          ).catch(() => ({ rows: [{ cnt: 0 }] }))
-        : Promise.resolve({ rows: [{ cnt: 0 }] }),
-
-      canModerate
-        ? executePostgresSql(
-            `SELECT count(*)::int AS cnt
-             FROM public.reports
-             WHERE status IN ('NOVO', 'EM_ANALISE')
-               AND target_type IN ('COMMENT', 'USER');`,
-            [],
-            platform?.env
-          ).catch(() => ({ rows: [{ cnt: 0 }] }))
-        : Promise.resolve({ rows: [{ cnt: 0 }] }),
-
-      isSiteManager
-        ? executePostgresSql(
-            `SELECT count(*)::int AS cnt
-             FROM public.scan_project_requests
-             WHERE status = 'PENDING';`,
-            [],
-            platform?.env
-          ).catch(() => ({ rows: [{ cnt: 0 }] }))
-        : Promise.resolve({ rows: [{ cnt: 0 }] })
-    ]);
-
-    const pendingReportsCount = Number(reportsRes?.rows[0]?.cnt) || 0;
-    const pendingScansCount = Number(scansRes?.rows[0]?.cnt) || 0;
-    const pendingModerationCount = Number(modRes?.rows[0]?.cnt) || 0;
-    const pendingWorkRequestsCount = Number(workReqsRes?.rows[0]?.cnt) || 0;
+    const row = res?.rows?.[0] || {};
+    const pendingReportsCount = Number(row.pending_reports) || 0;
+    const pendingScansCount = isAdmin ? (Number(row.pending_scans) || 0) : 0;
+    const pendingModerationCount = canModerate ? (Number(row.pending_moderation) || 0) : 0;
+    const pendingWorkRequestsCount = isSiteManager ? (Number(row.pending_work_requests) || 0) : 0;
     const totalTicketsCount =
       pendingReportsCount +
-      (isAdmin ? pendingScansCount : 0) +
-      (canModerate ? pendingModerationCount : 0) +
-      (isSiteManager ? pendingWorkRequestsCount : 0);
+      pendingScansCount +
+      pendingModerationCount +
+      pendingWorkRequestsCount;
 
     return {
       isAdmin,

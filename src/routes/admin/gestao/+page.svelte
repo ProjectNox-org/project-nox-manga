@@ -1,7 +1,7 @@
 <script lang="ts">
   import { action } from '$lib/actions';
-  import { invalidateAll, goto } from '$app/navigation';
-  import { onDestroy } from 'svelte';
+  import { invalidate, goto } from '$app/navigation';
+  import { onDestroy, onMount } from 'svelte';
   import {
     Users,
     Mail,
@@ -25,6 +25,21 @@
 
   let members = $derived(data.members || []);
   let totalPages = $derived(Math.max(1, Math.ceil(data.total / data.pageSize)));
+
+  let isMobileGestao = $state(false);
+  onMount(() => {
+    const mql = window.matchMedia('(max-width: 768px)');
+    const sync = () => {
+      isMobileGestao = mql.matches;
+    };
+    sync();
+    mql.addEventListener('change', sync);
+    return () => mql.removeEventListener('change', sync);
+  });
+
+  async function refreshGestaoState() {
+    await Promise.all([invalidate('admin:gestao'), invalidate('admin:layout')]);
+  }
 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   onDestroy(() => clearTimeout(searchTimer));
@@ -153,7 +168,7 @@
       if (!response.ok) throw new Error(result.message);
       if (id) {
         notice = result.message;
-        await invalidateAll();
+        await refreshGestaoState();
       } else {
         staff = result.members;
         staffLoaded = true;
@@ -170,7 +185,7 @@
     try {
       await action('owner', name, details);
       notice = 'Alteração registrada com sucesso.';
-      await invalidateAll();
+      await refreshGestaoState();
       setTimeout(() => {
         if (notice === 'Alteração registrada com sucesso.') notice = '';
       }, 3500);
@@ -196,7 +211,7 @@
       if (!response.ok) throw new Error(result.message);
       notice = result.message;
       form.reset();
-      await invalidateAll();
+      await refreshGestaoState();
     } catch (e) {
       notice = (e as Error).message;
     } finally {
@@ -215,7 +230,7 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.message);
       notice = result.message;
-      await invalidateAll();
+      await refreshGestaoState();
     } catch (e) {
       notice = (e as Error).message;
     } finally {
@@ -316,6 +331,7 @@
       </a>
     </div>
 
+    {#if !isMobileGestao}
     <!-- Desktop Table View -->
     <div class="table-container desktop-only">
       <table>
@@ -406,7 +422,7 @@
         </tbody>
       </table>
     </div>
-
+    {:else}
     <!-- Mobile Cards View -->
     <div class="mobile-only mobile-cards-stack">
       {#each members as m (m.id)}
@@ -472,6 +488,7 @@
         </div>
       {/each}
     </div>
+    {/if}
 
     <nav class="pagination" aria-label="Paginação de membros">
       <button

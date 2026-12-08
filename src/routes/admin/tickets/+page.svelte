@@ -1,6 +1,7 @@
 <script lang="ts">
   import { coverFallback } from '$lib/cover-fallback';
-  import { goto, invalidateAll } from '$app/navigation';
+  import { resolveMediaResizeUrl } from '$lib/covers';
+  import { goto, invalidate } from '$app/navigation';
   import { deserialize } from '$app/forms';
   import { page } from '$app/state';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
@@ -75,6 +76,16 @@
     return `/api/admin/tickets/exportar?${params.toString()}`;
   });
 
+  async function refreshTicketsState() {
+    await Promise.all([invalidate('admin:tickets'), invalidate('admin:layout')]);
+  }
+
+  let visibleWorkLinksCount = $state(40);
+  $effect(() => {
+    void data.workLinks;
+    visibleWorkLinksCount = 40;
+  });
+
   // B-025: no auto-reload here (open forms would lose context); show the data age and offer a refresh.
   const TICKETS_STALE_MS = 300_000;
   let ticketsNow = $state(Date.now());
@@ -87,7 +98,7 @@
   async function refreshTickets() {
     ticketsRefreshing = true;
     try {
-      await invalidateAll();
+      await refreshTicketsState();
     } finally {
       ticketsRefreshing = false;
       ticketsNow = Date.now();
@@ -180,7 +191,7 @@
         );
         approveWorkModalOpen = false;
         rejectWorkModalOpen = false;
-        await invalidateAll();
+        await refreshTicketsState();
       } else {
         showFeedback('error', parsed.message || 'Falha ao avaliar solicitação de obra.');
       }
@@ -234,7 +245,7 @@
           : `"${link.scan_name}" agora é a responsável pela obra "${link.work_title}".`
       );
       workLinkModalOpen = false;
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Falha ao alterar o vínculo.');
     } finally {
@@ -310,7 +321,7 @@
       });
       await parseActionResult(res);
       showFeedback('success', 'Ticket assumido com sucesso!');
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao assumir ticket');
     } finally {
@@ -331,7 +342,7 @@
       });
       await parseActionResult(res);
       showFeedback('success', 'Ticket liberado para atendimento.');
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao liberar ticket');
     } finally {
@@ -368,7 +379,7 @@
       deleteConfirmationText = '';
       deleteReason = '';
       showFeedback('success', 'Ticket excluído com sucesso.');
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao excluir ticket');
     } finally {
@@ -418,7 +429,7 @@
       });
       await parseActionResult(res);
       showFeedback('success', `Relatório atualizado para ${status === 'RESOLVIDO' ? 'Resolvido' : status === 'REJEITADO' ? 'Rejeitado' : 'Em Análise'}`);
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao processar');
     } finally {
@@ -448,7 +459,7 @@
         const res = await fetch('?/resolveBatchReports', { method: 'POST', body: fd });
         await parseActionResult(res);
         showFeedback('success', `${resolveReportIds.length} denúncias atualizadas.`);
-        await invalidateAll();
+        await refreshTicketsState();
       } catch (e: any) {
         showFeedback('error', e.message || 'Erro ao processar');
       } finally {
@@ -472,7 +483,7 @@
         await parseActionResult(res);
       }
       showFeedback('success', 'Ticket reaberto para análise.');
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao reabrir ticket');
     } finally {
@@ -505,7 +516,7 @@
       });
       await parseActionResult(res);
       showFeedback('success', `Scan "${req.scan_name}" aprovada com sucesso!`);
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao aprovar scan');
     } finally {
@@ -530,7 +541,7 @@
       await parseActionResult(res);
       showFeedback('success', `Solicitação de "${rejectScanName}" recusada.`);
       rejectScanModalOpen = false;
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao recusar scan');
     } finally {
@@ -566,7 +577,7 @@
       });
       await parseActionResult(res);
       showFeedback('success', 'Ação de moderação aplicada com sucesso.');
-      await invalidateAll();
+      await refreshTicketsState();
     } catch (e: any) {
       showFeedback('error', e.message || 'Erro ao moderar');
     } finally {
@@ -1327,7 +1338,7 @@
         reportId={detailReportId}
         isAdmin={data.isAdmin}
         onclose={() => (detailReportId = null)}
-        onchanged={() => invalidateAll()}
+        onchanged={() => refreshTicketsState()}
       />
     {/if}
   {/if}
@@ -1418,10 +1429,11 @@
               <div class="partner-card-media-banner">
                 {#if req.meta?.banner_id}
                   <img
-                    src="/media/{req.meta.banner_id}"
+                    src={resolveMediaResizeUrl(req.meta.banner_id, 650)}
                     alt="Banner de {req.scan_name}"
                     class="partner-banner-img"
                     loading="lazy"
+                    decoding="async"
                   />
                 {:else}
                   <div class="partner-banner-fallback">
@@ -1435,9 +1447,11 @@
                   <div class="partner-logo-cluster">
                     {#if req.meta?.logo_id}
                       <img
-                        src="/media/{req.meta.logo_id}"
+                        src={resolveMediaResizeUrl(req.meta.logo_id, 96)}
                         alt="Logo {req.scan_name}"
                         class="partner-logo-img"
+                        loading="lazy"
+                        decoding="async"
                       />
                     {:else}
                       <div class="partner-logo-fallback">
@@ -2091,7 +2105,7 @@
         reportId={detailReportId}
         isAdmin={data.isAdmin}
         onclose={() => (detailReportId = null)}
-        onchanged={() => invalidateAll()}
+        onchanged={() => refreshTicketsState()}
       />
     {/if}
   {/if}
@@ -2189,7 +2203,7 @@
                 <div class="ticket-header-left">
                   <div class="scan-mini-identity">
                     {#if req.scan?.logo_id}
-                      <img src="/media/{req.scan.logo_id}" alt="Logo {req.scan.name}" class="ticket-scan-logo" />
+                      <img src={resolveMediaResizeUrl(req.scan.logo_id, 96)} alt="Logo {req.scan.name}" loading="lazy" decoding="async" class="ticket-scan-logo" />
                     {:else}
                       <div class="ticket-scan-logo-fallback">
                         {(req.scan?.name || 'SC').slice(0, 2).toUpperCase()}
@@ -2227,7 +2241,7 @@
                 <div class="target-work-detail-card">
                   <div class="target-work-cover-wrap">
                     {#if req.work?.cover_id}
-                      <img onerror={coverFallback} src="/media/{req.work.cover_id}" alt="Capa de {req.work.title}" class="target-work-cover" />
+                      <img onerror={coverFallback} src={resolveMediaResizeUrl(req.work.cover_id, 192)} alt="Capa de {req.work.title}" loading="lazy" decoding="async" class="target-work-cover" />
                     {:else}
                       <div class="target-work-cover-fallback">
                         <BookOpen size={24} />
@@ -2349,7 +2363,7 @@
           <p class="work-links-empty">Nenhum vínculo ativo.</p>
         {:else}
           <ul class="work-links-list">
-            {#each data.workLinks as link (link.work_id + ':' + link.scan_id)}
+            {#each data.workLinks.slice(0, visibleWorkLinksCount) as link (link.work_id + ':' + link.scan_id)}
               <li class="work-link-row">
                 <div class="work-link-info">
                   <strong class="work-link-work">{link.work_title}</strong>
@@ -2384,6 +2398,17 @@
               </li>
             {/each}
           </ul>
+          {#if data.workLinks.length > visibleWorkLinksCount}
+            <div style="display:flex;justify-content:center;padding:12px 0;">
+              <button
+                type="button"
+                class="btn-outline-sm btn-touch"
+                onclick={() => (visibleWorkLinksCount += 40)}
+              >
+                Mostrar mais vínculos ({data.workLinks.length - visibleWorkLinksCount} restantes)
+              </button>
+            </div>
+          {/if}
         {/if}
       </section>
 
@@ -2407,6 +2432,17 @@
               </li>
             {/each}
           </ul>
+          {#if data.workLinks.length > visibleWorkLinksCount}
+            <div style="display:flex;justify-content:center;padding:12px 0;">
+              <button
+                type="button"
+                class="btn-outline-sm btn-touch"
+                onclick={() => (visibleWorkLinksCount += 40)}
+              >
+                Mostrar mais vínculos ({data.workLinks.length - visibleWorkLinksCount} restantes)
+              </button>
+            </div>
+          {/if}
         {/if}
       </details>
     </section>
@@ -2494,8 +2530,9 @@
         <div class="mock-banner-container">
           {#if previewPartnerReq.meta?.banner_id}
             <img
-              src="/media/{previewPartnerReq.meta.banner_id}"
+              src={resolveMediaResizeUrl(previewPartnerReq.meta.banner_id, 650)}
               alt="Banner {previewPartnerReq.scan_name}"
+              decoding="async"
               class="mock-banner-img"
             />
           {:else}
@@ -2510,8 +2547,9 @@
           <div class="mock-logo-wrapper">
             {#if previewPartnerReq.meta?.logo_id}
               <img
-                src="/media/{previewPartnerReq.meta.logo_id}"
+                src={resolveMediaResizeUrl(previewPartnerReq.meta.logo_id, 96)}
                 alt="Logo {previewPartnerReq.scan_name}"
+                decoding="async"
                 class="mock-logo-img"
               />
             {:else}

@@ -111,13 +111,22 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
     vi.setSystemTime(new Date('2026-11-29T03:00:00Z'));
   });
 
-  it('uses event-invalidated 60s safety-ceiling cache, never edge-caches stale HTML, deduplicates concurrent traffic, and invalidates immediately', async () => {
+  it('serves live fresh releases without temporal stale cache, deduplicates concurrent traffic via single-flight, and invalidates cleanly', async () => {
     let dbVersion = 1;
     let sqlQueries = 0;
+    let resolveFirstFlight!: (v: any) => void;
+    let firstCall = true;
     mocks.fetchPaginatedReleasesFromPostgres.mockImplementation(async () => {
       sqlQueries += 1;
+      const version = dbVersion;
+      if (firstCall) {
+        firstCall = false;
+        return new Promise((resolve) => {
+          resolveFirstFlight = resolve;
+        });
+      }
       return {
-        releases: [{ workId: 'w1', workSlug: `obra-v${dbVersion}`, workTitle: 'Obra', chapters: [] }],
+        releases: [{ workId: 'w1', workSlug: `obra-v${version}`, workTitle: 'Obra', chapters: [] }],
         totalWorks: 100,
         totalPages: 5,
         currentPage: 1,
@@ -132,29 +141,31 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
       setHeaders: (h: Record<string, string>) => headersLog.push(h)
     });
 
-    // 10 concurrent visitors trigger only 1 DB query via single-flight
-    const burst = await Promise.all(Array.from({ length: 10 }, () => loadLancamentos(makeEvent())));
+    // 10 concurrent visitors share 1 in-flight DB query (zero stampede)
+    const burstPromise = Promise.all(Array.from({ length: 10 }, () => loadLancamentos(makeEvent())));
+    await Promise.resolve();
+    resolveFirstFlight({
+      releases: [{ workId: 'w1', workSlug: 'obra-v1', workTitle: 'Obra', chapters: [] }],
+      totalWorks: 100,
+      totalPages: 5,
+      currentPage: 1,
+      pageSize: 24
+    });
+    const burst = await burstPromise;
     expect(sqlQueries).toBe(1);
     expect(burst[0].releases[0].workSlug).toBe('obra-v1');
     expect(headersLog[0]['cache-control']).toBe('private, no-cache, max-age=0, must-revalidate');
-    // Passes cacheTtlMs=0 to avoid double-stacking inner 15s LKG TTL on top of lancamentosCache
     expect(mocks.fetchPaginatedReleasesFromPostgres).toHaveBeenCalledWith(1, 24, 4, {}, null, 0);
+    expect(LANCAMENTOS_PAGE1_TTL_MS).toBe(0);
 
-    // Within safety TTL window before explicit event arrives: served from RAM single-flight cache
+    // Subsequent sequential request immediately reads live updated data without waiting 60s
     dbVersion = 2;
-    vi.advanceTimersByTime(LANCAMENTOS_PAGE1_TTL_MS - 500);
-    const stillCached = await loadLancamentos(makeEvent());
-    expect(stillCached.releases[0].workSlug).toBe('obra-v1');
-    expect(sqlQueries).toBe(1);
-
-    vi.advanceTimersByTime(600);
-    const refreshed = await loadLancamentos(makeEvent());
-    expect(refreshed.releases[0].workSlug).toBe('obra-v2');
+    const liveNext = await loadLancamentos(makeEvent());
+    expect(liveNext.releases[0].workSlug).toBe('obra-v2');
     expect(sqlQueries).toBe(2);
 
-    // Explicit publication invalidation takes effect immediately
-    dbVersion = 3;
     invalidateLancamentosCache();
+    dbVersion = 3;
     const invalidated = await loadLancamentos(makeEvent());
     expect(invalidated.releases[0].workSlug).toBe('obra-v3');
     expect(sqlQueries).toBe(3);

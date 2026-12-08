@@ -40,8 +40,6 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
     }
   }
 
-  const isProbe = limit === 1 && !cursorTime && !cursorId && !kind && !mode;
-  const probeTtlMs = 300_000;
   const cacheKey = mode
     ? JSON.stringify([limit, cursorTime, cursorId, kind, mode])
     : JSON.stringify([limit, cursorTime, cursorId, kind]);
@@ -52,7 +50,7 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
       mode
         ? fetchRecentReleaseTimelineFromPostgres(limit, cursorTime, cursorId, platform?.env, kind, mode)
         : fetchRecentReleaseTimelineFromPostgres(limit, cursorTime, cursorId, platform?.env, kind),
-    isProbe ? probeTtlMs : RELEASES_API_CACHE_TTL_MS
+    RELEASES_API_CACHE_TTL_MS
   )) as any[];
 
   const releasesMap = new Map();
@@ -95,21 +93,10 @@ export const GET = async ({ url, locals, cookies, platform, setHeaders }: any) =
   const rtState = getReleaseRealtimeState(cacheMode);
 
   if (setHeaders) {
-    setHeaders(
-      mode === 'ADULT'
-        ? {
-            'cache-control': 'private, no-cache, no-store, must-revalidate',
-            vary: 'Cookie, Authorization'
-          }
-        : isProbe
-          ? {
-              'cache-control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600'
-            }
-          : {
-              'cache-control': 'private, no-cache, max-age=0, must-revalidate',
-              vary: 'Cookie, Authorization, Accept'
-            }
-    );
+    setHeaders({
+      'cache-control': 'private, no-cache, no-store, must-revalidate',
+      vary: mode === 'ADULT' ? 'Cookie, Authorization' : 'Cookie, Authorization, Accept'
+    });
   }
 
   return json({

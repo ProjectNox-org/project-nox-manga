@@ -27,7 +27,7 @@ describe('admin dashboard evidence and request coalescing', () => {
     };
   }
 
-  it('coalesces simultaneous loads and caches a successful snapshot for the same user', async () => {
+  it('coalesces simultaneous loads via single-flight while keeping sequential refreshes live', async () => {
     vi.resetModules();
     mocks.executePostgresSql.mockImplementation(async (sql: string) => {
       if (sql.includes('public.works')) return { rows: [{ cnt: 7 }] };
@@ -41,8 +41,8 @@ describe('admin dashboard evidence and request coalescing', () => {
     expect(a.works).toBe(7);
     const firstCallCount = mocks.executePostgresSql.mock.calls.length;
     await load(ctx as any);
-    // Cached, no extra SQL calls
-    expect(mocks.executePostgresSql.mock.calls.length).toBe(firstCallCount);
+    // Sequential navigation reloads live metrics rather than returning stale cached counts
+    expect(mocks.executePostgresSql.mock.calls.length).toBe(firstCallCount * 2);
   });
 
   it('does not expose a cached staff snapshot to an unauthorized user', async () => {

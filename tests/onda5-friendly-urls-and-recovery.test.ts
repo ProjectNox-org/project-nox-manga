@@ -54,13 +54,13 @@ describe('Onda 5 — URLs amigáveis do admin', () => {
     vi.doMock('$lib/server/postgres', () => ({ executePostgresSql: sqlMock }));
     const { resolveAdminWork, resolveAdminChapter } = await import('../src/lib/server/admin-urls');
 
-    // Reserved routes /nova and /novo
+    // Reserved routes /nova and /novo skip unnecessary full chapter queries
     const nw = await resolveAdminWork('nova', '', undefined);
     expect(nw).toEqual({ isNew: true, work: null });
 
-    sqlMock.mockResolvedValueOnce({ rows: [] });
     const nc = await resolveAdminChapter({ id: '72f7ab78-8f4d-428e-9404-4826390fd223', slug: 'obra-x' }, 'novo', '', undefined);
     expect(nc.isNew).toBe(true);
+    expect(sqlMock).not.toHaveBeenCalled();
 
     // UUID access redirects 302 to friendly slug preserving query string
     sqlMock.mockResolvedValueOnce({

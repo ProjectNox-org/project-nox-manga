@@ -45,7 +45,7 @@
     mode?: HomeMode;
   };
 
-  let { releases = [], loadError = false, isStale = false, mode = 'NORMAL' }: Props = $props();
+  let { releases = [], loadError = false, mode = 'NORMAL' }: Props = $props();
 
   let streamedReleases = $state<ReleaseItem[] | null>(null);
   $effect(() => {
@@ -62,7 +62,7 @@
       mode: activeMode,
       getCurrentTopTimestamp: () => currentReleases[0]?.latestPublishedAt || null,
       onRefreshNeeded: async () => {
-        const res = await fetch(`/api/releases?mode=${encodeURIComponent(activeMode)}&limit=18`, {
+        const res = await fetch(`/api/releases?mode=${encodeURIComponent(activeMode)}&limit=18&_ts=${Date.now()}`, {
           cache: 'no-store',
           credentials: 'same-origin'
         });
@@ -117,13 +117,6 @@
       </a>
     </div>
   </div>
-
-  {#if isStale}
-    <div class="stale-notice">
-      <RefreshCw size={14} />
-      <span>Exibindo lançamentos em cache temporário. Atualizando dados...</span>
-    </div>
-  {/if}
 
   {#if currentReleases.length > 0}
     <div class="releases-grid">
@@ -299,19 +292,6 @@
 
   .view-all-link:hover {
     color: #a78bfa;
-  }
-
-  .stale-notice {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.55rem 1rem;
-    border-radius: 8px;
-    background: rgba(124, 58, 237, 0.1);
-    border: 1px solid rgba(139, 92, 246, 0.25);
-    color: #c4b5fd;
-    font-size: 0.82rem;
-    margin-bottom: 1.25rem;
   }
 
   /* Grid Feed: 3 columns on desktop, 2 on tablet, 1 on mobile */

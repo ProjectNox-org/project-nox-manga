@@ -28,7 +28,8 @@ import {
 const REPORTS_PAGE = 100;
 const MODERATION_TARGETS = ['COMMENT', 'USER'];
 
-export const load: PageServerLoad = async ({ locals, url, platform }) => {
+export const load: PageServerLoad = async ({ locals, url, platform, depends }) => {
+  depends?.('admin:tickets');
   if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE', 'GERENTE'].includes(locals.role || '')) {
     throw redirect(303, '/entrar?redirect=/admin/tickets');
   }
@@ -82,291 +83,366 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
     adminTicketsCache,
     adminTicketsFlights,
     cacheKey,
-    15_000,
+    0,
     async () => {
-      // 1. Content Reports Query (Work & Chapter issues — only fetched when tab === 'relatorios')
-      let rawReports: any[] = [];
-      let reportsNextCursor: string | null = null;
-      if (activeTab === 'relatorios') {
-        let query = `
-          SELECT 
-            r.id, r.target_type, r.work_id, r.chapter_id, r.reason, r.details, r.status,
-            r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
-            r.created_at, r.updated_at, COALESCE(to_jsonb(r)->>'priority', 'NORMAL') AS priority,
-            to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
-            CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
-            CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
-            CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
-            CASE WHEN w.id IS NOT NULL THEN json_build_object('id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id) ELSE NULL END AS work,
-            CASE WHEN ch.id IS NOT NULL THEN json_build_object('id', ch.id, 'number', ch.number, 'display_number', ch.display_number, 'title', ch.title, 'work_id', ch.work_id, 'works', CASE WHEN w2.id IS NOT NULL THEN json_build_object('id', w2.id, 'title', w2.title, 'slug', w2.slug, 'cover_id', w2.cover_id) ELSE NULL END) ELSE NULL END AS chapter
-          FROM public.reports r
-          LEFT JOIN public.members rep ON rep.id = r.reporter_id
-          LEFT JOIN public.members ass ON ass.id = r.assigned_to
-          LEFT JOIN public.members res ON res.id = r.resolved_by
-          LEFT JOIN public.works w ON w.id = r.work_id
-          LEFT JOIN public.chapters ch ON ch.id = r.chapter_id
-          LEFT JOIN public.works w2 ON w2.id = ch.work_id
-          WHERE true
-        `;
-        const params: any[] = [];
-        query += reportFilterSql(params, statusFilter, typeFilter, searchQuery);
-        if (cursor) {
-          params.push(cursor.at, cursor.id);
-          query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
-        }
-        params.push(REPORTS_PAGE + 1);
-        query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
-        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
-        rawReports = res.rows.slice(0, REPORTS_PAGE);
-        const last = rawReports[rawReports.length - 1];
-        reportsNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
-      }
+      const countsPromise = executePostgresSql(
+        `SELECT
+           (SELECT json_build_object(
+             'c_novo', count(*) FILTER (WHERE (target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER')) AND status = 'NOVO')::int,
+             'c_analise', count(*) FILTER (WHERE (target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER')) AND status = 'EM_ANALISE')::int,
+             'c_resolvido', count(*) FILTER (WHERE (target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER')) AND status = 'RESOLVIDO')::int,
+             'c_rejeitado', count(*) FILTER (WHERE (target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER')) AND status = 'REJEITADO')::int,
+             'c_all', count(*) FILTER (WHERE target_type IS NULL OR target_type NOT IN ('COMMENT', 'USER'))::int,
+             'm_novo', count(*) FILTER (WHERE target_type IN ('COMMENT', 'USER') AND status = 'NOVO')::int,
+             'm_analise', count(*) FILTER (WHERE target_type IN ('COMMENT', 'USER') AND status = 'EM_ANALISE')::int,
+             'm_resolvido', count(*) FILTER (WHERE target_type IN ('COMMENT', 'USER') AND status = 'RESOLVIDO')::int,
+             'm_rejeitado', count(*) FILTER (WHERE target_type IN ('COMMENT', 'USER') AND status = 'REJEITADO')::int,
+             'm_all', count(*) FILTER (WHERE target_type IN ('COMMENT', 'USER'))::int
+           ) FROM public.reports WHERE deleted_at IS NULL) AS reports_counts,
+           CASE WHEN $1::boolean THEN (
+             SELECT json_build_object(
+               'pending', count(*) FILTER (WHERE status = 'PENDING' AND assigned_to IS NULL)::int,
+               'em_analise', count(*) FILTER (WHERE status = 'PENDING' AND assigned_to IS NOT NULL)::int,
+               'approved', count(*) FILTER (WHERE status = 'APPROVED')::int,
+               'rejected', count(*) FILTER (WHERE status = 'REJECTED')::int,
+               'all', count(*)::int
+             ) FROM public.scan_partner_requests WHERE deleted_at IS NULL
+           ) ELSE NULL END AS partner_counts,
+           CASE WHEN $2::boolean THEN (
+             SELECT json_build_object(
+               'pending', count(*) FILTER (WHERE status = 'PENDING')::int,
+               'approved', count(*) FILTER (WHERE status = 'APPROVED')::int,
+               'rejected', count(*) FILTER (WHERE status = 'REJECTED')::int,
+               'cancelled', count(*) FILTER (WHERE status = 'CANCELLED')::int,
+               'all', count(*)::int
+             ) FROM public.scan_project_requests
+           ) ELSE NULL END AS work_req_counts;`,
+        [isAdmin, isSiteManager],
+        platform?.env
+      ).catch(failed);
 
-      // 2. Scan Partner Requests Query (ADMIN ONLY — only fetched when tab === 'scans')
-      let rawScans: any[] = [];
-      if (isAdmin && activeTab === 'scans') {
-        let query = `
-          SELECT 
-            p.*,
-            CASE WHEN m.id IS NOT NULL THEN json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name, 'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop) ELSE NULL END AS applicant,
-            CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assignee,
-            CASE WHEN rev.id IS NOT NULL THEN json_build_object('id', rev.id, 'username', rev.username, 'display_name', rev.display_name, 'avatar_id', rev.avatar_id, 'avatar_crop', rev.avatar_crop) ELSE NULL END AS reviewer
-          FROM public.scan_partner_requests p
-          LEFT JOIN public.members m ON m.id = p.user_id
-          LEFT JOIN public.members ass ON ass.id = p.assigned_to
-          LEFT JOIN public.members rev ON rev.id = p.reviewed_by
-          WHERE p.deleted_at IS NULL
-        `;
-        const params: any[] = [];
-        if (statusFilter !== 'ALL') {
-          if (statusFilter === 'PENDING') {
-            query += ` AND p.status = 'PENDING' AND p.assigned_to IS NULL`;
-          } else if (statusFilter === 'EM_ANALISE') {
-            query += ` AND p.status = 'PENDING' AND p.assigned_to IS NOT NULL`;
-          } else {
-            params.push(statusFilter);
-            query += ` AND p.status = $${params.length}`;
+      // Build active tab query promise(s)
+      const loadActiveTab = async () => {
+        if (activeTab === 'relatorios') {
+          let query = `
+            SELECT 
+              r.id, r.target_type, r.work_id, r.chapter_id, r.reason, r.details, r.status,
+              r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
+              r.created_at, r.updated_at, COALESCE(to_jsonb(r)->>'priority', 'NORMAL') AS priority,
+              to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
+              CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
+              CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
+              CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
+              CASE WHEN w.id IS NOT NULL THEN json_build_object('id', w.id, 'title', w.title, 'slug', w.slug, 'cover_id', w.cover_id) ELSE NULL END AS work,
+              CASE WHEN ch.id IS NOT NULL THEN json_build_object('id', ch.id, 'number', ch.number, 'display_number', ch.display_number, 'title', ch.title, 'work_id', ch.work_id, 'works', CASE WHEN w2.id IS NOT NULL THEN json_build_object('id', w2.id, 'title', w2.title, 'slug', w2.slug, 'cover_id', w2.cover_id) ELSE NULL END) ELSE NULL END AS chapter
+            FROM public.reports r
+            LEFT JOIN public.members rep ON rep.id = r.reporter_id
+            LEFT JOIN public.members ass ON ass.id = r.assigned_to
+            LEFT JOIN public.members res ON res.id = r.resolved_by
+            LEFT JOIN public.works w ON w.id = r.work_id
+            LEFT JOIN public.chapters ch ON ch.id = r.chapter_id
+            LEFT JOIN public.works w2 ON w2.id = ch.work_id
+            WHERE true
+          `;
+          const params: any[] = [];
+          query += reportFilterSql(params, statusFilter, typeFilter, searchQuery);
+          if (cursor) {
+            params.push(cursor.at, cursor.id);
+            query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
           }
+          params.push(REPORTS_PAGE + 1);
+          query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
+          const res = await executePostgresSql(query, params, platform?.env).catch(failed);
+          const rows = res.rows.slice(0, REPORTS_PAGE);
+          const last = rows[rows.length - 1];
+          return {
+            rawReports: rows,
+            reportsNextCursor: res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null,
+            rawScans: [] as any[],
+            rawModeration: [] as any[],
+            moderationNextCursor: null as string | null,
+            rawWorkRequests: [] as any[],
+            workLinks: [] as any[],
+            workLinkHistory: [] as any[]
+          };
         }
-        query += ` ORDER BY p.created_at DESC LIMIT 100;`;
-        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
-        rawScans = res.rows;
-      }
 
-      // 3. Moderation Reports Query (Comment & User issues, ADMIN/MODERATOR — only fetched when tab === 'moderacao')
-      let rawModeration: any[] = [];
-      let moderationNextCursor: string | null = null;
-      if (canModerate && activeTab === 'moderacao') {
-        let query = `
-          SELECT 
-            r.id, r.target_type, r.work_id, r.chapter_id, r.comment_id, r.reason, r.details, r.status,
-            r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
-            r.created_at, r.updated_at,
-            to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
-            CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
-            CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
-            CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
-            CASE WHEN tu.id IS NOT NULL THEN json_build_object('id', tu.id, 'username', tu.username, 'display_name', tu.display_name, 'avatar_id', tu.avatar_id, 'avatar_crop', tu.avatar_crop) ELSE NULL END AS target_user,
-            CASE WHEN c.id IS NOT NULL THEN json_build_object(
-              'id', c.id, 'body', c.body, 'user_id', c.user_id, 'parent_id', c.parent_id, 'removed', c.removed, 'deleted', c.deleted, 'created_at', c.created_at,
-              'author', CASE WHEN ca.id IS NOT NULL THEN json_build_object('id', ca.id, 'username', ca.username, 'display_name', ca.display_name, 'avatar_id', ca.avatar_id, 'avatar_crop', ca.avatar_crop) ELSE NULL END,
-              'work', CASE WHEN cw.id IS NOT NULL THEN json_build_object('id', cw.id, 'title', cw.title, 'slug', cw.slug) ELSE NULL END,
-              'chapter', CASE WHEN cch.id IS NOT NULL THEN json_build_object('id', cch.id, 'number', cch.number, 'display_number', cch.display_number, 'title', cch.title, 'works', CASE WHEN cchw.id IS NOT NULL THEN json_build_object('id', cchw.id, 'title', cchw.title, 'slug', cchw.slug) ELSE NULL END) ELSE NULL END
-            ) ELSE NULL END AS comment
-          FROM public.reports r
-          LEFT JOIN public.members rep ON rep.id = r.reporter_id
-          LEFT JOIN public.members ass ON ass.id = r.assigned_to
-          LEFT JOIN public.members res ON res.id = r.resolved_by
-          LEFT JOIN public.members tu ON tu.id = r.target_user_id
-          LEFT JOIN public.comments c ON c.id = r.comment_id
-          LEFT JOIN public.members ca ON ca.id = c.user_id
-          LEFT JOIN public.works cw ON cw.id = c.work_id
-          LEFT JOIN public.chapters cch ON cch.id = c.chapter_id
-          LEFT JOIN public.works cchw ON cchw.id = cch.work_id
-          WHERE r.deleted_at IS NULL AND r.target_type IN ('COMMENT', 'USER')
-        `;
-        const params: any[] = [];
-        if (statusFilter !== 'ALL') {
-          params.push(statusFilter);
-          query += ` AND r.status = $${params.length}`;
+        if (isAdmin && activeTab === 'scans') {
+          let query = `
+            SELECT 
+              p.*,
+              CASE WHEN m.id IS NOT NULL THEN json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name, 'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop) ELSE NULL END AS applicant,
+              CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assignee,
+              CASE WHEN rev.id IS NOT NULL THEN json_build_object('id', rev.id, 'username', rev.username, 'display_name', rev.display_name, 'avatar_id', rev.avatar_id, 'avatar_crop', rev.avatar_crop) ELSE NULL END AS reviewer
+            FROM public.scan_partner_requests p
+            LEFT JOIN public.members m ON m.id = p.user_id
+            LEFT JOIN public.members ass ON ass.id = p.assigned_to
+            LEFT JOIN public.members rev ON rev.id = p.reviewed_by
+            WHERE p.deleted_at IS NULL
+          `;
+          const params: any[] = [];
+          if (statusFilter !== 'ALL') {
+            if (statusFilter === 'PENDING') {
+              query += ` AND p.status = 'PENDING' AND p.assigned_to IS NULL`;
+            } else if (statusFilter === 'EM_ANALISE') {
+              query += ` AND p.status = 'PENDING' AND p.assigned_to IS NOT NULL`;
+            } else {
+              params.push(statusFilter);
+              query += ` AND p.status = $${params.length}`;
+            }
+          }
+          query += ` ORDER BY p.created_at DESC LIMIT 100;`;
+          const res = await executePostgresSql(query, params, platform?.env).catch(failed);
+          return {
+            rawReports: [] as any[],
+            reportsNextCursor: null as string | null,
+            rawScans: res.rows,
+            rawModeration: [] as any[],
+            moderationNextCursor: null as string | null,
+            rawWorkRequests: [] as any[],
+            workLinks: [] as any[],
+            workLinkHistory: [] as any[]
+          };
         }
-        if (MODERATION_TARGETS.includes(typeFilter)) {
-          params.push(typeFilter);
-          query += ` AND r.target_type = $${params.length}`;
-        }
-        if (searchQuery && UUID_RE.test(searchQuery)) {
-          params.push(searchQuery);
-          query += ` AND (r.id = $${params.length}::uuid OR r.comment_id = $${params.length}::uuid OR r.target_user_id = $${params.length}::uuid)`;
-        } else if (searchQuery) {
-          // Reason, comment text and the reported person's name; never the reporter's.
-          params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
-          const n = params.length;
-          query += ` AND (r.reason ILIKE $${n} OR r.details ILIKE $${n} OR c.body ILIKE $${n} OR tu.username ILIKE $${n} OR ca.username ILIKE $${n})`;
-        }
-        if (cursor) {
-          params.push(cursor.at, cursor.id);
-          query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
-        }
-        params.push(REPORTS_PAGE + 1);
-        query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
-        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
-        rawModeration = res.rows.slice(0, REPORTS_PAGE);
-        const last = rawModeration[rawModeration.length - 1];
-        moderationNextCursor = res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null;
-      }
 
-      // 4. Scan Work Requests Query (SITE MANAGERS: ADMIN OR GERENTE — only fetched when tab === 'obras')
-      let rawWorkRequests: any[] = [];
-      let workLinks: any[] = [];
-      let workLinkHistory: any[] = [];
-      if (isSiteManager && activeTab === 'obras') {
-        let query = `
-          SELECT 
-            r.id, r.scan_id, r.work_id, r.user_id, r.message, r.status,
-            r.reviewed_by, r.reviewed_at, r.rejection_reason, r.created_at,
-            jsonb_build_object(
-              'id', s.id,
-              'name', s.name,
-              'slug', s.slug,
-              'logo_id', s.logo_id,
-              'is_official', s.is_official
-            ) AS scan,
-            jsonb_build_object(
-              'id', w.id,
-              'title', w.title,
-              'slug', w.slug,
-              'cover_id', w.cover_id,
-              'kind', w.kind,
-              'status', w.status,
-              'author', w.author
-            ) AS work,
-            jsonb_build_object(
-              'id', m.id,
-              'username', m.username,
-              'display_name', m.display_name,
-              'avatar_id', m.avatar_id,
-              'avatar_crop', m.avatar_crop
-            ) AS requester,
-            (
-              SELECT sm.role FROM public.scan_members sm
-              WHERE sm.scan_id = r.scan_id AND sm.user_id = r.user_id
-              LIMIT 1
-            ) AS requester_role,
-            CASE WHEN rev.id IS NOT NULL THEN jsonb_build_object(
-              'id', rev.id,
-              'username', rev.username,
-              'display_name', rev.display_name,
-              'avatar_id', rev.avatar_id,
-              'avatar_crop', rev.avatar_crop
-            ) ELSE NULL END AS reviewer,
-            COALESCE((
-              SELECT jsonb_agg(jsonb_build_object(
-                'id', es.id,
-                'name', es.name,
-                'slug', es.slug,
-                'is_primary', ews.is_primary,
-                'status', ews.status
-              ))
-              FROM public.work_scans ews
-              JOIN public.scans es ON es.id = ews.scan_id
-              WHERE ews.work_id = r.work_id
-            ), '[]'::jsonb) AS existing_work_scans
-          FROM public.scan_project_requests r
-          JOIN public.scans s ON s.id = r.scan_id
-          JOIN public.works w ON w.id = r.work_id
-          JOIN public.members m ON m.id = r.user_id
-          LEFT JOIN public.members rev ON rev.id = r.reviewed_by
-          WHERE 1=1
-        `;
-        const params: any[] = [];
-        if (statusFilter === 'FINALIZADOS') {
-          query += ` AND r.status IN ('APPROVED', 'REJECTED', 'CANCELLED')`;
-        } else if (statusFilter !== 'ALL') {
-          params.push(statusFilter);
-          query += ` AND r.status = $${params.length}`;
+        if (canModerate && activeTab === 'moderacao') {
+          let query = `
+            SELECT 
+              r.id, r.target_type, r.work_id, r.chapter_id, r.comment_id, r.reason, r.details, r.status,
+              r.resolution_notes, r.assigned_to, r.assigned_at, r.resolved_by, r.resolved_at,
+              r.created_at, r.updated_at,
+              to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
+              CASE WHEN rep.id IS NOT NULL THEN json_build_object('id', rep.id, 'username', rep.username, 'display_name', rep.display_name, 'avatar_id', rep.avatar_id, 'avatar_crop', rep.avatar_crop) ELSE NULL END AS reporter,
+              CASE WHEN ass.id IS NOT NULL THEN json_build_object('id', ass.id, 'username', ass.username, 'display_name', ass.display_name, 'avatar_id', ass.avatar_id, 'avatar_crop', ass.avatar_crop) ELSE NULL END AS assigned,
+              CASE WHEN res.id IS NOT NULL THEN json_build_object('id', res.id, 'username', res.username, 'display_name', res.display_name, 'avatar_id', res.avatar_id, 'avatar_crop', res.avatar_crop) ELSE NULL END AS resolver,
+              CASE WHEN tu.id IS NOT NULL THEN json_build_object('id', tu.id, 'username', tu.username, 'display_name', tu.display_name, 'avatar_id', tu.avatar_id, 'avatar_crop', tu.avatar_crop) ELSE NULL END AS target_user,
+              CASE WHEN c.id IS NOT NULL THEN json_build_object(
+                'id', c.id, 'body', c.body, 'user_id', c.user_id, 'parent_id', c.parent_id, 'removed', c.removed, 'deleted', c.deleted, 'created_at', c.created_at,
+                'author', CASE WHEN ca.id IS NOT NULL THEN json_build_object('id', ca.id, 'username', ca.username, 'display_name', ca.display_name, 'avatar_id', ca.avatar_id, 'avatar_crop', ca.avatar_crop) ELSE NULL END,
+                'work', CASE WHEN cw.id IS NOT NULL THEN json_build_object('id', cw.id, 'title', cw.title, 'slug', cw.slug) ELSE NULL END,
+                'chapter', CASE WHEN cch.id IS NOT NULL THEN json_build_object('id', cch.id, 'number', cch.number, 'display_number', cch.display_number, 'title', cch.title, 'works', CASE WHEN cchw.id IS NOT NULL THEN json_build_object('id', cchw.id, 'title', cchw.title, 'slug', cchw.slug) ELSE NULL END) ELSE NULL END
+              ) ELSE NULL END AS comment
+            FROM public.reports r
+            LEFT JOIN public.members rep ON rep.id = r.reporter_id
+            LEFT JOIN public.members ass ON ass.id = r.assigned_to
+            LEFT JOIN public.members res ON res.id = r.resolved_by
+            LEFT JOIN public.members tu ON tu.id = r.target_user_id
+            LEFT JOIN public.comments c ON c.id = r.comment_id
+            LEFT JOIN public.members ca ON ca.id = c.user_id
+            LEFT JOIN public.works cw ON cw.id = c.work_id
+            LEFT JOIN public.chapters cch ON cch.id = c.chapter_id
+            LEFT JOIN public.works cchw ON cchw.id = cch.work_id
+            WHERE r.deleted_at IS NULL AND r.target_type IN ('COMMENT', 'USER')
+          `;
+          const params: any[] = [];
+          if (statusFilter !== 'ALL') {
+            params.push(statusFilter);
+            query += ` AND r.status = $${params.length}`;
+          }
+          if (MODERATION_TARGETS.includes(typeFilter)) {
+            params.push(typeFilter);
+            query += ` AND r.target_type = $${params.length}`;
+          }
+          if (searchQuery && UUID_RE.test(searchQuery)) {
+            params.push(searchQuery);
+            query += ` AND (r.id = $${params.length}::uuid OR r.comment_id = $${params.length}::uuid OR r.target_user_id = $${params.length}::uuid)`;
+          } else if (searchQuery) {
+            // Reason, comment text and the reported person's name; never the reporter's.
+            params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+            const n = params.length;
+            query += ` AND (r.reason ILIKE $${n} OR r.details ILIKE $${n} OR c.body ILIKE $${n} OR tu.username ILIKE $${n} OR ca.username ILIKE $${n})`;
+          }
+          if (cursor) {
+            params.push(cursor.at, cursor.id);
+            query += ` AND (r.created_at, r.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`;
+          }
+          params.push(REPORTS_PAGE + 1);
+          query += ` ORDER BY r.created_at DESC, r.id DESC LIMIT $${params.length};`;
+          const res = await executePostgresSql(query, params, platform?.env).catch(failed);
+          const rows = res.rows.slice(0, REPORTS_PAGE);
+          const last = rows[rows.length - 1];
+          return {
+            rawReports: [] as any[],
+            reportsNextCursor: null as string | null,
+            rawScans: [] as any[],
+            rawModeration: rows,
+            moderationNextCursor: res.rows.length > REPORTS_PAGE && last ? `${last.cursor_at}|${last.id}` : null,
+            rawWorkRequests: [] as any[],
+            workLinks: [] as any[],
+            workLinkHistory: [] as any[]
+          };
         }
-        if (searchQuery) {
-          params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
-          query += ` AND (s.name ILIKE $${params.length} OR w.title ILIKE $${params.length} OR m.username ILIKE $${params.length} OR m.display_name ILIKE $${params.length})`;
+
+        if (isSiteManager && activeTab === 'obras') {
+          let query = `
+            SELECT 
+              r.id, r.scan_id, r.work_id, r.user_id, r.message, r.status,
+              r.reviewed_by, r.reviewed_at, r.rejection_reason, r.created_at,
+              jsonb_build_object(
+                'id', s.id,
+                'name', s.name,
+                'slug', s.slug,
+                'logo_id', s.logo_id,
+                'is_official', s.is_official
+              ) AS scan,
+              jsonb_build_object(
+                'id', w.id,
+                'title', w.title,
+                'slug', w.slug,
+                'cover_id', w.cover_id,
+                'kind', w.kind,
+                'status', w.status,
+                'author', w.author
+              ) AS work,
+              jsonb_build_object(
+                'id', m.id,
+                'username', m.username,
+                'display_name', m.display_name,
+                'avatar_id', m.avatar_id,
+                'avatar_crop', m.avatar_crop
+              ) AS requester,
+              (
+                SELECT sm.role FROM public.scan_members sm
+                WHERE sm.scan_id = r.scan_id AND sm.user_id = r.user_id
+                LIMIT 1
+              ) AS requester_role,
+              CASE WHEN rev.id IS NOT NULL THEN jsonb_build_object(
+                'id', rev.id,
+                'username', rev.username,
+                'display_name', rev.display_name,
+                'avatar_id', rev.avatar_id,
+                'avatar_crop', rev.avatar_crop
+              ) ELSE NULL END AS reviewer,
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                  'id', es.id,
+                  'name', es.name,
+                  'slug', es.slug,
+                  'is_primary', ews.is_primary,
+                  'status', ews.status
+                ))
+                FROM public.work_scans ews
+                JOIN public.scans es ON es.id = ews.scan_id
+                WHERE ews.work_id = r.work_id
+              ), '[]'::jsonb) AS existing_work_scans
+            FROM public.scan_project_requests r
+            JOIN public.scans s ON s.id = r.scan_id
+            JOIN public.works w ON w.id = r.work_id
+            JOIN public.members m ON m.id = r.user_id
+            LEFT JOIN public.members rev ON rev.id = r.reviewed_by
+            WHERE 1=1
+          `;
+          const params: any[] = [];
+          if (statusFilter === 'FINALIZADOS') {
+            query += ` AND r.status IN ('APPROVED', 'REJECTED', 'CANCELLED')`;
+          } else if (statusFilter !== 'ALL') {
+            params.push(statusFilter);
+            query += ` AND r.status = $${params.length}`;
+          }
+          if (searchQuery) {
+            params.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+            query += ` AND (s.name ILIKE $${params.length} OR w.title ILIKE $${params.length} OR m.username ILIKE $${params.length} OR m.display_name ILIKE $${params.length})`;
+          }
+          query += ` ORDER BY r.created_at DESC LIMIT 100;`;
+
+          const linkParams: any[] = [];
+          let linkWhere = '';
+          if (searchQuery) {
+            linkParams.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
+            linkWhere = ` WHERE s.name ILIKE $1 OR w.title ILIKE $1`;
+          }
+
+          const [reqsRes, linksRes, histRes] = await Promise.all([
+            executePostgresSql(query, params, platform?.env).catch(failed),
+            executePostgresSql(
+              `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, ws.created_at, w.title AS work_title, w.slug AS work_slug, s.name AS scan_name, s.slug AS scan_slug
+                 FROM public.work_scans ws JOIN public.works w ON w.id = ws.work_id JOIN public.scans s ON s.id = ws.scan_id${linkWhere}
+                ORDER BY w.title, ws.is_primary DESC, s.name LIMIT 200`,
+              linkParams, platform?.env
+            ).catch(failed),
+            executePostgresSql(
+              `SELECT a.id, a.action, a.created_at, a.metadata, w.title AS work_title, s.name AS scan_name, m.username AS actor_username
+                 FROM public.audit_log a
+                 LEFT JOIN public.works w ON w.id = CASE WHEN (a.metadata->>'work_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (a.metadata->>'work_id')::uuid END
+                 LEFT JOIN public.scans s ON s.id = CASE WHEN (a.metadata->>'scan_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (a.metadata->>'scan_id')::uuid END
+                 LEFT JOIN public.members m ON m.id = a.actor_id
+                WHERE a.action IN ('scan_project_request_approve', 'scan_project_request_reject', 'work_scan_revoke', 'work_scan_set_primary')
+                ORDER BY a.created_at DESC LIMIT 50`,
+              [], platform?.env
+            ).catch(failed)
+          ]);
+
+          return {
+            rawReports: [] as any[],
+            reportsNextCursor: null as string | null,
+            rawScans: [] as any[],
+            rawModeration: [] as any[],
+            moderationNextCursor: null as string | null,
+            rawWorkRequests: reqsRes.rows || [],
+            workLinks: linksRes.rows || [],
+            workLinkHistory: histRes.rows || []
+          };
         }
-        query += ` ORDER BY r.created_at DESC LIMIT 100;`;
-        const res = await executePostgresSql(query, params, platform?.env).catch(failed);
-        rawWorkRequests = res.rows || [];
 
-        // Current links (what revoke / set responsible act on) and the latest link decisions as history.
-        const linkParams: any[] = [];
-        let linkWhere = '';
-        if (searchQuery) {
-          linkParams.push(`%${searchQuery.replace(/[\\%_]/g, (c) => '\\' + c)}%`);
-          linkWhere = ` WHERE s.name ILIKE $1 OR w.title ILIKE $1`;
-        }
-        const [linksRes, histRes] = await Promise.all([
-          executePostgresSql(
-            `SELECT ws.work_id, ws.scan_id, ws.is_primary, ws.status, ws.created_at, w.title AS work_title, w.slug AS work_slug, s.name AS scan_name, s.slug AS scan_slug
-               FROM public.work_scans ws JOIN public.works w ON w.id = ws.work_id JOIN public.scans s ON s.id = ws.scan_id${linkWhere}
-              ORDER BY w.title, ws.is_primary DESC, s.name LIMIT 200`,
-            linkParams, platform?.env
-          ).catch(failed),
-          executePostgresSql(
-            `SELECT a.id, a.action, a.created_at, a.metadata, w.title AS work_title, s.name AS scan_name, m.username AS actor_username
-               FROM public.audit_log a
-               LEFT JOIN public.works w ON w.id::text = a.metadata->>'work_id'
-               LEFT JOIN public.scans s ON s.id::text = a.metadata->>'scan_id'
-               LEFT JOIN public.members m ON m.id = a.actor_id
-              WHERE a.action IN ('scan_project_request_approve', 'scan_project_request_reject', 'work_scan_revoke', 'work_scan_set_primary')
-              ORDER BY a.created_at DESC LIMIT 50`,
-            [], platform?.env
-          ).catch(failed)
-        ]);
-        workLinks = linksRes.rows || [];
-        workLinkHistory = histRes.rows || [];
-      }
+        return {
+          rawReports: [] as any[],
+          reportsNextCursor: null as string | null,
+          rawScans: [] as any[],
+          rawModeration: [] as any[],
+          moderationNextCursor: null as string | null,
+          rawWorkRequests: [] as any[],
+          workLinks: [] as any[],
+          workLinkHistory: [] as any[]
+        };
+      };
 
-      // 5. Overall counts for badges and stats
-      const [allReportsRes, allScansRes, allWorkRequestsRes] = await Promise.all([
-        executePostgresSql(`SELECT id, status, target_type, assigned_to FROM public.reports WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed),
-        isAdmin ? executePostgresSql(`SELECT id, status, assigned_to FROM public.scan_partner_requests WHERE deleted_at IS NULL;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] }),
-        isSiteManager ? executePostgresSql(`SELECT id, status FROM public.scan_project_requests;`, [], platform?.env).catch(failed) : Promise.resolve({ rows: [] })
-      ]);
+      const [tabData, aggRes] = await Promise.all([loadActiveTab(), countsPromise]);
+      const {
+        rawReports,
+        reportsNextCursor,
+        rawScans,
+        rawModeration,
+        moderationNextCursor,
+        rawWorkRequests,
+        workLinks,
+        workLinkHistory
+      } = tabData;
 
-      const allReportsMeta = allReportsRes.rows || [];
-      const allScansMeta = allScansRes.rows || [];
-      const allWorkRequestsMeta = allWorkRequestsRes.rows || [];
-
-      // Categorize counts
-      const contentReportsList = allReportsMeta.filter((r: any) => !['COMMENT', 'USER'].includes(r.target_type));
-      const moderationReportsList = allReportsMeta.filter((r: any) => ['COMMENT', 'USER'].includes(r.target_type));
+      const aggRow = aggRes.rows?.[0] || {};
+      const rc = aggRow.reports_counts || {};
+      const pc = aggRow.partner_counts || {};
+      const wc = aggRow.work_req_counts || {};
 
       const contentStatusCounts = {
-        NOVO: contentReportsList.filter((r: any) => r.status === 'NOVO').length,
-        EM_ANALISE: contentReportsList.filter((r: any) => r.status === 'EM_ANALISE').length,
-        RESOLVIDO: contentReportsList.filter((r: any) => r.status === 'RESOLVIDO').length,
-        REJEITADO: contentReportsList.filter((r: any) => r.status === 'REJEITADO').length,
-        ALL: contentReportsList.length
+        NOVO: Number(rc.c_novo) || 0,
+        EM_ANALISE: Number(rc.c_analise) || 0,
+        RESOLVIDO: Number(rc.c_resolvido) || 0,
+        REJEITADO: Number(rc.c_rejeitado) || 0,
+        ALL: Number(rc.c_all) || 0
       };
 
       const partnerStatusCounts = {
-        PENDING: allScansMeta.filter((s: any) => s.status === 'PENDING' && !s.assigned_to).length,
-        EM_ANALISE: allScansMeta.filter((s: any) => s.status === 'PENDING' && Boolean(s.assigned_to)).length,
-        APPROVED: allScansMeta.filter((s: any) => s.status === 'APPROVED').length,
-        REJECTED: allScansMeta.filter((s: any) => s.status === 'REJECTED').length,
-        ALL: allScansMeta.length
+        PENDING: Number(pc.pending) || 0,
+        EM_ANALISE: Number(pc.em_analise) || 0,
+        APPROVED: Number(pc.approved) || 0,
+        REJECTED: Number(pc.rejected) || 0,
+        ALL: Number(pc.all) || 0
       };
 
       const moderationStatusCounts = {
-        NOVO: moderationReportsList.filter((r: any) => r.status === 'NOVO').length,
-        EM_ANALISE: moderationReportsList.filter((r: any) => r.status === 'EM_ANALISE').length,
-        RESOLVIDO: moderationReportsList.filter((r: any) => r.status === 'RESOLVIDO').length,
-        REJEITADO: moderationReportsList.filter((r: any) => r.status === 'REJEITADO').length,
-        ALL: moderationReportsList.length
+        NOVO: Number(rc.m_novo) || 0,
+        EM_ANALISE: Number(rc.m_analise) || 0,
+        RESOLVIDO: Number(rc.m_resolvido) || 0,
+        REJEITADO: Number(rc.m_rejeitado) || 0,
+        ALL: Number(rc.m_all) || 0
       };
 
       const workRequestStatusCounts = {
-        PENDING: allWorkRequestsMeta.filter((s: any) => s.status === 'PENDING').length,
-        APPROVED: allWorkRequestsMeta.filter((s: any) => s.status === 'APPROVED').length,
-        REJECTED: allWorkRequestsMeta.filter((s: any) => s.status === 'REJECTED').length,
-        CANCELLED: allWorkRequestsMeta.filter((s: any) => s.status === 'CANCELLED').length,
-        ALL: allWorkRequestsMeta.length
+        PENDING: Number(wc.pending) || 0,
+        APPROVED: Number(wc.approved) || 0,
+        REJECTED: Number(wc.rejected) || 0,
+        CANCELLED: Number(wc.cancelled) || 0,
+        ALL: Number(wc.all) || 0
       };
 
       // Enrich Content Reports with specific Work, Chapter, and Page context
@@ -489,43 +565,45 @@ export const load: PageServerLoad = async ({ locals, url, platform }) => {
         meta: parsePartnerRequestMeta(r.sample_links)
       }));
 
-      // Fetch parent comments for replies in moderation
+      // Fetch parent comments for replies and suspended status for moderation users in parallel
       const parentCommentIds = rawModeration
         .map((r: any) => r.comment?.parent_id)
         .filter((id: string | null | undefined): id is string => Boolean(id));
 
-      const parentCommentsMap = new Map<string, any>();
-      if (parentCommentIds.length > 0) {
-        const parentRes = await executePostgresSql(
-          `SELECT 
-             c.id, c.body, c.removed, c.created_at,
-             CASE WHEN m.id IS NOT NULL THEN json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name, 'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop) ELSE NULL END AS author
-           FROM public.comments c
-           LEFT JOIN public.members m ON m.id = c.user_id
-           WHERE c.id = ANY($1::uuid[]);`,
-          [parentCommentIds],
-          platform?.env
-        ).catch(failed);
-        for (const p of parentRes.rows) {
-          parentCommentsMap.set(p.id, p);
-        }
-      }
-
-      // Fetch suspended status for users involved in moderation
       const userIdsToCheck = rawModeration
         .map((r: any) => r.comment?.user_id || r.target_user?.id)
         .filter((id: string | null | undefined): id is string => Boolean(id));
 
+      const [parentRes, roleRes] = await Promise.all([
+        parentCommentIds.length > 0
+          ? executePostgresSql(
+              `SELECT 
+                 c.id, c.body, c.removed, c.created_at,
+                 CASE WHEN m.id IS NOT NULL THEN json_build_object('id', m.id, 'username', m.username, 'display_name', m.display_name, 'avatar_id', m.avatar_id, 'avatar_crop', m.avatar_crop) ELSE NULL END AS author
+               FROM public.comments c
+               LEFT JOIN public.members m ON m.id = c.user_id
+               WHERE c.id = ANY($1::uuid[]);`,
+              [parentCommentIds],
+              platform?.env
+            ).catch(failed)
+          : Promise.resolve({ rows: [] as any[] }),
+        userIdsToCheck.length > 0
+          ? executePostgresSql(
+              `SELECT user_id, suspended FROM public.access_roles WHERE user_id = ANY($1::uuid[]);`,
+              [userIdsToCheck],
+              platform?.env
+            ).catch(failed)
+          : Promise.resolve({ rows: [] as any[] })
+      ]);
+
+      const parentCommentsMap = new Map<string, any>();
+      for (const p of parentRes.rows) {
+        parentCommentsMap.set(p.id, p);
+      }
+
       const suspendedMap = new Map<string, boolean>();
-      if (userIdsToCheck.length > 0) {
-        const roleRes = await executePostgresSql(
-          `SELECT user_id, suspended FROM public.access_roles WHERE user_id = ANY($1::uuid[]);`,
-          [userIdsToCheck],
-          platform?.env
-        ).catch(failed);
-        for (const role of roleRes.rows) {
-          suspendedMap.set(role.user_id, Boolean(role.suspended));
-        }
+      for (const role of roleRes.rows) {
+        suspendedMap.set(role.user_id, Boolean(role.suspended));
       }
 
       // Enrich moderation reports

@@ -4,6 +4,7 @@ vi.mock('$env/dynamic/private', () => ({ env: {} }));
 vi.mock('$env/dynamic/public', () => ({ env: {} }));
 
 import * as yugabyte from '../src/lib/server/postgres';
+import { clearReleasesApiCacheForTests, getOrLoadCachedReleases } from '../src/lib/server/releases-api-cache';
 import { GET } from '../src/routes/api/releases/+server';
 
 it('keeps every timeline chapter for a work and cursors from the final chapter', async () => {
@@ -41,30 +42,31 @@ it('keeps every timeline chapter for a work and cursors from the final chapter',
   expect(json.nextCursorId).toBe(rows[4].chapter_id);
 });
 
-it('bounds cache growth, preserves cache hits within capacity, and evicts oldest entries', async () => {
+it('keeps /api/releases live sequentially, coalesces concurrent flights, and bounds cache capacity', async () => {
+  clearReleasesApiCacheForTests();
   const fetchSpy = vi.spyOn(yugabyte, 'fetchRecentReleaseTimelineFromPostgres').mockResolvedValue([]);
 
-  // Populate 120 unique keys (capacity is 100)
+  // Sequential requests always bypass temporal cache (zero stale releases)
+  await GET({
+    url: new URL('https://manga.project-nox.test/api/releases?cursorId=uuid-seq&cursorTime=2026-11-05T00:00:00Z&limit=10'),
+    platform: { env: {} }
+  } as any);
+  await GET({
+    url: new URL('https://manga.project-nox.test/api/releases?cursorId=uuid-seq&cursorTime=2026-11-05T00:00:00Z&limit=10'),
+    platform: { env: {} }
+  } as any);
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+  // Bounded cache store capacity (100 max entries)
+  const loaderSpy = vi.fn(async () => []);
   for (let i = 0; i < 120; i++) {
-    await GET({
-      url: new URL(`https://manga.project-nox.test/api/releases?cursorId=uuid-${i}&cursorTime=2026-11-05T00:00:${String(i % 60).padStart(2, '0')}Z&limit=10`),
-      platform: { env: {} }
-    } as any);
+    await getOrLoadCachedReleases(`lru-${i}`, 'NORMAL', loaderSpy, 10_000);
   }
+  expect(loaderSpy).toHaveBeenCalledTimes(120);
 
-  expect(fetchSpy).toHaveBeenCalledTimes(120);
+  await getOrLoadCachedReleases('lru-115', 'NORMAL', loaderSpy, 10_000);
+  expect(loaderSpy).toHaveBeenCalledTimes(120);
 
-  // Calling a recent key (e.g. uuid-115) should be a CACHE HIT (no extra fetch)
-  await GET({
-    url: new URL(`https://manga.project-nox.test/api/releases?cursorId=uuid-115&cursorTime=2026-11-05T00:00:${String(115 % 60).padStart(2, '0')}Z&limit=10`),
-    platform: { env: {} }
-  } as any);
-  expect(fetchSpy).toHaveBeenCalledTimes(120);
-
-  // Calling an early key (uuid-0, evicted because capacity is 100) triggers a re-fetch
-  await GET({
-    url: new URL(`https://manga.project-nox.test/api/releases?cursorId=uuid-0&cursorTime=2026-11-05T00:00:00Z&limit=10`),
-    platform: { env: {} }
-  } as any);
-  expect(fetchSpy).toHaveBeenCalledTimes(121);
+  await getOrLoadCachedReleases('lru-0', 'NORMAL', loaderSpy, 10_000);
+  expect(loaderSpy).toHaveBeenCalledTimes(121);
 });

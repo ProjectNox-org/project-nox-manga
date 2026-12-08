@@ -159,6 +159,63 @@ type PublicHomeResult = {
   isDegraded: boolean;
 };
 
+function groupRecentReleasesRows(
+  rawRows: any[] | null | undefined,
+  mode: HomeMode
+): { chaptersData: any[]; recentReleases: ReleaseGroup[] } {
+  const chaptersData = (rawRows || []).filter((row: any) =>
+    matchesMode(
+      {
+        content_rating: row.work_content_rating,
+        age_rating: row.work_age_rating,
+        is_adult: row.work_is_adult
+      },
+      mode
+    )
+  );
+
+  const releasesMap = new Map<string, ReleaseGroup>();
+  for (const row of chaptersData) {
+    const workId = (row as any).work_id as string;
+    if (!workId) continue;
+    if (!releasesMap.has(workId)) {
+      releasesMap.set(workId, {
+        workId,
+        workSlug: (row as any).work_slug || '',
+        workTitle: (row as any).work_title || '',
+        coverId: (row as any).work_cover_id || null,
+        kind: (row as any).work_kind || 'UNKNOWN',
+        contentRating: (row as any).work_content_rating || null,
+        ageRating: (row as any).work_age_rating ?? null,
+        isAdult: Boolean((row as any).work_is_adult),
+        latestPublishedAt: (row as any).latest_published_at || '',
+        chapters: []
+      });
+    }
+    const group = releasesMap.get(workId)!;
+    if ((row as any).chapter_id && group.chapters.length < 4) {
+      group.chapters.push({
+        id: (row as any).chapter_id,
+        number: (row as any).chapter_number,
+        display_number: (row as any).chapter_display_number,
+        canonical_chapter_key: (row as any).canonical_chapter_key,
+        chapter_order_key: (row as any).chapter_order_key,
+        chapter_kind: (row as any).chapter_kind,
+        edition: (row as any).chapter_edition,
+        language: (row as any).chapter_language,
+        title: (row as any).chapter_title,
+        publishedAt: (row as any).chapter_published_at || ''
+      });
+    }
+  }
+
+  const recentReleases = Array.from(releasesMap.values())
+    .filter((g) => g.chapters.length > 0)
+    .slice(0, 18);
+
+  return { chaptersData, recentReleases };
+}
+
 async function fetchPublicHomeResult(
   platformEnv: any,
   mode: HomeMode
@@ -185,58 +242,8 @@ async function fetchPublicHomeResult(
   }
 
   let works = (bundle?.homeWorks || []).filter((item: any) => matchesMode(item, mode));
-  const chaptersData = (bundle?.recentReleases || []).filter((row: any) =>
-    matchesMode(
-      {
-        content_rating: row.work_content_rating,
-        age_rating: row.work_age_rating,
-        is_adult: row.work_is_adult
-      },
-      mode
-    )
-  );
   const bundleDegraded = Boolean(bundle?.isDegraded);
-
-  const releasesMap = new Map<string, ReleaseGroup>();
-  if (Array.isArray(chaptersData)) {
-    for (const row of chaptersData) {
-      const workId = (row as any).work_id as string;
-      if (!workId) continue;
-      if (!releasesMap.has(workId)) {
-        releasesMap.set(workId, {
-          workId,
-          workSlug: (row as any).work_slug || '',
-          workTitle: (row as any).work_title || '',
-          coverId: (row as any).work_cover_id || null,
-          kind: (row as any).work_kind || 'UNKNOWN',
-          contentRating: (row as any).work_content_rating || null,
-          ageRating: (row as any).work_age_rating ?? null,
-          isAdult: Boolean((row as any).work_is_adult),
-          latestPublishedAt: (row as any).latest_published_at || '',
-          chapters: []
-        });
-      }
-      const group = releasesMap.get(workId)!;
-      if ((row as any).chapter_id && group.chapters.length < 4) {
-        group.chapters.push({
-          id: (row as any).chapter_id,
-          number: (row as any).chapter_number,
-          display_number: (row as any).chapter_display_number,
-          canonical_chapter_key: (row as any).canonical_chapter_key,
-          chapter_order_key: (row as any).chapter_order_key,
-          chapter_kind: (row as any).chapter_kind,
-          edition: (row as any).chapter_edition,
-          language: (row as any).chapter_language,
-          title: (row as any).chapter_title,
-          publishedAt: (row as any).chapter_published_at || ''
-        });
-      }
-    }
-  }
-
-  const recentReleases = Array.from(releasesMap.values())
-    .filter((g) => g.chapters.length > 0)
-    .slice(0, 18);
+  const { chaptersData, recentReleases } = groupRecentReleasesRows(bundle?.recentReleases, mode);
 
   if (works.length === 0 && chaptersData.length > 0) {
     const derivedWorks = new Map<string, any>();
@@ -326,9 +333,21 @@ export async function loadHomePage(
       }).catch(() => {});
     }
 
-    const cachedFeatured = (await getHeroDiscovery(heroEnv, { mode })).filter((item: any) =>
-      matchesMode(item, mode)
-    );
+    const [cachedFeaturedRaw, liveReleaseRows, readingRes] = await Promise.all([
+      (async () => await getHeroDiscovery(heroEnv, { mode }).catch(() => []))(),
+      fetchRecentReleasesFromPostgres(18, 4, null, null, heroEnv, null, mode).catch(() => null),
+      locals.user
+        ? fetchUserReadingFromYugabyte(locals.user.id, mode, heroEnv)
+        : Promise.resolve({ data: [] })
+    ]);
+
+    const cachedFeatured = (cachedFeaturedRaw || []).filter((item: any) => matchesMode(item, mode));
+    const freshRecentReleases = Array.isArray(liveReleaseRows)
+      ? groupRecentReleasesRows(liveReleaseRows, mode).recentReleases
+      : homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
+    if (Array.isArray(liveReleaseRows) && freshRecentReleases[0]?.latestPublishedAt) {
+      noteObservedReleaseTimestamp(mode, freshRecentReleases[0].latestPublishedAt);
+    }
 
     if (!locals.user) {
       return {
@@ -337,15 +356,14 @@ export async function loadHomePage(
         accessReason: null,
         works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
         featuredList: cachedFeatured,
-        recentReleases: homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode)),
+        recentReleases: freshRecentReleases,
         mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
         recent: [],
         loadError: false,
-        isStale: hasSwrPublicCache
+        isStale: false
       };
     }
 
-    const readingRes = await fetchUserReadingFromYugabyte(locals.user.id, mode, heroEnv);
     const enrichedReadingRows =
       readingRes.data && readingRes.data.length > 0
         ? await enrichReadingRowsWithCatalog(readingRes.data as any[], null, heroEnv)
@@ -358,11 +376,11 @@ export async function loadHomePage(
       accessReason: null,
       works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
       featuredList: cachedFeatured,
-      recentReleases: homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode)),
+      recentReleases: freshRecentReleases,
       mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
       recent: continueReading,
       loadError: false,
-      isStale: hasSwrPublicCache
+      isStale: false
     };
   }
 
@@ -503,21 +521,22 @@ export async function loadHomePage(
     continueReading = continueReading.slice(0, 10);
   }
 
-  let isStale = false;
+  const isStale = false;
   if (
     !cachedPayload &&
     homePublicCache &&
     Date.now() - homePublicCache.timestamp < MAX_LKG_FALLBACK_AGE_MS &&
-    (recentReleases.length === 0 || isDegraded)
+    (works.length === 0 || isDegraded)
   ) {
     works = homePublicCache.works.filter((item: any) => matchesMode(item, mode));
-    recentReleases = homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
+    if (recentReleases.length === 0) {
+      recentReleases = homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
+    }
     mostReadWorks = homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode));
-    isStale = true;
   }
 
   const loadError = isDegraded && recentReleases.length === 0 && works.length === 0;
-  if (!isStale && recentReleases[0]?.latestPublishedAt) {
+  if (recentReleases[0]?.latestPublishedAt) {
     noteObservedReleaseTimestamp(mode, recentReleases[0].latestPublishedAt);
   }
 

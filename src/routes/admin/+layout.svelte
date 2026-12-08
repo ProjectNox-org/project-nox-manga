@@ -122,6 +122,9 @@
     const MIN_CLOSE_DISTANCE = 48;
     const HORIZONTAL_BIAS = 1.5;
 
+    const hScrollCache = new WeakMap<HTMLElement, { at: number; scrollable: boolean }>();
+    const HSCROLL_CACHE_TTL_MS = 2000;
+
     function isInteractiveOrScrollable(el: HTMLElement | null): boolean {
       if (!el || typeof el.closest !== 'function') return false;
       if (
@@ -131,12 +134,21 @@
       ) {
         return true;
       }
-      // Reject gestures starting inside any genuinely horizontally scrollable container
+      // Reject gestures starting inside any genuinely horizontally scrollable container (cached per element)
+      const now = performance.now();
       let cur: HTMLElement | null = el;
       while (cur && cur !== document.body && cur !== document.documentElement) {
-        if (cur.scrollWidth > cur.clientWidth + 4) {
-          const ovX = window.getComputedStyle(cur).overflowX;
-          if (ovX === 'auto' || ovX === 'scroll') return true;
+        const hit = hScrollCache.get(cur);
+        if (hit && now - hit.at < HSCROLL_CACHE_TTL_MS) {
+          if (hit.scrollable) return true;
+        } else {
+          let scrollable = false;
+          if (cur.scrollWidth > cur.clientWidth + 4) {
+            const ovX = window.getComputedStyle(cur).overflowX;
+            scrollable = ovX === 'auto' || ovX === 'scroll';
+          }
+          hScrollCache.set(cur, { at: now, scrollable });
+          if (scrollable) return true;
         }
         cur = cur.parentElement;
       }
@@ -240,13 +252,31 @@
     }
   }
 
-  function isCategoryOpen(cat: string, paths: string[]): boolean {
-    // On a phone the drawer is a navigation sheet, not an accordion maze:
-    // expose every permitted destination as soon as it opens.
-    if (mobileDrawerOpen) return true;
-    if (paths.some(p => isActive(p))) return true;
-    return !collapsed[cat];
-  }
+  const categoryOpen = $derived({
+    operacao:
+      mobileDrawerOpen ||
+      !collapsed.operacao ||
+      ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'].some((p) =>
+        isActive(p)
+      ),
+    ferramentas:
+      mobileDrawerOpen ||
+      !collapsed.ferramentas ||
+      ['/admin/importer', '/admin/loja'].some((p) => isActive(p)),
+    administracao:
+      mobileDrawerOpen ||
+      !collapsed.administracao ||
+      [
+        '/admin/gestao',
+        '/admin/rankings',
+        '/admin/scans',
+        '/admin/staff',
+        '/admin/health',
+        '/admin/sistema',
+        '/admin/gestao/configuracoes',
+        '/admin/configuracoes'
+      ].some((p) => isActive(p))
+  });
 
   function isActive(path: string, exact = false, tabParam?: string) {
     if (path === '/admin/tickets') {
@@ -364,7 +394,7 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('operacao')}
-            aria-expanded={isCategoryOpen('operacao', ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'])}
+            aria-expanded={categoryOpen.operacao}
           >
             <div class="category-title-group">
               <span class="category-label">OPERAÇÃO</span>
@@ -372,14 +402,14 @@
                 <span class="category-badge alert">{(data.totalTicketsCount ?? 0)}</span>
               {/if}
             </div>
-            {#if isCategoryOpen('operacao', ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'])}
+            {#if categoryOpen.operacao}
               <ChevronDown size={14} />
             {:else}
               <ChevronRight size={14} />
             {/if}
           </button>
 
-          {#if isCategoryOpen('operacao', ['/admin', '/admin/tickets', '/admin/reports', '/admin/relatorios', '/admin/obras', '/admin/tags', '/scan'])}
+          {#if categoryOpen.operacao}
             <div class="category-links">
               <a
                 href="/admin"
@@ -458,17 +488,17 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('ferramentas')}
-            aria-expanded={isCategoryOpen('ferramentas', ['/admin/importer', '/admin/loja'])}
+            aria-expanded={categoryOpen.ferramentas}
           >
             <span class="category-label">AUTOMAÇÃO & LOJA</span>
-            {#if isCategoryOpen('ferramentas', ['/admin/importer', '/admin/loja'])}
+            {#if categoryOpen.ferramentas}
               <ChevronDown size={14} />
             {:else}
               <ChevronRight size={14} />
             {/if}
           </button>
 
-          {#if isCategoryOpen('ferramentas', ['/admin/importer', '/admin/loja'])}
+          {#if categoryOpen.ferramentas}
             <div class="category-links">
               {#if canViewImporter}
                 <a
@@ -507,17 +537,17 @@
             type="button"
             class="category-toggle"
             onclick={() => toggleCategory('administracao')}
-            aria-expanded={isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
+            aria-expanded={categoryOpen.administracao}
           >
             <span class="category-label">ADMINISTRAÇÃO</span>
-            {#if isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
+            {#if categoryOpen.administracao}
               <ChevronDown size={14} />
             {:else}
               <ChevronRight size={14} />
             {/if}
           </button>
 
-          {#if isCategoryOpen('administracao', ['/admin/gestao', '/admin/rankings', '/admin/scans', '/admin/staff', '/admin/health', '/admin/sistema', '/admin/gestao/configuracoes', '/admin/configuracoes'])}
+          {#if categoryOpen.administracao}
             <div class="category-links">
               {#if canManageMembers}
                 <a
@@ -686,10 +716,9 @@
     height: calc(100vh - 102px);
     display: flex;
     flex-direction: column;
-    background: rgba(13, 17, 23, 0.75);
+    background: rgba(13, 17, 23, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 16px;
-    backdrop-filter: blur(12px);
     overflow: hidden;
     z-index: 100;
   }
