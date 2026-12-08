@@ -10,7 +10,7 @@ export default async function admin3(app, pool) {
     return r.rows[0] || null;
   };
   const okPapel = (role) => ['ADMIN','STAFF_SITE','GERENTE'].includes(role);
-  app.get('/api/admin/obra/:id', async (req, reply) => {
+  app.get('/api/admin/obra/:id', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
     const u = await papel(req);
     reply.header('cache-control', 'no-store');
     if (!u) return reply.code(401).send({ ok: false, erro: 'sem_sessao' });

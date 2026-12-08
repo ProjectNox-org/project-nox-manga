@@ -41,7 +41,7 @@ export default async function admin2Routes(app, pool) {
   const ADMIN_ONLY_SECOES = new Set(['health', 'staff', 'gestao']);
   const MODERATOR_SECOES = new Set(['reports']);
 
-  app.get('/api/admin/secao/:secao', async (req, reply) => {
+  app.get('/api/admin/secao/:secao', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
     const u = await usuario(req);
     if (!u) return reply.code(401).send({ erro: 'nao_autenticado' });
     if (!u.papel || !GESTAO.has(u.papel)) return reply.code(403).send({ erro: 'sem_permissao' });

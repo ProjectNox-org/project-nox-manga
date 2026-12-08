@@ -25,7 +25,7 @@ async function gestor(req, pool, reply) {
 }
 
 export default async function adminRoutes(app, pool) {
-  app.get('/api/admin/painel', async (req, reply) => {
+  app.get('/api/admin/painel', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
     const u = await gestor(req, pool, reply);
     if (!u) return;
     const [{ rows: c }, { rows: com }] = await Promise.all([
