@@ -195,6 +195,8 @@ test('media.js recoverMedia query restores $2/$3/$1 parameter placeholders', asy
     assert.ok(upd.sql.includes('$1') && upd.sql.includes('$2') && upd.sql.includes('$3'));
     assert.deepEqual(upd.params, ['33333333-3333-4333-8333-333333333333', 'NEW_FID', 'MANGA_STORAGE_01']);
   } finally {
+    const { flushPendingMediaWrites } = await import('../media.js');
+    await flushPendingMediaWrites();
     if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
     else process.env.NOX_MEDIA_CACHE = origCache;
     await fsp.rm(tmp, { recursive: true, force: true });

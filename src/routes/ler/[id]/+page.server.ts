@@ -25,12 +25,13 @@ import {
 
 function firstPagePreloadHeader(
   pages: Array<{ media_id?: string | null }>,
-  mediaBaseUrl = ''
+  mediaBaseUrl = '',
+  maxCount = 2
 ): string | undefined {
-  if (!pages || pages.length === 0) return undefined;
+  if (!pages || pages.length === 0 || maxCount <= 0) return undefined;
   const base = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
   const links = pages
-    .slice(0, 4)
+    .slice(0, maxCount)
     .map((p) => p?.media_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .map((id) => `<${base}/media/${id}>; rel=preload; as=image; fetchpriority=high`);
@@ -40,15 +41,16 @@ function firstPagePreloadHeader(
 function computeResumePreloadLink(
   pages: Array<{ media_id?: string | null }>,
   userProgress: { page?: number | null; completed_at?: string | null } | null,
-  mediaBaseUrl: string
+  mediaBaseUrl: string,
+  maxCount = 2
 ): string | undefined {
-  if (!pages || pages.length === 0) return undefined;
+  if (!pages || pages.length === 0 || maxCount <= 0) return undefined;
   const rawPage = userProgress?.page && !userProgress?.completed_at ? Number(userProgress.page) : 1;
   const resumeIdx =
     Number.isFinite(rawPage) && rawPage > 1
       ? Math.min(pages.length - 1, Math.max(0, Math.trunc(rawPage) - 1))
       : 0;
-  return firstPagePreloadHeader(pages.slice(resumeIdx, resumeIdx + 4), mediaBaseUrl);
+  return firstPagePreloadHeader(pages.slice(resumeIdx, resumeIdx + maxCount), mediaBaseUrl, maxCount);
 }
 
 type ReaderCacheEntry = {
@@ -58,6 +60,7 @@ type ReaderCacheEntry = {
   siblings: any[];
   scans: any[];
   comments: any[];
+  commentsHasMore: boolean;
 };
 
 type ReaderBundleOutcome =
@@ -105,20 +108,13 @@ async function fetchPublicReaderBundle(chapterId: string, platformEnv: any): Pro
     return { kind: 'error', status: 404, message: 'Obra ainda não publicada' };
   }
 
-  let publicationBlock: string | null;
-  try {
-    const blocked = await executePostgresSql(
-      `SELECT mode FROM public.chapter_publication_blocks WHERE chapter_id = $1 LIMIT 1`,
-      [chapterId],
-      platformEnv
-    );
-    publicationBlock = blocked.rows[0]?.mode ?? null;
-  } catch {
-    publicationBlock = null;
-  }
-  if (publicationBlock === 'DELETED_ADMIN' || publicationBlock === 'UNPUBLISHED_FOR_REVISION') {
-    return { kind: 'error', status: 404, message: 'Capítulo indisponível' };
-  }
+  const pubBlockPromise = executePostgresSql(
+    `SELECT mode FROM public.chapter_publication_blocks WHERE chapter_id = $1 LIMIT 1`,
+    [chapterId],
+    platformEnv
+  )
+    .then((r) => r.rows[0]?.mode ?? null)
+    .catch(() => null);
 
   const contentPromise = safeDbQuery<{ pages?: any[]; siblings?: any[] }>(
     readerContent(chapter.id, chapter.work_id, platformEnv),
@@ -145,7 +141,7 @@ async function fetchPublicReaderBundle(chapterId: string, platformEnv: any): Pro
        LEFT JOIN members m ON m.id = c.user_id
        WHERE c.chapter_id = $1
        ORDER BY c.created_at DESC
-       LIMIT 500;`,
+       LIMIT 31;`,
       [chapter.id],
       platformEnv
     ).catch(() => ({ rows: [] })),
@@ -168,7 +164,14 @@ async function fetchPublicReaderBundle(chapterId: string, platformEnv: any): Pro
     ).catch(() => ({ rows: [] }))
   ]);
 
-  const [contentRes, [commRes, scansRes]] = await Promise.all([contentPromise, auxPromise]);
+  const [publicationBlock, contentRes, [commRes, scansRes]] = await Promise.all([
+    pubBlockPromise,
+    contentPromise,
+    auxPromise
+  ]);
+  if (publicationBlock === 'DELETED_ADMIN' || publicationBlock === 'UNPUBLISHED_FOR_REVISION') {
+    return { kind: 'error', status: 404, message: 'Capítulo indisponível' };
+  }
   if (contentRes.status === 'TIMEOUT') {
     return { kind: 'error', status: 503, message: 'A conexão com as páginas está temporariamente lenta. Tente recarregar em instantes.' };
   }
@@ -186,13 +189,16 @@ async function fetchPublicReaderBundle(chapterId: string, platformEnv: any): Pro
     scans = [{ id: '04872e99-37ad-4d45-aed4-35759d0eae33', name: 'Project Nox', slug: 'project-nox' }];
   }
 
+  const rawCommRows = commRes?.rows || [];
+  const commentsHasMore = rawCommRows.length > 30;
   const entry: ReaderCacheEntry = {
     timestamp: Date.now(),
     chapter,
     pages: pagesData,
     siblings: (contentRes.data?.siblings || []) as any[],
     scans,
-    comments: sanitizeComments(commRes?.rows || [])
+    comments: sanitizeComments(commentsHasMore ? rawCommRows.slice(0, 30) : rawCommRows),
+    commentsHasMore
   };
 
   if (readerCache.size >= 150) {
@@ -218,16 +224,16 @@ function getOrLoadPublicReaderBundle(chapterId: string, platformEnv: any): Promi
   return run;
 }
 
-export const load = async ({ locals, params, url, cookies, setHeaders, platform }: any) => {
+export const load = async ({ locals, params, url, cookies, setHeaders, platform, request }: any) => {
   const chapterId = resolveChapterRequestId(params.id);
   if (!chapterId) {
     error(404, 'Capítulo indisponível');
   }
-  return _loadReaderByChapterId({ locals, url, cookies, setHeaders, platform }, chapterId, false);
+  return _loadReaderByChapterId({ locals, url, cookies, setHeaders, platform, request }, chapterId, false);
 };
 
 export async function _loadReaderByChapterId(
-  { locals, url, cookies, setHeaders, platform }: any,
+  { locals, url, cookies, setHeaders, platform, request }: any,
   chapterId: string,
   isFriendlyRoute = false
 ) {
@@ -302,9 +308,11 @@ export async function _loadReaderByChapterId(
     const mediaBaseUrl = (platform?.env?.MEDIA_CDN_URL || '').replace(/\/+$/, '');
     const isAdultChapter = entry.chapter.works?.content_rating === 'ADULT_18';
     const isAdultAuthorized = (resolvedAgeStatus || userAgeStatus) === 'ADULT';
+    const saveData = request?.headers?.get?.('save-data') === 'on';
+    const preloadCount = saveData ? 1 : 2;
     const link =
       !isAdultChapter || isAdultAuthorized
-        ? computeResumePreloadLink(entry.pages, userProgress, mediaBaseUrl)
+        ? computeResumePreloadLink(entry.pages, userProgress, mediaBaseUrl, preloadCount)
         : undefined;
 
     if (!locals.user && !preview) {
@@ -334,6 +342,7 @@ export async function _loadReaderByChapterId(
       siblings: all,
       progress: userProgress,
       comments: entry.comments || [],
+      commentsHasMore: Boolean(entry.commentsHasMore),
       scans: entry.scans,
       preview: false,
       user: locals.user ? { id: locals.user.id } : null,
@@ -540,9 +549,11 @@ export async function _loadReaderByChapterId(
   const mediaBaseUrl = (platform?.env?.MEDIA_CDN_URL || '').replace(/\/+$/, '');
   const isAdultChapter = (chapter.works as any)?.content_rating === 'ADULT_18';
   const isAdultAuthorized = (ageStatus || userAgeStatus) === 'ADULT';
+  const saveData = request?.headers?.get?.('save-data') === 'on';
+  const preloadCount = saveData ? 1 : 2;
   const link =
     !isAdultChapter || isAdultAuthorized
-      ? computeResumePreloadLink(pagesData, progress?.data || null, mediaBaseUrl)
+      ? computeResumePreloadLink(pagesData, progress?.data || null, mediaBaseUrl, preloadCount)
       : undefined;
 
   setHeaders({
@@ -559,6 +570,7 @@ export async function _loadReaderByChapterId(
     siblings: all,
     progress: progress?.data || null,
     comments: sanitizedComments,
+    commentsHasMore: false,
     scans,
     preview,
     user: locals.user ? { id: locals.user.id } : null,

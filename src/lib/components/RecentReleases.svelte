@@ -9,10 +9,9 @@
   import { isAdultWork, type HomeMode } from '$lib/adult-classification';
   import { kindLabels, relativeTime } from '$lib/types';
   import { page } from '$app/state';
-  import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
+  import { resolveCoverUrl, resolveCoverSrcSet, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
-  import { deferImage } from '$lib/actions/defer-image';
   import { connectReleasesRealtime, mergeIncrementalReleases } from '$lib/releases-realtime-client';
 
   type ReleaseItem = {
@@ -78,7 +77,9 @@
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
-      if (node.src.includes('size=thumb') || node.src.includes('size=hero')) {
+      node.removeAttribute('srcset');
+      node.removeAttribute('sizes');
+      if (node.src.includes('size=thumb') || node.src.includes('size=hero') || /[?&]w=\d+/.test(node.src)) {
         node.src = resolveOriginalCoverUrl(node.src);
         return;
       }
@@ -136,42 +137,29 @@
           })}
         {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
         {@const displayedChapters = rel.chapters.slice().sort((a, b) => compareChapterIdentity(b, a)).slice(0, 4)}
-        {@const thumbCover = resolveCoverUrl(rel.coverId, rel.workSlug, rel.workId, { size: 'thumb' })}
-        {@const isEager = i < 3}
+        {@const thumbCover = resolveCoverUrl(rel.coverId, rel.workSlug, rel.workId, { size: 'micro' })}
+        {@const thumbSrcSet = resolveCoverSrcSet(rel.coverId, [192, 325])}
+        {@const isEager = i < 8}
         {@const titleDecoded = decodeHtmlEntities(rel.workTitle)}
 
         <article class="release-row-card">
           <!-- Mini Cover Thumbnail -->
           <a href="/obra/{rel.workSlug}" class="cover-thumb-link" tabindex="-1">
             <div class="thumb-wrap">
-              {#if isEager}
-                <img
-                  use:fallbackCover
-                  src={thumbCover}
-                  alt={titleDecoded}
-                  class="thumb-img"
-                  class:blurred-cover={effectiveBlur}
-                  width="68"
-                  height="94"
-                  loading="eager"
-                  fetchpriority="auto"
-                  decoding="async"
-                />
-              {:else}
-                <img
-                  use:fallbackCover
-                  use:deferImage={{ src: thumbCover }}
-                  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
-                  alt={titleDecoded}
-                  class="thumb-img"
-                  class:blurred-cover={effectiveBlur}
-                  width="68"
-                  height="94"
-                  loading="lazy"
-                  fetchpriority="auto"
-                  decoding="async"
-                />
-              {/if}
+              <img
+                use:fallbackCover
+                src={thumbCover}
+                srcset={thumbSrcSet}
+                sizes="68px"
+                alt={titleDecoded}
+                class="thumb-img"
+                class:blurred-cover={effectiveBlur}
+                width="68"
+                height="94"
+                loading={isEager ? 'eager' : 'lazy'}
+                fetchpriority={i < 4 ? 'high' : 'auto'}
+                decoding="async"
+              />
               {#if isAdult}
                 <span class="adult-badge-mini">+18</span>
               {/if}

@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
   import { Search, X, Loader2, Upload, Sparkles, AlertCircle, Link2 } from '@lucide/svelte';
+  import { gifPerf } from '$lib/actions/gif-perf';
+  import { resolveMediaResizeUrl } from '$lib/covers';
 
   export interface SelectedGif {
     id: string;
@@ -263,11 +265,12 @@
             aria-label={`Anexar GIF: ${item.title || 'GIF'}`}
           >
             <img
-              src={item.previewUrl}
+              src={item.previewUrl.startsWith('/media/') ? resolveMediaResizeUrl(item.previewUrl, 384) : item.previewUrl}
               alt={item.title || 'GIF'}
               loading="lazy"
               decoding="async"
               referrerpolicy="no-referrer"
+              use:gifPerf={{ isAnimated: true, pauseOffscreen: true, pauseHidden: true }}
             />
             <span class="gif-tile-badge">GIF</span>
           </button>

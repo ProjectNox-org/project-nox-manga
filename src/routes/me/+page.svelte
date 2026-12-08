@@ -63,7 +63,9 @@
   import WorkCard from '$lib/components/WorkCard.svelte';
   import { relativeTime, date } from '$lib/types';
   import { normalizeAvatarCrop } from '$lib/avatar';
-  import { gifPerf } from '$lib/actions/gif-perf';
+  import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
+  import { resolveMediaResizeUrl } from '$lib/covers';
+  import { getAdaptiveBudget } from '$lib/perf-tier';
   import {
     getOfflineChapters,
     removeOfflineChapter,
@@ -385,7 +387,13 @@
     }
   }
 
+  let bannerWidth = $state(960);
+
   onMount(() => {
+    const budget = getAdaptiveBudget();
+    if (window.innerWidth <= 768 || budget.isConstrainedNetwork) {
+      bannerWidth = 650;
+    }
     loadOfflineList();
     if (typeof BroadcastChannel !== 'undefined') {
       try {
@@ -1210,11 +1218,21 @@
                 >
                   {#if draftBanner?.previewUrl || effectiveMember.banner_id}
                     <img
-                      src={draftBanner?.previewUrl || `/media/${effectiveMember.banner_id}?w=960`}
+                      src={draftBanner?.previewUrl || resolveMediaResizeUrl(effectiveMember.banner_id, bannerWidth)}
                       alt="Preview do banner"
                       class="banner-preview-img"
                       decoding="async"
-                      use:gifPerf={{ enabled: true, pauseOnScroll: true }}
+                      use:gifPerf={{
+                        isAnimated: Boolean(
+                          draftBanner?.file?.type === 'image/gif' ||
+                            isGifUrl(draftBanner?.previewUrl) ||
+                            (effectiveMember as any).banner_is_animated ||
+                            (effectiveMember as any).banner_mime === 'image/gif'
+                        ),
+                        pauseOffscreen: true,
+                        pauseHidden: true,
+                        pauseOnScroll: true
+                      }}
                       style={(draftBanner?.crop || effectiveMember.banner_crop) ? `object-position: ${(draftBanner?.crop || effectiveMember.banner_crop as any).x ?? 50}% ${(draftBanner?.crop || effectiveMember.banner_crop as any).y ?? 50}%; transform: scale(${(draftBanner?.crop || effectiveMember.banner_crop as any).zoom ?? 1});` : ''}
                     />
                   {:else}
@@ -2108,11 +2126,22 @@
         <div class="crop-viewport-wrap">
           <div class="crop-viewport {cropType === 'avatar' ? 'viewport-circle' : 'viewport-banner'}">
             <img
-              src={cropPreviewUrl.startsWith('/media/') && !cropPreviewUrl.includes('?') ? `${cropPreviewUrl}?w=384` : cropPreviewUrl}
+              src={cropPreviewUrl.startsWith('/media/') && !cropPreviewUrl.includes('?') ? resolveMediaResizeUrl(cropPreviewUrl, 384) : cropPreviewUrl}
               alt="Preview de enquadramento"
               class="crop-img-preview"
               decoding="async"
-              use:gifPerf={{ enabled: true, pauseOnScroll: true }}
+              use:gifPerf={{
+                isAnimated: Boolean(
+                  pendingFile?.type === 'image/gif' ||
+                    isGifUrl(cropPreviewUrl) ||
+                    (cropType === 'avatar'
+                      ? (effectiveMember as any).avatar_is_animated || (effectiveMember as any).avatar_mime === 'image/gif'
+                      : (effectiveMember as any).banner_is_animated || (effectiveMember as any).banner_mime === 'image/gif')
+                ),
+                pauseOffscreen: true,
+                pauseHidden: true,
+                pauseOnScroll: true
+              }}
               style="object-position: {cropX}% {cropY}%; transform: scale({cropZoom});"
             />
           </div>

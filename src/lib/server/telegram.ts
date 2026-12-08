@@ -10,6 +10,31 @@ export class TelegramStorageError extends Error {
 }
 const unavailable = () => new TelegramStorageError();
 
+const TG_PATH_CACHE_MAX = 10_000;
+const TG_PATH_CACHE_TTL_MS = 45 * 60 * 1000;
+const tgPathCache = new Map<string, { path: string; fileSize: number; expiresAt: number }>();
+
+function getCachedTgPath(cacheKey: string) {
+  const entry = tgPathCache.get(cacheKey);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    tgPathCache.delete(cacheKey);
+    return null;
+  }
+  tgPathCache.delete(cacheKey);
+  tgPathCache.set(cacheKey, entry);
+  return entry;
+}
+
+function setCachedTgPath(cacheKey: string, path: string, fileSize: number) {
+  if (tgPathCache.has(cacheKey)) tgPathCache.delete(cacheKey);
+  else if (tgPathCache.size >= TG_PATH_CACHE_MAX) {
+    const oldest = tgPathCache.keys().next().value;
+    if (oldest !== undefined) tgPathCache.delete(oldest);
+  }
+  tgPathCache.set(cacheKey, { path, fileSize, expiresAt: Date.now() + TG_PATH_CACHE_TTL_MS });
+}
+
 /**
  * Telegram returns the file id used for reads, but physical deletion requires
  * the message and chat that contain the uploaded document. Keep both pieces
@@ -120,25 +145,50 @@ export function telegramStorage(token: string, chatId: string, transport: typeof
       return result === true;
     },
     async download(fileId: string): Promise<ReadableStream<Uint8Array>> {
-      const result = await api('getFile', JSON.stringify({ file_id: fileId }), {
-        'Content-Type': 'application/json'
-      });
-      const path = result.file_path;
-      if (typeof path !== 'string' || !/^(documents|photos|thumbnails)\/[a-zA-Z0-9_-]+(\.[a-zA-Z0-9]+)?$/.test(path))
-        throw unavailable();
-      if (typeof result.file_size !== 'number' || result.file_size <= 0 || result.file_size > 20_971_520)
-        throw unavailable();
+      const usePathCache = transport === fetch;
+      const cacheKey = usePathCache ? `${token.slice(0, 10)}:${fileId}` : '';
+
+      const resolvePath = async (forceRefresh: boolean) => {
+        if (usePathCache && !forceRefresh) {
+          const hit = getCachedTgPath(cacheKey);
+          if (hit) return { file_path: hit.path, file_size: hit.fileSize, fromCache: true };
+        }
+        const result = await api('getFile', JSON.stringify({ file_id: fileId }), {
+          'Content-Type': 'application/json'
+        });
+        const path = result.file_path;
+        if (typeof path !== 'string' || !/^(documents|photos|thumbnails)\/[a-zA-Z0-9_-]+(\.[a-zA-Z0-9]+)?$/.test(path))
+          throw unavailable();
+        if (typeof result.file_size !== 'number' || result.file_size <= 0 || result.file_size > 20_971_520)
+          throw unavailable();
+        if (usePathCache) setCachedTgPath(cacheKey, path, result.file_size);
+        return { file_path: path, file_size: result.file_size, fromCache: false };
+      };
+
+      let resolved = await resolvePath(false);
+      let response: Response;
       try {
-        const response = await transport(`https://api.telegram.org/file/bot${token}/${path}`, {
+        response = await transport(`https://api.telegram.org/file/bot${token}/${resolved.file_path}`, {
           redirect: 'manual',
           signal: AbortSignal.timeout(60_000)
         });
+        if ((response.status === 404 || response.status === 400) && resolved.fromCache) {
+          tgPathCache.delete(cacheKey);
+          resolved = await resolvePath(true);
+          response = await transport(`https://api.telegram.org/file/bot${token}/${resolved.file_path}`, {
+            redirect: 'manual',
+            signal: AbortSignal.timeout(60_000)
+          });
+        }
         if (!response.ok || !response.body) {
+          if (usePathCache && (response.status === 404 || response.status === 400)) {
+            tgPathCache.delete(cacheKey);
+          }
           const retryHeader = response.headers?.get?.('retry-after');
           const retryAfter = retryHeader && !Number.isNaN(parseInt(retryHeader, 10)) ? parseInt(retryHeader, 10) : undefined;
           throw new TelegramStorageError('file', response.status, retryAfter);
         }
-        const expectedSize = result.file_size;
+        const expectedSize = resolved.file_size;
         if (typeof process !== 'undefined' && process.env?.VITEST) {
           const reader = response.body.getReader();
           let size = 0;

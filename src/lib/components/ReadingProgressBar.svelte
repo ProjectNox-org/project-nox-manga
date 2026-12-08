@@ -122,13 +122,13 @@
 
     // Geometric hysteresis for isPastPages: prevents indicator flicker on short chapters or resize jumps.
     if (stackEl && cachedViewportHeight > 0) {
-      const rect = stackEl.getBoundingClientRect();
       const scrollY = window.scrollY || document.documentElement.scrollTop || 0;
+      const stackBottom = cachedStackTop + cachedStackHeight - scrollY;
       if (scrollY <= 40) {
         isPastPages = false;
-      } else if (!isPastPages && rect.bottom <= cachedViewportHeight * 0.42 && currentPage >= safeTotal) {
+      } else if (!isPastPages && stackBottom <= cachedViewportHeight * 0.42 && currentPage >= safeTotal) {
         isPastPages = true;
-      } else if (isPastPages && rect.bottom >= cachedViewportHeight * 0.58) {
+      } else if (isPastPages && stackBottom >= cachedViewportHeight * 0.58) {
         isPastPages = false;
       }
     } else {
@@ -279,8 +279,11 @@
         measureGeometry();
         calculateProgress();
       });
-      if (stackEl) resizeObs.observe(stackEl);
-      resizeObs.observe(document.documentElement);
+      if (stackEl) {
+        resizeObs.observe(stackEl);
+      } else {
+        resizeObs.observe(document.documentElement);
+      }
     }
 
     const handleResize = () => {

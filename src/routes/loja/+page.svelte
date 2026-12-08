@@ -33,6 +33,7 @@
     TrendingUp,
     Zap
   } from '@lucide/svelte';
+  import { onMount } from 'svelte';
   import { invalidateAll } from '$app/navigation';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import { registerDynamicBanner, resolveBannerVisual } from '$lib/cosmetic-banners';
@@ -40,10 +41,20 @@
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
   import { portalToBody } from '$lib/actions/portal';
+  import { resolveMediaResizeUrl } from '$lib/covers';
+  import { getPerfTier, subscribePerfTier, type PerfTier } from '$lib/perf-tier';
   import '$lib/styles/cosmetic-banner.css';
   import CosmeticPreview from '$lib/components/CosmeticPreview.svelte';
 
   let { data } = $props();
+
+  let perfTier = $state<PerfTier>(2);
+  onMount(() => {
+    perfTier = getPerfTier();
+    return subscribePerfTier((tier) => {
+      perfTier = tier;
+    });
+  });
 
   let activeTab = $state<'ALL' | 'AVATAR_FRAME' | 'NAME_COLOR' | 'PROFILE_BANNER' | 'TITLE'>('ALL');
   let activeRarity = $state<'ALL' | 'COMUM' | 'INCOMUM' | 'RARA' | 'EPICA' | 'LENDARIA' | 'MITICA'>('ALL');
@@ -249,6 +260,20 @@
         return (a.order_index ?? 99) - (b.order_index ?? 99);
       })
   );
+
+  const SHOP_PAGE_SIZE = 24;
+  let visibleLimit = $state(SHOP_PAGE_SIZE);
+  let visibleItems = $derived(filteredItems.slice(0, visibleLimit));
+  let hasMoreItems = $derived(filteredItems.length > visibleLimit);
+  let remainingItemsCount = $derived(Math.max(0, filteredItems.length - visibleLimit));
+
+  $effect(() => {
+    void activeTab;
+    void activeRarity;
+    void sortBy;
+    void normalizedSearchQuery;
+    visibleLimit = SHOP_PAGE_SIZE;
+  });
 
   function formatXp(n: number = 0) {
     return new Intl.NumberFormat('pt-BR').format(n);
@@ -543,9 +568,10 @@
       >
         {#if heroBannerVisual?.assetUrl}
           <img
-            src={heroBannerVisual.assetUrl}
+            src={resolveMediaResizeUrl(heroBannerVisual.assetUrl, 650)}
             alt=""
             class="hero-banner-media-img"
+            decoding="async"
             style={getCosmeticImageStyle(heroBannerVisual.framing, 'cover')}
           />
         {/if}
@@ -1008,7 +1034,7 @@
           {/if}
         </div>
       {:else}
-        {#each filteredItems as item (item.id)}
+        {#each visibleItems as item (item.id)}
           {@const isOwned = inventorySet.has(item.id)}
           {@const isEquipped = checkEquipped(item)}
           {@const canAfford = currentXp >= item.price_xp}
@@ -1039,7 +1065,12 @@
                   {rarityConf.label}
                 </span>
 
-                <CosmeticPreview {item} profile={data.profile} variant={selectedCardVariants[item.id]} />
+                <CosmeticPreview
+                  {item}
+                  profile={data.profile}
+                  variant={selectedCardVariants[item.id]}
+                  preferPoster={perfTier <= 1}
+                />
 
                 {#if item.is_animated}
                   <span class="animated-chip">Animado</span>
@@ -1168,6 +1199,19 @@
       {/if}
     </section>
 
+    {#if hasMoreItems}
+      <div class="shop-load-more-wrap">
+        <button
+          type="button"
+          class="shop-load-more-btn"
+          onclick={() => (visibleLimit += SHOP_PAGE_SIZE)}
+        >
+          <span>Mostrar mais ({remainingItemsCount} restantes)</span>
+          <ChevronDown size={16} />
+        </button>
+      </div>
+    {/if}
+
     <!-- Expanded Preview Modal -->
     {#if selectedModalItem}
       {@const item = selectedModalItem}
@@ -1240,9 +1284,10 @@
                       {#if item.asset_url}
                         <div class="comment-banner-background cosmetic-banner-bg">
                           <img
-                            src={item.asset_url}
+                            src={resolveMediaResizeUrl(item.asset_url, 650)}
                             alt=""
                             class="comment-banner-media-img cosmetic-banner-img"
+                            decoding="async"
                             style={getCosmeticImageStyle(style.media_framing, 'cover')}
                           />
                         </div>
@@ -2561,6 +2606,34 @@
     gap: 1.25rem;
     align-content: start;
     align-items: stretch;
+  }
+
+  .shop-load-more-wrap {
+    display: flex;
+    justify-content: center;
+    margin: 1.75rem 0 0.5rem;
+  }
+
+  .shop-load-more-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 42px;
+    padding: 0.65rem 1.4rem;
+    border-radius: 12px;
+    border: 1px solid rgba(168, 85, 247, 0.45);
+    background: rgba(168, 85, 247, 0.16);
+    color: #f3e8ff;
+    font-size: 0.9rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  }
+
+  .shop-load-more-btn:hover {
+    background: rgba(168, 85, 247, 0.28);
+    border-color: rgba(192, 132, 252, 0.7);
+    transform: translateY(-1px);
   }
 
   .empty-shop {

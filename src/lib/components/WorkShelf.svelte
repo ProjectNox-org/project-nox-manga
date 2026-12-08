@@ -12,8 +12,7 @@
   import { kindLabels, statusLabels } from '$lib/types';
   import { isAdultWork, type HomeMode } from '$lib/adult-classification';
   import { page } from '$app/state';
-  import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
-  import { deferImage } from '$lib/actions/defer-image';
+  import { resolveCoverUrl, resolveCoverSrcSet, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
   import type { ShelfSnapshot } from '$lib/home-snapshot';
 
@@ -423,40 +422,26 @@
           {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
           {@const shelfCover = resolveCoverUrl(work.cover_id || (work as any).coverId, work.slug, work.id, { size: 'card' })}
           {@const scanInfo = getScanInfo(work)}
-          {@const isEager = shelfIndex === 0 && i < 4}
+          {@const isEager = (shelfIndex === 0 && i < 6) || (shelfIndex === 1 && i < 4)}
           {@const priority = shelfIndex === 0 && i < 4 ? 'high' : 'auto'}
           {@const titleText = decodeHtmlEntities(work.title)}
           {@const metric = periodMetric(work)}
           <a href="/obra/{work.slug}" class="shelf-card">
             <div class="card-cover-box">
-              {#if isEager}
-                <img
-                  use:fallbackCover
-                  src={shelfCover}
-                  alt=""
-                  class="card-img"
-                  class:blurred-cover={effectiveBlur}
-                  width="210"
-                  height="300"
-                  loading="eager"
-                  fetchpriority={priority}
-                  decoding="async"
-                />
-              {:else}
-                <img
-                  use:fallbackCover
-                  use:deferImage={{ src: shelfCover, rootMargin: '800px 300px' }}
-                  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
-                  alt=""
-                  class="card-img"
-                  class:blurred-cover={effectiveBlur}
-                  width="210"
-                  height="300"
-                  loading="lazy"
-                  fetchpriority="auto"
-                  decoding="async"
-                />
-              {/if}
+              <img
+                use:fallbackCover
+                src={shelfCover}
+                srcset={resolveCoverSrcSet(work.cover_id || (work as any).coverId, [192, 325])}
+                sizes="(max-width: 640px) 150px, 210px"
+                alt=""
+                class="card-img"
+                class:blurred-cover={effectiveBlur}
+                width="210"
+                height="300"
+                loading={isEager ? 'eager' : 'lazy'}
+                fetchpriority={priority}
+                decoding="async"
+              />
               <div class="card-glow"></div>
 
               <!-- Top-Left Views + Top-Right Kind Badges (flex-wrapping prevents overlap on narrow cards) -->
@@ -478,7 +463,7 @@
               {#if scanInfo}
                 <div class="card-scan-badge" title="Traduzido por {scanInfo.name}{scanInfo.extraCount > 0 ? ` (+${scanInfo.extraCount} scans)` : ''}">
                   {#if scanInfo.logoId}
-                    <img src="/media/{scanInfo.logoId}?w=325&v=4" alt="" class="scan-badge-logo" loading="lazy" decoding="async" />
+                    <img src="/media/{scanInfo.logoId}?w=96&v=4" alt="" width="14" height="14" class="scan-badge-logo" loading="lazy" decoding="async" />
                   {:else if scanInfo.isOfficial}
                     <ShieldCheck size={10} />
                   {/if}

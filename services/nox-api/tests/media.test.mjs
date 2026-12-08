@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
-import mediaRoutes from '../media.js';
+import mediaRoutes, { flushPendingMediaWrites } from '../media.js';
 
 function makeReply() {
   return {
@@ -103,6 +103,7 @@ test('B-032 fallback recovers media from <bot_reference>_LEGACY without leaking 
     assert.equal(allLogs.includes(primaryToken), false);
     assert.equal(allLogs.includes(legacyToken), false);
   } finally {
+    await flushPendingMediaWrites();
     if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
     else process.env.NOX_MEDIA_CACHE = origCache;
     await fsp.rm(tmpDir, { recursive: true, force: true });
@@ -175,6 +176,7 @@ test('502 error response never leaks telegram token when all bots fail', async (
     const serialized = JSON.stringify(reply.body) + logs.join('\n');
     assert.equal(serialized.includes(primaryToken), false);
   } finally {
+    await flushPendingMediaWrites();
     if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
     else process.env.NOX_MEDIA_CACHE = origCache;
     await fsp.rm(tmpDir, { recursive: true, force: true });
@@ -232,6 +234,7 @@ test('media.js allows READY|PUBLIC covers and blocks REVOKED, DELETED, null stat
       assert.equal(reply.statusCode, c.expect, `status=${c.status} access=${c.access_class}`);
     }
   } finally {
+    await flushPendingMediaWrites();
     if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
     else process.env.NOX_MEDIA_CACHE = origCache;
     await fsp.rm(tmpDir, { recursive: true, force: true });
@@ -253,4 +256,123 @@ test('/midia/status rejects external requests without service token and allows d
   const localReply = makeReply();
   const out = await routes['/midia/status']({ ip: '127.0.0.1', headers: {} }, localReply);
   assert.equal(out.bots_configurados, 1);
+});
+
+test('/midia/:id sets CDN-Cache-Control and Accept-Ranges headers and handles 404 fast-path recovery without looping', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nox-media-test-404-'));
+  const origCache = process.env.NOX_MEDIA_CACHE;
+  process.env.NOX_MEDIA_CACHE = tmpDir;
+
+  const mediaId = '22222222-2222-4222-8222-222222222222';
+  let getFileCalls = 0;
+  let dlCalls = 0;
+  const routes = {};
+  const app = {
+    log: { info() {}, warn() {} },
+    get: (p, h) => { routes[p] = h; }
+  };
+
+  try {
+    await mediaRoutes(app, {
+      pool: {
+        async query(sql) {
+          if (sql.includes('from media where id')) {
+            return {
+              rows: [{
+                id: mediaId,
+                provider_key: 'FILE_ID_TEST_404',
+                bot_reference: 'MANGA_STORAGE_01',
+                mime: 'image/webp',
+                bytes: 4,
+                sha256: null,
+                access_class: 'PUBLIC',
+                status: 'ACTIVE',
+                storage_ready: true
+              }]
+            };
+          }
+          return { rows: [] };
+        }
+      },
+      tokens: { MANGA_STORAGE_01: 'tok-404-test' },
+      tg: async (_tk, method) => {
+        if (method === 'getFile') {
+          getFileCalls++;
+          return { file_path: `photos/p_${getFileCalls}.webp` };
+        }
+        return {};
+      },
+      tgRetry: async () => {
+        throw Object.assign(new Error('nope'), { status: 400 });
+      },
+      download: async (_tk, filePath) => {
+        dlCalls++;
+        if (filePath === 'photos/p_1.webp') {
+          throw Object.assign(new Error('not found'), { status: 404 });
+        }
+        return Buffer.from('RIFF');
+      }
+    });
+
+    const r1 = makeReply();
+    await routes['/midia/:id']({ params: { id: mediaId }, query: {}, headers: {}, log: app.log }, r1);
+    assert.equal(r1.statusCode, 502);
+    assert.equal(r1.headers['cdn-cache-control'], 'no-store');
+    assert.equal(dlCalls, 1);
+
+    const r2 = makeReply();
+    await routes['/midia/:id']({ params: { id: mediaId }, query: {}, headers: {}, log: app.log }, r2);
+    assert.equal(r2.statusCode, 200);
+    assert.equal(r2.headers['cdn-cache-control'], 'public, max-age=31536000');
+    assert.equal(r2.headers['cloudflare-cdn-cache-control'], 'public, max-age=31536000');
+    assert.equal(r2.headers['accept-ranges'], 'bytes');
+    assert.equal(getFileCalls, 2);
+  } finally {
+    await flushPendingMediaWrites();
+    if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
+    else process.env.NOX_MEDIA_CACHE = origCache;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('POST /internal/warm-media rejects external caller and queues valid loopback IDs', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nox-media-test-warm-'));
+  const origCache = process.env.NOX_MEDIA_CACHE;
+  process.env.NOX_MEDIA_CACHE = tmpDir;
+
+  const postRoutes = {};
+  const app = {
+    log: { info() {}, warn() {} },
+    get: () => {},
+    post: (p, h) => { postRoutes[p] = h; }
+  };
+
+  try {
+    await mediaRoutes(app, {
+      pool: { async query() { return { rows: [] }; } },
+      tokens: { MANGA_STORAGE_01: 'tok-warm' }
+    });
+
+    assert.equal(typeof postRoutes['/internal/warm-media'], 'function');
+
+    const extReply = makeReply();
+    await postRoutes['/internal/warm-media'](
+      { ip: '127.0.0.1', headers: { 'x-forwarded-for': '198.51.100.1' }, body: { ids: ['33333333-3333-4333-8333-333333333333'] } },
+      extReply
+    );
+    assert.equal(extReply.statusCode, 401);
+
+    const localReply = makeReply();
+    await postRoutes['/internal/warm-media'](
+      { ip: '127.0.0.1', headers: {}, body: { ids: ['33333333-3333-4333-8333-333333333333', 'bad-id'], widths: [192, 9999] } },
+      localReply
+    );
+    assert.equal(localReply.statusCode, 202);
+    assert.equal(localReply.body?.queued, 1);
+  } finally {
+    await flushPendingMediaWrites();
+    if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
+    else process.env.NOX_MEDIA_CACHE = origCache;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+  }
 });

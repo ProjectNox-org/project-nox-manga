@@ -79,6 +79,13 @@ export function invalidateHeroDiscoveryCache(mode?: HomeMode): void {
 function selectionSql(mode: HomeMode, withSynopsis: boolean, withCooldown: boolean, useFlag: boolean): string {
   const limitParam = withCooldown ? '$3::int' : '$1::int';
   return `
+    ${withCooldown ? `WITH recent_hero_ids AS (
+      SELECT DISTINCT unnest(h.work_ids) AS work_id
+        FROM public.hero_discovery_selection h
+       WHERE h.adult_allowed = $1::boolean
+         AND h.rotation_slot >= $2::bigint - ${HERO_COOLDOWN_SLOTS}
+         AND h.rotation_slot < $2::bigint
+    )` : ''}
     SELECT w.id::text AS id
       FROM public.works w
      WHERE w.published = true
@@ -86,15 +93,7 @@ function selectionSql(mode: HomeMode, withSynopsis: boolean, withCooldown: boole
        ${withSynopsis ? `AND char_length(btrim(COALESCE(w.synopsis, ''))) >= ${MIN_SYNOPSIS_CHARS}
        AND w.synopsis !~* '(fansub|mangadex|para\\s+evitar\\s+violar|https?://|</?(p|br|div|span|b|i|strong|em)\\b|&lt;|&gt;)'` : ''}
        AND ${workModeSql(mode, 'w', useFlag)}
-       ${withCooldown ? `AND NOT EXISTS (
-         SELECT 1
-           FROM public.hero_discovery_selection h
-           CROSS JOIN LATERAL unnest(h.work_ids) AS prior(work_id)
-          WHERE prior.work_id = w.id
-            AND h.adult_allowed = $1::boolean
-            AND h.rotation_slot >= $2::bigint - ${HERO_COOLDOWN_SLOTS}
-            AND h.rotation_slot < $2::bigint
-       )` : ''}
+       ${withCooldown ? `AND NOT EXISTS (SELECT 1 FROM recent_hero_ids rh WHERE rh.work_id = w.id)` : ''}
      ORDER BY -ln(random()) * (1 + GREATEST(COALESCE(w.views_total, 0), 0)) ASC
      LIMIT ${limitParam}`;
 }

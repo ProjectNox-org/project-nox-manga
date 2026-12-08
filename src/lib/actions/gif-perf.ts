@@ -1,6 +1,9 @@
 export type GifPerfOptions = {
   posterUrl?: string | null;
   enabled?: boolean;
+  isAnimated?: boolean;
+  pauseOffscreen?: boolean;
+  pauseHidden?: boolean;
   pauseOnScroll?: boolean;
   rootMargin?: string;
 };
@@ -35,13 +38,29 @@ const observerGroups = new Map<
 let globalListenersActive = false;
 let motionQuery: MediaQueryList | null = null;
 let classObserver: MutationObserver | null = null;
+let lastAnimationsPaused = false;
+let lastReducedMotionClass = false;
 let isScrolling = false;
 let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function isGifUrl(src: string | null | undefined): boolean {
   if (!src) return false;
   const trimmed = src.trim();
-  return /\.gif(?:$|[?#])/i.test(trimmed) || /[?&](?:f=webp|animated=(?:1|true))(?:&|$)/i.test(trimmed);
+  return (
+    /\.gif(?:$|[?#])/i.test(trimmed) ||
+    /[?&](?:f=webp|anim=webp|animated=(?:1|true))(?:&|$)/i.test(trimmed)
+  );
+}
+
+export function isAnimatedGifOptions(
+  node: HTMLImageElement,
+  src: string | null | undefined,
+  options: GifPerfOptions
+): boolean {
+  if (options.enabled === false || options.isAnimated === false) return false;
+  if (options.isAnimated === true) return true;
+  if (node.dataset.gif === 'true' || node.dataset.animated === 'true') return true;
+  return isGifUrl(src);
 }
 
 function isMediaRouteUrl(src: string): boolean {
@@ -60,21 +79,30 @@ function buildMediaPosterUrl(src: string): string {
 }
 
 function isEntryActive(entry: GifEntry): boolean {
-  if (entry.options.enabled === false) return false;
-  if (entry.options.enabled === true) return true;
-  if (entry.node.dataset.gif === 'true') return true;
-  return isGifUrl(entry.animatedSrc);
+  return isAnimatedGifOptions(entry.node, entry.animatedSrc, entry.options);
+}
+
+function isReducedMotionPaused(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.documentElement.classList.contains('animations-paused')) return true;
+  if (document.documentElement.classList.contains('prefers-reduced-motion')) return true;
+  if (motionQuery?.matches) return true;
+  return false;
 }
 
 function isGloballyPaused(): boolean {
   if (typeof document === 'undefined') return false;
   if (document.hidden) return true;
-  if (document.documentElement.classList.contains('animations-paused')) return true;
-  if (motionQuery?.matches) return true;
-  return false;
+  return isReducedMotionPaused();
 }
 
 function shouldEntryPause(entry: GifEntry, forcePause = false): boolean {
+  if (entry.options.pauseOffscreen === false && !forcePause) {
+    return entry.options.pauseHidden === false ? isReducedMotionPaused() : isGloballyPaused();
+  }
+  if (entry.options.pauseHidden === false && !forcePause) {
+    return !entry.isVisible || isReducedMotionPaused();
+  }
   // Never pause/swap `src` on active scroll: swapping `img.src` during scroll forces full
   // frame-0 decode spikes on every swipe. Pause only offscreen, hidden tab, or reduced motion.
   return forcePause || !entry.isVisible || isGloballyPaused();
@@ -200,7 +228,19 @@ function ensureGlobalListeners(): void {
   window.addEventListener('scroll', onGlobalScroll, { passive: true });
 
   if (typeof MutationObserver !== 'undefined') {
+    const cls = document.documentElement.classList;
+    lastAnimationsPaused = cls.contains('animations-paused');
+    lastReducedMotionClass = cls.contains('prefers-reduced-motion');
     classObserver = new MutationObserver(() => {
+      const rootCls = document.documentElement.classList;
+      const nextPaused = rootCls.contains('animations-paused');
+      const nextReduced = rootCls.contains('prefers-reduced-motion');
+      // Skip sync when unrelated classes (like `nox-scrolling`) toggle on/off.
+      if (nextPaused === lastAnimationsPaused && nextReduced === lastReducedMotionClass) {
+        return;
+      }
+      lastAnimationsPaused = nextPaused;
+      lastReducedMotionClass = nextReduced;
       syncAllEntries();
     });
     classObserver.observe(document.documentElement, {
@@ -224,6 +264,8 @@ function cleanupGlobalListenersIfIdle(): void {
     scrollIdleTimer = null;
   }
   isScrolling = false;
+  lastAnimationsPaused = false;
+  lastReducedMotionClass = false;
 
   if (typeof window !== 'undefined') {
     window.removeEventListener('scroll', onGlobalScroll);
@@ -318,13 +360,30 @@ export function gifPerf(node: HTMLImageElement, initial: GifPerfOptions = {}) {
     }
   };
 
-  trackedEntries.add(entry);
-  ensureGlobalListeners();
-  node.addEventListener('load', entry.onLoad);
-  observeEntry(entry);
+  const activateTracking = () => {
+    if (!trackedEntries.has(entry)) {
+      trackedEntries.add(entry);
+      ensureGlobalListeners();
+    }
+    if (!entry.unobserve) {
+      observeEntry(entry);
+    }
+  };
 
-  if (node.complete && node.naturalWidth > 0 && isEntryActive(entry)) {
-    if (shouldEntryPause(entry)) {
+  const deactivateTracking = () => {
+    if (entry.unobserve) {
+      entry.unobserve();
+      entry.unobserve = null;
+    }
+    if (trackedEntries.delete(entry)) {
+      cleanupGlobalListenersIfIdle();
+    }
+  };
+
+  node.addEventListener('load', entry.onLoad);
+  if (isEntryActive(entry)) {
+    activateTracking();
+    if (node.complete && node.naturalWidth > 0 && shouldEntryPause(entry)) {
       syncEntry(entry);
     }
   }
@@ -342,18 +401,22 @@ export function gifPerf(node: HTMLImageElement, initial: GifPerfOptions = {}) {
           entry.activePosterSrc = null;
         }
       }
+      if (!isEntryActive(entry)) {
+        syncEntry(entry);
+        deactivateTracking();
+        return;
+      }
       const nextMargin = next.rootMargin || DEFAULT_ROOT_MARGIN;
-      if (nextMargin !== prevMargin) {
+      if (!trackedEntries.has(entry)) {
+        activateTracking();
+      } else if (nextMargin !== prevMargin) {
         observeEntry(entry);
       }
       syncEntry(entry);
     },
     destroy() {
       node.removeEventListener('load', entry.onLoad);
-      entry.unobserve?.();
-      entry.unobserve = null;
-      trackedEntries.delete(entry);
-      cleanupGlobalListenersIfIdle();
+      deactivateTracking();
     }
   };
 }

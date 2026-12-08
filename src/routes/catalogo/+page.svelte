@@ -586,8 +586,8 @@
         <WorkCard
           {work}
           {index}
-          eager={index < 6}
-          priority={index < 2 ? 'high' : 'auto'}
+          eager={index < 12}
+          priority={index < 4 ? 'high' : 'auto'}
         />
       {/each}
     </div>

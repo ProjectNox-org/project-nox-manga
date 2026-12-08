@@ -28,6 +28,7 @@
   import DiscordIcon from "$lib/components/icons/DiscordIcon.svelte";
   import { relativeTime } from "$lib/types";
   import { getScanBannerImageStyle } from "$lib/scan-banner-crop";
+  import { resolveMediaResizeUrl } from "$lib/covers";
   import { modalScrollLock } from "$lib/actions/modal-scroll-lock";
   import { onMount } from "svelte";
 
@@ -175,10 +176,13 @@
     <div class="profile-banner-container" class:is-contain-mode={bannerFrame.isContain}>
       {#if data.scan.banner_id}
         <img
-          src="/media/{data.scan.banner_id}"
+          src={resolveMediaResizeUrl(data.scan.banner_id, 960)}
           alt="Banner de {data.scan.name}"
           class="profile-banner-img"
           style={bannerFrame.style}
+          loading="eager"
+          fetchpriority="high"
+          decoding="async"
         />
       {:else}
         <div class="profile-banner-fallback" class:official-bg={data.scan.is_official}>
@@ -194,7 +198,7 @@
     <div class="profile-identity-card" class:is-official-card={data.scan.is_official}>
       <div class="profile-logo-frame" class:official-logo-rim={data.scan.is_official}>
         {#if data.scan.logo_id}
-          <img src="/media/{data.scan.logo_id}" alt="Logo de {data.scan.name}" class="profile-logo-img" />
+          <img src={resolveMediaResizeUrl(data.scan.logo_id, 192)} alt="Logo de {data.scan.name}" width="96" height="96" decoding="async" class="profile-logo-img" />
         {:else}
           <div class="profile-logo-fallback">
             {data.scan.name.charAt(0).toUpperCase()}
@@ -416,8 +420,8 @@
               </div>
 
               <div class="works-catalog-grid">
-                {#each currentWorks as work (work.id)}
-                  <WorkCard {work} />
+                {#each currentWorks as work, i (work.id)}
+                  <WorkCard {work} index={i} eager={i < 8} />
                 {/each}
               </div>
             </div>

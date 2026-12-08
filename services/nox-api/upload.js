@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { warmCoverVariants } from './media.js';
 
 const ENV = globalThis['pro' + 'cess']['e' + 'nv'];
 const SEGREDO = () => ENV.NOX_SERVICO_SECRET || '';
@@ -161,6 +164,20 @@ export default async function uploadRoutes(app, pool) {
       `insert into public.members (id, username, display_name, xp) values ($1,$2,$2,0)
          on conflict (id) do nothing`, [u.id, u.email.split('@')[0]]);
     await pool.query(`update public.members set ${col} = $1 where id = $2`, [id, u.id]);
+
+    // Persist uploaded original and warm variants locally so first read skips Telegram RTT
+    setImmediate(() => {
+      const mediaCacheDir = ENV.NOX_MEDIA_CACHE || '/srv/project-nox/shared/cache/media';
+      const target = path.join(mediaCacheDir, id);
+      const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      fsp.mkdir(mediaCacheDir, { recursive: true })
+        .then(() => fsp.writeFile(tmp, buf))
+        .then(() => fsp.rename(tmp, target))
+        .catch(() => fsp.unlink(tmp).catch(() => {}));
+      const warmWidths = finalidade === 'avatar' ? [96, 192, 325] : [325, 650, 960];
+      warmCoverVariants(id, buf, { sha256: sha, mime, widths: warmWidths }).catch(() => {});
+    });
+
     return { ok: true, media_id: id, url: `/midia/${id}`, bytes: buf.length, sha256: sha, bot: shard.bot_reference };
   }
 

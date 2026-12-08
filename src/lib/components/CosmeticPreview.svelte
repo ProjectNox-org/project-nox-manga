@@ -4,18 +4,27 @@
   import { resolveBannerBackground } from '$lib/cosmetic-banners';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
+  import { resolveMediaResizeUrl } from '$lib/covers';
+  import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
 
   type Item = Record<string, any>;
-  let { item, profile, variant = null, size = 72 }: {
+  let { item, profile, variant = null, size = 72, preferPoster = false }: {
     item: Item;
     profile: Record<string, any> | null | undefined;
     variant?: string | null;
     size?: number;
+    preferPoster?: boolean;
   } = $props();
 
   let style = $derived(item.style_data || {});
+  let frameAssetUrl = $derived(item.asset_url ? resolveMediaResizeUrl(item.asset_url, 384) : null);
+  let bannerAssetUrl = $derived(item.asset_url ? resolveMediaResizeUrl(item.asset_url, 384) : null);
+  let badgeAssetUrl = $derived(item.asset_url ? resolveMediaResizeUrl(item.asset_url, 192) : null);
+  let itemIsAnimated = $derived(
+    Boolean(item.is_animated || style.is_animated || isGifUrl(item.asset_url))
+  );
   let bannerBackground = $derived(
-    (item.asset_url ? `url(${item.asset_url}) center/cover no-repeat` : null) ||
+    (bannerAssetUrl ? `url(${bannerAssetUrl}) center/cover no-repeat` : null) ||
       style.background ||
       resolveBannerBackground(item.id) ||
       '#1e1b4b'
@@ -42,14 +51,15 @@
       user={profile}
       avatarId={profile?.avatar_id}
       crop={profile?.avatar_crop}
-      frameId={item.asset_url ? null : item.id}
-      frameUrl={item.asset_url || null}
+      frameId={frameAssetUrl ? null : item.id}
+      frameUrl={frameAssetUrl}
       frameScale={style.frame_scale}
       frameOffsetX={style.frame_offset_x}
       frameOffsetY={style.frame_offset_y}
       frameFit={style.frame_fit}
       frameColor={variant === 'default' ? null : variant}
       displayName={item.name}
+      {preferPoster}
       {size}
     />
   </div>
@@ -81,23 +91,29 @@
     class="banner-demo-wrap"
     style={!item.asset_url ? `background: ${bannerBackground};` : 'background: #141624;'}
   >
-    {#if item.asset_url}
+    {#if bannerAssetUrl}
       <img
-        src={item.asset_url}
+        src={bannerAssetUrl}
         alt=""
         class="cosmetic-banner-media"
+        loading="lazy"
+        decoding="async"
+        use:gifPerf={{ isAnimated: itemIsAnimated, pauseOffscreen: true, pauseHidden: true }}
         style={getCosmeticImageStyle(style.media_framing, 'cover')}
       />
     {/if}
     <span class="banner-label">{item.name}</span>
   </div>
 {:else if item.kind === 'BADGE'}
-  {#if item.asset_url}
+  {#if badgeAssetUrl}
     <span class="badge-demo-img-wrap" title={item.name}>
       <img
-        src={item.asset_url}
+        src={badgeAssetUrl}
         alt={item.name}
         class="badge-demo-img"
+        loading="lazy"
+        decoding="async"
+        use:gifPerf={{ isAnimated: itemIsAnimated, pauseOffscreen: true, pauseHidden: true }}
         style={getCosmeticImageStyle(style.media_framing, 'contain')}
       />
       <span>{item.name}</span>

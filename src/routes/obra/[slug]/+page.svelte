@@ -48,7 +48,7 @@
   import { goto, invalidateAll } from '$app/navigation';
   import { action } from '$lib/actions';
   import { kindLabels, statusLabels, date } from '$lib/types';
-  import { resolveCoverUrl, coverVariantUrl } from '$lib/covers';
+  import { resolveCoverUrl, resolveCoverSrcSet, resolveOriginalCoverUrl, coverVariantUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { isAdultWork } from '$lib/adult-classification';
   import {
@@ -77,8 +77,23 @@
 
   let decodedTitle = $derived(decodeHtmlEntities(data.work.title));
   let decodedSynopsis = $derived(decodeHtmlEntities(data.work.synopsis || data.work.description || ''));
-  let obraCover = $derived(resolveCoverUrl(data.work.cover_id, data.work.slug, data.work.id));
+  let obraCover = $derived(resolveCoverUrl(data.work.cover_id, data.work.slug, data.work.id, { size: 'detail' }));
+  let obraCoverSrcSet = $derived(resolveCoverSrcSet(data.work.cover_id, [325, 650]));
   let backdropCover = $derived(coverVariantUrl(data.work.cover_id, 325) || obraCover);
+
+  function fallbackWorkCover(node: HTMLImageElement) {
+    const onError = () => {
+      node.removeAttribute('srcset');
+      node.removeAttribute('sizes');
+      if (node.src.includes('size=thumb') || node.src.includes('size=hero') || /[?&]w=\d+/.test(node.src)) {
+        node.src = resolveOriginalCoverUrl(node.src);
+      } else if (!node.src.includes('/brand/nox-symbol.webp')) {
+        node.src = '/brand/nox-symbol.webp?v=3';
+      }
+    };
+    node.addEventListener('error', onError);
+    return { destroy: () => node.removeEventListener('error', onError) };
+  }
 
   let notice = $state(''),
     busy = $state(false),
@@ -1114,6 +1129,9 @@
 
 <svelte:head>
   <title>{decodedTitle} | Project Nox</title>
+  {#if data.work.cover_id}
+    <link rel="preload" as="image" href={obraCover} imagesrcset={obraCoverSrcSet} imagesizes="(max-width: 640px) 180px, 280px" fetchpriority="high" />
+  {/if}
   <meta name="description" content={decodedSynopsis ? decodedSynopsis.slice(0, 160) : `Leia ${decodedTitle} online na Project Nox.`} />
   <meta property="og:title" content={decodedTitle} />
   <meta property="og:description" content={decodedSynopsis ? decodedSynopsis.slice(0, 200) : `Leia ${decodedTitle} online na Project Nox.`} />
@@ -1153,7 +1171,10 @@
     <div class="work-cover-column">
       <div class="work-cover-wrapper">
         <img
+          use:fallbackWorkCover
           src={obraCover}
+          srcset={obraCoverSrcSet}
+          sizes="(max-width: 640px) 180px, 280px"
           alt="Capa de {decodedTitle}"
           width="280"
           height="392"

@@ -114,6 +114,19 @@ export async function storeImage(
         workId,
         accessClass
       });
+      // Non-blocking background cover/avatar variant warm on VPS nox-api
+      if (typeof process !== 'undefined' && process.versions?.node && ['cover', 'work_cover', 'editorial', 'avatar', 'banner'].includes(purpose)) {
+        const warmUrl = (env as any).NOX_INTERNAL_MEDIA_WARM_URL || 'http://127.0.0.1:3000/internal/warm-media';
+        const widths = purpose === 'avatar' ? [96, 192, 325] : [192, 325, 650];
+        const hdrs: Record<string, string> = { 'content-type': 'application/json' };
+        if (env.NOX_SERVICO_SECRET) hdrs['x-nox-token'] = env.NOX_SERVICO_SECRET;
+        fetch(warmUrl, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ ids: [stored.id], widths }),
+          signal: AbortSignal.timeout(1500)
+        }).catch(() => {});
+      }
       return { id: stored.id, ...info, bytes: bytes.byteLength };
     } catch (failure) {
       if (failure instanceof RateLimitError) throw failure;

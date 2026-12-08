@@ -126,12 +126,56 @@ export function applySelectiveReleaseInvalidation(event: Omit<ReleaseChangeEvent
   }
 }
 
+const warmedWorkCoverCache = new Map<string, number>();
+
+function scheduleOnPublishCoverWarm(workId?: string): void {
+  if (!workId || typeof process === 'undefined' || !process.versions?.node) return;
+  if (process.env.VITEST || process.env.NOX_DISABLE_PUBLISH_COVER_WARM === '1') return;
+  const workerIdx = process.env.NODE_APP_INSTANCE;
+  if (workerIdx && workerIdx !== '0') return;
+
+  const now = Date.now();
+  const prev = warmedWorkCoverCache.get(workId);
+  if (prev && now - prev < 180_000) return;
+  if (warmedWorkCoverCache.size >= 500) {
+    const oldest = warmedWorkCoverCache.keys().next().value;
+    if (oldest !== undefined) warmedWorkCoverCache.delete(oldest);
+  }
+  warmedWorkCoverCache.set(workId, now);
+
+  setTimeout(() => {
+    const execSql = (postgresServer as Record<string, any>).executePostgresSql;
+    if (typeof execSql !== 'function') return;
+    execSql(
+      `SELECT cover_id::text AS cover_id FROM public.works WHERE id = $1::uuid AND cover_id IS NOT NULL LIMIT 1`,
+      [workId]
+    )
+      .then((res: any) => {
+        const coverId = res?.rows?.[0]?.cover_id;
+        if (!coverId || typeof coverId !== 'string') return;
+        const warmUrl = process.env.NOX_INTERNAL_MEDIA_WARM_URL || 'http://127.0.0.1:3000/internal/warm-media';
+        const hdrs: Record<string, string> = { 'content-type': 'application/json' };
+        if (process.env.NOX_SERVICO_SECRET) hdrs['x-nox-token'] = process.env.NOX_SERVICO_SECRET;
+        return fetch(warmUrl, {
+          method: 'POST',
+          headers: hdrs,
+          body: JSON.stringify({ ids: [coverId], widths: [192, 325, 650] }),
+          signal: AbortSignal.timeout(2000)
+        });
+      })
+      .catch(() => {});
+  }, 50);
+}
+
 export function handleReleaseChangeEvent(
   rawOrObj?: string | ReleaseEventInput,
   options?: { broadcast?: boolean }
 ): ReleaseChangeEvent {
   const parsed = parseReleaseEventPayload(rawOrObj);
   applySelectiveReleaseInvalidation(parsed);
+  if (parsed.workId && parsed.op !== 'PROBE' && parsed.op !== 'PROBE2' && parsed.op !== 'DELETE') {
+    scheduleOnPublishCoverWarm(parsed.workId);
+  }
 
   const mode = parsed.mode;
   modeSeq[mode] += 1;

@@ -656,7 +656,7 @@ describe('edge cache protection, layout navigation, and responsive CSS contracts
     expect(homeLoader).toContain('chapterReaderHref');
     expect(homeLoader).not.toContain('destinationUrl: `/ler/${ch.id}`');
     expect(homeLoader).not.toContain('destinationUrl: `/ler/${nextCh.id}`');
-    expect(homeView).toContain('resolveCoverUrl(item.coverId, item.workSlug, item.workId, \'thumb\')');
+    expect(homeView).toContain("resolveCoverUrl(item.coverId, item.workSlug, item.workId, 'micro')");
   });
 
   it('removes the +18 pill from Adulto nav items (desktop and mobile) while keeping 6-item order and standardized titles', () => {

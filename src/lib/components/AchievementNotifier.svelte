@@ -171,7 +171,8 @@
     window.addEventListener('nox:xp_award', onImmediateCheck);
 
     if (authenticated) {
-      scheduleCheck(100);
+      const isReaderRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/ler/');
+      scheduleCheck(isReaderRoute ? 3000 : 100);
     }
 
     return () => {

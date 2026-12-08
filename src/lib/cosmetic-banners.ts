@@ -4,9 +4,25 @@
  * 100% vector, zero external asset dependencies, GPU-accelerated 60fps.
  */
 
+export const LIGHTWEIGHT_BANNER_FALLBACK =
+  'linear-gradient(135deg, #130b29 0%, #1e1640 48%, #0c162b 100%)';
+
 function svgToDataUri(svg: string): string {
-  const clean = svg.replace(/\s+/g, ' ').trim();
+  const withMotionRule = svg.includes('</style>')
+    ? svg.replace(
+        '</style>',
+        ' @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; filter: none !important; } } </style>'
+      )
+    : svg;
+  const clean = withMotionRule.replace(/\s+/g, ' ').trim();
   return `url("data:image/svg+xml,${encodeURIComponent(clean)}") center/cover no-repeat`;
+}
+
+function shouldUseLightweightBannerFallback(): boolean {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+  if (document.documentElement.dataset.perfTier === '0') return true;
+  if (document.documentElement.classList.contains('animations-paused')) return true;
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 }
 
 // Nebulosa do Vazio & Constelações
@@ -2400,10 +2416,23 @@ export function resolveBannerBackground(bannerKey: string | null | undefined): s
   if (!bannerKey) return null;
   const trimmed = bannerKey.trim();
   if (!trimmed) return null;
-  if (dynamicBannerRegistry[trimmed]) return dynamicBannerRegistry[trimmed].background;
-  if (CURATED_BANNER_BACKGROUNDS[trimmed]) return CURATED_BANNER_BACKGROUNDS[trimmed];
+  if (dynamicBannerRegistry[trimmed]) {
+    const bg = dynamicBannerRegistry[trimmed].background;
+    if (bg.includes('data:image/svg+xml') && shouldUseLightweightBannerFallback()) {
+      return LIGHTWEIGHT_BANNER_FALLBACK;
+    }
+    return bg;
+  }
+  if (CURATED_BANNER_BACKGROUNDS[trimmed]) {
+    return shouldUseLightweightBannerFallback()
+      ? LIGHTWEIGHT_BANNER_FALLBACK
+      : CURATED_BANNER_BACKGROUNDS[trimmed];
+  }
   if (trimmed.startsWith('/media/') || trimmed.startsWith('/cosmetics/') || trimmed.startsWith('http')) {
     return `url(${trimmed}) center/cover no-repeat`;
+  }
+  if (trimmed.includes('data:image/svg+xml') && shouldUseLightweightBannerFallback()) {
+    return LIGHTWEIGHT_BANNER_FALLBACK;
   }
   return trimmed;
 }
@@ -2417,14 +2446,24 @@ export function resolveBannerVisual(bannerKey: string | null | undefined): Banne
   if (!trimmed) return null;
   const dyn = dynamicBannerRegistry[trimmed];
   if (dyn) {
+    const bg =
+      dyn.background.includes('data:image/svg+xml') && shouldUseLightweightBannerFallback()
+        ? LIGHTWEIGHT_BANNER_FALLBACK
+        : dyn.background;
     return {
-      background: dyn.background,
+      background: bg,
       assetUrl: dyn.assetUrl,
       framing: dyn.framing
     };
   }
   if (CURATED_BANNER_BACKGROUNDS[trimmed]) {
-    return { background: CURATED_BANNER_BACKGROUNDS[trimmed], assetUrl: null, framing: null };
+    return {
+      background: shouldUseLightweightBannerFallback()
+        ? LIGHTWEIGHT_BANNER_FALLBACK
+        : CURATED_BANNER_BACKGROUNDS[trimmed],
+      assetUrl: null,
+      framing: null
+    };
   }
   if (trimmed.startsWith('/media/') || trimmed.startsWith('/cosmetics/') || trimmed.startsWith('http')) {
     return {
@@ -2433,5 +2472,12 @@ export function resolveBannerVisual(bannerKey: string | null | undefined): Banne
       framing: normalizeCosmeticFraming(null, 'cover')
     };
   }
-  return { background: trimmed, assetUrl: null, framing: null };
+  return {
+    background:
+      trimmed.includes('data:image/svg+xml') && shouldUseLightweightBannerFallback()
+        ? LIGHTWEIGHT_BANNER_FALLBACK
+        : trimmed,
+    assetUrl: null,
+    framing: null
+  };
 }
