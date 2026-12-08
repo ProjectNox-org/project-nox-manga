@@ -3,6 +3,7 @@ import { readerChapter, readerContent } from '$lib/server/reader-editorial';
 import { withPostgresReadSession, executePostgresSql } from '$lib/server/postgres';
 import { isInvalidUuidSqlError, resolveChapterRequestId } from '$lib/chapter-identity';
 import { isSiteStaffRole } from '$lib/role-labels';
+import { warmChapterPagesInBackground } from '$lib/server/chapter-media-warm';
 
 // The public Reader already uses direct YSQL for canonical chapter identity.
 // Keep this API on the same authoritative path: PostgREST can otherwise hold
@@ -56,6 +57,14 @@ export const GET = async ({ params, locals, cookies, platform, request }: any) =
     const { data: content } = await readerContent(chapter.id, chapter.work_id, platformEnv);
     const mediaBaseUrl = (rawPlatformEnv?.MEDIA_CDN_URL || '').replace(/\/+$/, '');
     const rawPages = content?.pages || [];
+
+    if (!isStaff && (!isAdult || Boolean(cookies?.get?.('nox-age-status') === 'ADULT' || locals.sessionCache?.profile?.age_status === 'ADULT'))) {
+      warmChapterPagesInBackground(
+        `${chapter.id}:next`,
+        rawPages.slice(0, 4).map((p: any) => p?.media_id),
+        { maxPages: 4, concurrency: 4 }
+      );
+    }
 
     const pages = rawPages.map((p: any) => ({
       ...p,

@@ -144,7 +144,7 @@ export function getAdaptiveBudget(explicitTier?: PerfTier): AdaptiveBudget {
       readerDomWindowBack: 2,
       readerDomWindowAhead: 3,
       readerDecodeWindow: 2,
-      readerPrefetchLookahead: isUltraSlowNetwork ? 4 : 6,
+      readerPrefetchLookahead: isUltraSlowNetwork ? 6 : 16,
       readerPrefetchConcurrency: 2,
       readerAdultBlobLru: 12,
       readerNextChapterPages: isUltraSlowNetwork ? 0 : 1,
@@ -167,10 +167,10 @@ export function getAdaptiveBudget(explicitTier?: PerfTier): AdaptiveBudget {
       readerDomWindowBack: 3,
       readerDomWindowAhead: 5,
       readerDecodeWindow: 4,
-      readerPrefetchLookahead: isUltraSlowNetwork ? 6 : 14,
+      readerPrefetchLookahead: isUltraSlowNetwork ? 10 : 40,
       readerPrefetchConcurrency: isConstrainedNetwork ? 2 : 3,
       readerAdultBlobLru: 14,
-      readerNextChapterPages: isConstrainedNetwork ? 0 : 1,
+      readerNextChapterPages: isUltraSlowNetwork ? 0 : 2,
       readerPreloadRootMargin: '800px 0px'
     };
   }
@@ -190,10 +190,10 @@ export function getAdaptiveBudget(explicitTier?: PerfTier): AdaptiveBudget {
       readerDomWindowBack: 6,
       readerDomWindowAhead: 8,
       readerDecodeWindow: 8,
-      readerPrefetchLookahead: isConstrainedNetwork ? 12 : 35,
-      readerPrefetchConcurrency: isConstrainedNetwork ? 2 : 4,
+      readerPrefetchLookahead: isConstrainedNetwork ? 24 : 120,
+      readerPrefetchConcurrency: isConstrainedNetwork ? 3 : 5,
       readerAdultBlobLru: 20,
-      readerNextChapterPages: isConstrainedNetwork ? 1 : 2,
+      readerNextChapterPages: isConstrainedNetwork ? 1 : 3,
       readerPreloadRootMargin: '1400px 0px'
     };
   }
@@ -213,10 +213,10 @@ export function getAdaptiveBudget(explicitTier?: PerfTier): AdaptiveBudget {
     readerDomWindowBack: 8,
     readerDomWindowAhead: 12,
     readerDecodeWindow: 10,
-    readerPrefetchLookahead: isConstrainedNetwork ? 16 : 80,
-    readerPrefetchConcurrency: isConstrainedNetwork ? 3 : 6,
+    readerPrefetchLookahead: isConstrainedNetwork ? 32 : 250,
+    readerPrefetchConcurrency: isConstrainedNetwork ? 4 : 6,
     readerAdultBlobLru: 26,
-    readerNextChapterPages: isConstrainedNetwork ? 1 : 3,
+    readerNextChapterPages: isConstrainedNetwork ? 2 : 5,
     readerPreloadRootMargin: '2000px 0px'
   };
 }

@@ -57,6 +57,8 @@
     activeWindow = undefined,
     deferDirectSrc = false,
     mediaBaseUrl = '',
+    ultraLowNetWidth = 0,
+    isFirstPriority = false,
     onImgStart = undefined,
     onImgLoad = undefined,
     onImgError = undefined
@@ -67,6 +69,8 @@
     activeWindow?: boolean;
     deferDirectSrc?: boolean;
     mediaBaseUrl?: string;
+    ultraLowNetWidth?: number;
+    isFirstPriority?: boolean;
     onImgStart?: (mediaId: string, position: number) => void;
     onImgLoad?: (mediaId: string, position: number, img: HTMLImageElement) => void;
     onImgError?: (mediaId: string, position: number) => void;
@@ -86,8 +90,13 @@
 
   const effectiveWidth = $derived(page.width || measuredWidth || 0);
   const effectiveHeight = $derived(page.height || measuredHeight || 0);
+  const rawUrl = $derived(`${mediaBaseUrl}/media/${page.media_id}`);
   const imageSrc = $derived(
-    !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`
+    !ignoreBlob && page.blobUrl
+      ? page.blobUrl
+      : ultraLowNetWidth > 0 && retry === 0
+        ? `${rawUrl}?v=4&w=${ultraLowNetWidth}`
+        : rawUrl
   );
   const inRenderWindow = $derived(
     activeWindow !== undefined ? Boolean(eager || activeWindow) : Boolean(eager || near)
@@ -197,7 +206,7 @@
       width={effectiveWidth || 800}
       height={effectiveHeight || 1200}
       decoding="async"
-      fetchpriority={eager ? 'high' : 'auto'}
+      fetchpriority={isFirstPriority ? 'high' : 'auto'}
     />{/if}
   {#if broken}<div class="page-retry">
       <p>Não foi possível carregar a página {page.position}.</p>

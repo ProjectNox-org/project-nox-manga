@@ -13,23 +13,35 @@ const httpsKeepAliveAgent = new https.Agent({
   maxFreeSockets: 32
 });
 
-let h2Session = null;
-let h2ConnectPromise = null;
-let h2DisabledUntil = 0;
-let h2PingTimer = null;
+const H2_POOL_SIZE = Math.max(1, Math.min(8, Number(process.env.NOX_TG_H2_POOL_SIZE || 4) || 4));
+const H2_INITIAL_WINDOW_BYTES = 4 * 1024 * 1024;
+const H2_LOCAL_WINDOW_BYTES = 16 * 1024 * 1024;
 
-function clearPingTimer() {
-  if (h2PingTimer) {
-    clearInterval(h2PingTimer);
-    h2PingTimer = null;
+// Multi-session HTTP/2 pool with 4 MiB / 16 MiB flow-control windows so multi-MB chapter pages
+// transfer at full line rate instead of choking on Node's 64 KiB HTTP/2 default window.
+const h2Pool = Array.from({ length: H2_POOL_SIZE }, (_, index) => ({
+  index,
+  session: null,
+  connectPromise: null,
+  disabledUntil: 0,
+  pingTimer: null
+}));
+let poolCursor = 0;
+let h2RequestsTotal = 0;
+let h1FallbackRequestsTotal = 0;
+
+function clearSlotPingTimer(slot) {
+  if (slot.pingTimer) {
+    clearInterval(slot.pingTimer);
+    slot.pingTimer = null;
   }
 }
 
-function resetH2Session(session) {
-  if (h2Session && (!session || h2Session === session)) {
-    const old = h2Session;
-    h2Session = null;
-    clearPingTimer();
+function resetH2Slot(slot, targetSession) {
+  if (slot.session && (!targetSession || slot.session === targetSession)) {
+    const old = slot.session;
+    slot.session = null;
+    clearSlotPingTimer(slot);
     try {
       old.destroy();
     } catch {
@@ -38,26 +50,30 @@ function resetH2Session(session) {
   }
 }
 
-async function getH2Session() {
-  if (Date.now() < h2DisabledUntil) return null;
-  if (h2Session && !h2Session.closed && !h2Session.destroyed) {
-    return h2Session;
+async function connectSlotSession(slot) {
+  if (Date.now() < slot.disabledUntil) return null;
+  if (slot.session && !slot.session.closed && !slot.session.destroyed) {
+    return slot.session;
   }
-  if (h2ConnectPromise) return h2ConnectPromise;
+  if (slot.connectPromise) return slot.connectPromise;
 
-  h2ConnectPromise = new Promise((resolve) => {
+  slot.connectPromise = new Promise((resolve) => {
     let settled = false;
     const finish = (sess) => {
       if (settled) return;
       settled = true;
-      h2ConnectPromise = null;
+      slot.connectPromise = null;
       resolve(sess);
     };
 
     try {
       const client = http2.connect(TG_ORIGIN, {
         peerMaxConcurrentStreams: 100,
-        maxSessionMemory: 16
+        maxSessionMemory: 64,
+        settings: {
+          initialWindowSize: H2_INITIAL_WINDOW_BYTES,
+          maxConcurrentStreams: 100
+        }
       });
       client.setTimeout(0);
 
@@ -73,41 +89,60 @@ async function getH2Session() {
 
       client.once('connect', () => {
         clearTimeout(connectTimer);
-        h2Session = client;
-        clearPingTimer();
-        h2PingTimer = setInterval(() => {
-          if (!h2Session || h2Session !== client || client.closed || client.destroyed) {
-            clearPingTimer();
+        try {
+          client.setLocalWindowSize?.(H2_LOCAL_WINDOW_BYTES);
+        } catch {
+          /* ignore unsupported local window call */
+        }
+        slot.session = client;
+        clearSlotPingTimer(slot);
+        slot.pingTimer = setInterval(() => {
+          if (!slot.session || slot.session !== client || client.closed || client.destroyed) {
+            clearSlotPingTimer(slot);
             return;
           }
           try {
             client.ping((err) => {
-              if (err) resetH2Session(client);
+              if (err) resetH2Slot(slot, client);
             });
           } catch {
-            resetH2Session(client);
+            resetH2Slot(slot, client);
           }
         }, 25_000);
-        h2PingTimer.unref?.();
+        slot.pingTimer.unref?.();
         finish(client);
       });
 
       const onDrop = () => {
         clearTimeout(connectTimer);
-        resetH2Session(client);
+        resetH2Slot(slot, client);
         finish(null);
       };
       client.once('error', onDrop);
       client.once('close', onDrop);
       client.on('goaway', () => {
-        resetH2Session(client);
+        resetH2Slot(slot, client);
       });
     } catch {
       finish(null);
     }
   });
 
-  return h2ConnectPromise;
+  return slot.connectPromise;
+}
+
+function pickH2Slot() {
+  for (let offset = 0; offset < H2_POOL_SIZE; offset++) {
+    const idx = (poolCursor + offset) % H2_POOL_SIZE;
+    const slot = h2Pool[idx];
+    if (slot.session && !slot.session.closed && !slot.session.destroyed && Date.now() >= slot.disabledUntil) {
+      poolCursor = (idx + 1) % H2_POOL_SIZE;
+      return slot;
+    }
+  }
+  const slot = h2Pool[poolCursor];
+  poolCursor = (poolCursor + 1) % H2_POOL_SIZE;
+  return slot;
 }
 
 function h2Request(session, { method, reqPath, headers, body, timeoutMs }) {
@@ -234,23 +269,45 @@ function httpsKeepAliveRequest({ method, reqPath, headers, body, timeoutMs }) {
 }
 
 export async function telegramTransportRequest({ method = 'GET', path: reqPath, headers = {}, body = null, timeoutMs = 12000 }) {
-  const session = await getH2Session();
+  const slot = pickH2Slot();
+  const session = await connectSlotSession(slot);
   if (session) {
     try {
+      h2RequestsTotal++;
       return await h2Request(session, { method, reqPath, headers, body, timeoutMs });
     } catch (err) {
-      resetH2Session(session);
+      resetH2Slot(slot, session);
       if (err?.code === 'ERR_HTTP2_CONNECT_ERROR' || err?.code === 'ERR_HTTP2_ERROR') {
-        h2DisabledUntil = Date.now() + 30_000;
+        slot.disabledUntil = Date.now() + 30_000;
       }
       // Fall through cleanly once to persistent HTTP/1.1 keep-alive agent
     }
   }
+  h1FallbackRequestsTotal++;
   return await httpsKeepAliveRequest({ method, reqPath, headers, body, timeoutMs });
 }
 
+export function getTelegramTransportStats() {
+  let activeSessions = 0;
+  for (const slot of h2Pool) {
+    if (slot.session && !slot.session.closed && !slot.session.destroyed) {
+      activeSessions++;
+    }
+  }
+  return {
+    poolSize: H2_POOL_SIZE,
+    activeH2Sessions: activeSessions,
+    initialWindowBytes: H2_INITIAL_WINDOW_BYTES,
+    localWindowBytes: H2_LOCAL_WINDOW_BYTES,
+    h2RequestsTotal,
+    h1FallbackRequestsTotal
+  };
+}
+
 export function closeTelegramTransport() {
-  resetH2Session();
+  for (const slot of h2Pool) {
+    resetH2Slot(slot);
+  }
   try {
     httpsKeepAliveAgent.destroy();
   } catch {

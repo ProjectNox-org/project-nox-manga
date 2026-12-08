@@ -369,10 +369,95 @@ test('POST /internal/warm-media rejects external caller and queues valid loopbac
     );
     assert.equal(localReply.statusCode, 202);
     assert.equal(localReply.body?.queued, 1);
+
+    const rawWarmReply = makeReply();
+    await postRoutes['/internal/warm-media'](
+      { ip: '127.0.0.1', headers: {}, body: { ids: ['33333333-3333-4333-8333-333333333333'], mode: 'raw', concurrency: 6 } },
+      rawWarmReply
+    );
+    assert.equal(rawWarmReply.statusCode, 202);
+    assert.equal(rawWarmReply.body?.mode, 'raw');
+    assert.equal(rawWarmReply.body?.concurrency, 6);
   } finally {
     await flushPendingMediaWrites();
     if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
     else process.env.NOX_MEDIA_CACHE = origCache;
     await fsp.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('hot RAM cache serves immediate follow-up hits without re-downloading from Telegram', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nox-media-ram-'));
+  const origCache = process.env.NOX_MEDIA_CACHE;
+  process.env.NOX_MEDIA_CACHE = tmpDir;
+
+  const mediaId = '44444444-4444-4444-8444-444444444444';
+  const payload = Buffer.from('RAW_PAGE_BYTES_OK');
+  let dlCount = 0;
+  const routes = {};
+  const app = {
+    log: { info() {}, warn() {} },
+    get: (p, h) => { routes[p] = h; }
+  };
+
+  try {
+    await mediaRoutes(app, {
+      pool: {
+        async query(sql) {
+          if (sql.includes('from media where id')) {
+            return {
+              rows: [{
+                id: mediaId,
+                provider_key: 'PK_HOT_1',
+                bot_reference: 'MANGA_STORAGE_01',
+                mime: 'image/webp',
+                bytes: payload.length,
+                sha256: 'hotsha',
+                access_class: 'PUBLIC',
+                status: 'ACTIVE',
+                storage_ready: true
+              }]
+            };
+          }
+          return { rows: [] };
+        }
+      },
+      tokens: { MANGA_STORAGE_01: 'tok-hot' },
+      tg: async () => ({ file_path: 'documents/hot.webp' }),
+      download: async () => {
+        dlCount++;
+        return payload;
+      }
+    });
+
+    const r1 = makeReply();
+    await routes['/midia/:id']({ params: { id: mediaId }, query: {}, headers: {}, log: app.log }, r1);
+    assert.equal(r1.statusCode, 200);
+    assert.equal(r1.headers['x-nox-cache'], 'MISS');
+    assert.equal(dlCount, 1);
+
+    // Delete disk file if already flushed so only hot RAM cache can satisfy the 2nd hit
+    await flushPendingMediaWrites();
+    await fsp.rm(path.join(tmpDir, mediaId), { force: true });
+
+    const r2 = makeReply();
+    await routes['/midia/:id']({ params: { id: mediaId }, query: {}, headers: {}, log: app.log }, r2);
+    assert.equal(r2.statusCode, 200);
+    assert.equal(r2.headers['x-nox-cache'], 'HIT');
+    assert.deepEqual(r2.body, payload);
+    assert.equal(dlCount, 1);
+  } finally {
+    await flushPendingMediaWrites();
+    if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
+    else process.env.NOX_MEDIA_CACHE = origCache;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('telegram-h2 exports multi-session 4 MiB window pool stats', async () => {
+  const { getTelegramTransportStats } = await import('../telegram-h2.js');
+  const st = getTelegramTransportStats();
+  assert.ok(st.poolSize >= 1);
+  assert.equal(st.initialWindowBytes, 4 * 1024 * 1024);
+  assert.equal(st.localWindowBytes, 16 * 1024 * 1024);
 });

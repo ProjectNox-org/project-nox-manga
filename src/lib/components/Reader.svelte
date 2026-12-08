@@ -162,7 +162,16 @@
   let preloadAbortController: AbortController | null = null;
   let priorityTargetPage: number | null = null;
   let nextChapterPrefetchedId: string | null = null;
+  let nextChapterWarmedPages = 0;
+  let initialPageReady = $state(false);
+  let initialPageTimer: ReturnType<typeof setTimeout> | null = null;
   let reactionsLoadedForChapterId: string | null = null;
+
+  const initialPageAnchor = $derived(
+    data.progress?.page && !data.progress?.completed_at && data.pages?.length
+      ? Math.min(data.pages.length, Math.max(1, Math.trunc(Number(data.progress.page))))
+      : 1
+  );
 
   // Real telemetry timestamps for load benchmarking
   let turboStartTime = 0;
@@ -172,15 +181,22 @@
 
   function updateTurboTelemetry() {
     if (typeof window === 'undefined') return;
+    const mountedDomImgs =
+      typeof document !== 'undefined' ? document.querySelectorAll('.reader-page img').length : 0;
     (window as any).__nox_turbo_metrics = {
-      version: 'V5',
+      version: 'V6',
       active: turboActive,
       finished: turboFinished,
+      initialPageReady,
       preloadedCount,
+      decodedCount: decodedImageCache.size,
+      mountedDomImgs,
       totalPages: data.pages?.length || 0,
       preloadProgressPct,
       activeWorkers: activePreloadWorkers,
       concurrency: getAdaptiveConcurrency(),
+      nextChapterPrefetchedId,
+      nextChapterWarmedPages,
       timeToFirstPage: turboTimeToFirstPage,
       timeToFirst5Pages: turboTimeToFirst5Pages,
       timeToComplete: turboTimeToComplete,
@@ -548,8 +564,15 @@
     inFlightDownloads.set(mediaId, promise);
   }
 
-  function handleReaderPageImgLoad(mediaId: string, _position: number, img: HTMLImageElement) {
+  function handleReaderPageImgLoad(mediaId: string, position: number, img: HTMLImageElement) {
     if (!mediaId) return;
+    if (!initialPageReady && (position === initialPageAnchor || position === current || position === 1)) {
+      initialPageReady = true;
+      if (initialPageTimer) {
+        clearTimeout(initialPageTimer);
+        initialPageTimer = null;
+      }
+    }
     trackDecodedImage(mediaId, img);
     recordPreloadedPage(mediaId);
     const pending = domPagePending.get(mediaId);
@@ -560,6 +583,12 @@
       if (pendingQueue.length > 0 && !preloadAbortController?.signal.aborted) {
         pumpPrefetchQueue();
       }
+    }
+    if (initialPageReady) {
+      if (pendingQueue.length > 0 && !preloadAbortController?.signal.aborted) {
+        pumpPrefetchQueue();
+      }
+      void maybePrefetchNextChapter(current);
     }
   }
 
@@ -813,11 +842,17 @@
       preloadAbortController = new AbortController();
     }
     const signal = preloadAbortController.signal;
-    const maxConcurrency = getAdaptiveConcurrency();
+    const maxConcurrency = initialPageReady
+      ? getAdaptiveConcurrency()
+      : Math.min(perfBudget.tier >= 2 ? 2 : 1, getAdaptiveConcurrency());
 
     while (activePreloadWorkers < maxConcurrency && pendingQueue.length > 0 && !signal.aborted) {
       const peek = pendingQueue[0];
       if (!peek) break;
+
+      if (!initialPageReady && peek.priority > (perfBudget.tier >= 2 ? 1 : 0)) {
+        break;
+      }
 
       const peekMediaId = peek.page?.media_id;
       if (
@@ -835,7 +870,8 @@
           scheduleTurboIdlePump();
           break;
         }
-        if (activePreloadWorkers >= 2 || inFlightDownloads.size >= 2) {
+        const farLimit = perfBudget.tier >= 2 ? maxConcurrency : Math.min(2, maxConcurrency);
+        if (activePreloadWorkers >= farLimit || inFlightDownloads.size >= farLimit) {
           break;
         }
       }
@@ -879,7 +915,8 @@
 
     const total = Math.max(1, data.pages.length);
     const ratio = curPos / total;
-    if (curPos < total - 3 && ratio < 0.75) return;
+    const chapterReadyAhead = preloadedCount >= total && total > 0 && perfBudget.tier >= 2;
+    if (!chapterReadyAhead && curPos < total - 4 && ratio < 0.65) return;
 
     const targetChapterId = data.next.id;
     nextChapterPrefetchedId = targetChapterId;
@@ -913,10 +950,15 @@
             if (!isAdultChapter) {
               const img = await loadAndDecodeImageUrl(url, `next:${np?.media_id || url}`, signal);
               nextChapterDecodedImages.push(img);
+              nextChapterWarmedPages++;
             } else {
               const imgRes = await fetch(url, { signal, credentials: 'same-origin', priority: 'low' as any });
-              if (imgRes.ok) await imgRes.arrayBuffer();
+              if (imgRes.ok) {
+                await imgRes.arrayBuffer();
+                nextChapterWarmedPages++;
+              }
             }
+            updateTurboTelemetry();
           } catch {
             // Non-blocking next-chapter prefetch
           }
@@ -1020,6 +1062,15 @@
   function startTurboPreloader() {
     if (typeof window === 'undefined' || !data.pages?.length) return;
     turboStartTime = performance.now();
+    if (!initialPageReady && !initialPageTimer) {
+      initialPageTimer = setTimeout(() => {
+        initialPageTimer = null;
+        if (!initialPageReady) {
+          initialPageReady = true;
+          pumpPrefetchQueue();
+        }
+      }, 1200);
+    }
     updateSlidingWindowPreload(current);
   }
 
@@ -2310,6 +2361,8 @@
             page={resolvePageForRender(page)}
             onSeen={handleSeen}
             eager={index < 2 && current <= 12}
+            isFirstPriority={page.position === initialPageAnchor || page.position === current}
+            ultraLowNetWidth={perfBudget.tier === 0 && perfBudget.isUltraSlowNetwork && !isAdultChapter ? 750 : 0}
             activeWindow={page.position >= current - perfBudget.readerDomWindowBack && page.position <= current + perfBudget.readerDomWindowAhead}
             deferDirectSrc={shouldDeferDirectSrc(page)}
             mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
@@ -2340,6 +2393,8 @@
                   page={resolvePageForRender(slot.page)}
                   onSeen={handleSeen}
                   eager={true}
+                  isFirstPriority={slot.isCurrent}
+                  ultraLowNetWidth={perfBudget.tier === 0 && perfBudget.isUltraSlowNetwork && !isAdultChapter ? 750 : 0}
                   activeWindow={true}
                   deferDirectSrc={shouldDeferDirectSrc(slot.page)}
                   mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
