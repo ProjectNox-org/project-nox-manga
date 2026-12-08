@@ -243,14 +243,14 @@
 <style>
   .ach-toast-layer {
     position: fixed;
-    top: calc(76px + env(safe-area-inset-top));
+    top: auto;
     right: auto;
-    left: 50%;
-    bottom: auto;
-    transform: translateX(-50%);
+    left: 20px;
+    bottom: calc(20px + env(safe-area-inset-bottom));
+    transform: none;
     z-index: var(--z-toast, 900);
     display: flex;
-    justify-content: center;
+    justify-content: flex-start;
     pointer-events: none;
     user-select: none;
   }
@@ -390,7 +390,7 @@
 
   @keyframes ach-in {
     from {
-      transform: translate3d(0, -14px, 0) scale(0.96);
+      transform: translate3d(0, 14px, 0) scale(0.96);
       opacity: 0;
     }
     to {
@@ -401,8 +401,8 @@
 
   @media (max-width: 1024px) {
     .ach-toast-layer {
-      top: calc(74px + env(safe-area-inset-top));
-      bottom: auto;
+      top: auto;
+      bottom: calc(74px + env(safe-area-inset-bottom));
       right: 12px;
       left: 12px;
       transform: none;

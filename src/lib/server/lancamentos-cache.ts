@@ -1,3 +1,5 @@
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
+
 /**
  * Short-lived coordinated cache for `/lancamentos` SSR pages.
  * Keeps page 1 fresh (~5s max lag, matching `/api/releases`) while deduplicating
@@ -54,4 +56,11 @@ export function invalidateLancamentosCache(): void {
   cacheGeneration += 1;
   lancamentosCache.clear();
   lancamentosInFlight.clear();
+  broadcastClusterInvalidation('lancamentos');
 }
+
+registerClusterInvalidator('lancamentos', () => {
+  cacheGeneration += 1;
+  lancamentosCache.clear();
+  lancamentosInFlight.clear();
+});

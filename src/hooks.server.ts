@@ -438,6 +438,38 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       response.headers.set('Pragma', 'no-cache');
       response.headers.set('Expires', '0');
     }
+
+    // Authoritative Nginx micro-cache instruction (strictly anonymous public 200 GET HTML without personalization/Set-Cookie).
+    if (!building) {
+      const hasReaderPref = Boolean(event.cookies.get('nox-reader-prefs'));
+      const hasSetCookie = response.headers.has('Set-Cookie');
+      const path = event.url.pathname;
+      // Avoid event.url.searchParams on prerenderable routes (SvelteKit forbids accessing searchParams during prerender).
+      const isAdultOrPreviewQuery = /(?:^|[?&])(?:adult|preview)(?:=|&|$)/.test(event.url.search);
+      const canNginxMicroCache =
+        !isPrivateArea &&
+        isHtml &&
+        event.request.method === 'GET' &&
+        response.status === 200 &&
+        !hasHomePreference &&
+        !hasReaderPref &&
+        !hasSetCookie &&
+        !isAdultOrPreviewQuery &&
+        (isSharedAnonymousHome || isExplicitlyPublic);
+
+      if (canNginxMicroCache) {
+        const accelTtl = path === '/' || path.startsWith('/lancamentos')
+          ? '15'
+          : path.startsWith('/catalogo')
+            ? '20'
+            : path.startsWith('/ler/')
+              ? '60'
+              : '30';
+        response.headers.set('X-Accel-Expires', accelTtl);
+      } else {
+        response.headers.set('X-Accel-Expires', '0');
+      }
+    }
   }
   response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
 

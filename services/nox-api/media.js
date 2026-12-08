@@ -209,7 +209,7 @@ async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poste
       } else if (animated) {
         encoded = await sharp(src, { animated: true })
           .resize({ width, withoutEnlargement: true, fit: 'inside' })
-          .webp({ quality: 75, effort: 2 })
+          .webp({ quality: 68, effort: 3 })
           .toBuffer();
         if (encoded.length >= src.length) {
           return null;

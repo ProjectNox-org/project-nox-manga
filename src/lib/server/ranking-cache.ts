@@ -1,3 +1,5 @@
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
+
 type RankingCache = {
   timestamp: number;
   members: any[];
@@ -96,4 +98,11 @@ export function invalidateRankingCache() {
   cachedRanking = null;
   rankingPageCache.clear();
   rankingFlights.clear();
+  broadcastClusterInvalidation('ranking');
 }
+
+registerClusterInvalidator('ranking', () => {
+  cachedRanking = null;
+  rankingPageCache.clear();
+  rankingFlights.clear();
+});

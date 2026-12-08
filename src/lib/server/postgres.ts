@@ -3,6 +3,7 @@ import type { Client as PgClient, Pool as PgPool } from 'pg';
 import { isAdultTag, type HomeMode } from '../adult-classification';
 import { workIsAdultSql, workIsNormalSql, workModeSql } from './adult-classification';
 import { enforceSieveSqlParams } from './data-sieve';
+import { broadcastClusterInvalidation, registerClusterInvalidator } from './cluster-ipc';
 
 type Client = PgClient;
 type Pool = PgPool;
@@ -135,7 +136,7 @@ export function setLkg<T>(key: string, data: T): void {
   }
 }
 
-export function invalidatePostgresLkgPrefix(prefix: string): void {
+function invalidatePostgresLkgPrefixLocal(prefix: string): void {
   for (const key of lkgStore.keys()) {
     if (key.startsWith(prefix)) {
       lkgStore.delete(key);
@@ -150,6 +151,15 @@ export function invalidatePostgresLkgPrefix(prefix: string): void {
     }
   }
 }
+
+export function invalidatePostgresLkgPrefix(prefix: string): void {
+  invalidatePostgresLkgPrefixLocal(prefix);
+  broadcastClusterInvalidation('pg-lkg', prefix);
+}
+
+registerClusterInvalidator('pg-lkg', (prefix) => {
+  if (prefix !== undefined) invalidatePostgresLkgPrefixLocal(prefix);
+});
 
 export function getLkg<T>(key: string, maxAgeMs = 120_000): { data: T; ageSec: number } | null {
   const entry = lkgStore.get(key);
@@ -491,6 +501,29 @@ export async function withPostgresReadSession<T>(
 
 let sharedPool: Pool | null = null;
 let sharedPoolConnStr = '';
+
+export function getPgPoolMetrics(): {
+  configured: boolean;
+  totalCount: number;
+  idleCount: number;
+  waitingCount: number;
+  max: number;
+} {
+  const configuredMax = (() => {
+    const raw = Number(process.env?.PG_POOL_MAX || 16);
+    return Number.isFinite(raw) && raw >= 2 ? Math.min(20, Math.floor(raw)) : 16;
+  })();
+  if (!sharedPool) {
+    return { configured: false, totalCount: 0, idleCount: 0, waitingCount: 0, max: configuredMax };
+  }
+  return {
+    configured: true,
+    totalCount: sharedPool.totalCount ?? 0,
+    idleCount: sharedPool.idleCount ?? 0,
+    waitingCount: sharedPool.waitingCount ?? 0,
+    max: configuredMax
+  };
+}
 
 function getSharedPool(connStr: string, PoolCtor: typeof PgPool): Pool {
   if (!sharedPool || sharedPoolConnStr !== connStr) {
@@ -1181,7 +1214,12 @@ const MAX_RELEASES_COUNT_KEYS = 16;
 
 export function invalidateReleasesCountCache(): void {
   cachedReleasesCounts.clear();
+  broadcastClusterInvalidation('pg-releases-count');
 }
+
+registerClusterInvalidator('pg-releases-count', () => {
+  cachedReleasesCounts.clear();
+});
 
 export async function fetchReleasesWorksCountFromPostgres(platformEnv?: any, kind?: string | null): Promise<number> {
   const isAll = !kind || kind.toUpperCase() === 'ALL';
@@ -2381,14 +2419,23 @@ export function setCachedMediaMetadata(mediaId: string, data: any): void {
   setLkg(`media_${mediaId}`, data);
 }
 
-export function invalidateMediaMetadataCache(mediaId: string): void {
+function invalidateMediaMetadataCacheLocal(mediaId: string): void {
   mediaMetadataCache.delete(mediaId);
   try {
-    invalidatePostgresLkgPrefix(`media_${mediaId}`);
+    invalidatePostgresLkgPrefixLocal(`media_${mediaId}`);
   } catch {
     // Non-fatal cache invalidation error
   }
 }
+
+export function invalidateMediaMetadataCache(mediaId: string): void {
+  invalidateMediaMetadataCacheLocal(mediaId);
+  broadcastClusterInvalidation('media-meta', mediaId);
+}
+
+registerClusterInvalidator('media-meta', (mediaId) => {
+  if (mediaId) invalidateMediaMetadataCacheLocal(mediaId);
+});
 
 const MEDIA_METADATA_SELECT_FIELDS = `
   m.id, m.provider, m.provider_key, m.bot_reference, m.storage_shard_id,

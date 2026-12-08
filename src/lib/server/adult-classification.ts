@@ -72,3 +72,32 @@ export function workIsNormalSql(alias = 'w', useFlag = false): string {
 export function workModeSql(mode: HomeMode, alias = 'w', useFlag = false): string {
   return mode === 'ADULT' ? workIsAdultSql(alias, useFlag) : workIsNormalSql(alias, useFlag);
 }
+
+let cachedHasAdultTagCol: boolean | null = null;
+let cachedHasAdultTagAt = 0;
+
+/**
+ * Probes once per worker/TTL whether `public.works.has_adult_tag` exists, skipping query in tests.
+ */
+export async function detectHasAdultTagColumn(
+  execSql: (q: string, p: any[], env?: any) => Promise<{ rows: any[] }>,
+  platformEnv?: any
+): Promise<boolean> {
+  if (cachedHasAdultTagCol === true) return true;
+  const isTestEnv =
+    typeof process !== 'undefined' && Boolean(process.env?.VITEST || process.env?.NODE_ENV === 'test');
+  if (isTestEnv) return false;
+  if (cachedHasAdultTagCol === false && Date.now() - cachedHasAdultTagAt < 60_000) return false;
+  try {
+    const res = await execSql(
+      `SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='works' AND column_name='has_adult_tag' LIMIT 1;`,
+      [],
+      platformEnv
+    );
+    cachedHasAdultTagCol = Boolean(res?.rows?.length);
+  } catch {
+    cachedHasAdultTagCol = false;
+  }
+  cachedHasAdultTagAt = Date.now();
+  return cachedHasAdultTagCol;
+}

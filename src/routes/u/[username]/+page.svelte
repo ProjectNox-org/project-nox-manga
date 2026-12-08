@@ -1179,6 +1179,7 @@
     display: block;
     contain: layout paint;
     isolation: isolate;
+    transform: translateZ(0);
   }
 
   .banner-scrim {

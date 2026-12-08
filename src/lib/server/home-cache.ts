@@ -1,4 +1,5 @@
 import type { HomeMode } from '$lib/adult-classification';
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
 
 // Cache publico da home, segmentado por modo e compartilhado para invalidacao imediata.
 export type HomeCachePayload = {
@@ -56,9 +57,22 @@ export function invalidateHomePublicCache(mode?: HomeMode): void {
   if (mode) {
     homePublicCache[mode] = null;
     homeInFlight.delete(mode);
+    broadcastClusterInvalidation('home', mode);
     return;
   }
   homePublicCache.NORMAL = null;
   homePublicCache.ADULT = null;
   homeInFlight.clear();
+  broadcastClusterInvalidation('home');
 }
+
+registerClusterInvalidator('home', (key) => {
+  if (key === 'NORMAL' || key === 'ADULT') {
+    homePublicCache[key] = null;
+    homeInFlight.delete(key);
+    return;
+  }
+  homePublicCache.NORMAL = null;
+  homePublicCache.ADULT = null;
+  homeInFlight.clear();
+});

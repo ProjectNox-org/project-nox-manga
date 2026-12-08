@@ -1,3 +1,5 @@
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
+
 /**
  * Centralized short-TTL single-flight caches and explicit invalidators for
  * administrative panels. Avoids exporting custom symbols from +layout.server.ts
@@ -76,27 +78,45 @@ export {
   adminAuxPanelFlights
 };
 
+function invalidateAdminCatalogLocal(): void {
+  adminAuxPanelCache.clear();
+  publicShopCache.entry = null;
+  adminLayoutCache.clear();
+  for (const fn of layoutCosmeticInvalidators) {
+    try {
+      fn();
+    } catch (err) {
+      void err;
+    }
+  }
+}
+
 export function invalidateAdminLayoutCounts(): void {
   adminLayoutCache.clear();
+  broadcastClusterInvalidation('admin-layout');
 }
 
 export function invalidateAdminTicketsCache(): void {
   adminTicketsCache.clear();
   adminLayoutCache.clear();
+  broadcastClusterInvalidation('admin-tickets');
 }
 
 export function invalidateAdminScansCache(): void {
   adminScansCache.clear();
   adminLayoutCache.clear();
+  broadcastClusterInvalidation('admin-scans');
 }
 
 export function invalidateAdminStaffCache(): void {
   adminStaffCache.clear();
   adminAuxPanelCache.clear();
+  broadcastClusterInvalidation('admin-staff');
 }
 
 export function invalidateAdminAuxPanelCache(): void {
   adminAuxPanelCache.clear();
+  broadcastClusterInvalidation('admin-aux');
 }
 
 // Public /loja catalog (5 min); cleared with the admin caches so an archived or repriced item leaves the store at once.
@@ -109,14 +129,28 @@ export function registerLayoutCosmeticInvalidator(fn: () => void): void {
 }
 
 export function invalidateAdminCatalogCaches(): void {
-  adminAuxPanelCache.clear();
-  publicShopCache.entry = null;
-  adminLayoutCache.clear();
-  for (const fn of layoutCosmeticInvalidators) {
-    try {
-      fn();
-    } catch (err) {
-      void err;
-    }
-  }
+  invalidateAdminCatalogLocal();
+  broadcastClusterInvalidation('admin-catalog');
 }
+
+registerClusterInvalidator('admin-layout', () => {
+  adminLayoutCache.clear();
+});
+registerClusterInvalidator('admin-tickets', () => {
+  adminTicketsCache.clear();
+  adminLayoutCache.clear();
+});
+registerClusterInvalidator('admin-scans', () => {
+  adminScansCache.clear();
+  adminLayoutCache.clear();
+});
+registerClusterInvalidator('admin-staff', () => {
+  adminStaffCache.clear();
+  adminAuxPanelCache.clear();
+});
+registerClusterInvalidator('admin-aux', () => {
+  adminAuxPanelCache.clear();
+});
+registerClusterInvalidator('admin-catalog', () => {
+  invalidateAdminCatalogLocal();
+});

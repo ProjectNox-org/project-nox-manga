@@ -1,5 +1,6 @@
 import { executePostgresSql } from '$lib/server/postgres';
 import { verifySessionJwtAny, AUTH_COOKIE_NAME } from '$lib/server/postgres-auth';
+import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
 
 export interface DecodedJwt {
   sub: string;
@@ -428,7 +429,7 @@ export async function resolveSessionData(
 /**
  * Clear session cache for a specific user (on logout, role update, etc.)
  */
-export function invalidateUserSession(userId: string) {
+function invalidateUserSessionLocal(userId: string) {
   for (const [k, session] of sessionCache.entries()) {
     if (session.user.id === userId) {
       sessionCache.delete(k);
@@ -441,12 +442,18 @@ export function invalidateUserSession(userId: string) {
   }
 }
 
+export function invalidateUserSession(userId: string) {
+  invalidateUserSessionLocal(userId);
+  broadcastClusterInvalidation('session-user', userId);
+}
+
 /**
  * Clear session cache for a specific access token
  */
 export function invalidateToken(token: string) {
   sessionCache.delete(token);
   verifiedTokens.delete(token);
+  broadcastClusterInvalidation('session-token', token);
 }
 
 /**
@@ -456,4 +463,20 @@ export function clearSessionCache() {
   sessionCache.clear();
   verifiedTokens.clear();
   activeFlights.clear();
+  broadcastClusterInvalidation('session-clear');
 }
+
+registerClusterInvalidator('session-user', (userId) => {
+  if (userId) invalidateUserSessionLocal(userId);
+});
+registerClusterInvalidator('session-token', (token) => {
+  if (token) {
+    sessionCache.delete(token);
+    verifiedTokens.delete(token);
+  }
+});
+registerClusterInvalidator('session-clear', () => {
+  sessionCache.clear();
+  verifiedTokens.clear();
+  activeFlights.clear();
+});
