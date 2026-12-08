@@ -138,8 +138,8 @@ describe('Adaptive Perf Tier Engine', () => {
     const b0 = getAdaptiveBudget(0);
     expect(b0.allowParticles).toBe(false);
     expect(b0.allowBackdropBlur).toBe(false);
-    expect(b0.readerDomWindowBack).toBe(2);
-    expect(b0.readerDomWindowAhead).toBe(3);
+    expect(b0.readerDomWindowBack).toBe(1);
+    expect(b0.readerDomWindowAhead).toBe(2);
 
     resetPerfTierForTests();
     mockBrowserEnv({ deviceMemory: 8, hardwareConcurrency: 8, saveData: true });
@@ -315,22 +315,33 @@ describe('Adendo Final: Realtime Lançamentos & HeroCarousel', () => {
     expect(gestaoView).not.toContain('invalidateAll');
   });
 
-  it('enforces Reader Page-1-first gate, server-side warm hook, and resilient PG LISTEN keepalive', () => {
+  it('enforces Reader Page-1-first gate, isomorphic adaptive variant plan, server-side warm hook, and resilient PG LISTEN keepalive', async () => {
     const reader = fs.readFileSync(path.join(rootDir, 'src/lib/components/Reader.svelte'), 'utf8');
     expect(reader).toContain('initialPageReady');
     expect(reader).toContain('isFirstPriority');
-    expect(reader).toContain('ultraLowNetWidth');
-    expect(reader).toContain("version: 'V6'");
+    expect(reader).toContain('resolveReaderMediaUrl');
+    expect(reader).toContain("version: 'V7'");
 
     const readerPage = fs.readFileSync(path.join(rootDir, 'src/lib/components/ReaderPage.svelte'), 'utf8');
-    expect(readerPage).toContain('ultraLowNetWidth');
+    expect(readerPage).toContain('resolveReaderMediaUrl');
+    expect(readerPage).toContain('forceOriginal');
     expect(readerPage).toContain("fetchpriority={isFirstPriority ? 'high' : 'auto'}");
 
     const lerSrv = fs.readFileSync(path.join(rootDir, 'src/routes/ler/[id]/+page.server.ts'), 'utf8');
     expect(lerSrv).toContain('warmChapterPagesInBackground');
+    expect(lerSrv).toContain('resolveSsrReaderImagePlan');
 
     const pagesApi = fs.readFileSync(path.join(rootDir, 'src/routes/api/chapters/[id]/pages/+server.ts'), 'utf8');
     expect(pagesApi).toContain('warmChapterPagesInBackground');
+    expect(pagesApi).toContain('warmOnly');
+
+    const hooksCode = fs.readFileSync(path.join(rootDir, 'src/hooks.server.ts'), 'utf8');
+    expect(hooksCode).toContain('Accept-CH');
+    expect(hooksCode).toContain('nox_reader_prefs');
+    expect(hooksCode).toContain('nox_net_hint');
+
+    const swCode = fs.readFileSync(path.join(rootDir, 'src/service-worker.ts'), 'utf8');
+    expect(swCode).toContain('isReaderPageVariant');
 
     const cluster = fs.readFileSync(path.join(rootDir, 'infra/vps/serve-cluster.mjs'), 'utf8');
     expect(cluster).toContain("idle_session_timeout = '0'");
@@ -338,5 +349,66 @@ describe('Adendo Final: Realtime Lançamentos & HeroCarousel', () => {
 
     const rt = fs.readFileSync(path.join(rootDir, 'src/lib/server/releases-realtime.ts'), 'utf8');
     expect(rt).toContain('RESYNC');
+
+    const { resolveSsrReaderImagePlan, resolveReaderMediaUrl, computeClientReaderVariantWidth } = await import(
+      '../src/lib/reader-media'
+    );
+    expect(resolveReaderMediaUrl('', '11111111-1111-4111-8111-111111111111', 540)).toBe(
+      '/media/11111111-1111-4111-8111-111111111111?v=4&w=540'
+    );
+    expect(
+      resolveSsrReaderImagePlan({
+        headers: { 'save-data': 'on', ect: '2g' },
+        imageQuality: 'auto',
+        isAdultChapter: false
+      })
+    ).toEqual({
+      variantWidth: 540,
+      isSlowNetwork: true,
+      preloadCount: 1,
+      ssrVarySensitive: true
+    });
+    expect(
+      resolveSsrReaderImagePlan({
+        headers: { 'user-agent': 'Firefox/132.0 Mobile' },
+        netHintCookie: JSON.stringify({ kbps: 1200, w: 750 }),
+        imageQuality: 'auto',
+        isAdultChapter: false
+      }).variantWidth
+    ).toBe(750);
+    expect(
+      resolveSsrReaderImagePlan({
+        headers: { 'save-data': 'on' },
+        imageQuality: 'original',
+        isAdultChapter: false
+      }).variantWidth
+    ).toBe(0);
+    expect(
+      computeClientReaderVariantWidth({
+        imageQuality: 'auto',
+        perfBudget: {
+          tier: 0,
+          isConstrainedNetwork: true,
+          isUltraSlowNetwork: true,
+          saveData: true,
+          prefersReducedMotion: false,
+          allowParticles: false,
+          allowBackdropBlur: false,
+          allowHeavySvgAnimations: false,
+          gifAutoPlay: false,
+          gifDefaultPosterInLists: true,
+          readerDomWindowBack: 1,
+          readerDomWindowAhead: 2,
+          readerDecodeWindow: 2,
+          readerPrefetchLookahead: 20,
+          readerPrefetchConcurrency: 1,
+          readerAdultBlobLru: 12,
+          readerNextChapterPages: 0,
+          readerPreloadRootMargin: '600px 0px'
+        },
+        measuredKbps: 250,
+        viewportWidth: 360
+      })
+    ).toBe(540);
   });
 });

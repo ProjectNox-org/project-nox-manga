@@ -24,11 +24,15 @@ const h2Pool = Array.from({ length: H2_POOL_SIZE }, (_, index) => ({
   session: null,
   connectPromise: null,
   disabledUntil: 0,
-  pingTimer: null
+  pingTimer: null,
+  reconnectTimer: null,
+  activeStreams: 0
 }));
 let poolCursor = 0;
 let h2RequestsTotal = 0;
 let h1FallbackRequestsTotal = 0;
+let h2ConnectsTotal = 0;
+let shuttingDown = false;
 
 function clearSlotPingTimer(slot) {
   if (slot.pingTimer) {
@@ -37,7 +41,32 @@ function clearSlotPingTimer(slot) {
   }
 }
 
-function resetH2Slot(slot, targetSession) {
+function clearSlotReconnectTimer(slot) {
+  if (slot.reconnectTimer) {
+    clearTimeout(slot.reconnectTimer);
+    slot.reconnectTimer = null;
+  }
+}
+
+function isTestEnv() {
+  return Boolean(process.env.VITEST || process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT);
+}
+
+function scheduleSlotReconnect(slot) {
+  if (shuttingDown || slot.reconnectTimer || isTestEnv()) {
+    return;
+  }
+  const waitMs = Math.max(1000, slot.disabledUntil - Date.now());
+  slot.reconnectTimer = setTimeout(() => {
+    slot.reconnectTimer = null;
+    if (!shuttingDown) {
+      void connectSlotSession(slot).catch(() => {});
+    }
+  }, waitMs);
+  slot.reconnectTimer.unref?.();
+}
+
+function resetH2Slot(slot, targetSession, { scheduleReconnect = false } = {}) {
   if (slot.session && (!targetSession || slot.session === targetSession)) {
     const old = slot.session;
     slot.session = null;
@@ -46,6 +75,9 @@ function resetH2Slot(slot, targetSession) {
       old.destroy();
     } catch {
       /* ignore destroy error */
+    }
+    if (scheduleReconnect) {
+      scheduleSlotReconnect(slot);
     }
   }
 }
@@ -95,6 +127,8 @@ async function connectSlotSession(slot) {
           /* ignore unsupported local window call */
         }
         slot.session = client;
+        h2ConnectsTotal++;
+        clearSlotReconnectTimer(slot);
         clearSlotPingTimer(slot);
         slot.pingTimer = setInterval(() => {
           if (!slot.session || slot.session !== client || client.closed || client.destroyed) {
@@ -103,10 +137,10 @@ async function connectSlotSession(slot) {
           }
           try {
             client.ping((err) => {
-              if (err) resetH2Slot(slot, client);
+              if (err) resetH2Slot(slot, client, { scheduleReconnect: true });
             });
           } catch {
-            resetH2Slot(slot, client);
+            resetH2Slot(slot, client, { scheduleReconnect: true });
           }
         }, 25_000);
         slot.pingTimer.unref?.();
@@ -115,13 +149,13 @@ async function connectSlotSession(slot) {
 
       const onDrop = () => {
         clearTimeout(connectTimer);
-        resetH2Slot(slot, client);
+        resetH2Slot(slot, client, { scheduleReconnect: true });
         finish(null);
       };
       client.once('error', onDrop);
       client.once('close', onDrop);
       client.on('goaway', () => {
-        resetH2Slot(slot, client);
+        resetH2Slot(slot, client, { scheduleReconnect: true });
       });
     } catch {
       finish(null);
@@ -132,17 +166,35 @@ async function connectSlotSession(slot) {
 }
 
 function pickH2Slot() {
+  let bestSlot = null;
+  let bestStreams = Infinity;
+  const now = Date.now();
   for (let offset = 0; offset < H2_POOL_SIZE; offset++) {
     const idx = (poolCursor + offset) % H2_POOL_SIZE;
     const slot = h2Pool[idx];
-    if (slot.session && !slot.session.closed && !slot.session.destroyed && Date.now() >= slot.disabledUntil) {
-      poolCursor = (idx + 1) % H2_POOL_SIZE;
-      return slot;
+    if (slot.session && !slot.session.closed && !slot.session.destroyed && now >= slot.disabledUntil) {
+      if (slot.activeStreams < bestStreams) {
+        bestStreams = slot.activeStreams;
+        bestSlot = slot;
+        if (bestStreams === 0) break;
+      }
     }
+  }
+  if (bestSlot) {
+    poolCursor = (bestSlot.index + 1) % H2_POOL_SIZE;
+    return bestSlot;
   }
   const slot = h2Pool[poolCursor];
   poolCursor = (poolCursor + 1) % H2_POOL_SIZE;
   return slot;
+}
+
+export async function warmTelegramH2Pool() {
+  if (shuttingDown || isTestEnv()) {
+    return getTelegramTransportStats();
+  }
+  await Promise.allSettled(h2Pool.map((slot) => connectSlotSession(slot)));
+  return getTelegramTransportStats();
 }
 
 function h2Request(session, { method, reqPath, headers, body, timeoutMs }) {
@@ -272,15 +324,18 @@ export async function telegramTransportRequest({ method = 'GET', path: reqPath, 
   const slot = pickH2Slot();
   const session = await connectSlotSession(slot);
   if (session) {
+    slot.activeStreams++;
     try {
       h2RequestsTotal++;
       return await h2Request(session, { method, reqPath, headers, body, timeoutMs });
     } catch (err) {
-      resetH2Slot(slot, session);
       if (err?.code === 'ERR_HTTP2_CONNECT_ERROR' || err?.code === 'ERR_HTTP2_ERROR') {
         slot.disabledUntil = Date.now() + 30_000;
       }
+      resetH2Slot(slot, session, { scheduleReconnect: true });
       // Fall through cleanly once to persistent HTTP/1.1 keep-alive agent
+    } finally {
+      slot.activeStreams = Math.max(0, slot.activeStreams - 1);
     }
   }
   h1FallbackRequestsTotal++;
@@ -289,7 +344,9 @@ export async function telegramTransportRequest({ method = 'GET', path: reqPath, 
 
 export function getTelegramTransportStats() {
   let activeSessions = 0;
+  let activeStreams = 0;
   for (const slot of h2Pool) {
+    activeStreams += slot.activeStreams || 0;
     if (slot.session && !slot.session.closed && !slot.session.destroyed) {
       activeSessions++;
     }
@@ -297,16 +354,20 @@ export function getTelegramTransportStats() {
   return {
     poolSize: H2_POOL_SIZE,
     activeH2Sessions: activeSessions,
+    activeStreams,
     initialWindowBytes: H2_INITIAL_WINDOW_BYTES,
     localWindowBytes: H2_LOCAL_WINDOW_BYTES,
+    h2ConnectsTotal,
     h2RequestsTotal,
     h1FallbackRequestsTotal
   };
 }
 
 export function closeTelegramTransport() {
+  shuttingDown = true;
   for (const slot of h2Pool) {
-    resetH2Slot(slot);
+    clearSlotReconnectTimer(slot);
+    resetH2Slot(slot, null, { scheduleReconnect: false });
   }
   try {
     httpsKeepAliveAgent.destroy();

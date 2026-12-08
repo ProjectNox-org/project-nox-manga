@@ -3,7 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { telegramTransportRequest, getTelegramTransportStats } from './telegram-h2.js';
+import { telegramTransportRequest, getTelegramTransportStats, warmTelegramH2Pool } from './telegram-h2.js';
 
 const ALLOWED_MEDIA_STATUS = new Set(['ACTIVE', 'READY']);
 const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -75,6 +75,43 @@ function setHotMem(id, buf) {
   hotMemBytes += buf.length;
 }
 
+// Bounded hot RAM LRU for encoded WebP variants so follow-up Nginx reads after encoding
+// never miss disk or re-run Sharp while persistBufferAtomic is still flushing.
+const HOT_VARIANT_MEM_MAX_BYTES = Math.max(8 * 1024 * 1024, Number(process.env.NOX_MEDIA_VARIANT_RAM_BYTES || 64 * 1024 * 1024));
+const HOT_VARIANT_ITEM_MAX_BYTES = 4 * 1024 * 1024;
+const hotVariantCache = new Map();
+let hotVariantBytes = 0;
+
+function variantMemKey(id, sha, width, poster = false) {
+  return `${id}:${sha || 'nosha'}:w${width}${poster ? ':p' : ''}`;
+}
+
+function getHotVariant(key) {
+  const buf = hotVariantCache.get(key);
+  if (!buf) return null;
+  hotVariantCache.delete(key);
+  hotVariantCache.set(key, buf);
+  return buf;
+}
+
+function setHotVariant(key, buf) {
+  if (!key || !Buffer.isBuffer(buf) || buf.length === 0 || buf.length > HOT_VARIANT_ITEM_MAX_BYTES) return;
+  const prev = hotVariantCache.get(key);
+  if (prev) {
+    hotVariantBytes -= prev.length;
+    hotVariantCache.delete(key);
+  }
+  while (hotVariantBytes + buf.length > HOT_VARIANT_MEM_MAX_BYTES && hotVariantCache.size > 0) {
+    const oldestKey = hotVariantCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldestBuf = hotVariantCache.get(oldestKey);
+    hotVariantCache.delete(oldestKey);
+    if (oldestBuf) hotVariantBytes -= oldestBuf.length;
+  }
+  hotVariantCache.set(key, buf);
+  hotVariantBytes += buf.length;
+}
+
 function uniqueTmpPath(targetPath) {
   return `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
 }
@@ -144,9 +181,9 @@ function resolveVariantDir() {
 
 // variantes otimizadas (webp) geradas sob demanda a partir do original
 let VARIANT_DIR = resolveVariantDir();
-const VARIANT_WIDTHS = new Set([96, 128, 192, 256, 325, 384, 512, 650, 750, 900, 960]);
+const VARIANT_WIDTHS = new Set([96, 128, 192, 256, 325, 384, 512, 540, 650, 750, 900, 960, 1080]);
 const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 2 * 1024 * 1024 * 1024);
-const VARIANT_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.NOX_VARIANT_CONCURRENCY || 3) || 3));
+const VARIANT_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.NOX_VARIANT_CONCURRENCY || 4) || 4));
 const VARIANT_SWEEP_INTERVAL_MS = 300 * 1000;
 const VARIANT_SWEEP_EVERY_MISSES = 200;
 let lastVariantSweepAt = 0;
@@ -177,7 +214,7 @@ async function getSharp() {
   return sharpLib;
 }
 
-function variantSpecFor(query, mime) {
+function variantSpecFor(query, mime, purpose = '') {
   const mimeLower = String(mime || '').toLowerCase();
   if (!mimeLower.startsWith('image/')) return { width: 0, poster: false, animated: false };
   const isGif = mimeLower === 'image/gif';
@@ -200,10 +237,12 @@ function variantSpecFor(query, mime) {
     return { width: 0, poster: false, animated: false };
   }
   const effectiveW = width || (isGif && animParam === 'webp' ? 512 : 0);
+  const staticBookMedia =
+    purpose === 'chapter' || purpose === 'editorial' || purpose === 'cover' || purpose === 'work_cover' || purpose === 'staff_chapter';
   return {
     width: effectiveW,
     poster: Boolean(poster && effectiveW),
-    animated: Boolean(!poster && effectiveW && (isGif || isWebp))
+    animated: Boolean(!poster && effectiveW && (isGif || (isWebp && !staticBookMedia && animParam === 'webp')))
   };
 }
 
@@ -304,16 +343,25 @@ async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poste
   const skipKey = animated ? `${id}:${sha || 'nosha'}:${width}` : '';
   if (skipKey && gifSkipWebpCache.has(skipKey)) return null;
 
+  const memKey = variantMemKey(id, sha, width, poster);
+  const memHit = getHotVariant(memKey);
+  if (memHit) return memHit;
+
   const sharp = await getSharp();
   if (!sharp) return null;
   const out = variantPath(id, sha, width, poster, variantDir);
-  const key = `${id}:${sha || 'nosha'}:${width}:${poster ? 'poster' : animated ? 'anim' : 'std'}`;
+  const key = `${id}:${sha || 'nosha'}:${width}:${poster ? 'poster' : 'std'}`;
   let p = variantInflight.get(key);
   if (!p) {
     p = withVariantSlot(async () => {
+      const memAgain = getHotVariant(memKey);
+      if (memAgain) return memAgain;
       try {
         const existing = await fsp.readFile(out);
-        if (existing.length > 0) return existing;
+        if (existing.length > 0) {
+          setHotVariant(memKey, existing);
+          return existing;
+        }
       } catch {}
       const src = buffer || (originalPath ? await fsp.readFile(originalPath) : null);
       if (!src || !src.length) throw new Error('origem_ausente');
@@ -338,12 +386,17 @@ async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poste
           return null;
         }
       } else {
+        const quality = width <= 540 ? 68 : width <= 750 ? 72 : width <= 960 ? 76 : 78;
         encoded = await sharp(src)
           .rotate()
           .resize({ width, withoutEnlargement: true, fit: 'inside' })
-          .webp({ quality: 74, effort: 2 })
+          .webp({ quality, effort: 2 })
           .toBuffer();
+        if (encoded.length >= src.length) {
+          return null;
+        }
       }
+      setHotVariant(memKey, encoded);
       void persistBufferAtomic(out, encoded).then(() => maybeScheduleVariantSweep(variantDir));
       return encoded;
     }, { priority: slotPriority });
@@ -382,15 +435,27 @@ async function sendVariant(reply, id, sha, width, originalPath, buffer, options 
   const animated = Boolean(options?.animated);
   const variantDir = options?.variantDir || VARIANT_DIR;
   const optLabel = poster ? 'webp-poster' : animated ? 'webp-anim' : 'webp';
+  const memKey = variantMemKey(id, sha, width, poster);
+  const memCached = getHotVariant(memKey);
+  if (memCached) {
+    reply.header('content-length', String(memCached.length));
+    reply.header('x-nox-cache', 'HIT');
+    reply.header('x-nox-opt', optLabel);
+    reply.send(memCached);
+    return true;
+  }
   const out = variantPath(id, sha, width, poster, variantDir);
   try {
     const cached = await fsp.readFile(out);
-    touchFileAsync(out);
-    reply.header('content-length', String(cached.length));
-    reply.header('x-nox-cache', 'HIT');
-    reply.header('x-nox-opt', optLabel);
-    reply.send(cached);
-    return true;
+    if (cached.length > 0) {
+      setHotVariant(memKey, cached);
+      touchFileAsync(out);
+      reply.header('content-length', String(cached.length));
+      reply.header('x-nox-cache', 'HIT');
+      reply.header('x-nox-opt', optLabel);
+      reply.send(cached);
+      return true;
+    }
   } catch {}
 
   try {
@@ -715,6 +780,9 @@ export default async function mediaRoutes(app, opts) {
   VARIANT_DIR = variantDir;
   await fsp.mkdir(cacheDir, { recursive: true }).catch(() => {});
   await cacheSweep(cacheDir);
+  if (!opts?.tg && !opts?.download && !process.env.VITEST && process.env.NODE_ENV !== 'test' && !process.env.NODE_TEST_CONTEXT) {
+    void warmTelegramH2Pool().catch(() => {});
+  }
   app.log.info({ cache: cacheDir, variants: variantDir, max: CACHE_MAX, bots: Object.keys(getTokens()).length }, 'media gateway');
 
   // Bounded in-memory LRU metadata cache for immutable PUBLIC media rows
@@ -1006,17 +1074,28 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       setCachedPublicMedia(id, row);
     }
 
-    const { width: variantWidth, poster: variantPoster, animated: variantAnimated } = variantSpecFor(req.query, row.mime);
+    const { width: variantWidth, poster: variantPoster, animated: variantAnimated } = variantSpecFor(req.query, row.mime, row.purpose);
     const etag = variantWidth
       ? `"${row.sha256 || id}-w${variantWidth}${variantPoster ? '-poster' : ''}"`
       : row.sha256 ? `"${row.sha256}"` : `"${id}"`;
 
-    // 1. Check pre-encoded WebP variant on disk BEFORE original cachePath
+    // 1. Check pre-encoded WebP variant in RAM LRU and disk BEFORE original cachePath
     if (variantWidth) {
+      const memKey = variantMemKey(id, row.sha256, variantWidth, variantPoster);
+      const memVariant = getHotVariant(memKey);
+      if (memVariant) {
+        setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
+        if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+        reply.header('content-length', String(memVariant.length));
+        reply.header('x-nox-cache', 'HIT');
+        reply.header('x-nox-opt', variantPoster ? 'webp-poster' : variantAnimated ? 'webp-anim' : 'webp');
+        return reply.send(memVariant);
+      }
       const vPath = variantPath(id, row.sha256, variantWidth, variantPoster, variantDir);
       try {
         const cachedVariant = await fsp.readFile(vPath);
         if (cachedVariant.length > 0) {
+          setHotVariant(memKey, cachedVariant);
           touchFileAsync(vPath);
           setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
           if (req.headers['if-none-match'] === etag) return reply.code(304).send();
@@ -1101,7 +1180,10 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const idsRaw = Array.isArray(body.ids) ? body.ids : [];
       const itemsRaw = Array.isArray(body.items) ? body.items : [];
-      const warmMode = body.mode === 'raw' ? 'raw' : 'variants';
+      const pathIdsRaw = Array.isArray(body.pathIds) ? body.pathIds : [];
+      const warmMode = body.mode === 'raw' ? 'raw' : body.mode === 'reader' ? 'reader' : 'variants';
+      const rawVariantW = Number(body.variantWidth || 0);
+      const readerVariantWidth = VARIANT_WIDTHS.has(rawVariantW) ? rawVariantW : 0;
       const warmConcurrency = Math.max(1, Math.min(12, Number(body.concurrency || 6) || 6));
       const defaultWidths = Array.isArray(body.widths)
         ? body.widths.map((w) => Number(w)).filter((w) => VARIANT_WIDTHS.has(w))
@@ -1117,34 +1199,108 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
         }
       }
       const bounded = jobs.slice(0, 100);
+      const boundedPathIds = [];
+      const seenPathIds = new Set(bounded.map((j) => j.id));
+      for (const pid of pathIdsRaw) {
+        if (typeof pid === 'string' && /^[0-9a-f-]{36}$/i.test(pid) && !seenPathIds.has(pid)) {
+          seenPathIds.add(pid);
+          boundedPathIds.push(pid);
+          if (boundedPathIds.length >= 40) break;
+        }
+      }
+
       setImmediate(async () => {
-        let cursor = 0;
-        const workerCount = Math.min(warmConcurrency, bounded.length);
-        const workers = Array.from({ length: workerCount }, async () => {
-          while (cursor < bounded.length) {
-            const job = bounded[cursor++];
-            if (!job) break;
+        try {
+          const allIds = [];
+          for (const j of bounded) allIds.push(j.id);
+          for (const pid of boundedPathIds) allIds.push(pid);
+          const uncachedIds = allIds.filter((id) => !getCachedPublicMedia(id));
+          if (uncachedIds.length > 0) {
             try {
-              let row = getCachedPublicMedia(job.id);
-              if (!row) {
-                const q = await pool.query(
-                  'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = $1',
-                  [job.id]
-                );
-                row = q.rows[0];
-                if (row && ALLOWED_MEDIA_STATUS.has(row.status) && row.access_class === 'PUBLIC') setCachedPublicMedia(job.id, row);
+              const bulk = await pool.query(
+                'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = ANY($1::uuid[])',
+                [uncachedIds]
+              );
+              for (const row of bulk.rows || []) {
+                if (row?.id && row.provider_key && ALLOWED_MEDIA_STATUS.has(row.status) && row.access_class === 'PUBLIC') {
+                  setCachedPublicMedia(row.id, row);
+                }
               }
-              if (!row || !row.provider_key || !ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') continue;
-              const { buffer: buf } = await loadOrFetchRawBuffer(job.id, row, req.log);
-              if (warmMode === 'variants' && buf && buf.length) {
-                await warmCoverVariants(job.id, buf, { sha256: row.sha256, mime: row.mime, variantDir, widths: job.widths });
-              }
-            } catch {}
+            } catch {
+              // Fallback per-item queries below handle transient bulk failure
+            }
           }
-        });
-        await Promise.allSettled(workers);
+
+          let cursor = 0;
+          const workerCount = Math.min(warmConcurrency, bounded.length);
+          if (workerCount > 0) {
+            const workers = Array.from({ length: workerCount }, async () => {
+              while (cursor < bounded.length) {
+                const job = bounded[cursor++];
+                if (!job) break;
+                try {
+                  let row = getCachedPublicMedia(job.id);
+                  if (!row) {
+                    const q = await pool.query(
+                      'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = $1',
+                      [job.id]
+                    );
+                    row = q.rows[0];
+                    if (row && ALLOWED_MEDIA_STATUS.has(row.status) && row.access_class === 'PUBLIC') setCachedPublicMedia(job.id, row);
+                  }
+                  if (!row || !row.provider_key || !ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') continue;
+                  const { buffer: buf } = await loadOrFetchRawBuffer(job.id, row, req.log);
+                  if (!buf || !buf.length) continue;
+                  if (warmMode === 'variants') {
+                    await warmCoverVariants(job.id, buf, { sha256: row.sha256, mime: row.mime, variantDir, widths: job.widths });
+                  } else if (warmMode === 'reader' && readerVariantWidth > 0) {
+                    const mimeLower = String(row.mime || '').toLowerCase();
+                    if (mimeLower.startsWith('image/') && mimeLower !== 'image/gif') {
+                      await encodeAndStoreVariant(job.id, row.sha256, readerVariantWidth, null, buf, false, variantDir, false, 'background').catch(() => {});
+                    }
+                  }
+                } catch {}
+              }
+            });
+            await Promise.allSettled(workers);
+          }
+
+          if (boundedPathIds.length > 0) {
+            let pCursor = 0;
+            const pWorkers = Array.from({ length: Math.min(4, boundedPathIds.length) }, async () => {
+              while (pCursor < boundedPathIds.length) {
+                const pid = boundedPathIds[pCursor++];
+                if (!pid || getHotMem(pid) || getPathCache(pid)) continue;
+                try {
+                  await fsp.access(path.join(cacheDir, pid));
+                  continue;
+                } catch {}
+                try {
+                  const row = getCachedPublicMedia(pid);
+                  if (!row || !row.provider_key || !ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') continue;
+                  const curTokens = getTokens();
+                  const tk = curTokens[row.bot_reference];
+                  if (!tk) continue;
+                  await withSlot(async () => {
+                    if (getPathCache(pid)) return;
+                    const got = await tgFn(tk, 'getFile', { file_id: row.provider_key });
+                    if (got?.file_path) setPathCache(pid, got.file_path);
+                  }, row.bot_reference || 'default');
+                } catch {}
+              }
+            });
+            await Promise.allSettled(pWorkers);
+          }
+        } catch {}
       });
-      return reply.code(202).send({ ok: true, queued: bounded.length, mode: warmMode, concurrency: warmConcurrency });
+      return reply.code(202).send({
+        ok: true,
+        queued: bounded.length,
+        pathQueued: boundedPathIds.length,
+        mode: warmMode,
+        variantWidth: readerVariantWidth,
+        concurrency: warmConcurrency
+      });
     });
   }
 
@@ -1168,6 +1324,9 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       ram_cache_bytes: hotMemBytes,
       ram_cache_items: hotMemCache.size,
       ram_cache_max: HOT_MEM_MAX_BYTES,
+      variant_ram_cache_bytes: hotVariantBytes,
+      variant_ram_cache_items: hotVariantCache.size,
+      variant_ram_cache_max: HOT_VARIANT_MEM_MAX_BYTES,
       concorrencia: CONCURRENCY,
       transport: getTelegramTransportStats(),
       recuperacoes

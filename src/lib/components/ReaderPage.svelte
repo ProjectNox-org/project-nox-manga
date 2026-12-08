@@ -47,8 +47,9 @@
 </script>
 
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { purgeMediaFromClientCache } from '$lib/client/sw-purge';
+  import { resolveReaderMediaUrl } from '$lib/reader-media';
 
   let {
     page,
@@ -57,7 +58,8 @@
     activeWindow = undefined,
     deferDirectSrc = false,
     mediaBaseUrl = '',
-    ultraLowNetWidth = 0,
+    variantWidth = 0,
+    allowHdUpgrade = true,
     isFirstPriority = false,
     onImgStart = undefined,
     onImgLoad = undefined,
@@ -69,34 +71,44 @@
     activeWindow?: boolean;
     deferDirectSrc?: boolean;
     mediaBaseUrl?: string;
-    ultraLowNetWidth?: number;
+    variantWidth?: number;
+    allowHdUpgrade?: boolean;
     isFirstPriority?: boolean;
     onImgStart?: (mediaId: string, position: number) => void;
-    onImgLoad?: (mediaId: string, position: number, img: HTMLImageElement) => void;
+    onImgLoad?: (
+      mediaId: string,
+      position: number,
+      img: HTMLImageElement,
+      timing?: { transferSize: number; durationMs: number; loadedSrc: string }
+    ) => void;
     onImgError?: (mediaId: string, position: number) => void;
   } = $props();
 
   let root: HTMLDivElement;
-  let loaded = false;
+  let loaded = $state(false);
   let visibleNow = false;
   let near = $state(false);
   let broken = $state(false);
   let ignoreBlob = $state(false);
+  let forceOriginal = $state(false);
   let retry = $state(0);
   let measuredWidth = $state(0);
   let measuredHeight = $state(0);
+  // Lock page-specific variantWidth once first loaded so adaptive shifts never re-fetch an already-loaded page
+  let lockedVariantWidth = $state<number>(untrack(() => Number(variantWidth || 0)));
 
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const effectiveWidth = $derived(page.width || measuredWidth || 0);
   const effectiveHeight = $derived(page.height || measuredHeight || 0);
-  const rawUrl = $derived(`${mediaBaseUrl}/media/${page.media_id}`);
+  const activeVariantWidth = $derived(
+    forceOriginal || retry > 0 ? 0 : loaded ? lockedVariantWidth : Number(variantWidth || 0)
+  );
+  const rawUrl = $derived(resolveReaderMediaUrl(mediaBaseUrl, page.media_id, 0));
   const imageSrc = $derived(
-    !ignoreBlob && page.blobUrl
-      ? page.blobUrl
-      : ultraLowNetWidth > 0 && retry === 0
-        ? `${rawUrl}?v=4&w=${ultraLowNetWidth}`
-        : rawUrl
+    activeVariantWidth > 0 && !ignoreBlob && !page.blobUrl
+      ? resolveReaderMediaUrl(mediaBaseUrl, page.media_id, activeVariantWidth)
+      : !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`
   );
   const inRenderWindow = $derived(
     activeWindow !== undefined ? Boolean(eager || activeWindow) : Boolean(eager || near)
@@ -143,13 +155,27 @@
   function setupPageImg(node: HTMLImageElement, _currentRetry?: number) {
     loaded = false;
     const handleLoad = () => {
+      if (!loaded) {
+        lockedVariantWidth = forceOriginal || retry > 0 ? 0 : Number(variantWidth || 0);
+      }
       loaded = true;
       broken = false;
       if (node.naturalWidth > 0 && node.naturalHeight > 0) {
         if (!page.width) measuredWidth = node.naturalWidth;
         if (!page.height) measuredHeight = node.naturalHeight;
       }
-      onImgLoad?.(page.media_id, page.position, node);
+      let timing: { transferSize: number; durationMs: number; loadedSrc: string } | undefined;
+      try {
+        const srcUrl = node.currentSrc || node.src || '';
+        const perfEntry = performance.getEntriesByName(srcUrl).at(-1) as PerformanceResourceTiming | undefined;
+        if (perfEntry && perfEntry.duration > 0) {
+          const transfer = Number(perfEntry.transferSize || perfEntry.encodedBodySize || 0);
+          timing = { transferSize: transfer, durationMs: perfEntry.duration, loadedSrc: srcUrl };
+        }
+      } catch {
+        /* ignore performance timing error */
+      }
+      onImgLoad?.(page.media_id, page.position, node, timing);
       onSeen(page.position, visibleNow);
     };
     const handleError = () => {
@@ -175,21 +201,21 @@
       onImgStart?.(page.media_id, page.position);
     }
 
-    return {
-      update(newRetry: number) {
-        if (!loaded && !broken && newRetry > 0) {
-          const canonical = !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`;
-          node.src = '';
-          node.src = canonical;
+      const canonical = !ignoreBlob && page.blobUrl ? page.blobUrl : rawUrl;
+      return {
+        update(newRetry: number) {
+          if (!loaded && !broken && newRetry > 0) {
+            node.src = '';
+            node.src = canonical;
+          }
+        },
+        destroy() {
+          loaded = false;
+          node.removeEventListener('load', handleLoad);
+          node.removeEventListener('error', handleError);
         }
-      },
-      destroy() {
-        loaded = false;
-        node.removeEventListener('load', handleLoad);
-        node.removeEventListener('error', handleError);
-      }
-    };
-  }
+      };
+    }
 </script>
 
 <div
@@ -197,6 +223,12 @@
   id="pagina-{page.position}"
   class="reader-page"
   class:in-render-window={inRenderWindow}
+  ondblclick={() => {
+    if (allowHdUpgrade && activeVariantWidth > 0 && !forceOriginal && !broken) {
+      loaded = false;
+      forceOriginal = true;
+    }
+  }}
   style="aspect-ratio:{effectiveWidth && effectiveHeight ? `${effectiveWidth}/${effectiveHeight}` : '2/3'};{effectiveWidth && effectiveHeight ? '' : ' min-height: 350px;'}"
 >
   {#if canRenderImg}<img
@@ -207,7 +239,22 @@
       height={effectiveHeight || 1200}
       decoding="async"
       fetchpriority={isFirstPriority ? 'high' : 'auto'}
-    />{/if}
+    />
+    {#if allowHdUpgrade && activeVariantWidth > 0 && loaded && !forceOriginal && !broken}
+      <button
+        type="button"
+        class="page-hd-pill"
+        title="Carregar esta página em resolução original"
+        aria-label="Carregar página {page.position} em HD"
+        onclick={(e) => {
+          e.stopPropagation();
+          loaded = false;
+          forceOriginal = true;
+        }}
+      >
+        HD
+      </button>
+    {/if}{/if}
   {#if broken}<div class="page-retry">
       <p>Não foi possível carregar a página {page.position}.</p>
       <button
@@ -238,6 +285,27 @@
     width: 100%;
     height: auto;
     display: block;
+  }
+  .page-hd-pill {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(8, 10, 16, 0.72);
+    color: #e2e8f0;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    cursor: pointer;
+    opacity: 0.55;
+    transition: opacity 0.15s ease;
+    z-index: 2;
+  }
+  .page-hd-pill:hover,
+  .page-hd-pill:focus-visible {
+    opacity: 1;
   }
   .page-placeholder {
     position: absolute;

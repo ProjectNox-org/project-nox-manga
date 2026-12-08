@@ -7,6 +7,7 @@ export type ReaderTheme = 'dark' | 'oled' | 'sepia';
 export type ProgressPosition = 'off' | 'top' | 'bottom' | 'left' | 'right';
 export type ProgressDisplay = 'percent' | 'pages' | 'both' | 'none';
 export type PreloadMode = 'turbo' | 'eco';
+export type PageImageQuality = 'auto' | 'original' | 'data-saver';
 
 export interface ReaderSettings {
   mode: ReadingMode;
@@ -18,6 +19,7 @@ export interface ReaderSettings {
   progressPosition: ProgressPosition;
   progressDisplay: ProgressDisplay;
   preloadMode: PreloadMode;
+  imageQuality?: PageImageQuality;
   autoHideControls: boolean;
 }
 
@@ -31,6 +33,7 @@ export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   progressPosition: 'off',
   progressDisplay: 'percent',
   preloadMode: 'turbo',
+  imageQuality: 'auto',
   autoHideControls: true
 };
 
@@ -169,6 +172,10 @@ export function sanitizeSettings(parsed: any): ReaderSettings {
     progressPosition: validPositions.includes(parsed?.progressPosition) ? parsed.progressPosition : 'off',
     progressDisplay: validDisplays.includes(parsed?.progressDisplay) ? parsed.progressDisplay : 'percent',
     preloadMode: parsed?.preloadMode === 'eco' ? 'eco' : 'turbo',
+    imageQuality:
+      parsed?.imageQuality === 'original' || parsed?.imageQuality === 'data-saver'
+        ? parsed.imageQuality
+        : 'auto',
     autoHideControls: parsed?.autoHideControls !== false
   };
 }

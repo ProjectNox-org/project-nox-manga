@@ -3,12 +3,13 @@ import { readerChapter, readerContent } from '$lib/server/reader-editorial';
 import { withPostgresReadSession, executePostgresSql } from '$lib/server/postgres';
 import { isInvalidUuidSqlError, resolveChapterRequestId } from '$lib/chapter-identity';
 import { isSiteStaffRole } from '$lib/role-labels';
+import { normalizeReaderVariantWidth, resolveReaderMediaUrl } from '$lib/reader-media';
 import { warmChapterPagesInBackground } from '$lib/server/chapter-media-warm';
 
 // The public Reader already uses direct YSQL for canonical chapter identity.
 // Keep this API on the same authoritative path: PostgREST can otherwise hold
 // a stale schema cache immediately after additive chapter-identity migrations.
-export const GET = async ({ params, locals, cookies, platform, request }: any) => {
+export const GET = async ({ params, url, locals, cookies, platform, request }: any) => {
   const id = resolveChapterRequestId(params.id);
   if (!id) {
     return json({ error: 'Capítulo não encontrado' }, { status: 404 });
@@ -57,22 +58,39 @@ export const GET = async ({ params, locals, cookies, platform, request }: any) =
     const { data: content } = await readerContent(chapter.id, chapter.work_id, platformEnv);
     const mediaBaseUrl = (rawPlatformEnv?.MEDIA_CDN_URL || '').replace(/\/+$/, '');
     const rawPages = content?.pages || [];
+    const variantWidth = isAdult ? 0 : normalizeReaderVariantWidth(url?.searchParams?.get?.('w'));
+    const warmOnly = url?.searchParams?.get?.('warmOnly') === '1';
 
     if (!isStaff && (!isAdult || Boolean(cookies?.get?.('nox-age-status') === 'ADULT' || locals.sessionCache?.profile?.age_status === 'ADULT'))) {
       warmChapterPagesInBackground(
         `${chapter.id}:next`,
-        rawPages.slice(0, 4).map((p: any) => p?.media_id),
-        { maxPages: 4, concurrency: 4 }
+        rawPages.slice(0, 6).map((p: any) => p?.media_id),
+        {
+          maxPages: 6,
+          concurrency: 4,
+          variantWidth,
+          pathIds: rawPages.slice(6, 26).map((p: any) => p?.media_id)
+        }
+      );
+    }
+
+    if (warmOnly) {
+      return json(
+        { ok: true, chapter_id: chapter.id, warmed: true, variantWidth },
+        { headers: { 'cache-control': 'private, no-cache, no-store, must-revalidate' } }
       );
     }
 
     const pages = rawPages.map((p: any) => ({
       ...p,
-      url: `${mediaBaseUrl}/media/${p.media_id}`
+      url: resolveReaderMediaUrl(mediaBaseUrl, p.media_id, variantWidth)
     }));
 
     const chapterPublishedTime = new Date(chapter.published_at || 0).getTime();
-    const etag = `"${chapter.id}-${pages.length}-${chapterPublishedTime}"`;
+    const etag =
+      variantWidth > 0
+        ? `"${chapter.id}-${pages.length}-${chapterPublishedTime}-w${variantWidth}"`
+        : `"${chapter.id}-${pages.length}-${chapterPublishedTime}"`;
     const cacheControl =
       !isStaff && !isAdult && chapter.published_at
         ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
