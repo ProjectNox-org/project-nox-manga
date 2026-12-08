@@ -46,6 +46,12 @@
     type OfflinePage
   } from '$lib/offline-storage';
   import { getAdaptiveBudget, subscribePerfTier, type AdaptiveBudget } from '$lib/perf-tier';
+  import {
+    computeClientReaderVariantWidth,
+    getMeasuredKbps,
+    recordMeasuredThroughput,
+    resolveReaderMediaUrl
+  } from '$lib/reader-media';
   import { chapterIdentityLabel, chapterReaderHref } from '$lib/chapter-identity';
   import {
     loadReaderSettings,
@@ -80,7 +86,12 @@
   let showSettingsModal = $state(false);
 
   // Reader UI State
-  let current = $state(1);
+  const initialPageAnchor = $derived(
+    data.progress?.page && !data.progress?.completed_at && data.pages?.length
+      ? Math.min(data.pages.length, Math.max(1, Math.trunc(Number(data.progress.page))))
+      : 1
+  );
+  let current = $state(untrack(() => initialPageAnchor));
   let notice = $state('');
   let fullscreen = $state(false);
   let uiVisible = $state(true);
@@ -166,12 +177,24 @@
   let initialPageReady = $state(false);
   let initialPageTimer: ReturnType<typeof setTimeout> | null = null;
   let reactionsLoadedForChapterId: string | null = null;
+  const ssrVariantWidth = untrack(() => Number((data as any)?.ssrImagePlan?.variantWidth || 0));
+  let activeVariantWidth = $state(ssrVariantWidth);
+  let measuredKbps = $state<number | null>(null);
+  let page1ReadyMs = $state(0);
+  let abortedCount = $state(0);
+  let onlineRecoveries = $state(0);
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive failed page tracking for online retry
+  const failedMediaIds = new Set<string>();
 
-  const initialPageAnchor = $derived(
-    data.progress?.page && !data.progress?.completed_at && data.pages?.length
-      ? Math.min(data.pages.length, Math.max(1, Math.trunc(Number(data.progress.page))))
-      : 1
-  );
+  function getActiveVariantWidthForPrefs(): number {
+    if (isAdultChapter || readerSettings.imageQuality === 'original') return 0;
+    if (readerSettings.imageQuality === 'data-saver') return 540;
+    return activeVariantWidth;
+  }
+
+  function pageMediaUrl(mediaId: string): string {
+    return resolveReaderMediaUrl((data as any)?.mediaBaseUrl || '', mediaId, getActiveVariantWidthForPrefs());
+  }
 
   // Real telemetry timestamps for load benchmarking
   let turboStartTime = 0;
@@ -184,7 +207,7 @@
     const mountedDomImgs =
       typeof document !== 'undefined' ? document.querySelectorAll('.reader-page img').length : 0;
     (window as any).__nox_turbo_metrics = {
-      version: 'V6',
+      version: 'V7',
       active: turboActive,
       finished: turboFinished,
       initialPageReady,
@@ -195,6 +218,12 @@
       preloadProgressPct,
       activeWorkers: activePreloadWorkers,
       concurrency: getAdaptiveConcurrency(),
+      activeVariantWidth: getActiveVariantWidthForPrefs(),
+      ssrVariantWidth,
+      measuredKbps,
+      page1ReadyMs,
+      abortedCount,
+      onlineRecoveries,
       nextChapterPrefetchedId,
       nextChapterWarmedPages,
       timeToFirstPage: turboTimeToFirstPage,
@@ -219,9 +248,15 @@
   }
 
   function getAdaptiveConcurrency(): number {
-    if (typeof window === 'undefined') return 2;
+    if (typeof window === 'undefined') return 1;
     if (readerSettings.preloadMode === 'eco') {
-      return Math.min(2, perfBudget.readerPrefetchConcurrency);
+      return 1;
+    }
+    const kbps = measuredKbps ?? getMeasuredKbps();
+    if (kbps && Number.isFinite(kbps) && kbps > 0) {
+      if (kbps < 450) return 1;
+      if (kbps < 2200) return Math.min(2, perfBudget.readerPrefetchConcurrency);
+      if (kbps < 12000) return Math.min(4, perfBudget.readerPrefetchConcurrency);
     }
     return perfBudget.readerPrefetchConcurrency;
   }
@@ -486,8 +521,7 @@
         continue;
       }
 
-      const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
-      const src = blobUrl || `${mediaBaseUrl}/media/${mediaId}`;
+      const src = blobUrl || pageMediaUrl(mediaId);
 
       const reqController = new AbortController();
       const onParentAbort = () => reqController.abort();
@@ -564,10 +598,42 @@
     inFlightDownloads.set(mediaId, promise);
   }
 
-  function handleReaderPageImgLoad(mediaId: string, position: number, img: HTMLImageElement) {
+  function handleReaderPageImgLoad(
+    mediaId: string,
+    position: number,
+    img: HTMLImageElement,
+    timing?: { transferSize: number; durationMs: number; loadedSrc: string }
+  ) {
     if (!mediaId) return;
+    failedMediaIds.delete(mediaId);
+    if (timing && timing.transferSize > 0 && timing.durationMs > 0) {
+      const updatedKbps = recordMeasuredThroughput(
+        timing.transferSize,
+        timing.durationMs,
+        perfBudget,
+        getActiveVariantWidthForPrefs()
+      );
+      if (updatedKbps !== null) {
+        measuredKbps = Math.round(updatedKbps);
+        if (readerSettings.imageQuality === 'auto' && !isAdultChapter) {
+          const nextW = computeClientReaderVariantWidth({
+            imageQuality: readerSettings.imageQuality,
+            perfBudget,
+            measuredKbps: updatedKbps,
+            viewportWidth: typeof window !== 'undefined' ? window.innerWidth || 1024 : 1024,
+            isAdultChapter
+          });
+          if (nextW > 0 && (activeVariantWidth === 0 || nextW < activeVariantWidth)) {
+            activeVariantWidth = nextW;
+          }
+        }
+      }
+    }
     if (!initialPageReady && (position === initialPageAnchor || position === current || position === 1)) {
       initialPageReady = true;
+      if (turboStartTime > 0 && !page1ReadyMs) {
+        page1ReadyMs = Math.round(performance.now() - turboStartTime);
+      }
       if (initialPageTimer) {
         clearTimeout(initialPageTimer);
         initialPageTimer = null;
@@ -628,8 +694,7 @@
   async function streamPreloadPage(pageItem: any, parentSignal: AbortSignal): Promise<void> {
     if (parentSignal.aborted || !pageItem?.media_id) return;
     const mediaId = pageItem.media_id;
-    const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
-    const mediaUrl = `${mediaBaseUrl}/media/${mediaId}`;
+    const mediaUrl = pageMediaUrl(mediaId);
 
     if (fetchedPages.has(mediaId)) {
       if (isInDecodeWindow(pageItem.position, current, priorityTargetPage)) {
@@ -722,7 +787,14 @@
             if (isInDecodeWindow(pageItem.position, current, priorityTargetPage)) {
               await ensureDecoded(pageItem, reqSignal);
             } else {
-              const fetchTimeout = timeoutAbortSignal(12000);
+              const slowTimeoutMs =
+                (measuredKbps !== null && measuredKbps < 450) || perfBudget.isUltraSlowNetwork
+                  ? 35000
+                  : (measuredKbps !== null && measuredKbps < 2200) || perfBudget.isConstrainedNetwork
+                    ? 25000
+                    : 12000;
+              const fetchTimeout = timeoutAbortSignal(slowTimeoutMs);
+              const tFetch0 = performance.now();
               try {
                 const fetchSignal = (AbortSignal as any).any
                   ? (AbortSignal as any).any([reqSignal, fetchTimeout.signal])
@@ -735,14 +807,24 @@
                 if (!res.ok && res.status >= 400) {
                   throw new Error(`HTTP ${res.status}`);
                 }
+                let receivedBytes = Number(res.headers.get('content-length') || 0);
+                let countedBytes = 0;
                 const bodyReader = res.body?.getReader?.();
                 if (bodyReader) {
                   while (!reqSignal.aborted) {
-                    const { done } = await bodyReader.read();
+                    const { done, value } = await bodyReader.read();
                     if (done) break;
+                    if (value) countedBytes += value.byteLength;
                   }
                 } else {
-                  await res.arrayBuffer();
+                  const ab = await res.arrayBuffer();
+                  countedBytes = ab.byteLength;
+                }
+                const dlBytes = countedBytes || receivedBytes;
+                const dlMs = performance.now() - tFetch0;
+                if (dlBytes > 0 && dlMs > 0) {
+                  const updatedKbps = recordMeasuredThroughput(dlBytes, dlMs, perfBudget, getActiveVariantWidthForPrefs());
+                  if (updatedKbps !== null) measuredKbps = Math.round(updatedKbps);
                 }
               } finally {
                 fetchTimeout.clear();
@@ -750,6 +832,7 @@
             }
 
             if (!reqSignal.aborted) {
+              failedMediaIds.delete(mediaId);
               recordPreloadedPage(mediaId);
             }
             return;
@@ -757,8 +840,9 @@
             if (reqSignal.aborted || err?.name === 'AbortError') return;
             if (attempt < 2) {
               await sleepWithSignal(300 * (attempt + 1), reqSignal).catch(() => {});
-            } else if (isAdultChapter) {
-              adultFallbackDirect.add(mediaId);
+            } else {
+              failedMediaIds.add(mediaId);
+              if (isAdultChapter) adultFallbackDirect.add(mediaId);
             }
           }
         }
@@ -844,15 +928,16 @@
     const signal = preloadAbortController.signal;
     const maxConcurrency = initialPageReady
       ? getAdaptiveConcurrency()
-      : Math.min(perfBudget.tier >= 2 ? 2 : 1, getAdaptiveConcurrency());
+      : 0;
+
+    if (maxConcurrency <= 0) {
+      updateTurboTelemetry();
+      return;
+    }
 
     while (activePreloadWorkers < maxConcurrency && pendingQueue.length > 0 && !signal.aborted) {
       const peek = pendingQueue[0];
       if (!peek) break;
-
-      if (!initialPageReady && peek.priority > (perfBudget.tier >= 2 ? 1 : 0)) {
-        break;
-      }
 
       const peekMediaId = peek.page?.media_id;
       if (
@@ -916,7 +1001,7 @@
     const total = Math.max(1, data.pages.length);
     const ratio = curPos / total;
     const chapterReadyAhead = preloadedCount >= total && total > 0 && perfBudget.tier >= 2;
-    if (!chapterReadyAhead && curPos < total - 4 && ratio < 0.65) return;
+    if (!chapterReadyAhead && curPos < total - 4 && ratio < 0.55) return;
 
     const targetChapterId = data.next.id;
     nextChapterPrefetchedId = targetChapterId;
@@ -930,7 +1015,9 @@
       if (!perfBudget.isConstrainedNetwork && nextHref) {
         void preloadData(nextHref).catch(() => {});
       }
-      const res = await fetch(`/api/chapters/${encodeURIComponent(targetChapterId)}/pages`, {
+      const nextW = getActiveVariantWidthForPrefs();
+      const pagesApiUrl = `/api/chapters/${encodeURIComponent(targetChapterId)}/pages${nextW > 0 ? `?w=${nextW}` : ''}`;
+      const res = await fetch(pagesApiUrl, {
         signal,
         credentials: 'same-origin',
         priority: 'low' as any
@@ -940,11 +1027,10 @@
       const nextPages = Array.isArray(payload?.pages)
         ? payload.pages.slice(0, perfBudget.readerNextChapterPages)
         : [];
-      const mediaBaseUrl = (data as any)?.mediaBaseUrl || '';
       await Promise.all(
         nextPages.map(async (np) => {
           if (signal.aborted) return;
-          const url = np?.url || (np?.media_id ? `${mediaBaseUrl}/media/${np.media_id}` : '');
+          const url = np?.url || (np?.media_id ? pageMediaUrl(np.media_id) : '');
           if (!url) return;
           try {
             if (!isAdultChapter) {
@@ -977,6 +1063,7 @@
     for (const [mediaId, entry] of inFlightControllers.entries()) {
       if (Math.abs(entry.position - targetPos) > 8) {
         entry.controller.abort();
+        abortedCount++;
         inFlightControllers.delete(mediaId);
         inFlightDownloads.delete(mediaId);
       }
@@ -1063,13 +1150,20 @@
     if (typeof window === 'undefined' || !data.pages?.length) return;
     turboStartTime = performance.now();
     if (!initialPageReady && !initialPageTimer) {
+      const failsafeMs = perfBudget.isUltraSlowNetwork
+        ? 14000
+        : perfBudget.isConstrainedNetwork
+          ? 8000
+          : perfBudget.tier <= 2
+            ? 3500
+            : 1500;
       initialPageTimer = setTimeout(() => {
         initialPageTimer = null;
         if (!initialPageReady) {
           initialPageReady = true;
           pumpPrefetchQueue();
         }
-      }, 1200);
+      }, failsafeMs);
     }
     updateSlidingWindowPreload(current);
   }
@@ -1853,6 +1947,13 @@
         showSettingsModal = !showSettingsModal;
       }
     };
+    const handleOnlineRecover = () => {
+      if (cancelled || failedMediaIds.size === 0) return;
+      onlineRecoveries++;
+      failedMediaIds.clear();
+      updateSlidingWindowPreload(current);
+    };
+    window.addEventListener('online', handleOnlineRecover);
     window.addEventListener('keydown', handleKeydown);
     window.addEventListener('resize', invalidateScrollHeightCache, { passive: true });
     let docResizeObserver: ResizeObserver | null = null;
@@ -1945,6 +2046,7 @@
       cancelled = true;
       unsubscribePerfTier();
       unsubscribeSettingsSync();
+      window.removeEventListener('online', handleOnlineRecover);
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('resize', invalidateScrollHeightCache);
       window.removeEventListener('scroll', markReaderActive);
@@ -2356,14 +2458,18 @@
         class:has-gap={readerSettings.gap}
         style={readerSettings.fit === 'full' ? 'max-width: 100%;' : `max-width: ${readerSettings.width}px;`}
       >
-        {#each (browser ? (data.pages || []) : (data.pages || []).slice(0, 10)) as page, index (page.position)}
+        {#each (browser ? (data.pages || []) : (data.pages || []).slice(0, 10)) as page (page.position)}
           <ReaderPage
             page={resolvePageForRender(page)}
             onSeen={handleSeen}
-            eager={index < 2 && current <= 12}
+            eager={page.position === initialPageAnchor}
             isFirstPriority={page.position === initialPageAnchor || page.position === current}
-            ultraLowNetWidth={perfBudget.tier === 0 && perfBudget.isUltraSlowNetwork && !isAdultChapter ? 750 : 0}
-            activeWindow={page.position >= current - perfBudget.readerDomWindowBack && page.position <= current + perfBudget.readerDomWindowAhead}
+            variantWidth={getActiveVariantWidthForPrefs()}
+            allowHdUpgrade={!isAdultChapter}
+            activeWindow={initialPageReady
+              ? page.position >= current - perfBudget.readerDomWindowBack &&
+                page.position <= current + perfBudget.readerDomWindowAhead
+              : page.position === initialPageAnchor}
             deferDirectSrc={shouldDeferDirectSrc(page)}
             mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
             onImgStart={handleReaderPageImgStart}
@@ -2392,10 +2498,11 @@
                 <ReaderPage
                   page={resolvePageForRender(slot.page)}
                   onSeen={handleSeen}
-                  eager={true}
+                  eager={slot.isCurrent}
                   isFirstPriority={slot.isCurrent}
-                  ultraLowNetWidth={perfBudget.tier === 0 && perfBudget.isUltraSlowNetwork && !isAdultChapter ? 750 : 0}
-                  activeWindow={true}
+                  variantWidth={getActiveVariantWidthForPrefs()}
+                  allowHdUpgrade={!isAdultChapter}
+                  activeWindow={initialPageReady ? true : slot.isCurrent}
                   deferDirectSrc={shouldDeferDirectSrc(slot.page)}
                   mediaBaseUrl={(data as any)?.mediaBaseUrl || ''}
                   onImgStart={handleReaderPageImgStart}

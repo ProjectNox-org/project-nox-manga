@@ -12,6 +12,7 @@
   import { resolveCoverUrl, resolveCoverSrcSet, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
+import { scheduleChapterPrewarm } from '$lib/client/chapter-prewarm';
   import { connectReleasesRealtime, mergeIncrementalReleases } from '$lib/releases-realtime-client';
 
   type ReleaseItem = {
@@ -191,6 +192,8 @@
                     class="chapter-pill"
                     class:latest-pill={idx === 0}
                     title={`Ler Capítulo ${chNum}${chTitle ? ` — ${chTitle}` : ''}`}
+                    onpointerenter={() => scheduleChapterPrewarm(ch.id, chHref)}
+                    onfocus={() => scheduleChapterPrewarm(ch.id, chHref)}
                   >
                     {#if idx === 0}
                       <span class="pill-dot"></span>

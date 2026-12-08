@@ -22,47 +22,58 @@ import {
   READER_PREFS_COOKIE,
   parseReaderSettingsCookie
 } from '$lib/reader-settings';
+import {
+  READER_NET_HINT_COOKIE,
+  resolveReaderMediaUrl,
+  resolveSsrReaderImagePlan
+} from '$lib/reader-media';
 import { warmChapterPagesInBackground } from '$lib/server/chapter-media-warm';
 
 function firstPagePreloadHeader(
   pages: Array<{ media_id?: string | null }>,
   mediaBaseUrl = '',
-  maxCount = 3
+  maxCount = 2,
+  variantWidth = 0
 ): string | undefined {
   if (!pages || pages.length === 0 || maxCount <= 0) return undefined;
-  const base = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
   const links = pages
     .slice(0, maxCount)
     .map((p) => p?.media_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .map(
       (id, idx) =>
-        `<${base}/media/${id}>${idx === 0 ? '; rel=preload; as=image; fetchpriority=high' : '; rel=preload; as=image; fetchpriority=auto'}`
+        `<${resolveReaderMediaUrl(mediaBaseUrl, id, variantWidth)}>${idx === 0 ? '; rel=preload; as=image; fetchpriority=high' : '; rel=preload; as=image; fetchpriority=auto'}`
     );
   return links.length > 0 ? links.join(', ') : undefined;
 }
 
-function getResumeSlice(
+function getResumeWindow(
   pages: Array<{ media_id?: string | null }>,
-  userProgress: { page?: number | null; completed_at?: string | null } | null,
-  count: number
-): Array<{ media_id?: string | null }> {
-  if (!pages || pages.length === 0 || count <= 0) return [];
+  userProgress: { page?: number | null; completed_at?: string | null } | null
+): { startIdx: number; slice: (count: number) => Array<{ media_id?: string | null }>; tail: (offset: number, count: number) => Array<{ media_id?: string | null }> } {
+  if (!pages || pages.length === 0) {
+    return { startIdx: 0, slice: () => [], tail: () => [] };
+  }
   const rawPage = userProgress?.page && !userProgress?.completed_at ? Number(userProgress.page) : 1;
-  const resumeIdx =
+  const startIdx =
     Number.isFinite(rawPage) && rawPage > 1
       ? Math.min(pages.length - 1, Math.max(0, Math.trunc(rawPage) - 1))
       : 0;
-  return pages.slice(resumeIdx, resumeIdx + count);
+  return {
+    startIdx,
+    slice: (count: number) => (count > 0 ? pages.slice(startIdx, startIdx + count) : []),
+    tail: (offset: number, count: number) => (count > 0 ? pages.slice(startIdx + offset, startIdx + offset + count) : [])
+  };
 }
 
 function computeResumePreloadLink(
   pages: Array<{ media_id?: string | null }>,
   userProgress: { page?: number | null; completed_at?: string | null } | null,
   mediaBaseUrl: string,
-  maxCount = 3
+  maxCount = 2,
+  variantWidth = 0
 ): string | undefined {
-  return firstPagePreloadHeader(getResumeSlice(pages, userProgress, maxCount), mediaBaseUrl, maxCount);
+  return firstPagePreloadHeader(getResumeWindow(pages, userProgress).slice(maxCount), mediaBaseUrl, maxCount, variantWidth);
 }
 
 type ReaderCacheEntry = {
@@ -320,30 +331,48 @@ export async function _loadReaderByChapterId(
     const mediaBaseUrl = (platform?.env?.MEDIA_CDN_URL || '').replace(/\/+$/, '');
     const isAdultChapter = entry.chapter.works?.content_rating === 'ADULT_18';
     const isAdultAuthorized = (resolvedAgeStatus || userAgeStatus) === 'ADULT';
-    const saveData = request?.headers?.get?.('save-data') === 'on';
-    const preloadCount = saveData ? 1 : 3;
+    const ssrImagePlan = resolveSsrReaderImagePlan({
+      headers: request?.headers,
+      netHintCookie: cookies?.get?.(READER_NET_HINT_COOKIE),
+      imageQuality: readerSettings.imageQuality,
+      isAdultChapter
+    });
+    const resumeWin = getResumeWindow(entry.pages, userProgress);
     if (!isAdultChapter || isAdultAuthorized) {
-      const warmIds = getResumeSlice(entry.pages, userProgress, 8).map((p) => p?.media_id);
-      warmChapterPagesInBackground(entry.chapter.id, warmIds, { maxPages: 8, concurrency: 6 });
+      const warmIds = resumeWin.slice(8).map((p) => p?.media_id);
+      const pathIds = resumeWin.tail(8, 40).map((p) => p?.media_id);
+      warmChapterPagesInBackground(entry.chapter.id, warmIds, {
+        maxPages: 8,
+        concurrency: 6,
+        variantWidth: ssrImagePlan.variantWidth,
+        pathIds
+      });
     }
     const link =
       !isAdultChapter || isAdultAuthorized
-        ? computeResumePreloadLink(entry.pages, userProgress, mediaBaseUrl, preloadCount)
+        ? computeResumePreloadLink(
+            entry.pages,
+            userProgress,
+            mediaBaseUrl,
+            ssrImagePlan.preloadCount,
+            ssrImagePlan.variantWidth
+          )
         : undefined;
 
+    const adaptiveVary = 'Save-Data, ECT, Downlink, Device-Memory, Sec-CH-UA-Mobile, Cookie, Authorization';
     if (!locals.user && !preview) {
+      const privateHtml = Boolean(isAdultChapter || rawReaderPrefsCookie || ssrImagePlan.ssrVarySensitive || ssrImagePlan.variantWidth > 0);
       setHeaders({
-        'cache-control':
-          isAdultChapter || rawReaderPrefsCookie
-            ? 'private, no-cache, no-store, must-revalidate'
-            : 'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
-        ...(isAdultChapter || rawReaderPrefsCookie ? { vary: 'Cookie, Authorization' } : {}),
+        'cache-control': privateHtml
+          ? 'private, no-cache, no-store, must-revalidate'
+          : 'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
+        ...(privateHtml ? { vary: adaptiveVary } : {}),
         ...(link ? { link } : {})
       });
     } else {
       setHeaders({
         'cache-control': 'private, no-cache, no-store, must-revalidate',
-        vary: 'Cookie, Authorization',
+        vary: adaptiveVary,
         ...(link ? { link } : {})
       });
     }
@@ -364,7 +393,8 @@ export async function _loadReaderByChapterId(
       user: locals.user ? { id: locals.user.id } : null,
       profile: locals.sessionCache?.profile || null,
       mediaBaseUrl,
-      readerSettings
+      readerSettings,
+      ssrImagePlan
     };
   }
 

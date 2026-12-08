@@ -439,9 +439,30 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       response.headers.set('Expires', '0');
     }
 
+    if (isHtml) {
+      response.headers.set(
+        'Accept-CH',
+        'Save-Data, ECT, Downlink, DPR, Viewport-Width, Device-Memory, Sec-CH-UA-Mobile'
+      );
+    }
+
     // Authoritative Nginx micro-cache instruction (strictly anonymous public 200 GET HTML without personalization/Set-Cookie).
     if (!building) {
-      const hasReaderPref = Boolean(event.cookies.get('nox-reader-prefs'));
+      const hasReaderPref = Boolean(
+        event.cookies.get('nox_reader_prefs') ||
+          event.cookies.get('nox-reader-prefs') ||
+          event.cookies.get('nox_net_hint')
+      );
+      const hasAdaptiveHint =
+        event.url.pathname.startsWith('/ler/') &&
+        Boolean(
+          event.request.headers.get('save-data') === 'on' ||
+            event.request.headers.get('ect') ||
+            event.request.headers.get('downlink') ||
+            event.request.headers.get('device-memory') ||
+            event.request.headers.get('sec-ch-ua-mobile') === '?1' ||
+            /Android|Mobile|iPhone|iPod|Opera Mini|SamsungBrowser/i.test(event.request.headers.get('user-agent') || '')
+        );
       const hasSetCookie = response.headers.has('Set-Cookie');
       const path = event.url.pathname;
       // Avoid event.url.searchParams on prerenderable routes (SvelteKit forbids accessing searchParams during prerender).
@@ -454,6 +475,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
         response.status === 200 &&
         !hasHomePreference &&
         !hasReaderPref &&
+        !hasAdaptiveHint &&
         !hasSetCookie &&
         !isAdultOrPreviewQuery &&
         (isSharedAnonymousHome || isExplicitlyPublic);

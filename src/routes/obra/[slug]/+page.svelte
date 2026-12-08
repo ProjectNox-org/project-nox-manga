@@ -57,6 +57,7 @@
     chapterReaderHref,
     compareChapterIdentity
   } from '$lib/chapter-identity';
+  import { scheduleChapterPrewarm } from '$lib/client/chapter-prewarm';
   import Comments from '$lib/components/Comments.svelte';
   import ReportModal from '$lib/components/ReportModal.svelte';
   import WorkRating from '$lib/components/WorkRating.svelte';
@@ -1565,7 +1566,12 @@
           </p>
         </div>
         {#if resumeHref}
-          <a class="btn-read-primary" href={resumeHref}>
+          <a
+            class="btn-read-primary"
+            href={resumeHref}
+            onpointerenter={() => scheduleChapterPrewarm(nextUnreadTarget?.id, resumeHref)}
+            onfocus={() => scheduleChapterPrewarm(nextUnreadTarget?.id, resumeHref)}
+          >
             <BookOpen size={18} />
             <span>{resumeLabel}</span>
           </a>
@@ -1714,6 +1720,8 @@
                 href={vm.href}
                 class="chapter-card-link"
                 onclick={(e) => handleChapterCardClick(vm.chapter, e)}
+                onpointerenter={() => scheduleChapterPrewarm(vm.id, vm.href)}
+                onfocus={() => scheduleChapterPrewarm(vm.id, vm.href)}
               >
                 <span class="chapter-number-badge">
                   {vm.presentationLabel}

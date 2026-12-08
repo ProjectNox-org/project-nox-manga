@@ -305,6 +305,46 @@
             </button>
           </div>
         </div>
+
+        <!-- Qualidade e Resolução das Páginas -->
+        <div class="setting-row">
+          <div class="label-with-value">
+            <label class="setting-label">Qualidade das Páginas</label>
+            <span class="value-chip">
+              {local.imageQuality === 'original'
+                ? 'Original (HD)'
+                : local.imageQuality === 'data-saver'
+                  ? 'Econômica'
+                  : 'Automática'}
+            </span>
+          </div>
+          <div class="grid-3-segmented">
+            <button
+              type="button"
+              class="seg-btn"
+              class:active={local.imageQuality === 'auto'}
+              onclick={() => update({ imageQuality: 'auto' })}
+            >
+              <span>Auto</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              class:active={local.imageQuality === 'original'}
+              onclick={() => update({ imageQuality: 'original' })}
+            >
+              <span>Original</span>
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              class:active={local.imageQuality === 'data-saver'}
+              onclick={() => update({ imageQuality: 'data-saver' })}
+            >
+              <span>Econômica</span>
+            </button>
+          </div>
+        </div>
       </div>
     {:else}
       <!-- ================================================================= -->
@@ -663,6 +703,12 @@
     gap: 8px;
   }
 
+  .grid-3-segmented {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
   .seg-btn {
     min-width: 0;
     display: inline-flex;
@@ -969,11 +1015,13 @@
       padding: 14px 16px calc(24px + env(safe-area-inset-bottom, 0px)) 16px;
     }
 
-    .grid-2-segmented {
+    .grid-2-segmented,
+    .grid-3-segmented {
       gap: 8px;
     }
 
-    .grid-2-segmented .seg-btn {
+    .grid-2-segmented .seg-btn,
+    .grid-3-segmented .seg-btn {
       min-height: 44px;
       padding: 10px 8px;
     }

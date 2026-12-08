@@ -157,9 +157,11 @@ self.addEventListener('fetch', (event: FetchEvent) => {
   if (url.pathname.startsWith('/media/')) {
     const isPreview = url.searchParams.get('preview') === '1' || url.searchParams.get('preview') === 'true';
     if (isPreview) return; // Unpublished preview media must never be stored in CacheStorage
+    const reqWidth = Number(url.searchParams.get('w') || 0);
+    const isReaderPageVariant = reqWidth >= 540 && !url.searchParams.has('size') && !url.searchParams.has('poster') && !url.searchParams.has('anim');
     const isCoverVariantOrThumb =
-      url.searchParams.has('w') ||
-      url.searchParams.has('v') ||
+      (!isReaderPageVariant && url.searchParams.has('w')) ||
+      (!isReaderPageVariant && url.searchParams.has('v')) ||
       url.searchParams.has('size') ||
       url.searchParams.has('poster') ||
       url.searchParams.has('anim');

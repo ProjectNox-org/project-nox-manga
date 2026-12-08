@@ -460,4 +460,115 @@ test('telegram-h2 exports multi-session 4 MiB window pool stats', async () => {
   assert.ok(st.poolSize >= 1);
   assert.equal(st.initialWindowBytes, 4 * 1024 * 1024);
   assert.equal(st.localWindowBytes, 16 * 1024 * 1024);
+  assert.ok('activeStreams' in st);
+  assert.ok('h2ConnectsTotal' in st);
+});
+
+test('/internal/warm-media supports mode=reader + bulk ANY($1) query + pathIds pathCache pre-resolution + variant RAM cache', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nox-media-reader-warm-'));
+  const varDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'nox-var-reader-warm-'));
+  const origCache = process.env.NOX_MEDIA_CACHE;
+  const origSecret = process.env.NOX_SERVICO_SECRET;
+  process.env.NOX_MEDIA_CACHE = tmpDir;
+  process.env.NOX_SERVICO_SECRET = 'reader-warm-secret';
+
+  const sharp = (await import('sharp')).default;
+  const srcPng = await sharp({
+    create: { width: 1080, height: 120, channels: 3, background: { r: 30, g: 40, b: 60 } }
+  }).png().toBuffer();
+
+  const page1Id = '55555555-5555-4555-8555-555555555551';
+  const page2Id = '55555555-5555-4555-8555-555555555552';
+  let bulkQueries = 0;
+  let getFileCalls = [];
+  let dlCalls = [];
+  const routes = {};
+  const app = {
+    log: { info() {}, warn() {} },
+    get: (p, h) => { routes[`GET:${p}`] = h; },
+    post: (p, h) => { routes[`POST:${p}`] = h; }
+  };
+
+  try {
+    await mediaRoutes(app, {
+      variantDir: varDir,
+      pool: {
+        async query(sql, params) {
+          if (sql.includes('ANY($1::uuid[])')) {
+            bulkQueries++;
+            return {
+              rows: (params?.[0] || []).map((id, idx) => ({
+                id,
+                provider_key: `PK_R_${idx + 1}`,
+                bot_reference: 'MANGA_STORAGE_01',
+                mime: 'image/webp',
+                bytes: srcPng.length,
+                sha256: `sha_r_${idx + 1}`,
+                access_class: 'PUBLIC',
+                status: 'ACTIVE',
+                storage_ready: true,
+                purpose: 'chapter'
+              }))
+            };
+          }
+          return { rows: [] };
+        }
+      },
+      tokens: { MANGA_STORAGE_01: 'tok-reader-warm' },
+      tg: async (_tok, method, body) => {
+        getFileCalls.push(body?.file_id);
+        return { file_path: `documents/${body?.file_id}.webp` };
+      },
+      download: async (_tok, fp) => {
+        dlCalls.push(fp);
+        return srcPng;
+      }
+    });
+
+    const warmReply = makeReply();
+    await routes['POST:/internal/warm-media'](
+      {
+        ip: '127.0.0.1',
+        headers: { 'x-nox-token': 'reader-warm-secret' },
+        body: { ids: [page1Id], pathIds: [page2Id], mode: 'reader', variantWidth: 540, concurrency: 2 },
+        log: app.log
+      },
+      warmReply
+    );
+    assert.equal(warmReply.statusCode, 202);
+    assert.equal(warmReply.body.mode, 'reader');
+    assert.equal(warmReply.body.variantWidth, 540);
+    assert.equal(warmReply.body.pathQueued, 1);
+
+    await new Promise((r) => setTimeout(r, 200));
+    await flushPendingMediaWrites();
+    assert.equal(bulkQueries, 1);
+    assert.ok(getFileCalls.includes('PK_R_1'));
+    assert.ok(getFileCalls.includes('PK_R_2'));
+    assert.equal(dlCalls.length, 1);
+
+    // Delete on-disk variant file so only hotVariantCache can serve the w=540 hit immediately
+    const varFiles = await fsp.readdir(varDir);
+    for (const sub of varFiles) {
+      await fsp.rm(path.join(varDir, sub), { recursive: true, force: true });
+    }
+
+    const rVar = makeReply();
+    await routes['GET:/midia/:id'](
+      { params: { id: page1Id }, query: { w: '540' }, headers: {}, log: app.log },
+      rVar
+    );
+    assert.equal(rVar.statusCode, 200);
+    assert.equal(rVar.headers['x-nox-cache'], 'HIT');
+    assert.equal(rVar.headers['x-nox-opt'], 'webp');
+    assert.ok(Buffer.isBuffer(rVar.body) && rVar.body.length > 0 && rVar.body.length < srcPng.length);
+  } finally {
+    await flushPendingMediaWrites();
+    if (origCache === undefined) delete process.env.NOX_MEDIA_CACHE;
+    else process.env.NOX_MEDIA_CACHE = origCache;
+    if (origSecret === undefined) delete process.env.NOX_SERVICO_SECRET;
+    else process.env.NOX_SERVICO_SECRET = origSecret;
+    await fsp.rm(tmpDir, { recursive: true, force: true });
+    await fsp.rm(varDir, { recursive: true, force: true });
+  }
 });
