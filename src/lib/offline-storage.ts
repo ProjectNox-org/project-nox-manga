@@ -563,7 +563,30 @@ export async function getOfflineChapters(): Promise<OfflineChapter[]> {
   });
 }
 
-export async function getOfflineChapter(chapterId: string): Promise<OfflineChapter | null> {
+export function hydrateOfflinePageUrl(page: OfflinePage): string | null {
+  if (page.blobUrl) return page.blobUrl;
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return null;
+  if (page.blob instanceof Blob && page.blob.size > 0) {
+    const url = URL.createObjectURL(page.blob);
+    page.blobUrl = url;
+    return url;
+  }
+  return null;
+}
+
+export function revokeOfflinePageUrl(url: string | null | undefined): void {
+  if (!url || typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') return;
+  if (url.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch { /* ignore */ }
+  }
+}
+
+export async function getOfflineChapter(
+  chapterId: string,
+  options?: { lazyUrls?: boolean }
+): Promise<OfflineChapter | null> {
   if (!isOfflineSupported()) return null;
   const db = await openDb();
   const scopeUserId = getOfflineUserScope();
@@ -578,6 +601,15 @@ export async function getOfflineChapter(chapterId: string): Promise<OfflineChapt
       if (!record) return resolve(null);
       if (record.userId && scopeUserId && record.userId !== scopeUserId) {
         return resolve(null);
+      }
+      if (options?.lazyUrls) {
+        const coverBlobUrl =
+          record.coverBlobUrl ||
+          (record.coverBlob instanceof Blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(record.coverBlob)
+            : null);
+        resolve({ ...record, coverBlobUrl });
+        return;
       }
       resolve(hydrateChapterUrls(record));
     };

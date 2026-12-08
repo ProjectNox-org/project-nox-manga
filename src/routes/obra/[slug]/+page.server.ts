@@ -158,15 +158,21 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
   const freshViewsPromise = getWorkFreshViews(work.id, preview, platform?.['en' + 'v']);
 
   const isAdultWork = (work as any).content_rating === 'ADULT_18';
+  const preloadCoverLink =
+    work.cover_id && !String(work.cover_id).startsWith('/') && !String(work.cover_id).startsWith('http')
+      ? `</media/${work.cover_id}?v=4&w=650>; rel=preload; as=image; fetchpriority=high`
+      : null;
   if (setHeaders) {
     if (locals.user || isAdultWork) {
       setHeaders({
         'cache-control': 'private, no-cache, no-store, must-revalidate',
-        'vary': 'Cookie, Authorization'
+        'vary': 'Cookie, Authorization',
+        ...(preloadCoverLink ? { link: preloadCoverLink } : {})
       });
     } else {
       setHeaders({
-        'cache-control': 'private, no-cache, max-age=0, must-revalidate'
+        'cache-control': 'private, no-cache, max-age=0, must-revalidate',
+        ...(preloadCoverLink ? { link: preloadCoverLink } : {})
       });
     }
   }

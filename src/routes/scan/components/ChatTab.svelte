@@ -52,6 +52,8 @@
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
   import { getTitleById } from '$lib/levels';
+  import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
+  import { resolveMediaResizeUrl } from '$lib/covers';
 
   let {
     channels = [],
@@ -2333,10 +2335,16 @@
                     aria-hidden="true"
                   >
                     {#if group.bannerVisual.assetUrl}
+                      {@const groupBannerSrc = group.bannerVisual.assetUrl.startsWith('/media/')
+                        ? resolveMediaResizeUrl(group.bannerVisual.assetUrl, 384)
+                        : group.bannerVisual.assetUrl}
                       <div class="chat-comment-banner-bg cosmetic-banner-bg">
                         <img
-                          src={group.bannerVisual.assetUrl}
+                          src={groupBannerSrc}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
+                          use:gifPerf={{ isAnimated: isGifUrl(group.bannerVisual.assetUrl), pauseOffscreen: true, pauseHidden: true }}
                           class="chat-comment-banner-img cosmetic-banner-img"
                           style={getCosmeticImageStyle(group.bannerVisual.framing, 'cover')}
                         />
@@ -2503,6 +2511,8 @@
                                   src={att.previewUrl}
                                   alt={att.filename}
                                   loading="lazy"
+                                  decoding="async"
+                                  use:gifPerf={{ isAnimated: /\.gif(?:$|[?#])/i.test(att.filename), pauseOffscreen: true, pauseHidden: true }}
                                   class="chat-img-thumb"
                                   onerror={() => {
                                     brokenChatImageIds = { ...brokenChatImageIds, [att.id]: true };
@@ -2569,10 +2579,12 @@
                                   })}
                               >
                                 <img
-                                  src={segment.href}
+                                  src={segment.href.startsWith('/media/') ? resolveMediaResizeUrl(segment.href, 384) : segment.href}
                                   alt={segment.value || 'GIF'}
                                   loading="lazy"
+                                  decoding="async"
                                   class="chat-gif-img"
+                                  use:gifPerf={{ isAnimated: true, pauseOffscreen: true, pauseHidden: true }}
                                   onerror={() => {
                                     brokenChatGifUrls = { ...brokenChatGifUrls, [segment.href!]: true };
                                   }}
@@ -3399,10 +3411,16 @@
         {#if threadAuthorBanner}
           <div class="chat-banner-backdrop-wrap cosmetic-banner-backdrop-wrap" aria-hidden="true">
             {#if threadAuthorBanner.assetUrl}
+              {@const threadBannerSrc = threadAuthorBanner.assetUrl.startsWith('/media/')
+                ? resolveMediaResizeUrl(threadAuthorBanner.assetUrl, 384)
+                : threadAuthorBanner.assetUrl}
               <div class="chat-comment-banner-bg cosmetic-banner-bg">
                 <img
-                  src={threadAuthorBanner.assetUrl}
+                  src={threadBannerSrc}
                   alt=""
+                  loading="lazy"
+                  decoding="async"
+                  use:gifPerf={{ isAnimated: isGifUrl(threadAuthorBanner.assetUrl), pauseOffscreen: true, pauseHidden: true }}
                   class="chat-comment-banner-img cosmetic-banner-img"
                   style={getCosmeticImageStyle(threadAuthorBanner.framing, 'cover')}
                 />

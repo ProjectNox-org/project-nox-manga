@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { getAdaptiveBudget, getPerfTier, subscribePerfTier } from '$lib/perf-tier';
 
   /**
    * Project Nox — Cosmic Snow & Stardust Particle System
@@ -77,6 +78,7 @@
     let scrollTimer: ReturnType<typeof setTimeout> | null = null;
     let isScrolling = false;
     let externalPaused = document.documentElement.classList.contains('animations-paused');
+    let budgetPaused = getPerfTier() === 0 || !getAdaptiveBudget().allowParticles;
     let lastFrameTime = 0;
     let lastDrawTimestamp = 0;
     let degradedMode = false;
@@ -288,7 +290,7 @@
     }
 
     function isAnimationBlocked() {
-      return reducedMotion || userPaused || externalPaused || document.hidden || isScrolling;
+      return budgetPaused || reducedMotion || userPaused || externalPaused || document.hidden || isScrolling;
     }
 
     function stopLoop() {
@@ -508,6 +510,18 @@
       }
     }
 
+    const unsubPerfTier = subscribePerfTier((tier, budget) => {
+      budgetPaused = tier === 0 || !budget.allowParticles;
+      if (budgetPaused) {
+        stopLoop();
+        ctx?.clearRect(0, 0, width, height);
+      } else if (!isAnimationBlocked()) {
+        initSize();
+        renderFrame(1);
+        startLoop();
+      }
+    });
+
     const particlesApi = {
       pause() {
         userPaused = true;
@@ -544,6 +558,7 @@
 
     cleanupListeners = () => {
       stopLoop();
+      unsubPerfTier();
       if (resizeTimer) clearTimeout(resizeTimer);
       if (scrollTimer) clearTimeout(scrollTimer);
       classObserver?.disconnect();
@@ -605,7 +620,9 @@
     display: block;
   }
 
-  :global(html.animations-paused) .particle-canvas {
+  :global(html.animations-paused) .particle-canvas,
+  :global(html[data-perf-tier="0"]) .particle-canvas,
+  :global(html[data-perf-tier="1"]) .particle-canvas {
     display: none;
   }
 

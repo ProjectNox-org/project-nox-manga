@@ -3,6 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { telegramTransportRequest } from './telegram-h2.js';
 
 const ALLOWED_MEDIA_STATUS = new Set(['ACTIVE', 'READY']);
 const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -28,9 +29,60 @@ function isDirectLoopback(req) {
 
 const CACHE_DIR = process.env.NOX_MEDIA_CACHE || '/srv/project-nox/shared/cache/media';
 const CACHE_MAX = Number(process.env.NOX_MEDIA_CACHE_BYTES || 768 * 1024 * 1024);
-const CONCURRENCY = Number(process.env.NOX_MEDIA_CONCURRENCY || 8);
+const CONCURRENCY = Math.max(8, Math.min(48, Number(process.env.NOX_MEDIA_CONCURRENCY || 24) || 24));
 const TOKEN_FILE = process.env.NOX_MEDIA_BOTS || '/etc/nox/media-bots.conf';
 const TIMEOUT_MS = 12000;
+const PATH_CACHE_MAX = 20000;
+const PATH_CACHE_TTL_MS = 45 * 60 * 1000;
+const NEGATIVE_CACHE_MAX = 10000;
+const GIF_SKIP_CACHE_MAX = 8192;
+const TOUCH_THROTTLE_MS = 10 * 60 * 1000;
+const touchThrottleMap = new Map();
+const gifSkipWebpCache = new Set();
+const pendingDiskWrites = new Set();
+let diskWriteWarned = false;
+
+function uniqueTmpPath(targetPath) {
+  return `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
+function persistBufferAtomic(targetPath, data) {
+  const tmp = uniqueTmpPath(targetPath);
+  const task = (async () => {
+    try {
+      await fsp.mkdir(path.dirname(targetPath), { recursive: true });
+      await fsp.writeFile(tmp, data);
+      await fsp.rename(tmp, targetPath);
+    } catch (err) {
+      await fsp.unlink(tmp).catch(() => {});
+      if (!diskWriteWarned) {
+        diskWriteWarned = true;
+        console.warn('[MEDIA_DISK_WRITE] falha ao gravar cache em disco:', err?.code, err?.message || err);
+      }
+    }
+  })();
+  pendingDiskWrites.add(task);
+  task.finally(() => pendingDiskWrites.delete(task)).catch(() => {});
+  return task;
+}
+
+export async function flushPendingMediaWrites() {
+  if (pendingDiskWrites.size === 0) return;
+  await Promise.allSettled(Array.from(pendingDiskWrites));
+}
+
+function touchFileAsync(filePath) {
+  const nowMs = Date.now();
+  const prev = touchThrottleMap.get(filePath);
+  if (prev && nowMs - prev < TOUCH_THROTTLE_MS) return;
+  if (touchThrottleMap.size >= 10000) {
+    const firstKey = touchThrottleMap.keys().next().value;
+    if (firstKey !== undefined) touchThrottleMap.delete(firstKey);
+  }
+  touchThrottleMap.set(filePath, nowMs);
+  const d = new Date(nowMs);
+  fsp.utimes(filePath, d, d).catch(() => {});
+}
 
 function isWritableDir(dir) {
   if (!dir) return false;
@@ -60,10 +112,10 @@ function resolveVariantDir() {
 // variantes otimizadas (webp) geradas sob demanda a partir do original
 let VARIANT_DIR = resolveVariantDir();
 const VARIANT_WIDTHS = new Set([96, 128, 192, 256, 325, 384, 512, 650, 750, 900, 960]);
-const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 512 * 1024 * 1024);
-const VARIANT_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.NOX_VARIANT_CONCURRENCY || 2) || 2));
+const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 2 * 1024 * 1024 * 1024);
+const VARIANT_CONCURRENCY = Math.max(1, Math.min(6, Number(process.env.NOX_VARIANT_CONCURRENCY || 3) || 3));
 const VARIANT_SWEEP_INTERVAL_MS = 300 * 1000;
-const VARIANT_SWEEP_EVERY_MISSES = 100;
+const VARIANT_SWEEP_EVERY_MISSES = 200;
 let lastVariantSweepAt = 0;
 let variantMissCount = 0;
 let variantSweepRunning = false;
@@ -109,14 +161,16 @@ function variantSpecFor(query, mime) {
   if (!width && poster) {
     width = 325;
   }
-  // Animated GIFs serve original untouched only when neither ?w= nor ?poster=1 is requested
-  if (isGif && !poster && !width) {
+  const animParam = String(query?.anim || '').toLowerCase();
+  // Animated GIFs serve original untouched only when neither ?w=, ?poster=1, nor ?anim=webp is requested
+  if (isGif && !poster && !width && animParam !== 'webp') {
     return { width: 0, poster: false, animated: false };
   }
+  const effectiveW = width || (isGif && animParam === 'webp' ? 512 : 0);
   return {
-    width,
-    poster: Boolean(poster && width),
-    animated: Boolean(!poster && width && (isGif || isWebp))
+    width: effectiveW,
+    poster: Boolean(poster && effectiveW),
+    animated: Boolean(!poster && effectiveW && (isGif || isWebp))
   };
 }
 
@@ -171,7 +225,34 @@ async function variantBytesSweep(variantDir = VARIANT_DIR) {
 
 let variantActive = 0;
 const variantWaiters = [];
-async function withVariantSlot(fn) {
+let warmActive = 0;
+const warmWaiters = [];
+
+function pumpWarmQueue() {
+  if (warmActive >= 1 || variantActive > 0 || variantWaiters.length > 0) return;
+  const next = warmWaiters.shift();
+  if (next) next();
+}
+
+async function withVariantSlot(fn, { priority = 'interactive' } = {}) {
+  if (priority === 'background') {
+    if (warmActive >= 1 || variantActive > 0 || variantWaiters.length > 0) {
+      await new Promise((r) => warmWaiters.push(r));
+    }
+    warmActive++;
+    try {
+      return await fn();
+    } finally {
+      warmActive--;
+      if (variantWaiters.length > 0) {
+        const nextInteractive = variantWaiters.shift();
+        if (nextInteractive) nextInteractive();
+      } else {
+        pumpWarmQueue();
+      }
+    }
+  }
+
   if (variantActive >= VARIANT_CONCURRENCY) await new Promise((r) => variantWaiters.push(r));
   variantActive++;
   try {
@@ -180,12 +261,16 @@ async function withVariantSlot(fn) {
     variantActive--;
     const next = variantWaiters.shift();
     if (next) next();
+    else pumpWarmQueue();
   }
 }
 
 const variantInflight = new Map();
 
-async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster = false, variantDir = VARIANT_DIR, animated = false) {
+async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster = false, variantDir = VARIANT_DIR, animated = false, slotPriority = 'interactive') {
+  const skipKey = animated ? `${id}:${sha || 'nosha'}:${width}` : '';
+  if (skipKey && gifSkipWebpCache.has(skipKey)) return null;
+
   const sharp = await getSharp();
   if (!sharp) return null;
   const out = variantPath(id, sha, width, poster, variantDir);
@@ -204,30 +289,31 @@ async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poste
         encoded = await sharp(src, { page: 0 })
           .rotate()
           .resize({ width, withoutEnlargement: true, fit: 'inside' })
-          .webp({ quality: 72, effort: 4 })
+          .webp({ quality: 72, effort: 2 })
           .toBuffer();
       } else if (animated) {
         encoded = await sharp(src, { animated: true })
           .resize({ width, withoutEnlargement: true, fit: 'inside' })
-          .webp({ quality: 68, effort: 3 })
+          .webp({ quality: 70, effort: 2 })
           .toBuffer();
         if (encoded.length >= src.length) {
+          if (gifSkipWebpCache.size >= GIF_SKIP_CACHE_MAX) {
+            const first = gifSkipWebpCache.values().next().value;
+            if (first !== undefined) gifSkipWebpCache.delete(first);
+          }
+          gifSkipWebpCache.add(skipKey);
           return null;
         }
       } else {
         encoded = await sharp(src)
           .rotate()
           .resize({ width, withoutEnlargement: true, fit: 'inside' })
-          .webp({ quality: 72, effort: 4 })
+          .webp({ quality: 74, effort: 2 })
           .toBuffer();
       }
-      await fsp.mkdir(path.dirname(out), { recursive: true }).catch((e) => console.warn('[MEDIA_VARIANT_MKDIR]', e?.code, e?.message));
-      const tmp = `${out}.${process.pid}.tmp`;
-      await fsp.writeFile(tmp, encoded).catch((e) => console.warn('[MEDIA_VARIANT_WRITE]', e?.code, e?.message));
-      await fsp.rename(tmp, out).catch((e) => console.warn('[MEDIA_VARIANT_RENAME]', e?.code, e?.message));
-      maybeScheduleVariantSweep(variantDir);
+      void persistBufferAtomic(out, encoded).then(() => maybeScheduleVariantSweep(variantDir));
       return encoded;
-    });
+    }, { priority: slotPriority });
     variantInflight.set(key, p);
     p.finally(() => variantInflight.delete(key)).catch(() => {});
   }
@@ -242,14 +328,16 @@ export async function warmCoverVariants(id, buffer, opts = {}) {
   if (!sharp) return;
   const sha = opts?.sha256 || null;
   const variantDir = opts?.variantDir || VARIANT_DIR;
-  for (const width of [325, 650]) {
+  const widths = Array.isArray(opts?.widths) && opts.widths.length ? opts.widths : [192, 325, 650];
+  for (const width of widths) {
+    if (!VARIANT_WIDTHS.has(width)) continue;
     const out = variantPath(id, sha, width, false, variantDir);
     try {
       await fsp.access(out);
       continue;
     } catch {}
     try {
-      await encodeAndStoreVariant(id, sha, width, null, buffer, false, variantDir);
+      await encodeAndStoreVariant(id, sha, width, null, buffer, false, variantDir, false, 'background');
     } catch {}
   }
 }
@@ -264,7 +352,7 @@ async function sendVariant(reply, id, sha, width, originalPath, buffer, options 
   const out = variantPath(id, sha, width, poster, variantDir);
   try {
     const cached = await fsp.readFile(out);
-    await fsp.utimes(out, new Date(), new Date()).catch(() => {});
+    touchFileAsync(out);
     reply.header('content-length', String(cached.length));
     reply.header('x-nox-cache', 'HIT');
     reply.header('x-nox-opt', optLabel);
@@ -305,7 +393,11 @@ const RECOVERY_DESTS = [
 
 let tokens = {};
 let tokensMtime = 0;
+let tokensCheckedAt = 0;
 function loadTokens() {
+  const now = Date.now();
+  if (tokensMtime > 0 && now - tokensCheckedAt < 30_000) return;
+  tokensCheckedAt = now;
   try {
     const st = fs.statSync(TOKEN_FILE);
     if (st.mtimeMs === tokensMtime) return;
@@ -354,21 +446,71 @@ async function cacheSweep(cacheDir = CACHE_DIR) {
 
 let active = 0;
 const waiters = [];
-async function withSlot(fn) {
-  if (active >= CONCURRENCY) await new Promise((r) => waiters.push(r));
+const botActiveCount = new Map();
+async function withSlot(fn, botRef = 'default') {
+  if (active >= CONCURRENCY) {
+    await new Promise((resolve) => waiters.push({ resolve, botRef }));
+  }
   active++;
+  botActiveCount.set(botRef, (botActiveCount.get(botRef) || 0) + 1);
   try {
     return await fn();
   } finally {
     active--;
-    const next = waiters.shift();
-    if (next) next();
+    const cur = (botActiveCount.get(botRef) || 1) - 1;
+    if (cur <= 0) botActiveCount.delete(botRef);
+    else botActiveCount.set(botRef, cur);
+    if (waiters.length > 0) {
+      let bestIdx = 0;
+      let bestLoad = Infinity;
+      for (let i = 0; i < waiters.length; i++) {
+        const load = botActiveCount.get(waiters[i].botRef) || 0;
+        if (load < bestLoad) {
+          bestLoad = load;
+          bestIdx = i;
+          if (load === 0) break;
+        }
+      }
+      const [next] = waiters.splice(bestIdx, 1);
+      if (next) next.resolve();
+    }
   }
 }
 
 const inflight = new Map();
-const pathCache = new Map(); // mediaId -> file_path
+const pathCache = new Map(); // mediaId -> { filePath, expiresAt }
 const negative = new Map(); // mediaId -> expiresAt
+
+function getPathCache(id) {
+  const entry = pathCache.get(id);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pathCache.delete(id);
+    return null;
+  }
+  pathCache.delete(id);
+  pathCache.set(id, entry);
+  return entry.filePath;
+}
+
+function setPathCache(id, filePath) {
+  if (!id || !filePath) return;
+  if (pathCache.has(id)) pathCache.delete(id);
+  else if (pathCache.size >= PATH_CACHE_MAX) {
+    const oldest = pathCache.keys().next().value;
+    if (oldest !== undefined) pathCache.delete(oldest);
+  }
+  pathCache.set(id, { filePath, expiresAt: Date.now() + PATH_CACHE_TTL_MS });
+}
+
+function setNegativeCache(id) {
+  if (negative.has(id)) negative.delete(id);
+  else if (negative.size >= NEGATIVE_CACHE_MAX) {
+    const oldest = negative.keys().next().value;
+    if (oldest !== undefined) negative.delete(oldest);
+  }
+  negative.set(id, Date.now() + 60_000);
+}
 
 // B-032/B-053: cache curto em memoria para evitar repetir getFile 400 contra bots alternativos
 const fallbackFailCache = new Map(); // `${tokenHash}:${providerKey}` -> expiresAt
@@ -429,13 +571,14 @@ function orderedFallbackBots(tokensMap, primaryBotRef, primaryToken) {
 }
 
 async function tg(token, method, body) {
-  let res;
+  let resp;
   try {
-    res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    resp = await telegramTransportRequest({
       method: 'POST',
+      path: `/bot${token}/${method}`,
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      body: Buffer.from(JSON.stringify(body)),
+      timeoutMs: TIMEOUT_MS
     });
   } catch (transportErr) {
     const err = new Error('telegram_transport');
@@ -443,10 +586,15 @@ async function tg(token, method, body) {
     err.code = scrubToken(transportErr?.message || 'transport_error');
     throw err;
   }
-  const json = await res.json().catch(() => null);
+  let json;
+  try {
+    json = JSON.parse(resp.buffer.toString('utf8'));
+  } catch {
+    json = null;
+  }
   if (!json || !json.ok) {
     const err = new Error('telegram');
-    err.status = res.status;
+    err.status = resp.status;
     err.code = scrubToken(json?.description || '');
     err.retry_after = json?.parameters?.retry_after;
     throw err;
@@ -459,30 +607,32 @@ async function download(token, filePath, timeoutMs = TIMEOUT_MS) {
     try {
       return await baixarUma(token, filePath, timeoutMs);
     } catch (err) {
-      // ECONNRESET/timeout do Telegram: ate 2 novas tentativas com espera curta
-      if (tent >= 3) throw err;
-      await new Promise((r) => setTimeout(r, 300 * tent));
+      // Never retry HTTP 400 or 404 (expired file_path/wrong file): refresh getFile immediately
+      if (err?.status === 400 || err?.status === 404 || tent >= 3) throw err;
+      await new Promise((r) => setTimeout(r, 250 * tent));
     }
   }
 }
 
 async function baixarUma(token, filePath, timeoutMs = TIMEOUT_MS) {
-  let res;
+  let resp;
   try {
-    res = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
-      signal: AbortSignal.timeout(timeoutMs)
+    resp = await telegramTransportRequest({
+      method: 'GET',
+      path: `/file/bot${token}/${filePath}`,
+      timeoutMs
     });
   } catch {
     const err = new Error('telegram_file_transport');
     err.status = 502;
     throw err;
   }
-  if (!res.ok) {
+  if (resp.status < 200 || resp.status >= 300) {
     const err = new Error('telegram_file');
-    err.status = res.status;
+    err.status = resp.status;
     throw err;
   }
-  return Buffer.from(await res.arrayBuffer());
+  return resp.buffer;
 }
 
 // um retry em 429 respeitando retry_after (limite curto para nao segurar a requisicao)
@@ -673,7 +823,10 @@ function sendNoStoreError(reply, code, payload) {
 
 function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
   reply.header('content-type', variantWidth ? 'image/webp' : (row.mime || 'application/octet-stream'));
-  reply.header('cache-control', 'public, max-age=31536000, immutable');
+  reply.header('cache-control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+  reply.header('cdn-cache-control', 'public, max-age=31536000');
+  reply.header('cloudflare-cdn-cache-control', 'public, max-age=31536000');
+  reply.header('accept-ranges', 'bytes');
   reply.header('etag', etag);
   reply.header('x-content-type-options', 'nosniff');
 }
@@ -698,7 +851,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
         return sendNoStoreError(reply, 503, { erro: 'banco_indisponivel' });
       }
       if (!row || !row.provider_key) {
-        negative.set(id, Date.now() + 60000);
+        setNegativeCache(id);
         return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
       }
       if (!ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') {
@@ -718,7 +871,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       try {
         const cachedVariant = await fsp.readFile(vPath);
         if (cachedVariant.length > 0) {
-          await fsp.utimes(vPath, new Date(), new Date()).catch(() => {});
+          touchFileAsync(vPath);
           setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
           if (req.headers['if-none-match'] === etag) return reply.code(304).send();
           reply.header('content-length', String(cachedVariant.length));
@@ -733,8 +886,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     const cachePath = path.join(cacheDir, id);
     try {
       const st = await fsp.stat(cachePath);
-      const now = new Date();
-      await fsp.utimes(cachePath, now, now).catch(() => {});
+      touchFileAsync(cachePath);
       setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
       if (req.headers['if-none-match'] === etag) return reply.code(304).send();
       if (variantWidth) {
@@ -759,17 +911,17 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       buffer = await inflight.get(id);
       if (!buffer) {
         const p = withSlot(async () => {
-          const cachedPath = pathCache.get(id);
+          const cachedPath = getPathCache(id);
           const tryTokenDownload = async (activeToken) => {
             const filePath = cachedPath || (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
-            pathCache.set(id, filePath);
+            setPathCache(id, filePath);
             try {
               return await downloadFn(activeToken, filePath);
             } catch (dlErr) {
               if (cachedPath) {
                 pathCache.delete(id);
                 const freshPath = (await tgFn(activeToken, 'getFile', { file_id: row.provider_key })).file_path;
-                pathCache.set(id, freshPath);
+                setPathCache(id, freshPath);
                 return await downloadFn(activeToken, freshPath);
               }
               throw dlErr;
@@ -825,7 +977,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
             // no maximo 1 encaminhamento por requisicao, no maximo 2 recuperacoes simultaneas
             return await withRecoverySlot(() => recoverMedia(id, row, req.log));
           }
-        });
+        }, row.bot_reference || 'default');
         const tracked = p.finally(() => inflight.delete(id));
         tracked.catch(() => {});
         inflight.set(id, tracked);
@@ -838,14 +990,14 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       return sendNoStoreError(reply, 502, { erro: 'midia_indisponivel', detalhe: err?.shaOk === false ? 'sha256_divergente' : 'midia_indisponivel' });
     }
 
-    const tmp = `${cachePath}.${process.pid}.tmp`;
-    await fsp.writeFile(tmp, buffer).catch(() => {});
-    await fsp.rename(tmp, cachePath).catch(() => {});
-    cacheBytes += buffer.length;
-    if (cacheBytes > CACHE_MAX) cacheSweep(cacheDir).catch(() => {});
+    // Persist original non-blocking after response buffer is ready (race-free unique tmp path)
+    void persistBufferAtomic(cachePath, buffer).then(() => {
+      cacheBytes += buffer.length;
+      if (cacheBytes > CACHE_MAX) cacheSweep(cacheDir).catch(() => {});
+    });
 
     const mimeLower = String(row.mime || '').toLowerCase();
-    const isCoverOrRaw = (!variantWidth && (!row.purpose || row.purpose === 'cover')) || row.purpose === 'cover' || req.query?.purpose === 'cover';
+    const isCoverOrRaw = (!variantWidth && (!row.purpose || row.purpose === 'cover' || row.purpose === 'work_cover')) || row.purpose === 'cover' || row.purpose === 'work_cover' || req.query?.purpose === 'cover' || req.query?.warm === '1';
     if (isCoverOrRaw && mimeLower.startsWith('image/') && mimeLower !== 'image/gif') {
       setImmediate(() => {
         warmCoverVariants(id, buffer, { sha256: row.sha256, mime: row.mime, variantDir }).catch(() => {});
@@ -863,6 +1015,64 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     reply.header('x-nox-cache', 'MISS');
     return reply.send(buffer);
   });
+
+  if (typeof app.post === 'function') {
+    app.post('/internal/warm-media', async (req, reply) => {
+      if (!servicoAutorizado(req) && !isDirectLoopback(req)) {
+        return sendNoStoreError(reply, 401, { erro: 'nao_autorizado' });
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const idsRaw = Array.isArray(body.ids) ? body.ids : [];
+      const itemsRaw = Array.isArray(body.items) ? body.items : [];
+      const defaultWidths = Array.isArray(body.widths)
+        ? body.widths.map((w) => Number(w)).filter((w) => VARIANT_WIDTHS.has(w))
+        : [192, 325, 650];
+      const jobs = [];
+      for (const id of idsRaw) {
+        if (typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)) jobs.push({ id, widths: defaultWidths });
+      }
+      for (const it of itemsRaw) {
+        if (it && typeof it.id === 'string' && /^[0-9a-f-]{36}$/i.test(it.id)) {
+          const w = Array.isArray(it.widths) ? it.widths.map(Number).filter((x) => VARIANT_WIDTHS.has(x)) : defaultWidths;
+          jobs.push({ id: it.id, widths: w.length ? w : defaultWidths });
+        }
+      }
+      const bounded = jobs.slice(0, 100);
+      setImmediate(async () => {
+        for (const job of bounded) {
+          try {
+            let row = getCachedPublicMedia(job.id);
+            if (!row) {
+              const q = await pool.query(
+                'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = $1',
+                [job.id]
+              );
+              row = q.rows[0];
+              if (row && ALLOWED_MEDIA_STATUS.has(row.status) && row.access_class === 'PUBLIC') setCachedPublicMedia(job.id, row);
+            }
+            if (!row || !row.provider_key || !ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') continue;
+            const cPath = path.join(cacheDir, job.id);
+            let buf = null;
+            try { buf = await fsp.readFile(cPath); } catch {}
+            if (!buf) {
+              const curTokens = getTokens();
+              const tk = curTokens[row.bot_reference];
+              if (!tk) continue;
+              buf = await withSlot(async () => {
+                const got = await tgFn(tk, 'getFile', { file_id: row.provider_key });
+                return await downloadFn(tk, got.file_path);
+              }, row.bot_reference || 'default');
+              if (buf && buf.length) void persistBufferAtomic(cPath, buf);
+            }
+            if (buf && buf.length) {
+              await warmCoverVariants(job.id, buf, { sha256: row.sha256, mime: row.mime, variantDir, widths: job.widths });
+            }
+          } catch {}
+        }
+      });
+      return reply.code(202).send({ ok: true, queued: bounded.length });
+    });
+  }
 
   app.get('/midia/status', async (req, reply) => {
     if (!servicoAutorizado(req) && !isDirectLoopback(req)) {

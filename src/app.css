@@ -1342,25 +1342,184 @@ td {
 }
 
 /* ==========================================================================
-   MOBILE PERFORMANCE HARDENING (GPU & JANK PREVENTION)
-   Removes heavy backdrop-filter passes on repeating cards to eliminate scroll stutter
-   while preserving the deep void aesthetic with rich semi-opaque surfaces.
+   ADAPTIVE TIER & MOBILE PERFORMANCE HARDENING (GPU & JANK PREVENTION)
+   Disables expensive backdrop-filter passes on low/constrained tiers and mobile
+   viewports while preserving the deep void aesthetic with readable semi-opaque surfaces.
    ========================================================================== */
+html[data-perf-tier="0"] .panel,
+html[data-perf-tier="1"] .panel,
+html[data-perf-tier="0"] .shelf-card,
+html[data-perf-tier="1"] .shelf-card,
+html[data-perf-tier="0"] .editorial-card,
+html[data-perf-tier="1"] .editorial-card,
+html[data-perf-tier="0"] .release-row-card,
+html[data-perf-tier="1"] .release-row-card,
+html[data-perf-tier="0"] .shop-card,
+html[data-perf-tier="1"] .shop-card,
+html[data-perf-tier="0"] .rank-row,
+html[data-perf-tier="1"] .rank-row,
+html[data-perf-tier="0"] .chapter-item,
+html[data-perf-tier="1"] .chapter-item,
+html[data-perf-tier="0"] .comment-card:not(.has-comment-banner),
+html[data-perf-tier="1"] .comment-card:not(.has-comment-banner),
+html[data-perf-tier="0"] .comment-card-modern:not(.has-comment-banner),
+html[data-perf-tier="1"] .comment-card-modern:not(.has-comment-banner) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(14, 17, 28, 0.95) !important;
+}
+
+html[data-perf-tier="0"] .comment-card.has-comment-banner,
+html[data-perf-tier="1"] .comment-card.has-comment-banner,
+html[data-perf-tier="0"] .comment-card-modern.has-comment-banner,
+html[data-perf-tier="1"] .comment-card-modern.has-comment-banner,
+html[data-perf-tier="0"] .badges-row > span,
+html[data-perf-tier="1"] .badges-row > span,
+html[data-perf-tier="0"] .badge-destaque,
+html[data-perf-tier="1"] .badge-destaque,
+html[data-perf-tier="0"] .badge-kind,
+html[data-perf-tier="1"] .badge-kind,
+html[data-perf-tier="0"] .badge-status,
+html[data-perf-tier="1"] .badge-status,
+html[data-perf-tier="0"] .badge-year,
+html[data-perf-tier="1"] .badge-year,
+html[data-perf-tier="0"] .badge-age,
+html[data-perf-tier="1"] .badge-age,
+html[data-perf-tier="0"] .hero-tags li,
+html[data-perf-tier="1"] .hero-tags li {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-perf-tier="0"] .button.secondary,
+html[data-perf-tier="1"] .button.secondary {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(18, 22, 36, 0.94) !important;
+}
+
+html[data-perf-tier="0"] .user-dropdown,
+html[data-perf-tier="1"] .user-dropdown,
+html[data-perf-tier="0"] .gif-picker-panel,
+html[data-perf-tier="1"] .gif-picker-panel,
+html[data-perf-tier="0"] .nox-gif-picker,
+html[data-perf-tier="1"] .nox-gif-picker {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(12, 14, 24, 0.98) !important;
+}
+
+html[data-perf-tier="0"] .reader-glass-header,
+html[data-perf-tier="1"] .reader-glass-header,
+html[data-perf-tier="0"] .reader-floating-bar,
+html[data-perf-tier="1"] .reader-floating-bar,
+html[data-perf-tier="0"] .reader-bottom-bar,
+html[data-perf-tier="1"] .reader-bottom-bar,
+html[data-perf-tier="0"] .reader-controls-bar,
+html[data-perf-tier="1"] .reader-controls-bar,
+html[data-perf-tier="0"] .reader-overlay,
+html[data-perf-tier="1"] .reader-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(7, 8, 14, 0.96) !important;
+}
+
+html[data-perf-tier="0"] .media-spoiler-overlay,
+html[data-perf-tier="1"] .media-spoiler-overlay,
+html[data-perf-tier="0"] .media-action-pill,
+html[data-perf-tier="1"] .media-action-pill,
+html[data-perf-tier="0"] .nsfw-overlay-hero,
+html[data-perf-tier="1"] .nsfw-overlay-hero,
+html[data-perf-tier="0"] .drawer-backdrop,
+html[data-perf-tier="1"] .drawer-backdrop,
+html[data-perf-tier="0"] .delete-download-backdrop,
+html[data-perf-tier="1"] .delete-download-backdrop {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(10, 11, 20, 0.94) !important;
+}
+
 @media (max-width: 768px) {
+  .panel,
   .shelf-card,
   .editorial-card,
   .release-row-card,
   .shop-card,
   .rank-row,
-  .chapter-item {
+  .chapter-item,
+  .comment-card:not(.has-comment-banner),
+  .comment-card-modern:not(.has-comment-banner) {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: rgba(14, 17, 28, 0.95) !important;
   }
 
-  /* Optimize Reader page images on mobile */
-  .reader-page-img {
-    content-visibility: auto;
+  .comment-card.has-comment-banner,
+  .comment-card-modern.has-comment-banner,
+  .badges-row > span,
+  .badge-destaque,
+  .badge-kind,
+  .badge-status,
+  .badge-year,
+  .badge-age,
+  .hero-tags li {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .button.secondary {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(18, 22, 36, 0.94) !important;
+  }
+
+  .user-dropdown,
+  .gif-picker-panel,
+  .nox-gif-picker {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(12, 14, 24, 0.98) !important;
+  }
+
+  .reader-glass-header,
+  .reader-floating-bar,
+  .reader-bottom-bar,
+  .reader-controls-bar,
+  .reader-overlay {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(7, 8, 14, 0.96) !important;
+  }
+
+  .media-spoiler-overlay,
+  .media-action-pill,
+  .nsfw-overlay-hero,
+  .drawer-backdrop,
+  .delete-download-backdrop {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(10, 11, 20, 0.94) !important;
+  }
+}
+
+/* Lightweight CSS gradient fallback for procedural SVG data-URI banners on tier 0 / reduced motion */
+html[data-perf-tier="0"] .cosmetic-banner-bg[style*="data:image/svg+xml"],
+html[data-perf-tier="0"] .banner-demo-wrap[style*="data:image/svg+xml"],
+html[data-perf-tier="0"] .profile-banner-fallback[style*="data:image/svg+xml"],
+html[data-perf-tier="0"] .hero-preview-box[style*="data:image/svg+xml"],
+html.animations-paused .cosmetic-banner-bg[style*="data:image/svg+xml"],
+html.animations-paused .banner-demo-wrap[style*="data:image/svg+xml"],
+html.animations-paused .profile-banner-fallback[style*="data:image/svg+xml"],
+html.animations-paused .hero-preview-box[style*="data:image/svg+xml"] {
+  background-image: linear-gradient(135deg, #130b29 0%, #1e1640 48%, #0c162b 100%) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cosmetic-banner-bg[style*="data:image/svg+xml"],
+  .banner-demo-wrap[style*="data:image/svg+xml"],
+  .profile-banner-fallback[style*="data:image/svg+xml"],
+  .hero-preview-box[style*="data:image/svg+xml"] {
+    background-image: linear-gradient(135deg, #130b29 0%, #1e1640 48%, #0c162b 100%) !important;
   }
 }
 

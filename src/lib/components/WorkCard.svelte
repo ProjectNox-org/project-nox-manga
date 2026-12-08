@@ -4,8 +4,7 @@
   import { isAdultWork } from '$lib/adult-classification';
   import { BookOpen, Sparkles, Eye, ShieldCheck } from '@lucide/svelte';
   import { page } from '$app/state';
-  import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
-  import { deferImage } from '$lib/actions/defer-image';
+  import { resolveCoverUrl, resolveCoverSrcSet, resolveMediaResizeUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { decodeHtmlEntities } from '$lib/html-entities';
 
   let {
@@ -72,7 +71,9 @@
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
-      if (node.src.includes('size=thumb') || node.src.includes('size=hero')) {
+      node.removeAttribute('srcset');
+      node.removeAttribute('sizes');
+      if (node.src.includes('size=thumb') || node.src.includes('size=hero') || /[?&]w=\d+/.test(node.src)) {
         node.src = resolveOriginalCoverUrl(node.src);
         return;
       }
@@ -98,34 +99,20 @@
   <div class="card-inner">
     <div class="card-media">
       {#if hasCover}
-        {#if eager}
-          <img
-            use:fallbackCover
-            src={coverSrc}
-            alt="Capa de {decodeHtmlEntities(work.title)}"
-            loading="eager"
-            fetchpriority={priority}
-            decoding="async"
-            width="300"
-            height="420"
-            class="card-img"
-            class:blurred-cover={effectiveBlur}
-          />
-        {:else}
-          <img
-            use:fallbackCover
-            use:deferImage={{ src: coverSrc }}
-            src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
-            alt="Capa de {decodeHtmlEntities(work.title)}"
-            loading="lazy"
-            fetchpriority="auto"
-            decoding="async"
-            width="300"
-            height="420"
-            class="card-img"
-            class:blurred-cover={effectiveBlur}
-          />
-        {/if}
+        <img
+          use:fallbackCover
+          src={coverSrc}
+          srcset={resolveCoverSrcSet(work.cover_id || work.coverId, [192, 325])}
+          sizes="(max-width: 640px) 160px, 240px"
+          alt="Capa de {decodeHtmlEntities(work.title)}"
+          loading={eager ? 'eager' : 'lazy'}
+          fetchpriority={eager ? priority : 'auto'}
+          decoding="async"
+          width="300"
+          height="420"
+          class="card-img"
+          class:blurred-cover={effectiveBlur}
+        />
       {:else}
         <div class="cover-placeholder" aria-hidden="true">{placeholderLetter}</div>
       {/if}
@@ -154,7 +141,7 @@
       {#if scanInfo}
         <div class="card-scan-bottom-right" title="Traduzido por {scanInfo.name}{scanInfo.extraCount > 0 ? ` (+${scanInfo.extraCount} scans)` : ''}">
           {#if scanInfo.logo_id}
-            <img src="/media/{scanInfo.logo_id}" alt="" class="scan-chip-logo" />
+            <img src={resolveMediaResizeUrl(scanInfo.logo_id, 96)} alt="" width="14" height="14" loading="lazy" decoding="async" class="scan-chip-logo" />
           {:else if scanInfo.is_official}
             <ShieldCheck size={11} class="scan-official-icon" />
           {/if}

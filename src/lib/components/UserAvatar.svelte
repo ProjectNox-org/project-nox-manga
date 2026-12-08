@@ -1,7 +1,43 @@
+<script module lang="ts">
+  let sharedSvgFrameObserver: IntersectionObserver | null = null;
+
+  function getSharedSvgFrameObserver(): IntersectionObserver | null {
+    if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return null;
+    if (!sharedSvgFrameObserver) {
+      sharedSvgFrameObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const el = entry.target as HTMLElement;
+            if (entry.isIntersecting || entry.intersectionRatio > 0) {
+              el.removeAttribute('data-offscreen');
+            } else {
+              el.setAttribute('data-offscreen', '1');
+            }
+          }
+        },
+        { rootMargin: '120px 0px', threshold: 0.01 }
+      );
+    }
+    return sharedSvgFrameObserver;
+  }
+
+  function observeSvgFrameVisibility(node: HTMLElement) {
+    const observer = getSharedSvgFrameObserver();
+    if (!observer) return;
+    observer.observe(node);
+    return {
+      destroy() {
+        observer.unobserve(node);
+      }
+    };
+  }
+</script>
+
 <script lang="ts">
   import { avatarCropStyle } from '$lib/avatar';
   import { getFrameConfig } from '$lib/frame-config';
-  import { gifPerf } from '$lib/actions/gif-perf';
+  import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
+  import { resolveMediaResizeUrl } from '$lib/covers';
   type AvatarUser = {
     id?: string | null;
     avatar_id?: string | null;
@@ -121,6 +157,15 @@
   let shouldUsePoster = $derived(!animated || (preferPoster && !isHovered));
   let resolvedSrc = $derived(withMediaVariant(rawBaseSrc, targetAvatarWidth, shouldUsePoster));
   let gifPerfEnabled = $derived(animated && (!preferPoster || isHovered));
+  let avatarIsAnimated = $derived(
+    gifPerfEnabled &&
+      Boolean(
+        isGifUrl(resolvedSrc) ||
+          isGifUrl(rawBaseSrc) ||
+          (user as any)?.avatar_is_animated === true ||
+          (user as any)?.avatar_mime === 'image/gif'
+      )
+  );
   let initial = $derived((resolvedDisplayName?.[0] || 'N').toUpperCase());
   let effectiveCrop = $derived(
     crop ??
@@ -139,7 +184,17 @@
   );
 
   let resolvedFrameConfig = $derived(getFrameConfig(parsedFrameId));
-  let resolvedFrameUrl = $derived(frameUrl || resolvedFrameConfig?.asset_url || null);
+  let rawFrameUrl = $derived(frameUrl || resolvedFrameConfig?.asset_url || null);
+  let resolvedFrameUrl = $derived(rawFrameUrl ? resolveMediaResizeUrl(rawFrameUrl, 192) : null);
+  let frameIsAnimated = $derived(
+    gifPerfEnabled &&
+      Boolean(
+        isGifUrl(rawFrameUrl) ||
+          isGifUrl(resolvedFrameUrl) ||
+          resolvedFrameConfig?.style_data?.is_animated === true ||
+          (user as any)?.frame_is_animated === true
+      )
+  );
   let hasFrame = $derived(Boolean(parsedFrameId || resolvedFrameUrl));
   let isContained = $derived(contained !== undefined ? Boolean(contained) : Number(size) <= 56);
   let rawFrameScale = $derived(
@@ -427,7 +482,7 @@
         loading={loading}
         decoding="async"
         use:handleImgError
-        use:gifPerf={{ enabled: gifPerfEnabled, pauseOnScroll }}
+        use:gifPerf={{ isAnimated: avatarIsAnimated, pauseOffscreen: true, pauseHidden: true, pauseOnScroll }}
       />
     {:else}
       <span class="avatar-fallback" style="font-size: {Math.max(12, Math.round(size * 0.42))}px;">
@@ -451,8 +506,9 @@
         alt=""
         class="avatar-custom-frame-asset"
         style="object-fit: {resolvedFrameFit};"
+        loading={loading}
         decoding="async"
-        use:gifPerf={{ enabled: gifPerfEnabled, pauseOnScroll }}
+        use:gifPerf={{ isAnimated: frameIsAnimated, pauseOffscreen: true, pauseHidden: true, pauseOnScroll }}
       />
     </div>
   {:else if parsedFrameId}
@@ -468,6 +524,7 @@
       class:tint-green={parsedFrameColor === 'green'}
       class:tint-orange={parsedFrameColor === 'orange' || parsedFrameColor === 'hazard'}
       class:tint-silver={parsedFrameColor === 'silver' || parsedFrameColor === 'alva'}
+      use:observeSvgFrameVisibility
       aria-hidden="true"
     >
       {#if resolvedFrameKey === 'cosmic'}
@@ -2475,6 +2532,11 @@
   .frame-sovereignwyrm .ring-sovereignwyrm-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
   .frame-noxsingularity .ring-noxsingularity-pulse { transform-origin: 50px 50px; animation: noxRotateFrame 18s linear infinite; }
   .frame-noxsingularity .ring-noxsingularity-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
+
+  .avatar-frame-overlay:global([data-offscreen="1"]),
+  .avatar-frame-overlay:global([data-offscreen="1"]) * {
+    animation-play-state: paused !important;
+  }
 
   :global(html.nox-scrolling) .user-avatar-root .avatar-frame-overlay,
   :global(html.nox-scrolling) .user-avatar-root .avatar-frame-overlay *,

@@ -119,9 +119,9 @@
       : ''
   );
 
-  let prevCover = $derived(resolveHeroCoverVariant(prevWork, 650));
+  let prevCover = $derived(resolveHeroCoverVariant(prevWork, 325));
 
-  let nextCover = $derived(resolveHeroCoverVariant(nextWork, 650));
+  let nextCover = $derived(resolveHeroCoverVariant(nextWork, 325));
 
   let isAdult = $derived(Boolean(currentWork && (mode === 'ADULT' || isAdultWork(currentWork))));
   let effectiveBlur = $derived(isAdult && (page.data?.blurNsfw ?? true));
@@ -170,7 +170,8 @@
 
   function preloadCover(work: Work | null | undefined) {
     if (!work || typeof window === 'undefined') return;
-    const url = resolveHeroCoverVariant(work, 650);
+    const width: 325 | 650 = window.innerWidth <= 640 ? 325 : 650;
+    const url = resolveHeroCoverVariant(work, width);
     if (url && !preloadedCovers.has(url) && typeof Image !== 'undefined') {
       preloadedCovers.add(url);
       const img = new Image();
@@ -398,9 +399,6 @@
   {#if heroCover}
     <link rel="preload" as="image" href={heroVariant(650) ?? heroCover} imagesrcset={`${heroVariant(325) ?? heroCover} 325w, ${heroVariant(650) ?? heroCover} 650w`} imagesizes="(max-width: 640px) 260px, 325px" fetchpriority="high" />
   {/if}
-  {#if nextCover}
-    <link rel="preload" as="image" href={nextCover} />
-  {/if}
 </svelte:head>
 
 {#if currentWork}
@@ -438,6 +436,8 @@
               <img
                 src={prevCover}
                 alt={decodeHtmlEntities(prevWork.title)}
+                width="260"
+                height="372"
                 class="deck-img"
                 class:blurred-cover={prevEffectiveBlur}
                 loading="lazy"
@@ -526,10 +526,12 @@
               <img
                 src={nextCover}
                 alt={decodeHtmlEntities(nextWork.title)}
+                width="260"
+                height="372"
                 class="deck-img"
                 class:blurred-cover={nextEffectiveBlur}
-                loading="eager"
-                decoding="sync"
+                loading="lazy"
+                decoding="async"
                 use:fallbackCover
               />
               <div class="deck-shadow-veil"></div>

@@ -140,7 +140,9 @@
 
   function fallbackCover(node: HTMLImageElement) {
     const onError = () => {
-      if (node.src.includes('size=thumb') || node.src.includes('size=hero')) {
+      node.removeAttribute('srcset');
+      node.removeAttribute('sizes');
+      if (node.src.includes('size=thumb') || node.src.includes('size=hero') || /[?&]w=\d+/.test(node.src)) {
         node.src = resolveOriginalCoverUrl(node.src);
       } else if (!node.src.includes('/brand/nox-symbol.webp')) {
         node.src = '/brand/nox-symbol.webp?v=3';
@@ -313,13 +315,13 @@
                   {#if item.coverId}
                     <img
                       use:fallbackCover
-                      src={resolveCoverUrl(item.coverId, item.workSlug, item.workId, 'thumb')}
+                      src={resolveCoverUrl(item.coverId, item.workSlug, item.workId, 'micro')}
                       alt={item.workTitle}
                       width="64"
                       height="90"
                       class="thumb-img"
                       class:blurred-cover={effectiveBlur}
-                      loading={idx < 4 ? 'eager' : 'lazy'}
+                      loading={idx < 6 ? 'eager' : 'lazy'}
                       decoding="async"
                     />
                   {:else}

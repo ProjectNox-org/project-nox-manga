@@ -27,7 +27,9 @@
   } from '@lucide/svelte';
   import { enhance } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
-  import { gifPerf } from '$lib/actions/gif-perf';
+  import { gifPerf, isGifUrl } from '$lib/actions/gif-perf';
+  import { resolveMediaResizeUrl } from '$lib/covers';
+  import { getAdaptiveBudget } from '$lib/perf-tier';
   import { getNameColorInfo } from '$lib/name-colors';
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import AchievementIcon from '$lib/components/AchievementIcon.svelte';
@@ -61,6 +63,7 @@
   let scanPrivacyShow = $state(data.member.privacy_show_scans ?? true);
   let scanPrivacyMode = $state(data.member.privacy_scan_mode ?? 'PRIMARY');
   let lastScanPrivacyKey = $state('');
+  let bannerWidth = $state(960);
 
   $effect(() => {
     isFollowing = data.isFollowing ?? false;
@@ -82,6 +85,10 @@
   }
 
   onMount(() => {
+    const budget = getAdaptiveBudget();
+    if (window.innerWidth <= 768 || budget.isConstrainedNetwork) {
+      bannerWidth = 650;
+    }
     // Check URL query param or hash to preset tab
     const tabParam =
       page.url?.searchParams?.get('tab') ||
@@ -277,20 +284,30 @@
       <div class="profile-banner-wrap">
         {#if data.member.banner_id}
           <img
-            src="/media/{data.member.banner_id}?w=960"
+            src={resolveMediaResizeUrl(data.member.banner_id, bannerWidth)}
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
             decoding="async"
-            use:gifPerf={{ enabled: true, pauseOnScroll: true }}
+            use:gifPerf={{
+              isAnimated: Boolean((data.member as any).banner_is_animated || (data.member as any).banner_mime === 'image/gif'),
+              pauseOffscreen: true,
+              pauseHidden: true,
+              pauseOnScroll: true
+            }}
             style={(data.member.banner_crop as any) ? `object-position: ${(data.member.banner_crop as any).x ?? 50}% ${(data.member.banner_crop as any).y ?? 50}%; transform: scale(${(data.member.banner_crop as any).zoom ?? 1});` : ''}
           />
         {:else if data.cosmetic_banner?.asset_url}
           <img
-            src={data.cosmetic_banner.asset_url}
+            src={resolveMediaResizeUrl(data.cosmetic_banner.asset_url, bannerWidth)}
             alt="Banner de {data.member.display_name}"
             class="profile-banner-img"
             decoding="async"
-            use:gifPerf={{ enabled: true, pauseOnScroll: true }}
+            use:gifPerf={{
+              isAnimated: Boolean(data.cosmetic_banner.is_animated || isGifUrl(data.cosmetic_banner.asset_url)),
+              pauseOffscreen: true,
+              pauseHidden: true,
+              pauseOnScroll: true
+            }}
             style={getCosmeticImageStyle(data.cosmetic_banner.framing, 'cover')}
           />
         {:else if data.cosmetic_banner?.background}

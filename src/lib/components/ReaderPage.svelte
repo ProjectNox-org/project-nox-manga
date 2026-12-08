@@ -1,26 +1,32 @@
 <script module lang="ts">
+  import { getAdaptiveBudget } from '$lib/perf-tier';
+
   type ObserverCallback = (entry: IntersectionObserverEntry) => void;
 
   const preloadCallbacks = new WeakMap<Element, ObserverCallback>();
   const visibleCallbacks = new WeakMap<Element, ObserverCallback>();
 
-  let sharedPreloadObserver: IntersectionObserver | null = null;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal observer map
+  const sharedPreloadObservers = new Map<string, IntersectionObserver>();
   let sharedVisibleObserver: IntersectionObserver | null = null;
 
   function getSharedPreloadObserver(): IntersectionObserver | null {
     if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return null;
-    if (!sharedPreloadObserver) {
-      sharedPreloadObserver = new IntersectionObserver(
+    const rootMargin = getAdaptiveBudget().readerPreloadRootMargin;
+    let obs = sharedPreloadObservers.get(rootMargin);
+    if (!obs) {
+      obs = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             const cb = preloadCallbacks.get(entry.target);
             if (cb) cb(entry);
           }
         },
-        { rootMargin: '2400px 0px' }
+        { rootMargin }
       );
+      sharedPreloadObservers.set(rootMargin, obs);
     }
-    return sharedPreloadObserver;
+    return obs;
   }
 
   function getSharedVisibleObserver(): IntersectionObserver | null {
@@ -84,7 +90,7 @@
     !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`
   );
   const inRenderWindow = $derived(
-    eager || near || (activeWindow === true)
+    activeWindow !== undefined ? Boolean(eager || activeWindow) : Boolean(eager || near)
   );
   const canRenderImg = $derived(
     inRenderWindow && !broken && (!deferDirectSrc || Boolean(!ignoreBlob && page.blobUrl) || ignoreBlob)
@@ -118,7 +124,9 @@
     if (root) {
       preloadCallbacks.delete(root);
       visibleCallbacks.delete(root);
-      sharedPreloadObserver?.unobserve(root);
+      for (const obs of sharedPreloadObservers.values()) {
+        obs.unobserve(root);
+      }
       sharedVisibleObserver?.unobserve(root);
     }
   });
@@ -179,6 +187,7 @@
   bind:this={root}
   id="pagina-{page.position}"
   class="reader-page"
+  class:in-render-window={inRenderWindow}
   style="aspect-ratio:{effectiveWidth && effectiveHeight ? `${effectiveWidth}/${effectiveHeight}` : '2/3'};{effectiveWidth && effectiveHeight ? '' : ' min-height: 350px;'}"
 >
   {#if canRenderImg}<img
@@ -212,7 +221,7 @@
     background: #121217;
     contain: layout style paint;
   }
-  :global(.webtoon-stack) .reader-page {
+  :global(.webtoon-stack) .reader-page:not(.in-render-window) {
     content-visibility: auto;
     contain-intrinsic-size: auto 1200px;
   }

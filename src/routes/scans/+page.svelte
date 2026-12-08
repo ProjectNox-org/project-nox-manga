@@ -18,6 +18,7 @@
   import DiscordIcon from "$lib/components/icons/DiscordIcon.svelte";
   import FluxerIcon from "$lib/components/icons/FluxerIcon.svelte";
   import { getScanBannerImageStyle } from "$lib/scan-banner-crop";
+  import { resolveMediaResizeUrl } from "$lib/covers";
 
   let { data } = $props();
 
@@ -201,10 +202,13 @@
               <div class="spotlight-banner-hero" class:is-contain-mode={spotlightFrame.isContain}>
                 {#if scan.banner_id}
                   <img
-                    src="/media/{scan.banner_id}"
+                    src={resolveMediaResizeUrl(scan.banner_id, 960)}
                     alt="Banner de {scan.name}"
                     class="spotlight-banner-img"
                     style={spotlightFrame.style}
+                    loading="eager"
+                    fetchpriority="high"
+                    decoding="async"
                   />
                 {:else}
                   <div class="spotlight-banner-fallback" class:official-gradient={scan.is_official}></div>
@@ -219,7 +223,7 @@
                   <div class="spotlight-id-left">
                     <div class="spotlight-logo-frame" class:official-frame={scan.is_official}>
                       {#if scan.logo_id}
-                        <img src="/media/{scan.logo_id}" alt="Logo de {scan.name}" class="spotlight-logo-img" />
+                        <img src={resolveMediaResizeUrl(scan.logo_id, 96)} alt="Logo de {scan.name}" width="72" height="72" decoding="async" class="spotlight-logo-img" />
                       {:else}
                         <div class="spotlight-logo-fallback">
                           {scan.name.charAt(0).toUpperCase()}
@@ -389,11 +393,12 @@
                 <div class="card-banner-wrap" class:is-contain-mode={cardFrame.isContain}>
                   {#if scan.banner_id}
                     <img
-                      src="/media/{scan.banner_id}"
+                      src={resolveMediaResizeUrl(scan.banner_id, 650)}
                       alt="Banner de {scan.name}"
                       class="card-banner-img"
                       style={cardFrame.style}
                       loading="lazy"
+                      decoding="async"
                     />
                   {:else}
                     <div class="card-banner-fallback" class:official-bg={scan.is_official}></div>
@@ -428,7 +433,7 @@
                   <div class="card-logo-row">
                     <div class="card-logo-frame" class:official-frame={scan.is_official}>
                       {#if scan.logo_id}
-                        <img src="/media/{scan.logo_id}" alt="Logo de {scan.name}" class="card-logo-img" />
+                        <img src={resolveMediaResizeUrl(scan.logo_id, 96)} alt="Logo de {scan.name}" width="48" height="48" loading="lazy" decoding="async" class="card-logo-img" />
                       {:else}
                         <div class="card-logo-fallback">
                           {scan.name.charAt(0).toUpperCase()}

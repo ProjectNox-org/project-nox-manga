@@ -924,11 +924,11 @@
         </div>
       </div>
       <div class="continue-grid">
-        {#each historyList as item (item.chapter_id)}
+        {#each historyList as item, i (item.chapter_id)}
           {@const histHref = chapterReaderHref(item.chapters)}
           {@const chDisplay = item.chapters ? chapterDisplayNumber(item.chapters) : ''}
           {@const work = item.chapters?.works}
-          {@const coverSrc = resolveCoverUrl(work?.cover_id, { size: 'thumb' })}
+          {@const coverSrc = resolveCoverUrl(work?.cover_id, { size: 'micro' })}
           {@const blurCover = isAdultWork(work) && (page.data?.blurNsfw ?? true)}
           {@const isRead = Boolean(item.completed_at)}
           {@const isChecked = selectedHistoryIds.has(item.chapter_id)}
@@ -948,7 +948,9 @@
                   <img
                     src={coverSrc}
                     alt={work?.title || 'Obra'}
-                    loading="lazy"
+                    width="64"
+                    height="90"
+                    loading={i < 8 ? 'eager' : 'lazy'}
                     decoding="async"
                     class="hist-thumb-img"
                     class:is-adult-blurred={blurCover}
@@ -1030,10 +1032,10 @@
         {data.total === 1 ? 'obra' : 'obras'}{data.tab ? ` · ${statusLabels[data.tab]}` : ''}
       </p>
       <div class="work-grid">
-        {#each data.library as item (item.work_id)}
+        {#each data.library as item, i (item.work_id)}
           {#if item.works}
             <div>
-              <WorkCard work={item.works} />
+              <WorkCard work={item.works} index={i} eager={i < 12} priority={i < 4 ? 'high' : 'auto'} />
               <p class="small muted" style="margin-top:10px">
                 {statusLabels[item.status]}{item.favorite ? ' · Favorito' : ''}
               </p>

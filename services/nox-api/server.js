@@ -1,4 +1,5 @@
-import mediaRoutes from './media.js';
+import mediaRoutes, { flushPendingMediaWrites } from './media.js';
+import { closeTelegramTransport } from './telegram-h2.js';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
@@ -6,9 +7,9 @@ import pg from 'pg';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const { Pool } = pg;
-const API_POOL_MAX = Math.max(2, Math.min(8, Number(process.env.PG_POOL_MAX || 5) || 5));
+const API_POOL_MAX = Math.max(2, Math.min(12, Number(process.env.PG_POOL_MAX || 6) || 6));
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: API_POOL_MAX, idleTimeoutMillis: 30000 });
-const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
+const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'warn' } });
 await app.register(cookie, { secret: process.env.COOKIE_SECRET });
 await app.register(rateLimit, {
   global: true,
@@ -170,7 +171,7 @@ process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', 
 process.on('uncaughtException', (e) => { console.error('[uncaughtException FATAL]', e && e.stack ? e.stack : e); setTimeout(() => process.exit(1), 200); });
 app.setErrorHandler((err, req, reply) => { req.log.error(err); const c = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500; reply.code(c).send({ ok: false, error: c === 500 ? 'erro interno' : 'requisicao_invalida' }); });
 
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => { await app.close(); await pool.end(); process.exit(0); });
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, async () => { closeTelegramTransport(); await flushPendingMediaWrites(); await app.close(); await pool.end(); process.exit(0); });
 
   await import('./comments.js').then((m) => m.default(app, pool));
   await import('./perfil.js').then((m) => m.default(app, pool));

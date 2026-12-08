@@ -150,11 +150,20 @@ self.addEventListener('fetch', (event: FetchEvent) => {
     return;
   }
 
-  // 2. Public Media Delivery: Cache-First with bounded storage & TTL revalidation
-  // Public reader pages, cover thumbnails, banners, and icons (/media/[id])
+  // 2. Public Media Delivery:
+  // Versioned covers / resized assets (?w=, ?v=, ?size=, ?poster=) & /midia/ bypass SW to hit native browser HTTP cache with 0ms SW IPC overhead.
+  // Chapter pages (/media/<uuid> without resize/version params) use Cache-First in CACHE_MEDIA with 7-day TTL and revocation checks.
+  if (url.pathname.startsWith('/midia/')) return;
   if (url.pathname.startsWith('/media/')) {
     const isPreview = url.searchParams.get('preview') === '1' || url.searchParams.get('preview') === 'true';
     if (isPreview) return; // Unpublished preview media must never be stored in CacheStorage
+    const isCoverVariantOrThumb =
+      url.searchParams.has('w') ||
+      url.searchParams.has('v') ||
+      url.searchParams.has('size') ||
+      url.searchParams.has('poster') ||
+      url.searchParams.has('anim');
+    if (isCoverVariantOrThumb) return;
 
     const MAX_MEDIA_CACHE_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days local TTL
 
@@ -179,9 +188,8 @@ self.addEventListener('fetch', (event: FetchEvent) => {
           const response = await fetch(event.request);
           if (response.ok) {
             const cc = response.headers.get('cache-control') || '';
-            // Only store public, non-private, non-no-store, non-immutable media in CacheStorage;
-            // immutable responses (versioned covers) rely on native browser HTTP cache without SW blob() cloning
-            if (!cc.includes('private') && !cc.includes('no-store') && !cc.includes('immutable')) {
+            // Store public chapter pages (including immutable responses) while blocking private/no-store media
+            if (!cc.includes('private') && !cc.includes('no-store')) {
               // Clone synchronously and write to CacheStorage asynchronously so image delivery never blocks
               const cloned = response.clone();
               event.waitUntil(

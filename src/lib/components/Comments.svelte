@@ -105,7 +105,8 @@
     workSlug = null,
     workTitle = null,
     profile = null,
-    role = null
+    role = null,
+    hasMoreFromServer = false
   }: {
     comments: Comment[];
     workId: string;
@@ -125,7 +126,43 @@
       avatar_frame_id?: string | null;
     } | null;
     role?: string | null;
+    hasMoreFromServer?: boolean;
   } = $props();
+
+  let visibleRootLimit = $state(20);
+  let extraComments = $state<Comment[]>([]);
+  let loadingMoreComments = $state(false);
+  let serverHasMoreOverride = $state<boolean | null>(null);
+  let lastScopeKey = '';
+
+  $effect(() => {
+    const scopeKey = `${workId || ''}:${chapterId || ''}`;
+    if (scopeKey !== lastScopeKey) {
+      lastScopeKey = scopeKey;
+      extraComments = [];
+      serverHasMoreOverride = null;
+      const hasCommentHash = typeof window !== 'undefined' && window.location.hash.startsWith('#comment-');
+      visibleRootLimit = hasCommentHash ? 500 : 20;
+    }
+  });
+
+  const mergedComments = $derived.by<Comment[]>(() => {
+    const base = comments || [];
+    if (!extraComments.length) return base;
+    const seen = new SvelteSet<string>(base.map((c) => c.id));
+    const combined = [...base];
+    for (const c of extraComments) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        combined.push(c);
+      }
+    }
+    return combined;
+  });
+
+  const effectiveServerHasMore = $derived(
+    serverHasMoreOverride !== null ? serverHasMoreOverride : Boolean(hasMoreFromServer)
+  );
 
   const canModerate = $derived(
     Boolean(
@@ -369,10 +406,10 @@
   }
 
   let commentTree = $derived.by<CommentNode[]>(() => {
-    if (!comments?.length) return [];
+    if (!mergedComments?.length) return [];
 
     const allMap = new SvelteMap<string, Comment>();
-    for (const c of comments) {
+    for (const c of mergedComments) {
       allMap.set(c.id, c);
     }
 
@@ -397,7 +434,7 @@
     }
 
     // Keep only active living comments (NO tombstones ever returned)
-    const living = comments.filter((c) => !isDeleted(c.id));
+    const living = mergedComments.filter((c) => !isDeleted(c.id));
 
     const nodeMap = new SvelteMap<string, CommentNode>();
     for (const c of living) {
@@ -1305,6 +1342,38 @@
     }
 
     return result;
+  }
+
+  const visibleCommentTree = $derived(commentTree.slice(0, visibleRootLimit));
+
+  async function handleLoadMoreComments() {
+    if (visibleRootLimit < commentTree.length) {
+      visibleRootLimit += 25;
+      return;
+    }
+    if (!effectiveServerHasMore || loadingMoreComments) return;
+    loadingMoreComments = true;
+    try {
+      const qs = chapterId
+        ? `chapterId=${encodeURIComponent(chapterId)}`
+        : `workId=${encodeURIComponent(workId)}`;
+      const res = await fetch(`/api/comments?${qs}&offset=${mergedComments.length}&limit=40`, {
+        credentials: 'same-origin'
+      });
+      if (res.ok) {
+        const d = await res.json();
+        const incoming = Array.isArray(d?.comments) ? (d.comments as Comment[]) : [];
+        if (incoming.length > 0) {
+          extraComments = [...extraComments, ...incoming];
+        }
+        serverHasMoreOverride = Boolean(d?.hasMore);
+        visibleRootLimit += 25;
+      }
+    } catch {
+      /* ignore transient error */
+    } finally {
+      loadingMoreComments = false;
+    }
   }
 </script>
 
@@ -2391,12 +2460,30 @@
     </div>
   {:else}
     <div class="comments-thread-container">
-      {#each commentTree as rootNode (rootNode.comment.id)}
+      {#each visibleCommentTree as rootNode (rootNode.comment.id)}
         <div class="conversation-root-block">
           {@render renderCommentNode(rootNode)}
         </div>
       {/each}
     </div>
+    {#if visibleCommentTree.length < commentTree.length || effectiveServerHasMore}
+      <div class="comments-load-more-wrap">
+        <button
+          type="button"
+          class="btn-load-more-comments"
+          disabled={loadingMoreComments}
+          onclick={handleLoadMoreComments}
+        >
+          {#if loadingMoreComments}
+            Carregando comentários...
+          {:else if visibleCommentTree.length < commentTree.length}
+            Mostrar mais comentários ({commentTree.length - visibleCommentTree.length} carregados)
+          {:else}
+            Carregar mais comentários
+          {/if}
+        </button>
+      </div>
+    {/if}
   {/if}
 
   <!-- REPORT MODAL (INTEGRATED FOR COMMENTS & MULTIMEDIA) -->
@@ -5110,5 +5197,36 @@
     background: rgba(255, 255, 255, 0.22);
     margin: 2px auto 4px;
     flex-shrink: 0;
+  }
+
+  .comments-load-more-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 14px 0 4px;
+  }
+
+  .btn-load-more-comments {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 18px;
+    border-radius: 999px;
+    border: 1px solid rgba(168, 85, 247, 0.35);
+    background: rgba(168, 85, 247, 0.12);
+    color: #e9d5ff;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .btn-load-more-comments:hover:not(:disabled) {
+    background: rgba(168, 85, 247, 0.22);
+    border-color: rgba(168, 85, 247, 0.6);
+  }
+
+  .btn-load-more-comments:disabled {
+    opacity: 0.6;
+    cursor: wait;
   }
 </style>

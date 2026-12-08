@@ -152,6 +152,37 @@
   font-weight: 700;
 }
 
+/* Pause name-color animations during active scroll */
+html.nox-scrolling .nox-anim-grad-flow,
+html.nox-scrolling .nox-anim-shimmer,
+html.nox-scrolling .nox-anim-hologram,
+html.nox-scrolling .nox-anim-glint,
+html.nox-scrolling .nox-anim-grad-shift {
+  animation-play-state: paused !important;
+}
+
+/* Strip expensive hue-rotate filter on low-end tiers while preserving gradient glide on tier 1 */
+html[data-perf-tier="1"] .nox-anim-hologram {
+  animation-name: noxKeyframeGradFlow !important;
+  filter: none !important;
+}
+
+/* Pause animations & strip filters when manually paused, on tier 0, or with reduced motion */
+html.animations-paused .nox-anim-grad-flow,
+html.animations-paused .nox-anim-shimmer,
+html.animations-paused .nox-anim-hologram,
+html.animations-paused .nox-anim-glint,
+html.animations-paused .nox-anim-grad-shift,
+html[data-perf-tier="0"] .nox-anim-grad-flow,
+html[data-perf-tier="0"] .nox-anim-shimmer,
+html[data-perf-tier="0"] .nox-anim-hologram,
+html[data-perf-tier="0"] .nox-anim-glint,
+html[data-perf-tier="0"] .nox-anim-grad-shift {
+  animation: none !important;
+  transform: none !important;
+  filter: none !important;
+}
+
 /* Accessibility: respects prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   .nox-anim-grad-flow,

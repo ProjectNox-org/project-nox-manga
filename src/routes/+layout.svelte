@@ -28,6 +28,7 @@
   import { afterNavigate, beforeNavigate, invalidateAll } from '$app/navigation';
   import { syncOfflineEvents } from '$lib/offline-storage';
   import { offlineReaderState } from '$lib/stores/offline-reader.svelte';
+  import { startAdaptivePerfMonitor } from '$lib/perf-tier';
 
   let { data, children } = $props();
 
@@ -243,7 +244,14 @@
       }
     };
     const revalidateViewsIfNeeded = () => {
-      if (hasFreshViewMarker() && isViewCounterRoute()) void invalidateAll();
+      if (hasFreshViewMarker() && isViewCounterRoute()) {
+        try {
+          sessionStorage.removeItem('nox:view-counted');
+        } catch {
+          /* ignore */
+        }
+        void invalidateAll();
+      }
     };
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) revalidateViewsIfNeeded();
@@ -280,8 +288,26 @@
       }
     }
 
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+    const stopPerfMonitor = startAdaptivePerfMonitor();
+
+    const runIdleStartupWork = () => {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/service-worker.js').catch(() => {});
+      }
+      void syncOfflineEvents().catch(() => {});
+    };
+    const scheduleIdleStartup = () => {
+      const ric = (window as any).requestIdleCallback;
+      if (typeof ric === 'function') {
+        ric(runIdleStartupWork, { timeout: 2500 });
+      } else {
+        setTimeout(runIdleStartupWork, 1200);
+      }
+    };
+    if (document.readyState === 'complete') {
+      scheduleIdleStartup();
+    } else {
+      window.addEventListener('load', scheduleIdleStartup, { once: true });
     }
 
     const triggerDeployReloadOnce = (reasonUrl?: string) => {
@@ -321,10 +347,11 @@
       void syncOfflineEvents().catch(() => {});
     };
     window.addEventListener('online', handleOnlineSync);
-    void syncOfflineEvents().catch(() => {});
 
     syncScrollState();
     return () => {
+      stopPerfMonitor();
+      window.removeEventListener('load', scheduleIdleStartup);
       if (scrollRafId !== null) cancelAnimationFrame(scrollRafId);
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('nox:profile-updated', handleProfileUpdate);
