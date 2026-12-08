@@ -32,7 +32,7 @@ describe('Notification system regression suite', () => {
     `);
 
     // Case 1: Mark single notification read
-    const singleUpdate = await db.query(`
+    const singleUpdate = await db.query<{ id: string; read_at: string | null }>(`
       UPDATE public.notifications
       SET read_at = now()
       WHERE id = '10000000-0000-0000-0000-000000000001' AND user_id = '${user1}'
@@ -42,12 +42,12 @@ describe('Notification system regression suite', () => {
     expect(singleUpdate.rows[0].read_at).toBeTruthy();
 
     // Verify user1 now has 2 unread, user2 still has 2 unread
-    const u1Unread = await db.query(`
+    const u1Unread = await db.query<{ unread: string }>(`
       SELECT count(*) as unread FROM public.notifications WHERE user_id = '${user1}' AND read_at IS NULL;
     `);
     expect(Number(u1Unread.rows[0].unread)).toBe(2);
 
-    const u2Unread = await db.query(`
+    const u2Unread = await db.query<{ unread: string }>(`
       SELECT count(*) as unread FROM public.notifications WHERE user_id = '${user2}' AND read_at IS NULL;
     `);
     expect(Number(u2Unread.rows[0].unread)).toBe(2);
@@ -62,12 +62,12 @@ describe('Notification system regression suite', () => {
     expect(allUpdate.rows).toHaveLength(2);
 
     // Verify user1 has 0 unread, user2 still has 2 unread
-    const u1Final = await db.query(`
+    const u1Final = await db.query<{ unread: string }>(`
       SELECT count(*) as unread FROM public.notifications WHERE user_id = '${user1}' AND read_at IS NULL;
     `);
     expect(Number(u1Final.rows[0].unread)).toBe(0);
 
-    const u2Final = await db.query(`
+    const u2Final = await db.query<{ unread: string }>(`
       SELECT count(*) as unread FROM public.notifications WHERE user_id = '${user2}' AND read_at IS NULL;
     `);
     expect(Number(u2Final.rows[0].unread)).toBe(2);
@@ -135,7 +135,7 @@ describe('Notification system regression suite', () => {
     `);
     expect(dupRes.rows).toHaveLength(0);
 
-    const total = await db.query(`SELECT count(*) as count FROM public.notifications WHERE user_id = '${user1}';`);
+    const total = await db.query<{ count: string }>(`SELECT count(*) as count FROM public.notifications WHERE user_id = '${user1}';`);
     expect(Number(total.rows[0].count)).toBe(1);
   });
 

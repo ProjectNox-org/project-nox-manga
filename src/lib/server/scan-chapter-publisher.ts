@@ -32,12 +32,13 @@ function resolveWasmFile(pkgSubpath: string): string {
   }
 }
 
-let webpEncodeInitPromise: Promise<(data: ImageData | { data: Uint8ClampedArray; width: number; height: number }, options?: { quality?: number }) => Promise<ArrayBuffer>> | null = null;
+type WebpEncodeFn = (data: ImageData, options?: { quality?: number }) => Promise<ArrayBuffer>;
+let webpEncodeInitPromise: Promise<WebpEncodeFn> | null = null;
 let webpDecodeInitPromise: Promise<(buf: ArrayBuffer) => Promise<{ data: Uint8ClampedArray; width: number; height: number }>> | null = null;
 
-async function getWebpEncoder() {
+async function getWebpEncoder(): Promise<WebpEncodeFn> {
   if (!webpEncodeInitPromise) {
-    webpEncodeInitPromise = (async () => {
+    webpEncodeInitPromise = (async (): Promise<WebpEncodeFn> => {
       const encMod = await import('@jsquash/webp/encode.js');
       const wasmPath = resolveWasmFile('@jsquash/webp/codec/enc/webp_enc_simd.wasm');
       const compiled = await WebAssembly.compile(fs.readFileSync(wasmPath));
@@ -227,7 +228,15 @@ export async function transcodeImageToWebp(
   }
 
   const encode = await getWebpEncoder();
-  const encodedAb = await encode(rgbaImg, { quality });
+  const encodedAb = await encode(
+    {
+      data: new Uint8ClampedArray(rgbaImg.data),
+      width: rgbaImg.width,
+      height: rgbaImg.height,
+      colorSpace: 'srgb'
+    },
+    { quality }
+  );
   const webpBytes = new Uint8Array(encodedAb);
   if (!isRealWebpMagic(webpBytes)) {
     throw new Error('WEBP_TRANSCODE_MAGIC_CHECK_FAILED');

@@ -344,37 +344,7 @@ export async function reconcileOutboxItemWithProvider(
   if (provider === 'brevo') {
     const queryChecked = (brevoModule as any).queryBrevoEventsChecked;
     if (typeof queryChecked !== 'function') {
-      if (provider === 'mailjet') {
-    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
-    if (typeof queryMj !== 'function') return { action: 'waiting' };
-    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
-    if (res?.ok && res.delivered) {
-      return {
-        action: 'reconciled_sent',
-        messageId: item.provider_message_id || undefined,
-        delivered: true,
-        providerEvent: res.status || 'sent'
-      };
-    }
-    return { action: 'waiting' };
-  }
-
-  if (provider === 'resend') {
-    const queryRs = (resendModule as any).queryResendEmailStatus;
-    if (typeof queryRs !== 'function') return { action: 'waiting' };
-    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
-    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
-      return {
-        action: 'reconciled_sent',
-        messageId: item.provider_message_id || undefined,
-        delivered: Boolean(res.delivered),
-        providerEvent: res.lastEvent || 'reconciled'
-      };
-    }
-    return { action: 'waiting' };
-  }
-
-  return { action: 'waiting' };
+      return { action: 'waiting' };
     }
     const res = await queryChecked({
       email: item.recipient_email,
@@ -385,37 +355,7 @@ export async function reconcileOutboxItemWithProvider(
     }).catch(() => ({ ok: false as const }));
 
     if (!res?.ok || !Array.isArray(res.events)) {
-      if (provider === 'mailjet') {
-    const queryMj = (mailjetModule as any).queryMailjetMessageStatus;
-    if (typeof queryMj !== 'function') return { action: 'waiting' };
-    const res = await queryMj({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
-    if (res?.ok && res.delivered) {
-      return {
-        action: 'reconciled_sent',
-        messageId: item.provider_message_id || undefined,
-        delivered: true,
-        providerEvent: res.status || 'sent'
-      };
-    }
-    return { action: 'waiting' };
-  }
-
-  if (provider === 'resend') {
-    const queryRs = (resendModule as any).queryResendEmailStatus;
-    if (typeof queryRs !== 'function') return { action: 'waiting' };
-    const res = await queryRs({ messageId: item.provider_message_id, platformEnv }).catch(() => ({ ok: false as const }));
-    if (res?.ok && (res.delivered || res.lastEvent === 'sent')) {
-      return {
-        action: 'reconciled_sent',
-        messageId: item.provider_message_id || undefined,
-        delivered: Boolean(res.delivered),
-        providerEvent: res.lastEvent || 'reconciled'
-      };
-    }
-    return { action: 'waiting' };
-  }
-
-  return { action: 'waiting' };
+      return { action: 'waiting' };
     }
 
     const match = res.events.find((ev: any) => {

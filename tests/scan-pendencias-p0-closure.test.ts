@@ -24,7 +24,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
       ['cap10.txt', pdfBytes],
       ['cap10.txt', nulText]
     ] as const) {
-      const res = await validateStageDeliverable({ stageSlug: 'traducao', fileName: name, bytes });
+      const res = await validateStageDeliverable({ stageSlug: 'traducao', fileName: name, mimeType: '', bytes });
       expect(res.ok).toBe(false);
     }
   });
@@ -47,6 +47,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const empty = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'vazio.txt',
+      mimeType: '',
       bytes: new Uint8Array(0)
     });
     expect(empty.ok).toBe(false);
@@ -54,6 +55,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const exe = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'script.exe',
+      mimeType: '',
       bytes: strToU8('texto')
     });
     expect(exe.ok).toBe(false);
@@ -61,6 +63,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const corruptDocx = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'corrompido.docx',
+      mimeType: '',
       bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0xab])
     });
     expect(corruptDocx.ok).toBe(false);
@@ -69,6 +72,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const missingDocRes = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'sem-doc.docx',
+      mimeType: '',
       bytes: noXmlDocx
     });
     expect(missingDocRes.ok).toBe(false);
@@ -77,6 +81,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const badXmlRes = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'bad-xml.docx',
+      mimeType: '',
       bytes: badXmlDocx
     });
     expect(badXmlRes.ok).toBe(false);
@@ -88,6 +93,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const slipRes = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'slip.docx',
+      mimeType: '',
       bytes: zipSlipDocx
     });
     expect(slipRes.ok).toBe(false);
@@ -96,6 +102,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const badRtf = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'falso.rtf',
+      mimeType: '',
       bytes: strToU8('Texto puro sem cabecalho rtf')
     });
     expect(badRtf.ok).toBe(false);
@@ -121,6 +128,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const docxOk = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'traducao.docx',
+      mimeType: '',
       bytes: zipSync({ 'word/document.xml': strToU8('<w:document><w:body/></w:document>') })
     });
     expect(docxOk.ok).toBe(true);
@@ -128,6 +136,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const odtOk = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'traducao.odt',
+      mimeType: '',
       bytes: zipSync({ 'content.xml': strToU8('<office:document-content/>') })
     });
     expect(odtOk.ok).toBe(true);
@@ -135,6 +144,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const rtfOk = await validateStageDeliverable({
       stageSlug: 'traducao',
       fileName: 'traducao.rtf',
+      mimeType: '',
       bytes: strToU8('{\\rtf1\\ansi Capitulo 10}')
     });
     expect(rtfOk.ok).toBe(true);
@@ -151,6 +161,7 @@ describe('P0 Pendencias Closure — Traducao invalid files (#45) & small valid T
     const smallTypesetRes = await validateStageDeliverable({
       stageSlug: 'typeset',
       fileName: 'typeset-pequeno.zip',
+      mimeType: '',
       bytes: smallTypesetZip
     });
     expect(smallTypesetRes.ok).toBe(true);

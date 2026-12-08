@@ -595,31 +595,35 @@
     return trimmed.replace(prefixRegex, '').trim();
   }
 
-  let filteredWorkChapters = $derived.by(() => {
-    if (chapterSubTab === 'PUBLISHED') {
-      let list = [...workPublishedChapters];
-      if (chapterSearchQuery.trim()) {
-        const q = chapterSearchQuery.toLowerCase().trim();
-        list = list.filter(
-          (c) =>
-            String(c.number).includes(q) ||
-            (c.title || '').toLowerCase().includes(q)
-        );
-      }
-      return list;
-    } else {
-      let list = [...workProductionChapters];
-      if (chapterSearchQuery.trim()) {
-        const q = chapterSearchQuery.toLowerCase().trim();
-        list = list.filter(
-          (c) =>
-            String(c.chapter_number).includes(q) ||
-            (c.chapter_title || '').toLowerCase().includes(q)
-        );
-      }
-      return list;
+  let filteredPublishedWorkChapters = $derived.by(() => {
+    let list = [...workPublishedChapters];
+    if (chapterSearchQuery.trim()) {
+      const q = chapterSearchQuery.toLowerCase().trim();
+      list = list.filter(
+        (c) =>
+          String(c.number).includes(q) ||
+          (c.title || '').toLowerCase().includes(q)
+      );
     }
+    return list;
   });
+
+  let filteredProductionWorkChapters = $derived.by(() => {
+    let list = [...workProductionChapters];
+    if (chapterSearchQuery.trim()) {
+      const q = chapterSearchQuery.toLowerCase().trim();
+      list = list.filter(
+        (c) =>
+          String(c.chapter_number).includes(q) ||
+          (c.chapter_title || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  });
+
+  let filteredWorkChapters = $derived.by(() =>
+    chapterSubTab === 'PUBLISHED' ? filteredPublishedWorkChapters : filteredProductionWorkChapters
+  );
 
   onMount(() => {
     if (typeof window !== 'undefined' && !isProductionSite) {
@@ -1676,7 +1680,7 @@
           {#if filteredWorkChapters.length > 0}
             <div class="manage-chapters-stack">
               {#if chapterSubTab === 'PUBLISHED'}
-                {#each filteredWorkChapters as ch (ch.id)}
+                {#each filteredPublishedWorkChapters as ch (ch.id)}
                   <div class="chapter-row-item">
                     <div class="ch-info-group">
                       <span class="ch-badge-number">Capítulo {ch.number}</span>
@@ -1709,7 +1713,7 @@
                   </div>
                 {/each}
               {:else}
-                {#each filteredWorkChapters as pCh (pCh.id)}
+                {#each filteredProductionWorkChapters as pCh (pCh.id)}
                   <div class="chapter-row-item is-production">
                     <div class="ch-info-group">
                       <span class="ch-badge-number is-pipeline">Capítulo #{pCh.chapter_number}</span>

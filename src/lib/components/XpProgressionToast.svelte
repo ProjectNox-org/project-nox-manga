@@ -35,10 +35,15 @@
     (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   }
 
+  function isBottomAnchoredMobile(): boolean {
+    return typeof window !== 'undefined' && window.innerWidth <= 1024;
+  }
+
   function handlePointerMove(e: PointerEvent) {
     if (!isDragging || e.pointerId !== activePointerId) return;
     swipeX = e.clientX - startX;
-    swipeY = Math.min(0, e.clientY - startY);
+    const rawDy = e.clientY - startY;
+    swipeY = isBottomAnchoredMobile() ? Math.max(0, rawDy) : Math.min(0, rawDy);
   }
 
   function handlePointerEnd(e: PointerEvent) {
@@ -52,7 +57,8 @@
     } catch {
       // Ignore if pointer capture already released
     }
-    if (e.type === 'pointerup' && (dy <= -34 || Math.abs(dx) >= 56)) {
+    const swipedOutVertically = isBottomAnchoredMobile() ? dy >= 32 : dy <= -32;
+    if (e.type === 'pointerup' && (swipedOutVertically || Math.abs(dx) >= 48)) {
       dismissToast();
     } else {
       swipeX = 0;
@@ -161,7 +167,7 @@
     right: 20px;
     left: auto;
     bottom: auto;
-    z-index: 9999;
+    z-index: var(--z-toast, 900);
     display: flex;
     flex-direction: column;
     align-items: flex-end;

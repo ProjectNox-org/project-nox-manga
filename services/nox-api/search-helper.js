@@ -1,3 +1,4 @@
+/** @type {Record<string, string>} */
 const ACCENT_MAP = {
   á: 'a', à: 'a', â: 'a', ã: 'a', ä: 'a', å: 'a',
   é: 'e', è: 'e', ê: 'e', ë: 'e',
@@ -8,6 +9,7 @@ const ACCENT_MAP = {
   ç: 'c', ñ: 'n',
 };
 
+/** @param {unknown} value */
 export function foldAccents(value) {
   return String(value || '')
     .normalize('NFKC')
@@ -18,10 +20,12 @@ export function foldAccents(value) {
     .normalize('NFC');
 }
 
+/** @param {unknown} value */
 export function escapeLike(value) {
   return String(value || '').replace(/[\\%_]/g, '\\$&');
 }
 
+/** @param {unknown} rawQuery */
 export function normalizeSearchTokens(rawQuery) {
   const clean = String(rawQuery || '').trim().slice(0, 100).replace(/[%_\\]/g, '').replace(/\s+/g, ' ').trim();
   if (!clean) return null;
@@ -47,6 +51,9 @@ export function normalizeSearchTokens(rawQuery) {
  * Builds a parameterized SQL condition matching PT-BR primary titles,
  * English/foreign aliases (KO/JA/ZH/Romaji), accent-folded and case-folded
  * variants, partial substrings, and exact canonical slugs without 1:N JOINs.
+ * @param {string} aliasPrefix
+ * @param {unknown} rawQuery
+ * @param {number} startParamIndex
  */
 export function buildWorkSearchCondition(aliasPrefix, rawQuery, startParamIndex) {
   const clean = String(rawQuery || '').trim().replace(/\s+/g, ' ');
@@ -78,21 +85,27 @@ export function buildWorkSearchCondition(aliasPrefix, rawQuery, startParamIndex)
   };
 }
 
+/** @param {string} col */
 const sqlNormExpr = (col) =>
   `btrim(regexp_replace(regexp_replace(translate(lower(COALESCE(${col}, '')), 'áàâãäåéèêëíìîïóòôõöøúùûüýÿçñ', 'aaaaaaeeeeiiiioooooouuuuyycn'), '[[:punct:]“”‘’«»—–…¡¿·•・。、「」『』【】！？]+', ' ', 'g'), '\\s+', ' ', 'g'))`;
 
 /**
  * Strict title + alias + slug search condition with multi-token per-field matching
  * (so non-adjacent words in one title/alias match, while cross-alias/author/synopsis leaks are prevented).
+ * @param {string} aliasPrefix
+ * @param {unknown} rawQuery
+ * @param {number} startParamIndex
  */
 export function buildTitleAliasSearchCondition(aliasPrefix, rawQuery, startParamIndex) {
   const parsed = normalizeSearchTokens(rawQuery);
-  if (!parsed) return { clause: '', params: [] };
+  if (!parsed) return { clause: '', params: /** @type {string[]} */ ([]) };
 
+  /** @type {string[]} */
   const params = [];
   const rawPatIdx = startParamIndex;
   params.push('%' + escapeLike(parsed.clean) + '%');
 
+  /** @type {number[]} */
   const tokIndices = [];
   for (const tok of parsed.tokens) {
     params.push(escapeLike(tok));
@@ -121,10 +134,13 @@ export function buildTitleAliasSearchCondition(aliasPrefix, rawQuery, startParam
 /**
  * Builds a parameterized CASE relevance prefix so exact title/slug/alias matches
  * outrank prefix, whole-word, and partial substring matches while preserving tie-breakers.
+ * @param {string} aliasPrefix
+ * @param {unknown} rawQuery
+ * @param {number} startParamIndex
  */
 export function buildWorkSearchRelevanceOrder(aliasPrefix, rawQuery, startParamIndex) {
   const clean = String(rawQuery || '').trim().replace(/\s+/g, ' ');
-  if (!clean) return { orderPrefix: '', params: [] };
+  if (!clean) return { orderPrefix: '', params: /** @type {string[]} */ ([]) };
 
   const exactLower = clean.toLowerCase();
   const folded = foldAccents(clean);

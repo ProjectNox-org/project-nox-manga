@@ -1,12 +1,15 @@
 export type GifPerfOptions = {
   posterUrl?: string | null;
   enabled?: boolean;
+  pauseOnScroll?: boolean;
   rootMargin?: string;
 };
 
 type GifEntry = {
   node: HTMLImageElement;
   animatedSrc: string;
+  activePosterSrc: string | null;
+  canvasCaptureFailed: boolean;
   options: GifPerfOptions;
   isVisible: boolean;
   isPaused: boolean;
@@ -17,6 +20,7 @@ type GifEntry = {
 
 const DEFAULT_ROOT_MARGIN = '150px 0px';
 const MAX_POSTER_CACHE = 64;
+const SCROLL_IDLE_MS = 140;
 
 const trackedEntries = new Set<GifEntry>();
 const posterCache = new Map<string, string>();
@@ -31,10 +35,13 @@ const observerGroups = new Map<
 let globalListenersActive = false;
 let motionQuery: MediaQueryList | null = null;
 let classObserver: MutationObserver | null = null;
+let isScrolling = false;
+let scrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function isGifUrl(src: string | null | undefined): boolean {
   if (!src) return false;
-  return /\.gif(?:$|[?#])/i.test(src.trim());
+  const trimmed = src.trim();
+  return /\.gif(?:$|[?#])/i.test(trimmed) || /[?&](?:f=webp|animated=(?:1|true))(?:&|$)/i.test(trimmed);
 }
 
 function isMediaRouteUrl(src: string): boolean {
@@ -67,6 +74,11 @@ function isGloballyPaused(): boolean {
   return false;
 }
 
+function shouldEntryPause(entry: GifEntry, forcePause = false): boolean {
+  const pauseOnScroll = entry.options.pauseOnScroll !== false;
+  return forcePause || !entry.isVisible || (isScrolling && pauseOnScroll) || isGloballyPaused();
+}
+
 function cachePoster(src: string, dataUrl: string): void {
   if (posterCache.size >= MAX_POSTER_CACHE) {
     const oldestKey = posterCache.keys().next().value;
@@ -78,7 +90,7 @@ function cachePoster(src: string, dataUrl: string): void {
 function captureCanvasPoster(entry: GifEntry): string | null {
   const cached = posterCache.get(entry.animatedSrc);
   if (cached) return cached;
-  if (typeof document === 'undefined') return null;
+  if (entry.canvasCaptureFailed || typeof document === 'undefined') return null;
 
   const { node } = entry;
   if (!node.complete || node.naturalWidth <= 0 || node.naturalHeight <= 0) {
@@ -86,27 +98,35 @@ function captureCanvasPoster(entry: GifEntry): string | null {
   }
 
   try {
+    const maxDim = 512;
+    const scale = Math.min(1, maxDim / Math.max(node.naturalWidth, node.naturalHeight));
     const canvas = document.createElement('canvas');
-    canvas.width = node.naturalWidth;
-    canvas.height = node.naturalHeight;
+    canvas.width = Math.max(1, Math.round(node.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(node.naturalHeight * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.drawImage(node, 0, 0);
-    const dataUrl = canvas.toDataURL('image/png');
+    ctx.drawImage(node, 0, 0, canvas.width, canvas.height);
+    let dataUrl = canvas.toDataURL('image/webp', 0.82);
+    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+      dataUrl = canvas.toDataURL('image/png');
+    }
     cachePoster(entry.animatedSrc, dataUrl);
     return dataUrl;
   } catch {
     // Cross-origin GIF without CORS headers cannot be read back from canvas.
+    entry.canvasCaptureFailed = true;
     return null;
   }
 }
 
-function resolvePosterForEntry(entry: GifEntry): string | null {
+function resolvePosterForEntry(entry: GifEntry, allowNetworkPosterFallback = true): string | null {
   if (entry.options.posterUrl) return entry.options.posterUrl;
-  if (isMediaRouteUrl(entry.animatedSrc)) {
+  const canvasPoster = captureCanvasPoster(entry);
+  if (canvasPoster) return canvasPoster;
+  if (allowNetworkPosterFallback && isMediaRouteUrl(entry.animatedSrc)) {
     return buildMediaPosterUrl(entry.animatedSrc);
   }
-  return captureCanvasPoster(entry);
+  return null;
 }
 
 function setImgSrcIfChanged(node: HTMLImageElement, nextSrc: string): void {
@@ -119,20 +139,25 @@ function syncEntry(entry: GifEntry, forcePause = false): void {
   if (!entry.animatedSrc || !isEntryActive(entry)) {
     if (entry.isPaused && entry.animatedSrc) {
       entry.isPaused = false;
+      entry.activePosterSrc = null;
       setImgSrcIfChanged(entry.node, entry.animatedSrc);
     }
     return;
   }
 
-  const shouldPause = forcePause || !entry.isVisible || isGloballyPaused();
+  const shouldPause = shouldEntryPause(entry, forcePause);
   if (shouldPause) {
-    const poster = resolvePosterForEntry(entry);
+    const onlyScrollPause = !forcePause && entry.isVisible && !isGloballyPaused() && isScrolling;
+    const allowNetworkFallback = !onlyScrollPause;
+    const poster = resolvePosterForEntry(entry, allowNetworkFallback);
     if (poster) {
       entry.isPaused = true;
+      entry.activePosterSrc = poster;
       setImgSrcIfChanged(entry.node, poster);
     }
   } else if (entry.isPaused) {
     entry.isPaused = false;
+    entry.activePosterSrc = null;
     setImgSrcIfChanged(entry.node, entry.animatedSrc);
   }
 }
@@ -141,6 +166,27 @@ function syncAllEntries(): void {
   for (const entry of trackedEntries) {
     syncEntry(entry);
   }
+}
+
+function onGlobalScroll(): void {
+  if (typeof document === 'undefined') return;
+  if (!isScrolling) {
+    isScrolling = true;
+    document.documentElement.classList.add('nox-scrolling');
+    syncAllEntries();
+  }
+  if (scrollIdleTimer !== null) {
+    clearTimeout(scrollIdleTimer);
+  }
+  scrollIdleTimer = setTimeout(() => {
+    scrollIdleTimer = null;
+    if (!isScrolling) return;
+    isScrolling = false;
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.remove('nox-scrolling');
+    }
+    syncAllEntries();
+  }, SCROLL_IDLE_MS);
 }
 
 function ensureGlobalListeners(): void {
@@ -154,6 +200,7 @@ function ensureGlobalListeners(): void {
     motionQuery.addEventListener('change', syncAllEntries);
   }
   document.addEventListener('visibilitychange', syncAllEntries);
+  window.addEventListener('scroll', onGlobalScroll, { passive: true });
 
   if (typeof MutationObserver !== 'undefined') {
     classObserver = new MutationObserver(() => {
@@ -175,8 +222,19 @@ function cleanupGlobalListenersIfIdle(): void {
   }
   motionQuery = null;
 
+  if (scrollIdleTimer !== null) {
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = null;
+  }
+  isScrolling = false;
+
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('scroll', onGlobalScroll);
+  }
+
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', syncAllEntries);
+    document.documentElement.classList.remove('nox-scrolling');
   }
 
   classObserver?.disconnect();
@@ -248,16 +306,19 @@ export function gifPerf(node: HTMLImageElement, initial: GifPerfOptions = {}) {
   const entry: GifEntry = {
     node,
     animatedSrc: initialSrc,
+    activePosterSrc: null,
+    canvasCaptureFailed: false,
     options: initial,
     isVisible: typeof IntersectionObserver === 'undefined',
     isPaused: false,
     margin: initial.rootMargin || DEFAULT_ROOT_MARGIN,
     unobserve: null,
     onLoad: () => {
-      if (!entry.isPaused && isEntryActive(entry) && !isMediaRouteUrl(entry.animatedSrc) && !entry.options.posterUrl) {
+      if (entry.isPaused || !isEntryActive(entry)) return;
+      if (!entry.options.posterUrl && !entry.canvasCaptureFailed && !posterCache.has(entry.animatedSrc)) {
         captureCanvasPoster(entry);
       }
-      if (isGloballyPaused() || !entry.isVisible) {
+      if (shouldEntryPause(entry)) {
         syncEntry(entry);
       }
     }
@@ -268,14 +329,25 @@ export function gifPerf(node: HTMLImageElement, initial: GifPerfOptions = {}) {
   node.addEventListener('load', entry.onLoad);
   observeEntry(entry);
 
+  if (node.complete && node.naturalWidth > 0 && isEntryActive(entry) && !initial.posterUrl) {
+    captureCanvasPoster(entry);
+    if (shouldEntryPause(entry)) {
+      syncEntry(entry);
+    }
+  }
+
   return {
     update(next: GifPerfOptions = {}) {
       const prevMargin = entry.margin;
       entry.options = next;
       const domSrc = node.getAttribute('src') || '';
-      const currentPoster = resolvePosterForEntry(entry);
-      if (domSrc && domSrc !== currentPoster && !domSrc.startsWith('data:image/png')) {
-        entry.animatedSrc = domSrc;
+      if (domSrc && !domSrc.startsWith('data:image/') && domSrc !== entry.activePosterSrc) {
+        if (domSrc !== entry.animatedSrc) {
+          entry.animatedSrc = domSrc;
+          entry.canvasCaptureFailed = false;
+          entry.isPaused = false;
+          entry.activePosterSrc = null;
+        }
       }
       const nextMargin = next.rootMargin || DEFAULT_ROOT_MARGIN;
       if (nextMargin !== prevMargin) {

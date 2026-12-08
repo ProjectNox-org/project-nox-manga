@@ -53,8 +53,8 @@ describe('canonical Reader chapter identity migration', () => {
 
   it('backfills legacy rows without changing their UUID then permits text-distinct future chapters', async () => {
     await db.exec(phaseOne);
-    expect((await db.query(`SELECT public.backfill_reader_canonical_chapter_identity(1) AS changed`)).rows[0].changed).toBe(1);
-    expect((await db.query(`SELECT public.backfill_reader_canonical_chapter_identity(1) AS changed`)).rows[0].changed).toBe(0);
+    expect((await db.query<{ changed: number }>(`SELECT public.backfill_reader_canonical_chapter_identity(1) AS changed`)).rows[0].changed).toBe(1);
+    expect((await db.query<{ changed: number }>(`SELECT public.backfill_reader_canonical_chapter_identity(1) AS changed`)).rows[0].changed).toBe(0);
 
     const legacy = await db.query(`SELECT id::text,number::text,display_number,canonical_chapter_key,chapter_order_key
       FROM public.chapters WHERE id='00000000-0000-4000-8000-000000000011'`);
@@ -134,6 +134,6 @@ describe('canonical Reader chapter identity migration', () => {
       expect.objectContaining({ display_number: 'Prólogo', number: null, chapter_kind: 'special' }),
       expect.objectContaining({ edition: 'official', language: 'en' })
     ]));
-    expect((await db.query(`SELECT count(*)::int AS count FROM public.audit_log WHERE action='chapter'`)).rows[0].count).toBe(4);
+    expect((await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM public.audit_log WHERE action='chapter'`)).rows[0].count).toBe(4);
   });
 });

@@ -61,6 +61,29 @@
     onSelectStage = (_slug: string) => {},
     onOpenChapter = (_ch: any) => {},
     onOpenQcReader = (_ch: any, _fromStage?: string) => {}
+  }: {
+    currentStageSlug?: string;
+    stages?: any[];
+    chapterStages?: any[];
+    chapters?: any[];
+    catalogChapters?: any[];
+    works?: any[];
+    workReferences?: any[];
+    productionFiles?: any[];
+    tasks?: any[];
+    qcIssues?: any[];
+    chapterTimeline?: any[];
+    currentUserId?: string;
+    userRole?: string;
+    userPositions?: any[];
+    seenStages?: any[];
+    isOwnerOrAdmin?: boolean;
+    scanId?: string;
+    scanName?: string;
+    isProductionSite?: boolean;
+    onSelectStage?: (slug: string) => void;
+    onOpenChapter?: (ch: any) => void;
+    onOpenQcReader?: (ch: any, fromStage?: string) => void;
   } = $props();
 
   let isOwnerOrAdmin = $derived(isOwnerOrAdminProp || ['OWNER', 'ADMIN', 'MANAGER'].includes(String(userRole || '')));
@@ -593,7 +616,7 @@
     if (deps.length === 0) {
       // Return raw file if exists
       const rawFile = files.find((f: any) => matchesStageSlug(f.stage_slug || f.stage?.slug, 'raw'));
-      return { isTypeset: false, all: rawFile ? [rawFile] : [] };
+      return { isTypeset: false, cleanFiles: [] as any[], tradFiles: [] as any[], all: rawFile ? [rawFile] : [] };
     }
 
     const matched = files.filter((f: any) => {
@@ -601,7 +624,7 @@
       return deps.some(d => matchesStageSlug(slug, d));
     });
 
-    return { isTypeset: false, all: matched };
+    return { isTypeset: false, cleanFiles: [] as any[], tradFiles: [] as any[], all: matched };
   }
 
   // A stage delivery is a collection. Each current file has independent
@@ -644,7 +667,6 @@
     {scanId}
     {onSelectStage}
     {onOpenChapter}
-    onOpenQcReader={(ch) => onOpenQcReader(ch, 'pre_aprovado')}
   />
 {:else if ['traducao', 'clean_redraw', 'typeset', 'revisor_qc'].some(s => matchesStageSlug(activeCanonical.slug, s))}
   <EditorialStageWorkspace
@@ -685,7 +707,7 @@
     {scanId}
     {onSelectStage}
     {onOpenChapter}
-    onOpenQcReader={(ch) => onOpenQcReader(ch, 'pre_aprovado')}
+    onOpenQcReader={(ch: any) => onOpenQcReader(ch, 'pre_aprovado')}
   />
 {:else if matchesStageSlug(activeCanonical.slug, 'publicado')}
   <PublicadoStageView
@@ -984,7 +1006,7 @@
                   claimFeedback = {
                     stageId: stageId || 'picker',
                     type: 'error',
-                    text: result.data?.message || 'Este capítulo acabou de ser adquirido por outro membro.'
+                    text: String(result.data?.message || 'Este capítulo acabou de ser adquirido por outro membro.')
                   };
                 } else {
                   claimFeedback = null;
@@ -1144,7 +1166,7 @@
                             claimFeedback = {
                               stageId: item.cs.id,
                               type: 'error',
-                              text: result.data?.message || 'Este capítulo acabou de ser pego por outro membro.'
+                              text: String(result.data?.message || 'Este capítulo acabou de ser pego por outro membro.')
                             };
                             expandedAvailable[item.cs.id] = true;
                           } else {
@@ -1337,7 +1359,7 @@
                                 claimFeedback = {
                                   stageId: item.cs.id,
                                   type: 'error',
-                                  text: result.data?.message || 'Este capítulo acabou de ser pego por outro membro.'
+                                  text: String(result.data?.message || 'Este capítulo acabou de ser pego por outro membro.')
                                 };
                               } else {
                                 claimFeedback = null;
@@ -1946,7 +1968,7 @@
           return async ({ result, update }) => {
             isDeletingChapter = false;
             if (result.type === 'failure') {
-              deleteError = result.data?.message || 'Falha ao excluir produção.';
+              deleteError = String(result.data?.message || 'Falha ao excluir produção.');
             } else {
               closeDeleteModal();
               await update();

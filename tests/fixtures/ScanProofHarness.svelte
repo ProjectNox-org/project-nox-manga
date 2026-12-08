@@ -240,7 +240,6 @@
   <main class="harness-content">
     {#if activeTab === 'home'}
       <ScanHome
-        currentScan={mockScan}
         userProfile={mockUser}
         userRole={role}
         tasks={[]}

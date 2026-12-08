@@ -34,7 +34,7 @@ function makeEvent(method: string, origin: string | null, path = PAGE, cookies: 
   } as any;
 }
 
-async function rejection(run: () => Promise<unknown>) {
+async function rejection(run: () => unknown) {
   try {
     await run();
   } catch (error: any) {

@@ -59,7 +59,7 @@ function resolveVariantDir() {
 
 // variantes otimizadas (webp) geradas sob demanda a partir do original
 let VARIANT_DIR = resolveVariantDir();
-const VARIANT_WIDTHS = new Set([325, 650, 750, 900]);
+const VARIANT_WIDTHS = new Set([96, 128, 192, 256, 325, 384, 512, 650, 750, 900, 960]);
 const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 512 * 1024 * 1024);
 const VARIANT_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.NOX_VARIANT_CONCURRENCY || 2) || 2));
 const VARIANT_SWEEP_INTERVAL_MS = 300 * 1000;
@@ -94,11 +94,10 @@ async function getSharp() {
 
 function variantSpecFor(query, mime) {
   const mimeLower = String(mime || '').toLowerCase();
-  if (!mimeLower.startsWith('image/')) return { width: 0, poster: false };
+  if (!mimeLower.startsWith('image/')) return { width: 0, poster: false, animated: false };
   const isGif = mimeLower === 'image/gif';
+  const isWebp = mimeLower === 'image/webp';
   const poster = query?.poster === '1' || query?.poster === 'true';
-  // Animated GIFs must never be flattened to static 1-frame WebP unless ?poster=1 is explicit
-  if (isGif && !poster) return { width: 0, poster: false };
 
   const rawW = Number(query?.w || 0);
   let width = VARIANT_WIDTHS.has(rawW) ? rawW : 0;
@@ -107,10 +106,18 @@ function variantSpecFor(query, mime) {
     if (size === 'thumb' || size === 'card') width = 325;
     else if (size === 'hero' || size === 'detail') width = 650;
   }
-  if (!width && isGif && poster) {
+  if (!width && poster) {
     width = 325;
   }
-  return { width, poster: Boolean(isGif && poster) };
+  // Animated GIFs serve original untouched only when neither ?w= nor ?poster=1 is requested
+  if (isGif && !poster && !width) {
+    return { width: 0, poster: false, animated: false };
+  }
+  return {
+    width,
+    poster: Boolean(poster && width),
+    animated: Boolean(!poster && width && (isGif || isWebp))
+  };
 }
 
 function variantPath(id, sha, width, poster = false, variantDir = VARIANT_DIR) {
@@ -178,11 +185,11 @@ async function withVariantSlot(fn) {
 
 const variantInflight = new Map();
 
-async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster = false, variantDir = VARIANT_DIR) {
+async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster = false, variantDir = VARIANT_DIR, animated = false) {
   const sharp = await getSharp();
   if (!sharp) return null;
   const out = variantPath(id, sha, width, poster, variantDir);
-  const key = `${id}:${sha || 'nosha'}:${width}:${poster ? 'poster' : 'std'}`;
+  const key = `${id}:${sha || 'nosha'}:${width}:${poster ? 'poster' : animated ? 'anim' : 'std'}`;
   let p = variantInflight.get(key);
   if (!p) {
     p = withVariantSlot(async () => {
@@ -192,12 +199,28 @@ async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poste
       } catch {}
       const src = buffer || (originalPath ? await fsp.readFile(originalPath) : null);
       if (!src || !src.length) throw new Error('origem_ausente');
-      const input = poster ? sharp(src, { page: 0 }) : sharp(src);
-      const encoded = await input
-        .rotate()
-        .resize({ width, withoutEnlargement: true, fit: 'inside' })
-        .webp({ quality: 72, effort: 4 })
-        .toBuffer();
+      let encoded;
+      if (poster) {
+        encoded = await sharp(src, { page: 0 })
+          .rotate()
+          .resize({ width, withoutEnlargement: true, fit: 'inside' })
+          .webp({ quality: 72, effort: 4 })
+          .toBuffer();
+      } else if (animated) {
+        encoded = await sharp(src, { animated: true })
+          .resize({ width, withoutEnlargement: true, fit: 'inside' })
+          .webp({ quality: 75, effort: 2 })
+          .toBuffer();
+        if (encoded.length >= src.length) {
+          return null;
+        }
+      } else {
+        encoded = await sharp(src)
+          .rotate()
+          .resize({ width, withoutEnlargement: true, fit: 'inside' })
+          .webp({ quality: 72, effort: 4 })
+          .toBuffer();
+      }
       await fsp.mkdir(path.dirname(out), { recursive: true }).catch((e) => console.warn('[MEDIA_VARIANT_MKDIR]', e?.code, e?.message));
       const tmp = `${out}.${process.pid}.tmp`;
       await fsp.writeFile(tmp, encoded).catch((e) => console.warn('[MEDIA_VARIANT_WRITE]', e?.code, e?.message));
@@ -235,24 +258,26 @@ async function sendVariant(reply, id, sha, width, originalPath, buffer, options 
   const sharp = await getSharp();
   if (!sharp) return false;
   const poster = Boolean(options?.poster);
+  const animated = Boolean(options?.animated);
   const variantDir = options?.variantDir || VARIANT_DIR;
+  const optLabel = poster ? 'webp-poster' : animated ? 'webp-anim' : 'webp';
   const out = variantPath(id, sha, width, poster, variantDir);
   try {
     const cached = await fsp.readFile(out);
     await fsp.utimes(out, new Date(), new Date()).catch(() => {});
     reply.header('content-length', String(cached.length));
     reply.header('x-nox-cache', 'HIT');
-    reply.header('x-nox-opt', poster ? 'webp-poster' : 'webp');
+    reply.header('x-nox-opt', optLabel);
     reply.send(cached);
     return true;
   } catch {}
 
   try {
-    const encoded = await encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster, variantDir);
+    const encoded = await encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster, variantDir, animated);
     if (!encoded) return false;
     reply.header('content-length', String(encoded.length));
     reply.header('x-nox-cache', 'MISS');
-    reply.header('x-nox-opt', poster ? 'webp-poster' : 'webp');
+    reply.header('x-nox-opt', optLabel);
     reply.send(encoded);
     return true;
   } catch (err) {
@@ -682,7 +707,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       setCachedPublicMedia(id, row);
     }
 
-    const { width: variantWidth, poster: variantPoster } = variantSpecFor(req.query, row.mime);
+    const { width: variantWidth, poster: variantPoster, animated: variantAnimated } = variantSpecFor(req.query, row.mime);
     const etag = variantWidth
       ? `"${row.sha256 || id}-w${variantWidth}${variantPoster ? '-poster' : ''}"`
       : row.sha256 ? `"${row.sha256}"` : `"${id}"`;
@@ -698,7 +723,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
           if (req.headers['if-none-match'] === etag) return reply.code(304).send();
           reply.header('content-length', String(cachedVariant.length));
           reply.header('x-nox-cache', 'HIT');
-          reply.header('x-nox-opt', variantPoster ? 'webp-poster' : 'webp');
+          reply.header('x-nox-opt', variantPoster ? 'webp-poster' : variantAnimated ? 'webp-anim' : 'webp');
           return reply.send(cachedVariant);
         }
       } catch {}
@@ -713,7 +738,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
       if (req.headers['if-none-match'] === etag) return reply.code(304).send();
       if (variantWidth) {
-        const sent = await sendVariant(reply, id, row.sha256, variantWidth, cachePath, null, { poster: variantPoster, variantDir });
+        const sent = await sendVariant(reply, id, row.sha256, variantWidth, cachePath, null, { poster: variantPoster, animated: variantAnimated, variantDir });
         if (sent) return;
         resetVariantHeaders(reply, row, id);
       }
@@ -830,7 +855,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
     if (req.headers['if-none-match'] === etag) return reply.code(304).send();
     if (variantWidth) {
-      const sent = await sendVariant(reply, id, row.sha256, variantWidth, null, buffer, { poster: variantPoster, variantDir });
+      const sent = await sendVariant(reply, id, row.sha256, variantWidth, null, buffer, { poster: variantPoster, animated: variantAnimated, variantDir });
       if (sent) return;
       resetVariantHeaders(reply, row, id);
     }

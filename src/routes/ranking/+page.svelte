@@ -747,7 +747,7 @@
   {:else}
     <Empty
       title="Nenhum leitor ranqueado nesta página"
-      description="Inicie suas leituras no Project Nox para ganhar XP e subir na classificação cósmica."
+      text="Inicie suas leituras no Project Nox para ganhar XP e subir na classificação cósmica."
     />
   {/if}
 </div>

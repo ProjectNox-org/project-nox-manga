@@ -36,8 +36,8 @@ describe('Zero-Worker Architecture Verification Suite', () => {
     expect(fs.existsSync(sobreTs)).toBe(true);
     expect(fs.existsSync(privacidadeTs)).toBe(true);
 
-    const sobreModule = await import('../src/routes/sobre/+page.ts');
-    const privacidadeModule = await import('../src/routes/privacidade/+page.ts');
+    const sobreModule = await import('../src/routes/sobre/+page');
+    const privacidadeModule = await import('../src/routes/privacidade/+page');
 
     expect(sobreModule.prerender).toBe(true);
     expect(privacidadeModule.prerender).toBe(true);

@@ -287,12 +287,12 @@ export async function getHeroDiscovery(
       const cached = cardCacheByMode[resolvedMode];
       if (cached?.works?.length) return cached.works;
       return lastKnownGoodByMode[resolvedMode] || [];
-    } finally {
-      if (heroInFlight.get(key)?.promise === flight) {
-        heroInFlight.delete(key);
-      }
     }
-  })();
+  })().finally(() => {
+    if (heroInFlight.get(key)?.promise === flight) {
+      heroInFlight.delete(key);
+    }
+  });
   heroInFlight.set(key, { promise: flight, startedAt: Date.now() });
   return flight;
 }

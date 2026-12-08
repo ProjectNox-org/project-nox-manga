@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-const sql = vi.fn(async () => ({ rows: [], rowCount: 0 }));
+const sql = vi.fn(async (_sql?: string, _params?: any[], _env?: any) => ({ rows: [], rowCount: 0 }));
 vi.mock('$lib/server/postgres', async (orig) => ({ ...(await orig<any>()), executePostgresSql: sql }));
 const { POST } = await import('../src/routes/api/v1/[...path]/+server');
 

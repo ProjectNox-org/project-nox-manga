@@ -595,7 +595,7 @@
                           completeFeedback = {
                             stageId: item.cs.id,
                             type: 'error',
-                            text: result.data?.message || 'Não foi possível concluir a etapa.'
+                            text: String(result.data?.message || 'Não foi possível concluir a etapa.')
                           };
                         } else {
                           completeFeedback = {
@@ -1007,7 +1007,7 @@
               if (result.type === 'failure') {
                 createFeedback = {
                   type: 'error',
-                  text: result.data?.message || 'Erro ao cadastrar capítulo.'
+                  text: String(result.data?.message || 'Erro ao cadastrar capítulo.')
                 };
               } else {
                 createFeedback = null;

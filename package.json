@@ -14,7 +14,7 @@
     "build": "vite build",
     "postbuild": "node scripts/retain-client-assets.mjs restore && node scripts/patch-worker-runtime.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-kit sync && node scripts/ensure-worker-types.mjs && svelte-check --tsconfig ./tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
     "test:api": "node --test services/nox-api/tests/*.mjs",

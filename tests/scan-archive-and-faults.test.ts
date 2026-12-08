@@ -332,7 +332,7 @@ describe('Scan archives, office docs, Unicode headers, and fault-injection resil
 
     const chaptersLeft = await activeDb.query(`SELECT id FROM public.chapters`);
     const pagesLeft = await activeDb.query(`SELECT chapter_id FROM public.pages`);
-    const prodState = await activeDb.query(`SELECT status, current_stage_slug FROM public.scan_production_chapters WHERE id = $1`, [ids.prodCh]);
+    const prodState = await activeDb.query<{ status: string }>(`SELECT status, current_stage_slug FROM public.scan_production_chapters WHERE id = $1`, [ids.prodCh]);
 
     expect(chaptersLeft.rows).toHaveLength(0);
     expect(pagesLeft.rows).toHaveLength(0);
@@ -404,7 +404,7 @@ describe('Scan archives, office docs, Unicode headers, and fault-injection resil
     expect(body.code).toBe('FINALIZE_FAILED');
 
     const files = await activeDb.query(`SELECT id FROM public.scan_production_files WHERE production_chapter_id = $1`, [ids.prodCh]);
-    const prod = await activeDb.query(`SELECT status FROM public.scan_production_chapters WHERE id = $1`, [ids.prodCh]);
+    const prod = await activeDb.query<{ status: string }>(`SELECT status FROM public.scan_production_chapters WHERE id = $1`, [ids.prodCh]);
     expect(files.rows).toHaveLength(0);
     expect(prod.rows[0]?.status).toBe('IN_PROGRESS');
     await cleanupChunkSession('nonexistent');

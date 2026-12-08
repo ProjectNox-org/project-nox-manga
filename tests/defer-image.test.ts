@@ -18,7 +18,7 @@ class FakeObserver {
 }
 
 function image() {
-  return { src: '', dataset: {}, getAttribute() { return this.src || null; } } as unknown as HTMLImageElement;
+  return { src: '', dataset: {}, getAttribute(this: { src: string }) { return this.src || null; } } as unknown as HTMLImageElement;
 }
 
 describe('deferred cover loading', () => {
@@ -83,7 +83,7 @@ describe('deferred cover loading', () => {
     const node = {
       src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E",
       dataset: {},
-      getAttribute() { return this.src || null; }
+      getAttribute(this: { src: string }) { return this.src || null; }
     } as unknown as HTMLImageElement;
     const action = deferImage(node, { src: '/cover-a' });
     expect(node.dataset.deferred).toBe('true');

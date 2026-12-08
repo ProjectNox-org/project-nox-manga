@@ -27,15 +27,20 @@
     onPageJump?: (page: number, opts?: { fromSeek?: boolean }) => void;
   } = $props();
 
-  let scrollPercent = $state(0);
+  let scrollPercent = $state(100);
   let dragPage = $state<number | null>(null);
   let isDragging = $state(false);
   let isHovered = $state(false);
   let isPastPages = $state(false);
-  let showTemporaryPill = $state(false);
-  let hidePillTimeout: ReturnType<typeof setTimeout> | null = null;
   let rafId: number | null = null;
   let railElement: HTMLElement | undefined = $state();
+
+  let cachedStackTop = 56;
+  let cachedStackHeight = 0;
+  let cachedDocMaxScroll = 1;
+  let cachedViewportHeight = 0;
+  let stackEl: HTMLElement | null = null;
+  let endEl: HTMLElement | null = null;
 
   const isVertical = $derived(position === 'left' || position === 'right');
   const isRtlHorizontal = $derived(
@@ -46,57 +51,77 @@
     isDragging && dragPage !== null ? dragPage : Math.max(1, Math.min(Math.max(1, totalPages), currentPage))
   );
 
-  function triggerTemporaryPill() {
-    showTemporaryPill = true;
-    if (hidePillTimeout) clearTimeout(hidePillTimeout);
-    hidePillTimeout = setTimeout(() => {
-      showTemporaryPill = false;
-    }, 1200);
+  function computePagePercent(page: number, total: number): number {
+    const safeTotal = Math.max(1, Math.trunc(total) || 1);
+    if (safeTotal === 1) return 100;
+    const clampedPage = Math.max(1, Math.min(safeTotal, Math.trunc(page) || 1));
+    return Math.max(1, Math.min(100, Math.round((clampedPage / safeTotal) * 100)));
   }
 
-  function getChapterScrollBounds() {
-    if (typeof window === 'undefined') return { stackTop: 56, maxScroll: 1 };
-    const stack = document.querySelector('.webtoon-stack') as HTMLElement | null;
-    if (stack) {
-      const rect = stack.getBoundingClientRect();
-      const stackTop = rect.top + window.scrollY;
-      const stackHeight = stack.offsetHeight;
-      const maxScroll = Math.max(1, stackHeight - window.innerHeight);
-      return { stackTop, maxScroll };
+  function measureGeometry() {
+    if (typeof window === 'undefined') return;
+    cachedViewportHeight = window.innerHeight || 0;
+    stackEl = document.querySelector('.webtoon-stack') as HTMLElement | null;
+    endEl = document.getElementById('chapter-end');
+    if (stackEl) {
+      const rect = stackEl.getBoundingClientRect();
+      cachedStackTop = rect.top + (window.scrollY || document.documentElement.scrollTop || 0);
+      cachedStackHeight = stackEl.offsetHeight;
+    } else {
+      cachedStackTop = 0;
+      cachedStackHeight = 0;
+      const doc = document.documentElement;
+      const body = document.body;
+      const scrollHeight = Math.max(doc.scrollHeight, body?.scrollHeight || 0);
+      cachedDocMaxScroll = Math.max(1, scrollHeight - cachedViewportHeight);
     }
-    const doc = document.documentElement;
-    const body = document.body;
-    const scrollHeight = Math.max(doc.scrollHeight, body.scrollHeight);
-    const maxScroll = Math.max(1, scrollHeight - window.innerHeight);
-    return { stackTop: 0, maxScroll };
+  }
+
+  function getCachedScrollBounds() {
+    if (typeof window === 'undefined') {
+      return { stackTop: 56, maxScroll: 1, stackHeight: 0, viewportHeight: 0 };
+    }
+    if (stackEl) {
+      return {
+        stackTop: cachedStackTop,
+        maxScroll: Math.max(1, cachedStackHeight - cachedViewportHeight),
+        stackHeight: cachedStackHeight,
+        viewportHeight: cachedViewportHeight
+      };
+    }
+    return {
+      stackTop: 0,
+      maxScroll: Math.max(1, cachedDocMaxScroll),
+      stackHeight: 0,
+      viewportHeight: cachedViewportHeight
+    };
   }
 
   function calculateProgress() {
     if (typeof window === 'undefined' || position === 'off' || isDragging) return;
-
-    const endSection = document.getElementById('chapter-end');
-    if (endSection) {
-      const endRect = endSection.getBoundingClientRect();
-      isPastPages = endRect.top < window.innerHeight;
-    } else {
-      const stack = document.querySelector('.webtoon-stack') as HTMLElement | null;
-      if (stack) {
-        const stackRect = stack.getBoundingClientRect();
-        isPastPages = stackRect.bottom < window.innerHeight;
-      } else {
-        isPastPages = false;
-      }
+    const safeTotal = Math.max(1, totalPages);
+    if (safeTotal === 1) {
+      scrollPercent = 100;
+      return;
     }
-
     if (mode === 'paginated') {
-      const safeTotal = Math.max(1, totalPages);
-      scrollPercent = Math.min(100, Math.max(0, Math.round((currentPage / safeTotal) * 100)));
+      scrollPercent = computePagePercent(currentPage, safeTotal);
       return;
     }
 
-    const { stackTop, maxScroll } = getChapterScrollBounds();
+    const { stackTop, maxScroll, stackHeight, viewportHeight } = getCachedScrollBounds();
+    if (stackHeight > 0 && stackHeight <= viewportHeight) {
+      scrollPercent = computePagePercent(currentPage, safeTotal);
+      return;
+    }
+
     const currentScroll = (window.scrollY || document.documentElement.scrollTop || 0) - stackTop;
-    scrollPercent = Math.min(100, Math.max(0, Math.round((currentScroll / maxScroll) * 100)));
+    if (maxScroll > 1 && currentScroll >= maxScroll - 2) {
+      scrollPercent = 100;
+      return;
+    }
+
+    scrollPercent = computePagePercent(currentPage, safeTotal);
   }
 
   function handleScroll() {
@@ -110,14 +135,19 @@
   function jumpToPageRatio(ratio: number) {
     const clampedRatio = Math.max(0, Math.min(1, ratio));
     const safeTotal = Math.max(1, totalPages);
-    const targetPage = Math.max(1, Math.min(safeTotal, Math.round(clampedRatio * (safeTotal - 1)) + 1));
-    scrollPercent = Math.round(clampedRatio * 100);
+    const targetPage =
+      safeTotal === 1
+        ? 1
+        : Math.max(1, Math.min(safeTotal, Math.round(clampedRatio * (safeTotal - 1)) + 1));
+    scrollPercent = computePagePercent(targetPage, safeTotal);
     dragPage = targetPage;
 
     if (mode === 'webtoon') {
-      const { stackTop, maxScroll } = getChapterScrollBounds();
-      const targetScroll = Math.max(0, Math.round(stackTop + clampedRatio * maxScroll));
-      window.scrollTo(0, targetScroll);
+      const { stackTop, maxScroll, stackHeight, viewportHeight } = getCachedScrollBounds();
+      if (stackHeight === 0 || stackHeight > viewportHeight) {
+        const targetScroll = Math.max(0, Math.round(stackTop + clampedRatio * maxScroll));
+        window.scrollTo(0, targetScroll);
+      }
     }
 
     onPageJump(targetPage, { fromSeek: true });
@@ -147,7 +177,6 @@
       // Ignore synthetic events without active pointerId
     }
     isDragging = true;
-    triggerTemporaryPill();
     seekToEvent(e, rail);
   }
 
@@ -169,7 +198,6 @@
     } catch {
       // ignore if capture already released
     }
-    triggerTemporaryPill();
   }
 
   function handlePointerCancel(e: PointerEvent) {
@@ -182,7 +210,6 @@
     } catch {
       // ignore if capture already released
     }
-    triggerTemporaryPill();
   }
 
   function handleRailKeydown(e: KeyboardEvent) {
@@ -205,35 +232,73 @@
     if (nextPage === null) return;
     e.preventDefault();
     e.stopPropagation();
-    const ratio = safeTotal > 1 ? (nextPage - 1) / (safeTotal - 1) : 0;
-    scrollPercent = Math.round(ratio * 100);
+    scrollPercent = computePagePercent(nextPage, safeTotal);
     if (mode === 'webtoon') {
       const el = document.getElementById(`pagina-${nextPage}`);
       if (el) {
         const y = el.getBoundingClientRect().top + window.scrollY - 64;
         window.scrollTo(0, Math.max(0, y));
       } else {
-        const { stackTop, maxScroll } = getChapterScrollBounds();
-        window.scrollTo(0, Math.max(0, Math.round(stackTop + ratio * maxScroll)));
+        const ratio = safeTotal > 1 ? (nextPage - 1) / (safeTotal - 1) : 0;
+        const { stackTop, maxScroll, stackHeight, viewportHeight } = getCachedScrollBounds();
+        if (stackHeight === 0 || stackHeight > viewportHeight) {
+          window.scrollTo(0, Math.max(0, Math.round(stackTop + ratio * maxScroll)));
+        }
       }
     }
-    triggerTemporaryPill();
     onPageJump(nextPage, { fromSeek: true });
   }
 
-  // Reactively reattach/detach scroll & resize listeners whenever position or mode changes
+  // Reactively reattach/detach scroll, resize & observers whenever position or mode changes
   $effect(() => {
     const activePos = position;
     const activeMode = mode;
-    if (typeof window === 'undefined' || activePos === 'off') return;
+    if (typeof window === 'undefined' || activePos === 'off') {
+      isPastPages = false;
+      return;
+    }
 
+    measureGeometry();
     calculateProgress();
+
+    let resizeObs: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObs = new ResizeObserver(() => {
+        measureGeometry();
+        calculateProgress();
+      });
+      if (stackEl) resizeObs.observe(stackEl);
+      resizeObs.observe(document.documentElement);
+    }
+
+    let endObs: IntersectionObserver | null = null;
+    if (endEl && typeof IntersectionObserver !== 'undefined') {
+      endObs = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            isPastPages = entry.isIntersecting;
+          }
+        },
+        { rootMargin: '0px 0px -25% 0px', threshold: 0 }
+      );
+      endObs.observe(endEl);
+    } else {
+      isPastPages = false;
+    }
+
+    const handleResize = () => {
+      measureGeometry();
+      handleScroll();
+    };
+
     window.addEventListener('scroll', handleScroll, { passive: true });
-    window.addEventListener('resize', handleScroll, { passive: true });
+    window.addEventListener('resize', handleResize, { passive: true });
 
     return () => {
       window.removeEventListener('scroll', handleScroll);
-      window.removeEventListener('resize', handleScroll);
+      window.removeEventListener('resize', handleResize);
+      resizeObs?.disconnect();
+      endObs?.disconnect();
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -242,20 +307,14 @@
     };
   });
 
-  // Keep paginated percentage synced when currentPage or totalPages changes
+  // Keep percentage synced when currentPage or totalPages changes without forcing reflow
   $effect(() => {
     if (position === 'off' || isDragging) return;
-    if (mode === 'paginated') {
-      const safeTotal = Math.max(1, totalPages);
-      scrollPercent = Math.min(100, Math.max(0, Math.round((currentPage / safeTotal) * 100)));
-    } else {
-      calculateProgress();
-    }
+    calculateProgress();
   });
 
   onDestroy(() => {
     if (rafId !== null) cancelAnimationFrame(rafId);
-    if (hidePillTimeout) clearTimeout(hidePillTimeout);
   });
 </script>
 
@@ -315,8 +374,7 @@
     {#if display !== 'none'}
       <div
         class="nox-progress-pill"
-        class:pill-visible={isDragging || isHovered || showTemporaryPill}
-        aria-live="polite"
+        aria-live={isDragging ? 'polite' : 'off'}
       >
         {#if display === 'percent'}
           <span class="pill-value">{scrollPercent}%</span>
@@ -606,7 +664,7 @@
   }
 
   /* --------------------------------------------------------------------------
-     DISCREET TRANSIENT PILL (NO GLOW, NO BACKDROP-FILTER)
+     PERSISTENT DISCREET PILL (NO GLOW, NO BACKDROP-FILTER, NO FLICKER)
      -------------------------------------------------------------------------- */
   .nox-progress-pill {
     display: inline-flex;
@@ -616,14 +674,10 @@
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 9999px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-    opacity: 0;
+    opacity: 1;
     pointer-events: none;
     transition: opacity 0.18s ease;
     white-space: nowrap;
-  }
-
-  .nox-progress-pill.pill-visible {
-    opacity: 1;
   }
 
   .pill-value {

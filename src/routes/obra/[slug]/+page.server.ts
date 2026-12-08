@@ -65,12 +65,12 @@ async function getWorkFreshViews(
     } catch (err: any) {
       console.warn('[OBRA_FRESH_VIEWS_WARN]', err?.message || err);
       return null;
-    } finally {
-      if (freshViewsFlights.get(workId)?.promise === run) {
-        freshViewsFlights.delete(workId);
-      }
     }
-  })();
+  })().finally(() => {
+    if (freshViewsFlights.get(workId)?.promise === run) {
+      freshViewsFlights.delete(workId);
+    }
+  });
 
   if (!preview && !isTest) {
     freshViewsFlights.set(workId, { promise: run, startedAt: Date.now() });
@@ -253,9 +253,9 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
           ]);
 
           const aux = auxRes?.rows?.[0] || {};
-          const rawComments = safeJsonParse(aux.comments, []);
-          const metrics = safeJsonParse(aux.metrics, null);
-          const rawScans = safeJsonParse(aux.work_scans, []);
+          const rawComments = safeJsonParse<any[]>(aux.comments, []);
+          const metrics = safeJsonParse<Record<string, any> | null>(aux.metrics, null);
+          const rawScans = safeJsonParse<any[]>(aux.work_scans, []);
           const entry = {
             comments: sanitizeComments(Array.isArray(rawComments) ? rawComments : []),
             likesCount: work.published === true ? Number(metrics?.likes ?? 0) : Number(likesRes?.rows?.[0]?.count || 0),
@@ -298,8 +298,8 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
             platform?.env
           );
           const row = personalRes.rows[0];
-          const library = safeJsonParse(row?.library, null);
-          const progressRows = safeJsonParse(row?.progress, []);
+          const library = safeJsonParse<Record<string, any> | null>(row?.library, null);
+          const progressRows = safeJsonParse<any[]>(row?.progress, []);
           return {
             library,
             hasLiked: Boolean(row?.has_liked),

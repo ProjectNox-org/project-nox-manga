@@ -53,8 +53,6 @@
     ZoomIn,
     X,
     ExternalLink,
-    ChevronDown,
-    ChevronUp,
     CheckCheck,
     EyeOff
   } from '@lucide/svelte';
@@ -167,20 +165,6 @@
 
   let activeTab = $state<TabId>('edit');
   let pendingTab = $state<TabId | null>(null);
-  let mobileMenuOpen = $state(false);
-
-  const tabMetaMap: Record<TabId, { label: string; group: string }> = {
-    edit: { label: 'Editar Perfil', group: 'Perfil e conta' },
-    privacy: { label: 'Privacidade', group: 'Perfil e conta' },
-    settings: { label: 'Configurações', group: 'Perfil e conta' },
-    library: { label: 'Biblioteca', group: 'Biblioteca e atividade' },
-    favorites: { label: 'Favoritos', group: 'Biblioteca e atividade' },
-    history: { label: 'Histórico', group: 'Biblioteca e atividade' },
-    achievements: { label: 'Conquistas', group: 'Biblioteca e atividade' },
-    inventory: { label: 'Cosméticos', group: 'Recursos' },
-    downloads: { label: 'Downloads', group: 'Recursos' },
-    notifications: { label: 'Notificações', group: 'Recursos' }
-  };
 
   $effect(() => {
     const rawParam = page.url.searchParams.get('tab')?.toLowerCase();
@@ -194,7 +178,6 @@
   });
 
   function switchTab(t: TabId) {
-    mobileMenuOpen = false;
     if (t === activeTab && page.url.searchParams.get('tab') === t) return;
     pendingTab = t;
     activeTab = t;
@@ -378,8 +361,54 @@
     }
   }
 
+  let notifsBc: BroadcastChannel | null = null;
+  let confirmClearMode = $state<'read' | 'unread' | 'all' | null>(null);
+  let notifBusyClear = $state(false);
+  let notifActionNotice = $state('');
+  let notifActionError = $state('');
+  const deletingNotifIds = new SvelteSet<string>();
+
+  function emitNotificationsSync(nextUnread: number, bcMessage?: Record<string, any>) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('nox:notifications-updated', {
+          detail: { unread: nextUnread, unreadCount: nextUnread }
+        })
+      );
+    }
+    if (bcMessage) {
+      try {
+        notifsBc?.postMessage(bcMessage);
+      } catch {
+        // BroadcastChannel unavailable
+      }
+    }
+  }
+
   onMount(() => {
     loadOfflineList();
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        notifsBc = new BroadcastChannel('nox_notifications');
+        notifsBc.onmessage = (ev) => {
+          const msg = ev.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'ALL_READ') {
+            notifsList = notifsList.map((n) => ({ ...n, read_at: n.read_at || new Date().toISOString() }));
+          } else if (msg.type === 'ONE_READ' && msg.id) {
+            notifsList = notifsList.map((n) => (n.id === msg.id ? { ...n, read_at: n.read_at || new Date().toISOString() } : n));
+          } else if (msg.type === 'DELETED' && msg.id) {
+            notifsList = notifsList.filter((n) => n.id !== msg.id);
+          } else if (msg.type === 'CLEARED') {
+            if (msg.mode === 'read') notifsList = notifsList.filter((n) => !n.read_at);
+            else if (msg.mode === 'unread') notifsList = notifsList.filter((n) => Boolean(n.read_at));
+            else if (msg.mode === 'all') notifsList = [];
+          }
+        };
+      } catch {
+        notifsBc = null;
+      }
+    }
   });
 
   // Notifications State
@@ -436,6 +465,7 @@
 
   let pagedNotifs = $derived(displayedNotifs.slice(0, notifVisibleLimit));
   let unreadNotifsCount = $derived(notifsList.filter((n: any) => !n.read_at).length);
+  let readNotifsCount = $derived(notifsList.filter((n: any) => Boolean(n.read_at)).length);
 
   function setNotifFilter(next: 'ALL' | 'UNREAD') {
     notifFilter = next;
@@ -463,10 +493,191 @@
   };
 
   async function markSingleRead(notifId: string) {
-    notifsList = notifsList.map((n) => (n.id === notifId ? { ...n, read_at: new Date().toISOString() } : n));
+    const prevList = notifsList;
+    notifsList = notifsList.map((n) => (n.id === notifId ? { ...n, read_at: n.read_at || new Date().toISOString() } : n));
+    const nextUnread = notifsList.filter((n) => !n.read_at).length;
+    emitNotificationsSync(nextUnread, { type: 'ONE_READ', id: notifId });
     const fd = new FormData();
     fd.append('id', notifId);
-    await fetch('?/markNotificationRead', { method: 'POST', body: fd }).catch(() => {});
+    const res = await fetch('?/markNotificationRead', { method: 'POST', body: fd }).catch(() => null);
+    if (res && !res.ok) {
+      notifsList = prevList;
+      emitNotificationsSync(prevList.filter((n) => !n.read_at).length);
+    }
+  }
+
+  async function deleteNotification(notifId: string, e?: Event) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (!notifId || deletingNotifIds.has(notifId)) return;
+
+    const prevList = notifsList.map((n) => ({ ...n }));
+    const prevUnread = prevList.filter((n) => !n.read_at).length;
+    const removed = prevList.find((n) => n.id === notifId);
+    if (!removed) return;
+
+    notifActionNotice = '';
+    notifActionError = '';
+    deletingNotifIds.add(notifId);
+    notifsList = notifsList.filter((n) => n.id !== notifId);
+    const optimisticUnread = notifsList.filter((n) => !n.read_at).length;
+    emitNotificationsSync(optimisticUnread);
+
+    let persisted = false;
+    let authoritativeUnread = optimisticUnread;
+
+    try {
+      const res = await fetch('/api/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'member',
+          action: 'delete_notification',
+          data: { id: notifId }
+        })
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (body.ok) {
+          persisted = true;
+          if (typeof body.unreadCount === 'number') authoritativeUnread = body.unreadCount;
+        }
+      }
+
+      if (!persisted) {
+        const fd = new FormData();
+        fd.set('id', notifId);
+        const fbRes = await fetch('?/deleteNotification', { method: 'POST', body: fd });
+        if (fbRes.ok) {
+          const fbBody = await fbRes.json().catch(() => ({}));
+          const payload = fbBody?.data && typeof fbBody.data === 'string' ? JSON.parse(fbBody.data) : fbBody?.data || fbBody;
+          if (fbRes.type !== 'error' && (fbBody.type === 'success' || payload?.success)) {
+            persisted = true;
+            if (typeof payload?.unreadCount === 'number') authoritativeUnread = payload.unreadCount;
+          }
+        }
+      }
+
+      if (!persisted) throw new Error('Falha ao excluir notificação');
+
+      emitNotificationsSync(authoritativeUnread, {
+        type: 'DELETED',
+        id: notifId,
+        unreadCount: authoritativeUnread
+      });
+      if (!removed.read_at) {
+        try {
+          notifsBc?.postMessage(authoritativeUnread === 0 ? { type: 'ALL_READ' } : { type: 'ONE_READ', id: notifId });
+        } catch {
+          // ignore
+        }
+      }
+      notifActionNotice = 'Notificação excluída.';
+    } catch {
+      notifsList = prevList;
+      emitNotificationsSync(prevUnread);
+      notifActionError = 'Não foi possível excluir a notificação. Tente novamente.';
+    } finally {
+      deletingNotifIds.delete(notifId);
+    }
+  }
+
+  function requestClearNotifications(mode: 'read' | 'unread' | 'all') {
+    if (notifBusyClear) return;
+    if (mode === 'read' && readNotifsCount === 0) return;
+    if (mode === 'unread' && unreadNotifsCount === 0) return;
+    if (mode === 'all' && notifsList.length === 0) return;
+    notifActionNotice = '';
+    notifActionError = '';
+    confirmClearMode = mode;
+  }
+
+  async function confirmClearNotifications() {
+    const mode = confirmClearMode;
+    if (!mode || notifBusyClear) return;
+    confirmClearMode = null;
+    notifBusyClear = true;
+    notifActionNotice = '';
+    notifActionError = '';
+
+    const prevList = notifsList.map((n) => ({ ...n }));
+    const prevUnread = prevList.filter((n) => !n.read_at).length;
+
+    if (mode === 'read') {
+      notifsList = notifsList.filter((n) => !n.read_at);
+    } else if (mode === 'unread') {
+      notifsList = notifsList.filter((n) => Boolean(n.read_at));
+    } else {
+      notifsList = [];
+    }
+
+    const optimisticUnread = notifsList.filter((n) => !n.read_at).length;
+    emitNotificationsSync(optimisticUnread);
+
+    let persisted = false;
+    let authoritativeUnread = optimisticUnread;
+
+    try {
+      const res = await fetch('/api/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          scope: 'member',
+          action: 'clear_notifications',
+          data: { mode }
+        })
+      });
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}));
+        if (body.ok) {
+          persisted = true;
+          if (typeof body.unreadCount === 'number') authoritativeUnread = body.unreadCount;
+        }
+      }
+
+      if (!persisted) {
+        const fd = new FormData();
+        fd.set('mode', mode);
+        const fbRes = await fetch('?/clearNotifications', { method: 'POST', body: fd });
+        if (fbRes.ok) {
+          const fbBody = await fbRes.json().catch(() => ({}));
+          const payload = fbBody?.data && typeof fbBody.data === 'string' ? JSON.parse(fbBody.data) : fbBody?.data || fbBody;
+          if (fbBody.type !== 'error' && (fbBody.type === 'success' || payload?.success)) {
+            persisted = true;
+            if (typeof payload?.unreadCount === 'number') authoritativeUnread = payload.unreadCount;
+          }
+        }
+      }
+
+      if (!persisted) throw new Error('Falha ao limpar notificações');
+
+      emitNotificationsSync(authoritativeUnread, {
+        type: 'CLEARED',
+        mode,
+        unreadCount: authoritativeUnread
+      });
+      if (authoritativeUnread === 0 && prevUnread > 0) {
+        try {
+          notifsBc?.postMessage({ type: 'ALL_READ' });
+        } catch {
+          // ignore
+        }
+      }
+      notifActionNotice =
+        mode === 'read'
+          ? 'Notificações lidas removidas.'
+          : mode === 'unread'
+            ? 'Notificações não lidas removidas.'
+            : 'Todas as notificações foram limpas.';
+    } catch {
+      notifsList = prevList;
+      emitNotificationsSync(prevUnread);
+      notifActionError = 'Não foi possível limpar as notificações. Tente novamente.';
+    } finally {
+      notifBusyClear = false;
+    }
   }
 
   // Level computation
@@ -481,6 +692,8 @@
   type MediaDraft = { file: File | null; previewUrl: string; crop: Crop };
   let draftAvatar = $state<MediaDraft | null>(null);
   let draftBanner = $state<MediaDraft | null>(null);
+  let hasPendingMediaDrafts = $derived(Boolean(draftAvatar || draftBanner));
+  let profileFormEl = $state<HTMLFormElement | null>(null);
   let editDisplayName = $state(data.member.display_name || '');
   let editBio = $state(data.member.bio || '');
   let profileSaving = $state(false);
@@ -491,6 +704,16 @@
     savedMemberOverride ? { ...data.member, ...savedMemberOverride } : data.member
   );
   const pendingBlobRevokes = new SvelteSet<string>();
+
+  function portalToBody(node: HTMLElement) {
+    if (typeof document === 'undefined') return {};
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      }
+    };
+  }
 
   // Crop & Reposition States
   let showCropModal = $state(false);
@@ -504,7 +727,15 @@
   let modalNotice = $state('');
   let cropBaseDraft = $state<MediaDraft | null>(null);
   let cropPreviewOwnedByModal = $state(false);
-  let memberRevision = $state('');
+  let lastServerMember = $state<{
+    id: string;
+    display_name: string;
+    bio: string;
+    avatar_id: string | null;
+    banner_id: string | null;
+    avatar_crop: string;
+    banner_crop: string;
+  } | null>(null);
 
   const canonicalMediaUrl = (type: 'avatar' | 'banner') => {
     const mediaId = type === 'avatar' ? effectiveMember.avatar_id : effectiveMember.banner_id;
@@ -558,24 +789,64 @@
   }
 
   $effect(() => {
-    const revision = JSON.stringify({
-      id: data.member.id,
-      displayName: data.member.display_name,
-      bio: data.member.bio,
-      avatarId: data.member.avatar_id,
-      bannerId: data.member.banner_id,
-      avatarCrop: data.member.avatar_crop,
-      bannerCrop: data.member.banner_crop
-    });
-    if (revision === memberRevision) return;
-    memberRevision = revision;
-    savedMemberOverride = null;
-    discardMediaDrafts();
-    editDisplayName = data.member.display_name || '';
-    editBio = data.member.bio || '';
+    const nextSnapshot = {
+      id: String(data.member.id || ''),
+      display_name: String(data.member.display_name || ''),
+      bio: String(data.member.bio || ''),
+      avatar_id: (data.member.avatar_id as string | null) ?? null,
+      banner_id: (data.member.banner_id as string | null) ?? null,
+      avatar_crop: JSON.stringify(data.member.avatar_crop ?? null),
+      banner_crop: JSON.stringify(data.member.banner_crop ?? null)
+    };
+
+    const prev = untrack(() => lastServerMember);
+    if (!prev) {
+      lastServerMember = nextSnapshot;
+      return;
+    }
+
+    if (prev.id !== nextSnapshot.id) {
+      lastServerMember = nextSnapshot;
+      savedMemberOverride = null;
+      discardMediaDrafts();
+      editDisplayName = nextSnapshot.display_name;
+      editBio = nextSnapshot.bio;
+      return;
+    }
+
+    const avatarCommitted =
+      prev.avatar_id !== nextSnapshot.avatar_id || prev.avatar_crop !== nextSnapshot.avatar_crop;
+    const bannerCommitted =
+      prev.banner_id !== nextSnapshot.banner_id || prev.banner_crop !== nextSnapshot.banner_crop;
+    const displayNameChanged = prev.display_name !== nextSnapshot.display_name;
+    const bioChanged = prev.bio !== nextSnapshot.bio;
+
+    lastServerMember = nextSnapshot;
+
+    // Background invalidateAll() (e.g. equipping cosmetics, XP sync, marking
+    // notifications) must NEVER wipe unsaved local media drafts or text edits.
+    if (avatarCommitted && untrack(() => draftAvatar)) {
+      setDraft('avatar', null);
+    }
+    if (bannerCommitted && untrack(() => draftBanner)) {
+      setDraft('banner', null);
+    }
+    if (displayNameChanged) {
+      editDisplayName = nextSnapshot.display_name;
+    }
+    if (bioChanged) {
+      editBio = nextSnapshot.bio;
+    }
+    if (
+      untrack(() => savedMemberOverride) &&
+      (avatarCommitted || bannerCommitted || displayNameChanged || bioChanged)
+    ) {
+      savedMemberOverride = null;
+    }
   });
 
   onDestroy(() => {
+    notifsBc?.close();
     if (cropPreviewOwnedByModal && cropPreviewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(cropPreviewUrl);
     }
@@ -704,8 +975,6 @@
   };
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && mobileMenuOpen) mobileMenuOpen = false; }} />
-
 <svelte:head>
   <title>Meu Espaço | Project Nox</title>
 </svelte:head>
@@ -831,77 +1100,59 @@
       <div class="me-nav-compact">
         <div class="me-compact-bar">
           <ScrollableTabsRow activeKey={activeTab} variant="pills">
-            <nav class="mobile-quick-pills" aria-label="Atalhos das seções do Meu Espaço">
+            <nav class="mobile-quick-pills" aria-label="Seções do Meu Espaço">
               <button type="button" class="quick-pill" class:active={activeTab === 'edit'} onclick={() => switchTab('edit')}>Perfil</button>
               <button type="button" class="quick-pill" class:active={activeTab === 'library'} onclick={() => switchTab('library')}>Biblioteca ({data.library.length})</button>
-              <button type="button" class="quick-pill" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>Histórico</button>
               <button type="button" class="quick-pill" class:active={activeTab === 'favorites'} onclick={() => switchTab('favorites')}>Favoritos ({favorites.length})</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'history'} onclick={() => switchTab('history')}>Histórico</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>Conquistas</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>Cosméticos</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>
+                Downloads{#if offlineList.length > 0}<span class="pill-badge">{offlineList.length}</span>{/if}
+              </button>
               <button type="button" class="quick-pill" class:active={activeTab === 'notifications'} onclick={() => switchTab('notifications')}>
                 Notificações{#if unreadNotifsCount > 0}<span class="pill-badge">{unreadNotifsCount}</span>{/if}
               </button>
-              {#if !['edit', 'library', 'history', 'favorites', 'notifications'].includes(activeTab)}
-                <button type="button" class="quick-pill active" onclick={() => (mobileMenuOpen = !mobileMenuOpen)}>
-                  {tabMetaMap[activeTab].label}
-                </button>
-              {/if}
+              <button type="button" class="quick-pill" class:active={activeTab === 'privacy'} onclick={() => switchTab('privacy')}>Privacidade</button>
+              <button type="button" class="quick-pill" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>Configurações</button>
             </nav>
           </ScrollableTabsRow>
-
-          <button
-            type="button"
-            class="mobile-more-trigger"
-            class:is-open={mobileMenuOpen}
-            aria-label="Mais seções do Meu Espaço"
-            aria-expanded={mobileMenuOpen}
-            aria-controls="me-mobile-sections-panel"
-            onclick={() => (mobileMenuOpen = !mobileMenuOpen)}
-          >
-            <span>Mais</span>
-            <span class="trigger-chevron" aria-hidden="true">
-              {#if mobileMenuOpen}
-                <ChevronUp size={16} />
-              {:else}
-                <ChevronDown size={16} />
-              {/if}
-            </span>
-          </button>
         </div>
-
-        {#if mobileMenuOpen}
-          <div id="me-mobile-sections-panel" class="mobile-sections-drawer" role="region" aria-label="Outras seções do Meu Espaço">
-            <div class="drawer-group">
-              <p class="drawer-group-label">Conta e Preferências</p>
-              <button type="button" class="drawer-item" class:active={activeTab === 'privacy'} onclick={() => switchTab('privacy')}>
-                <Shield size={17} /><span>Privacidade</span>
-              </button>
-              <button type="button" class="drawer-item" class:active={activeTab === 'settings'} onclick={() => switchTab('settings')}>
-                <Settings size={17} /><span>Configurações</span>
-              </button>
-            </div>
-
-            <div class="drawer-group">
-              <p class="drawer-group-label">Coleções e Recursos</p>
-              <button type="button" class="drawer-item" class:active={activeTab === 'achievements'} onclick={() => switchTab('achievements')}>
-                <Trophy size={17} /><span>Conquistas</span>
-              </button>
-              <button type="button" class="drawer-item" class:active={activeTab === 'inventory'} onclick={() => switchTab('inventory')}>
-                <ShoppingBag size={17} /><span>Cosméticos</span>
-              </button>
-              <button type="button" class="drawer-item" class:active={activeTab === 'downloads'} onclick={() => switchTab('downloads')}>
-                <Download size={17} /><span>Downloads</span>
-                {#if offlineList.length > 0}<span class="count-badge highlight">{offlineList.length}</span>{/if}
-              </button>
-            </div>
-          </div>
-        {/if}
       </div>
 
       <!-- Tab View Pane -->
-      <main class="me-content-pane">
+      <div class="me-content-pane">
         {#if activeTab === 'edit'}
           <!-- 9. Edit Profile -->
           <div class="pane-section">
             <h2 class="pane-title">Editar Perfil</h2>
+
+            {#if hasPendingMediaDrafts}
+              <div class="pending-drafts-banner" role="status">
+                <div class="pending-drafts-copy">
+                  <strong>Alterações de mídia pendentes</strong>
+                  <span>Sua prévia ainda não foi salva no servidor. Clique em "Salvar perfil" para confirmar.</span>
+                </div>
+                <div class="pending-drafts-actions">
+                  <button
+                    type="button"
+                    class="btn-save-drafts-cta"
+                    disabled={profileSaving}
+                    onclick={() => profileFormEl?.requestSubmit()}
+                  >
+                    {profileSaving ? 'Salvando...' : 'Salvar perfil'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-discard-drafts-cta"
+                    disabled={profileSaving}
+                    onclick={cancelProfileChanges}
+                  >
+                    Descartar
+                  </button>
+                </div>
+              </div>
+            {/if}
 
             {#if uploadNotice}
               <div class="info-toast">
@@ -959,10 +1210,11 @@
                 >
                   {#if draftBanner?.previewUrl || effectiveMember.banner_id}
                     <img
-                      src={draftBanner?.previewUrl || `/media/${effectiveMember.banner_id}`}
+                      src={draftBanner?.previewUrl || `/media/${effectiveMember.banner_id}?w=960`}
                       alt="Preview do banner"
                       class="banner-preview-img"
-                      use:gifPerf
+                      decoding="async"
+                      use:gifPerf={{ enabled: true, pauseOnScroll: true }}
                       style={(draftBanner?.crop || effectiveMember.banner_crop) ? `object-position: ${(draftBanner?.crop || effectiveMember.banner_crop as any).x ?? 50}% ${(draftBanner?.crop || effectiveMember.banner_crop as any).y ?? 50}%; transform: scale(${(draftBanner?.crop || effectiveMember.banner_crop as any).zoom ?? 1});` : ''}
                     />
                   {:else}
@@ -996,7 +1248,7 @@
             </div>
 
             <!-- Profile Info Form -->
-            <form method="POST" action="?/updateProfile" enctype="multipart/form-data" use:enhance={submitProfile} class="profile-form">
+            <form bind:this={profileFormEl} method="POST" action="?/updateProfile" enctype="multipart/form-data" use:enhance={submitProfile} class="profile-form">
               {#if form?.success && form?.action === 'profile'}
                 <div class="success-banner">
                   <CheckCircle2 size={16} />
@@ -1597,14 +1849,76 @@
                 <a href="#preferencias" class="button-link secondary">Preferências</a>
                 {#if unreadNotifsCount > 0}
                   <form method="POST" action="?/markAllNotificationsRead" use:enhance={() => {
-                    notifsList = notifsList.map(n => ({ ...n, read_at: new Date().toISOString() }));
-                    return async ({ update }) => { await update(); };
+                    notifsList = notifsList.map(n => ({ ...n, read_at: n.read_at || new Date().toISOString() }));
+                    emitNotificationsSync(0, { type: 'ALL_READ' });
+                    return async ({ update }) => { await update({ reset: false, invalidateAll: false }); };
                   }}>
                     <button type="submit" class="button secondary">Marcar todas como lidas</button>
                   </form>
                 {/if}
+                {#if notifsList.length > 0}
+                  <button
+                    type="button"
+                    class="btn-notif-cleanup"
+                    disabled={readNotifsCount === 0 || notifBusyClear}
+                    onclick={() => requestClearNotifications('read')}
+                  >
+                    Limpar lidas
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-notif-cleanup"
+                    disabled={unreadNotifsCount === 0 || notifBusyClear}
+                    onclick={() => requestClearNotifications('unread')}
+                  >
+                    Limpar não lidas
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-notif-cleanup danger"
+                    disabled={notifBusyClear}
+                    onclick={() => requestClearNotifications('all')}
+                  >
+                    Limpar todas
+                  </button>
+                {/if}
               </div>
             </div>
+
+            {#if notifActionError}
+              <div class="error-banner" role="alert">
+                <AlertCircle size={16} />
+                <span>{notifActionError}</span>
+              </div>
+            {/if}
+            {#if notifActionNotice}
+              <div class="info-toast" role="status">
+                <CheckCircle2 size={16} />
+                <span>{notifActionNotice}</span>
+              </div>
+            {/if}
+
+            {#if confirmClearMode}
+              <div class="notif-confirm-bar" role="alertdialog" aria-label="Confirmar limpeza de notificações">
+                <span>
+                  {#if confirmClearMode === 'read'}
+                    Remover todas as <strong>{readNotifsCount}</strong> notificações já lidas?
+                  {:else if confirmClearMode === 'unread'}
+                    Remover todas as <strong>{unreadNotifsCount}</strong> notificações não lidas?
+                  {:else}
+                    Remover todas as <strong>{notifsList.length}</strong> notificações da sua central? Essa ação não pode ser desfeita.
+                  {/if}
+                </span>
+                <div class="notif-confirm-actions">
+                  <button type="button" class="btn-notif-confirm-cancel" onclick={() => (confirmClearMode = null)}>
+                    Cancelar
+                  </button>
+                  <button type="button" class="btn-notif-confirm-danger" disabled={notifBusyClear} onclick={confirmClearNotifications}>
+                    {notifBusyClear ? 'Limpando...' : 'Confirmar limpeza'}
+                  </button>
+                </div>
+              </div>
+            {/if}
 
             {#if pagedNotifs.length > 0}
               <div class="notifs-list">
@@ -1638,17 +1952,30 @@
                         <ExternalLink size={13} />
                       </span>
 
-                      {#if !n.read_at}
+                      <div class="notif-card-actions">
+                        {#if !n.read_at}
+                          <button
+                            type="button"
+                            class="btn-mark-single-read"
+                            title="Marcar como lida"
+                            onclick={(e) => { e.preventDefault(); e.stopPropagation(); markSingleRead(n.id); }}
+                          >
+                            <Check size={14} />
+                            <span>Lida</span>
+                          </button>
+                        {/if}
                         <button
                           type="button"
-                          class="btn-mark-single-read"
-                          title="Marcar como lida"
-                          onclick={(e) => { e.preventDefault(); e.stopPropagation(); markSingleRead(n.id); }}
+                          class="btn-delete-single-notif"
+                          title="Excluir notificação"
+                          aria-label="Excluir notificação"
+                          disabled={deletingNotifIds.has(n.id)}
+                          onclick={(e) => deleteNotification(n.id, e)}
                         >
-                          <Check size={14} />
-                          <span>Lida</span>
+                          <Trash2 size={14} />
+                          <span>Excluir</span>
                         </button>
-                      {/if}
+                      </div>
                     </div>
                   </a>
                 {/each}
@@ -1742,7 +2069,7 @@
             />
           </div>
         {/if}
-      </main>
+      </div>
     </div>
   </div>
 </div>
@@ -1754,6 +2081,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="crop-modal-title"
+    use:portalToBody
     use:modalScrollLock={{ onClose: () => closeCropModal(false) }}
     onclick={(e) => {
       if (e.target === e.currentTarget) closeCropModal(false);
@@ -1780,10 +2108,11 @@
         <div class="crop-viewport-wrap">
           <div class="crop-viewport {cropType === 'avatar' ? 'viewport-circle' : 'viewport-banner'}">
             <img
-              src={cropPreviewUrl}
+              src={cropPreviewUrl.startsWith('/media/') && !cropPreviewUrl.includes('?') ? `${cropPreviewUrl}?w=384` : cropPreviewUrl}
               alt="Preview de enquadramento"
               class="crop-img-preview"
-              use:gifPerf
+              decoding="async"
+              use:gifPerf={{ enabled: true, pauseOnScroll: true }}
               style="object-position: {cropX}% {cropY}%; transform: scale({cropZoom});"
             />
           </div>
@@ -1884,9 +2213,8 @@
   .crop-modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(4, 7, 18, 0.88);
-    backdrop-filter: blur(10px);
-    z-index: 99999;
+    background: rgba(4, 7, 18, 0.94);
+    z-index: var(--z-modal, 2000);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1969,6 +2297,8 @@
     background: #111422;
     overflow: hidden;
     position: relative;
+    contain: layout paint;
+    isolation: isolate;
     box-shadow: 0 0 25px rgba(139, 92, 246, 0.2);
   }
   .viewport-circle {
@@ -2058,12 +2388,15 @@
     cursor: pointer;
   }
   .crop-modal-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 0.75rem;
     flex-shrink: 0;
-    padding: 0.95rem 1.35rem;
+    padding: 0.95rem 1.35rem max(0.75rem, env(safe-area-inset-bottom));
     border-top: 1px solid rgba(255, 255, 255, 0.08);
     background: #0b0e18;
   }
@@ -2092,7 +2425,7 @@
       gap: 0.7rem;
     }
     .crop-modal-footer {
-      padding: 0.85rem 1rem;
+      padding: 0.85rem 1rem max(0.85rem, env(safe-area-inset-bottom));
     }
     .crop-modal-footer .btn-cancel,
     .crop-modal-footer .btn-save-crop {
@@ -2303,46 +2636,82 @@
   }
 
   .me-compact-bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0.5rem;
+    display: block;
     min-width: 0;
   }
 
-  .mobile-more-trigger {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    min-height: 44px;
-    padding: 0.45rem 0.85rem;
-    border-radius: 999px;
-    border: 1px solid rgba(167, 139, 250, 0.36);
-    background: rgba(139, 92, 246, 0.22);
-    color: #ede9fe;
-    font: inherit;
-    font-size: 0.82rem;
-    font-weight: 700;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .mobile-more-trigger.is-open {
-    background: rgba(139, 92, 246, 0.38);
-    border-color: rgba(196, 181, 253, 0.65);
-  }
-
-  .mobile-more-trigger:focus-visible,
-  .quick-pill:focus-visible,
-  .drawer-item:focus-visible {
+  .quick-pill:focus-visible {
     outline: 2px solid var(--purple, #8b5cf6);
     outline-offset: 2px;
   }
 
-  .trigger-chevron {
-    display: inline-flex;
+  .pending-drafts-banner {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    padding: 0.85rem 1rem;
+    margin-bottom: 1rem;
+    border-radius: 12px;
+    border: 1px solid rgba(251, 191, 36, 0.48);
+    background: rgba(245, 158, 11, 0.12);
+    color: #fef3c7;
+  }
+
+  .pending-drafts-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  .pending-drafts-copy strong {
+    font-size: 0.88rem;
+    color: #fde68a;
+  }
+
+  .pending-drafts-copy span {
+    font-size: 0.8rem;
+    color: #f3e8ff;
+    opacity: 0.9;
+  }
+
+  .pending-drafts-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+
+  .btn-save-drafts-cta {
+    min-height: 40px;
+    padding: 0.45rem 0.95rem;
+    border: none;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+    color: #0b0e17;
+    font-weight: 800;
+    font-size: 0.83rem;
+    cursor: pointer;
+  }
+
+  .btn-save-drafts-cta:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .btn-discard-drafts-cta {
+    min-height: 40px;
+    padding: 0.45rem 0.85rem;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(15, 23, 42, 0.65);
+    color: #e2e8f0;
+    font-weight: 600;
+    font-size: 0.82rem;
+    cursor: pointer;
   }
 
   .mobile-quick-pills {
@@ -2392,55 +2761,6 @@
     background: rgba(255, 255, 255, 0.2);
     color: #ffffff;
     font-size: 0.72rem;
-    font-weight: 700;
-  }
-
-  .mobile-sections-drawer {
-    display: grid;
-    gap: 0.85rem;
-    padding: 0.9rem;
-    border-radius: 16px;
-    border: 1px solid rgba(181, 154, 245, 0.3);
-    background: linear-gradient(180deg, rgba(22, 28, 50, 0.98) 0%, rgba(14, 18, 34, 0.99) 100%);
-    box-shadow: 0 18px 42px rgba(3, 5, 14, 0.55);
-  }
-
-  .drawer-group {
-    display: grid;
-    gap: 0.4rem;
-  }
-
-  .drawer-group-label {
-    margin: 0.15rem 0 0.2rem 0.25rem;
-    font-size: 0.7rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: #94a3b8;
-  }
-
-  .drawer-item {
-    width: 100%;
-    min-height: 48px;
-    display: flex;
-    align-items: center;
-    gap: 0.7rem;
-    padding: 0.65rem 0.85rem;
-    border-radius: 12px;
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    background: rgba(11, 15, 29, 0.6);
-    color: #e2e8f0;
-    font: inherit;
-    font-size: 0.9rem;
-    font-weight: 600;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .drawer-item.active {
-    background: rgba(124, 58, 237, 0.25);
-    border-color: rgba(167, 139, 250, 0.55);
-    color: #ffffff;
     font-weight: 700;
   }
 
@@ -2771,14 +3091,13 @@
   }
 
   .ach-header-block {
-    background: rgba(13, 16, 26, 0.7);
+    background: rgba(13, 16, 26, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     padding: 1.25rem 1.5rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
-    backdrop-filter: blur(12px);
   }
 
   .ach-header-title-row {
@@ -2942,12 +3261,11 @@
     display: flex;
     gap: 1rem;
     padding: 1.1rem;
-    background: rgba(13, 16, 26, 0.55);
+    background: rgba(13, 16, 26, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.05);
     border-radius: 14px;
     opacity: 0.65;
     transition: all 0.2s ease;
-    backdrop-filter: blur(8px);
   }
 
   .ach-catalog-card:hover {
@@ -3248,6 +3566,8 @@
     align-items: center;
     justify-content: center;
     position: relative;
+    contain: layout paint;
+    isolation: isolate;
   }
 
   .banner-preview-img {
@@ -3298,8 +3618,7 @@
     right: 0.75rem;
     bottom: 0.75rem;
     min-height: 40px;
-    background: rgba(14, 17, 29, 0.82);
-    backdrop-filter: blur(6px);
+    background: rgba(14, 17, 29, 0.94);
   }
 
   .profile-form {
@@ -3937,6 +4256,114 @@
     font-size: 0.84rem;
     font-weight: 600;
     color: #c4b5fd;
+  }
+
+  .notif-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .btn-notif-cleanup {
+    min-height: 40px;
+    padding: 0.45rem 0.85rem;
+    border-radius: 10px;
+    border: 1px solid rgba(181, 154, 245, 0.24);
+    background: rgba(20, 26, 46, 0.8);
+    color: #e2e8f0;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-notif-cleanup:hover:not(:disabled) {
+    border-color: rgba(167, 139, 250, 0.55);
+    background: rgba(124, 58, 237, 0.22);
+    color: #ffffff;
+  }
+
+  .btn-notif-cleanup.danger:hover:not(:disabled) {
+    border-color: rgba(248, 113, 113, 0.55);
+    background: rgba(239, 68, 68, 0.2);
+    color: #fecaca;
+  }
+
+  .btn-notif-cleanup:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .notif-confirm-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.85rem 1rem;
+    margin-bottom: 1rem;
+    border-radius: 12px;
+    border: 1px solid rgba(248, 113, 113, 0.42);
+    background: rgba(127, 29, 29, 0.24);
+    color: #fee2e2;
+    font-size: 0.85rem;
+  }
+
+  .notif-confirm-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .btn-notif-confirm-cancel {
+    min-height: 36px;
+    padding: 0.35rem 0.75rem;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: rgba(15, 23, 42, 0.75);
+    color: #e2e8f0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .btn-notif-confirm-danger {
+    min-height: 36px;
+    padding: 0.35rem 0.85rem;
+    border-radius: 8px;
+    border: none;
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .btn-delete-single-notif {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    background: rgba(239, 68, 68, 0.08);
+    border: 1px solid rgba(248, 113, 113, 0.28);
+    border-radius: 8px;
+    min-height: 34px;
+    padding: 0.25rem 0.65rem;
+    color: #fca5a5;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .btn-delete-single-notif:hover:not(:disabled) {
+    color: #ffffff;
+    border-color: rgba(248, 113, 113, 0.65);
+    background: rgba(220, 38, 38, 0.32);
+  }
+
+  .btn-delete-single-notif:disabled {
+    opacity: 0.5;
+    cursor: wait;
   }
 
   .btn-mark-single-read {

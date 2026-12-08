@@ -22,6 +22,7 @@
     BookOpen,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
     User,
     Bookmark,
     Star,
@@ -38,6 +39,8 @@
   import { getCosmeticImageStyle } from '$lib/cosmetic-framing';
   import { getNameColorInfo } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
+  import { portalToBody } from '$lib/actions/portal';
+  import '$lib/styles/cosmetic-banner.css';
   import CosmeticPreview from '$lib/components/CosmeticPreview.svelte';
 
   let { data } = $props();
@@ -79,7 +82,7 @@
   function handleShopToastPointerMove(e: PointerEvent) {
     if (!toastDragging || e.pointerId !== toastPointerId) return;
     toastSwipeX = e.clientX - toastStartX;
-    toastSwipeY = Math.min(0, e.clientY - toastStartY);
+    toastSwipeY = e.clientY - toastStartY;
   }
 
   function handleShopToastPointerEnd(e: PointerEvent) {
@@ -93,7 +96,7 @@
     } catch {
       // Ignore if pointer capture already released
     }
-    if (e.type === 'pointerup' && (dy <= -32 || Math.abs(dx) >= 56)) {
+    if (e.type === 'pointerup' && (dy >= 32 || dy <= -32 || Math.abs(dx) >= 48)) {
       dismissShopToast();
     } else {
       toastSwipeX = 0;
@@ -109,6 +112,7 @@
   let previewTitle = $state<string | null>(null);
   let previewBanner = $state<string | null>(null);
   let selectedCardVariants = $state<Record<string, string>>({});
+  let showXpGuide = $state(false);
   let showDetailedRules = $state(false);
 
   let isTestDriving = $derived(
@@ -354,6 +358,26 @@
       showToast(equip ? `"${item.name}" equipado!` : `"${item.name}" desequipado.`, 'success');
       await invalidateAll();
       if (typeof window !== 'undefined') {
+        const slotUpdates: Record<string, any> = {};
+        const finalVal = equip ? equipItemId : null;
+        if (item.kind === 'AVATAR_FRAME') slotUpdates.avatar_frame_id = finalVal;
+        else if (item.kind === 'NAME_COLOR') slotUpdates.name_color = finalVal;
+        else if (item.kind === 'TITLE') {
+          slotUpdates.equipped_title_id = finalVal;
+          slotUpdates.equipped_title_name = equip ? item.name : null;
+        } else if (item.kind === 'PROFILE_BANNER' || item.kind === 'COMMENT_BANNER') {
+          slotUpdates.equipped_banner_id = finalVal;
+          slotUpdates.equipped_comment_banner_id = finalVal;
+        }
+        window.dispatchEvent(
+          new CustomEvent('nox:profile-updated', {
+            detail: result?.profile ?? {
+              id: data.profile?.id,
+              ...slotUpdates,
+              equipped_slot_updated: true
+            }
+          })
+        );
         window.dispatchEvent(new CustomEvent('nox:achievement-check'));
       }
     } catch (e: any) {
@@ -369,17 +393,6 @@
 
   function closePreviewModal() {
     selectedModalItem = null;
-  }
-
-  function portalToBody(node: HTMLElement) {
-    if (typeof document !== 'undefined' && document.body) {
-      document.body.appendChild(node);
-    }
-    return {
-      destroy() {
-        node.remove();
-      }
-    };
   }
 
   // Mobile & responsive categories scrolling
@@ -451,6 +464,7 @@
       <aside
         class="shop-toast {feedbackMessage.type}"
         class:dragging={toastDragging}
+        use:portalToBody
         role="status"
         aria-live="polite"
         onpointerdown={handleShopToastPointerDown}
@@ -494,10 +508,18 @@
         <!-- Balance display -->
         <div class="balance-card">
           <div class="balance-item">
-            <span class="balance-label">Seu Saldo Atual</span>
+            <span class="balance-label">Saldo para gastar (XP livre)</span>
             <div class="xp-val-wrap">
               <Sparkles size={20} class="xp-icon" />
               <span class="xp-amount">{formatXp(currentXp)} XP</span>
+            </div>
+          </div>
+          <div class="balance-divider"></div>
+          <div class="balance-item">
+            <span class="balance-label">XP acumulado (nível)</span>
+            <div class="lvl-val-wrap">
+              <TrendingUp size={18} class="acc-icon" />
+              <span class="acc-amount">{formatXp(levelXp)} XP</span>
             </div>
           </div>
           <div class="balance-divider"></div>
@@ -509,6 +531,9 @@
             </div>
           </div>
         </div>
+        <p class="balance-note">
+          Compras usam apenas seu saldo livre e nunca reduzem seu nível de leitor.
+        </p>
       </div>
 
       <!-- Live Identity Preview / Provador ao Vivo -->
@@ -589,26 +614,47 @@
       </aside>
     </header>
 
-    <!-- ETAPA 4: Seção "✦ Como ganhar XP" -->
-    <section class="how-to-earn-xp-section" aria-labelledby="xp-guide-title">
-      <div class="xp-section-header">
+    <!-- ETAPA 4: Seção "✦ Como ganhar XP" (Compact Collapsible Accordion) -->
+    <section
+      class="how-to-earn-xp-section"
+      class:is-collapsed={!showXpGuide}
+      aria-labelledby="xp-guide-title"
+    >
+      <div class="xp-section-header" class:is-collapsed={!showXpGuide}>
         <div class="xp-header-title-wrap">
           <div class="xp-badge-icon">
             <Zap size={18} />
           </div>
-          <h2 id="xp-guide-title" class="xp-section-title">✦ Como ganhar XP</h2>
+          <div class="xp-header-text-group">
+            <h2 id="xp-guide-title" class="xp-section-title">✦ Como ganhar XP</h2>
+            <span class="xp-compact-summary">+150 XP leitura · +75 fav · +30 coment.</span>
+          </div>
         </div>
-        <button
-          type="button"
-          class="btn-toggle-xp-rules"
-          onclick={() => (showDetailedRules = !showDetailedRules)}
-          aria-expanded={showDetailedRules}
-        >
-          <HelpCircle size={15} />
-          <span>{showDetailedRules ? 'Ocultar Detalhes das Regras' : 'Entenda Cooldowns e Limites'}</span>
-        </button>
+        <div class="xp-header-actions">
+          {#if showXpGuide}
+            <button
+              type="button"
+              class="btn-toggle-xp-rules"
+              onclick={() => (showDetailedRules = !showDetailedRules)}
+              aria-expanded={showDetailedRules}
+            >
+              <HelpCircle size={15} />
+              <span>{showDetailedRules ? 'Ocultar Regras' : 'Cooldowns e Limites'}</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn-toggle-xp-guide"
+            onclick={() => (showXpGuide = !showXpGuide)}
+            aria-expanded={showXpGuide}
+          >
+            <span>{showXpGuide ? 'Ocultar' : 'Ver guia de XP'}</span>
+            <ChevronDown size={15} class={showXpGuide ? 'xp-chevron rotated' : 'xp-chevron'} />
+          </button>
+        </div>
       </div>
 
+      {#if showXpGuide}
       <!-- 6 Activity Cards Grid -->
       <div class="xp-activities-grid">
         <!-- 1. Ler Capítulos -->
@@ -777,6 +823,7 @@
           </div>
         </div>
       {/if}
+      {/if}
     </section>
 
     <!-- Categories Navigation Section with Mobile Indicators -->
@@ -942,7 +989,7 @@
     </section>
 
     <!-- Items Grid -->
-    <main class="items-grid">
+    <section class="items-grid" aria-label="Catálogo de cosméticos">
       {#if filteredItems.length === 0}
         <div class="empty-shop">
           <ShoppingBag size={42} class="empty-icon" />
@@ -1119,7 +1166,7 @@
           </article>
         {/each}
       {/if}
-    </main>
+    </section>
 
     <!-- Expanded Preview Modal -->
     {#if selectedModalItem}
@@ -1188,26 +1235,26 @@
                 <div class="comment-simulation-stage">
                   <span class="comment-simulation-label">Simulação Realista em Comentários (Plano de Fundo Completo)</span>
                   <div class="simulated-comment-card has-comment-banner">
-                    <!-- Full Card Animated Background -->
-                    {#if item.asset_url}
-                      <div class="comment-banner-background" aria-hidden="true">
-                        <img
-                          src={item.asset_url}
-                          alt=""
-                          class="comment-banner-media-img"
-                          style={getCosmeticImageStyle(style.media_framing, 'cover')}
-                        />
-                      </div>
-                    {:else}
-                      <div
-                        class="comment-banner-background"
-                        style="background: {bannerBg};"
-                        aria-hidden="true"
-                      ></div>
-                    {/if}
-
-                    <!-- Legibility Protective Contrast Overlay -->
-                    <div class="comment-banner-overlay" aria-hidden="true"></div>
+                    <!-- Full Card Animated Background (unified with Comments & Scan Chat) -->
+                    <div class="cosmetic-banner-backdrop-wrap" aria-hidden="true">
+                      {#if item.asset_url}
+                        <div class="comment-banner-background cosmetic-banner-bg">
+                          <img
+                            src={item.asset_url}
+                            alt=""
+                            class="comment-banner-media-img cosmetic-banner-img"
+                            style={getCosmeticImageStyle(style.media_framing, 'cover')}
+                          />
+                        </div>
+                      {:else}
+                        <div
+                          class="comment-banner-background cosmetic-banner-bg"
+                          style="background: {bannerBg};"
+                        ></div>
+                      {/if}
+                      <!-- Legibility Protective Contrast Overlay -->
+                      <div class="comment-banner-overlay cosmetic-banner-mask"></div>
+                    </div>
 
                     <!-- Comment Content Layer (in foreground) -->
                     <div class="comment-content-layer">
@@ -1516,7 +1563,7 @@
     font-size: 0.92rem;
     font-weight: 600;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
-    z-index: 100;
+    z-index: var(--z-toast, 900);
     backdrop-filter: blur(12px);
     pointer-events: auto;
     touch-action: none;
@@ -1619,11 +1666,20 @@
   .balance-card {
     display: inline-flex;
     align-items: center;
-    gap: 1.5rem;
+    flex-wrap: wrap;
+    gap: 1.15rem 1.35rem;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
-    padding: 1rem 1.5rem;
+    padding: 0.9rem 1.25rem;
+    max-width: 100%;
+  }
+
+  .balance-note {
+    margin: 0.55rem 0 0;
+    font-size: 0.78rem;
+    color: #94a3b8;
+    line-height: 1.4;
   }
 
   .balance-item {
@@ -1633,7 +1689,7 @@
   }
 
   .balance-label {
-    font-size: 0.75rem;
+    font-size: 0.72rem;
     color: #94a3b8;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -1651,18 +1707,28 @@
     color: #fbbf24;
   }
 
+  :global(.acc-icon) {
+    color: #38bdf8;
+  }
+
   :global(.lvl-icon) {
     color: #c4b5fd;
   }
 
   .xp-amount {
-    font-size: 1.35rem;
+    font-size: 1.25rem;
     font-weight: 800;
     color: #fbbf24;
   }
 
+  .acc-amount {
+    font-size: 1.15rem;
+    font-weight: 800;
+    color: #bae6fd;
+  }
+
   .lvl-amount {
-    font-size: 1.35rem;
+    font-size: 1.25rem;
     font-weight: 800;
     color: #ffffff;
   }
@@ -1819,10 +1885,14 @@
     background: linear-gradient(135deg, rgba(20, 12, 38, 0.7), rgba(30, 16, 56, 0.75));
     border: 1px solid rgba(168, 85, 247, 0.25);
     border-radius: 16px;
-    padding: 1.5rem;
-    margin-bottom: 2rem;
+    padding: 1.25rem 1.35rem;
+    margin-bottom: 1.5rem;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 0 20px rgba(168, 85, 247, 0.05);
     backdrop-filter: blur(12px);
+  }
+
+  .how-to-earn-xp-section.is-collapsed {
+    padding: 0.8rem 1.2rem;
   }
 
   .xp-section-header {
@@ -1830,16 +1900,77 @@
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 1rem;
+    gap: 0.75rem 1rem;
     margin-bottom: 1.25rem;
     padding-bottom: 0.85rem;
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .xp-section-header.is-collapsed {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: none;
   }
 
   .xp-header-title-wrap {
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .xp-header-text-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.85rem;
+    min-width: 0;
+  }
+
+  .xp-compact-summary {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: #cbd5e1;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 9999px;
+    padding: 0.22rem 0.7rem;
+    white-space: nowrap;
+  }
+
+  .xp-header-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .btn-toggle-xp-guide {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    background: rgba(168, 85, 247, 0.2);
+    border: 1px solid rgba(168, 85, 247, 0.45);
+    color: #ede9fe;
+    padding: 0.42rem 0.9rem;
+    border-radius: 9999px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+
+  .btn-toggle-xp-guide:hover {
+    background: rgba(168, 85, 247, 0.35);
+    color: #ffffff;
+  }
+
+  :global(.xp-chevron) {
+    transition: transform 0.2s ease;
+  }
+
+  :global(.xp-chevron.rotated) {
+    transform: rotate(180deg);
   }
 
   .xp-badge-icon {
@@ -2070,19 +2201,31 @@
 
   @media (max-width: 640px) {
     .how-to-earn-xp-section {
-      padding: 1.15rem;
-      margin-bottom: 1.5rem;
+      padding: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .how-to-earn-xp-section.is-collapsed {
+      padding: 0.75rem 0.95rem;
     }
     .xp-section-title {
-      font-size: 1.18rem;
+      font-size: 1.08rem;
+    }
+    .xp-compact-summary {
+      font-size: 0.73rem;
+      padding: 0.18rem 0.55rem;
+      white-space: normal;
+    }
+    .xp-header-actions {
+      width: 100%;
+    }
+    .btn-toggle-xp-guide,
+    .btn-toggle-xp-rules {
+      flex: 1;
+      justify-content: center;
     }
     .xp-activities-grid {
       grid-template-columns: 1fr;
       gap: 0.75rem;
-    }
-    .btn-toggle-xp-rules {
-      width: 100%;
-      justify-content: center;
     }
   }
 
@@ -2416,6 +2559,8 @@
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 1.25rem;
+    align-content: start;
+    align-items: stretch;
   }
 
   .empty-shop {
@@ -2493,7 +2638,9 @@
   }
 
   .card-visual.title-visual {
-    height: 100px;
+    height: auto;
+    min-height: 108px;
+    padding: 2.1rem 0.75rem 0.85rem;
   }
 
   .rarity-chip {
@@ -2891,7 +3038,7 @@
     align-items: center;
     justify-content: center;
     padding: 1.5rem;
-    z-index: 9999;
+    z-index: var(--z-modal, 2000);
   }
 
   .modal-card {
@@ -3091,11 +3238,7 @@
     height: 100%;
     z-index: 1;
     pointer-events: none;
-    background: linear-gradient(
-      180deg,
-      rgba(10, 14, 26, 0.76) 0%,
-      rgba(10, 14, 26, 0.86) 100%
-    );
+    background: var(--cosmetic-banner-mask-gradient);
     backdrop-filter: blur(0.5px);
   }
 
@@ -3321,18 +3464,25 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 4px;
+    min-width: 0;
+    flex: 1;
   }
 
   .stage-username-with-title {
     font-size: 1.05rem;
     font-weight: 800;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .title-stage-badge-large {
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    padding: 0.4rem 1rem;
+    justify-content: center;
+    gap: 0.45rem;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0.3rem 0.75rem;
     background: rgba(223, 194, 141, 0.15);
     border: 1px solid rgba(223, 194, 141, 0.4);
     border-radius: 9999px;
@@ -3342,10 +3492,13 @@
 
   :global(.title-stage-crown) {
     color: #dfc28d;
+    flex-shrink: 0;
   }
 
   .title-stage-text {
-    font-size: 1.15rem;
+    font-size: clamp(0.82rem, 3.4vw, 1rem);
+    line-height: 1.25;
+    overflow-wrap: anywhere;
     font-weight: 800;
     color: #dfc28d;
   }
@@ -3684,8 +3837,23 @@
     .balance-card {
       width: 100%;
       justify-content: space-between;
-      gap: 1rem;
+      gap: 0.75rem 1rem;
       padding: 0.85rem 1rem;
+    }
+
+    .balance-divider {
+      display: none;
+    }
+
+    .title-stage-identity-card {
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .title-stage-user-details {
+      align-items: center;
+      width: 100%;
     }
 
     .shop-title {

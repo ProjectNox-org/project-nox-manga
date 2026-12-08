@@ -46,6 +46,18 @@
     chapterNotes = [],
     qcIssues = [],
     onBackToPipeline = () => {}
+  }: {
+    chapterId: string;
+    scanId: string;
+    currentUserId?: string;
+    userRole?: string;
+    chapters?: any[];
+    chapterStages?: any[];
+    productionFiles?: any[];
+    chapterTimeline?: any[];
+    chapterNotes?: any[];
+    qcIssues?: any[];
+    onBackToPipeline?: () => void;
   } = $props();
 
   // Find current chapter

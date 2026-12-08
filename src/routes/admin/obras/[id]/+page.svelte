@@ -384,7 +384,7 @@
       <h1 class="page-title">{data.work ? data.work.title : 'Cadastrar Nova Obra'}</h1>
       {#if data.work}
         <span class="slug-preview">/obra/{data.work.slug}</span>
-        <button type="button" class="btn-copy" data-testid="copiar-link-obra" onclick={() => copyText(`${location.origin}/obra/${data.work.slug}`, 'Link')}>Copiar link</button>
+        <button type="button" class="btn-copy" data-testid="copiar-link-obra" onclick={() => copyText(`${location.origin}/obra/${data.work?.slug || ''}`, 'Link')}>Copiar link</button>
         {#if copyMsg}<span class="copy-msg" role="status">{copyMsg}</span>{/if}
       {/if}
     </div>
@@ -1193,7 +1193,7 @@
 
   {#if showBatchModal && data.work}
     <BatchChapterModal
-      work={data.work}
+      work={{ id: String(data.work.id ?? ''), title: String(data.work.title ?? '') }}
       existingChapters={data.chapters}
       onClose={() => (showBatchModal = false)}
       onBackgroundStarted={() => void refreshUploadJobs()}

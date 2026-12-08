@@ -6,9 +6,11 @@ import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
 import {
   getLevelFromXp,
   parseHallOfFameTitleId,
-  NOX_SEASON_ACHIEVEMENT_TITLES
+  NOX_SEASON_ACHIEVEMENT_TITLES,
+  NOX_TITLES
 } from '$lib/levels';
-import { isSiteTitleEligible } from '$lib/role-labels';
+import { isSiteTitleEligible, SITE_TITLE_DEFINITIONS } from '$lib/role-labels';
+import { resolveTitleDisplayName } from '$lib/server/cosmetics-inventory';
 
 const SLOT_TO_COLUMN: Record<string, string> = {
   AVATAR_FRAME: 'avatar_frame_id',
@@ -192,20 +194,105 @@ export const POST = async ({ request, locals, platform }: any) => {
     }
   }
 
-  await executePostgresSql(
-    `UPDATE public.members SET ${targetColumn} = $1 WHERE id = $2;`,
+  const COSMETIC_PROFILE_KEYS = [
+    'avatar_frame_id',
+    'name_color',
+    'equipped_title_id',
+    'equipped_site_title_id',
+    'equipped_scan_title_id',
+    'equipped_badge_id',
+    'equipped_medal_id',
+    'equipped_banner_id',
+    'equipped_comment_banner_id'
+  ] as const;
+
+  const pickCosmeticFields = (row: Record<string, any> | null | undefined) => {
+    if (!row) return null;
+    const picked: Record<string, any> = {};
+    for (const key of COSMETIC_PROFILE_KEYS) {
+      if (key in row) picked[key] = row[key];
+    }
+    return picked;
+  };
+
+  const primaryUpdateRes = await executePostgresSql<Record<string, any>>(
+    `UPDATE public.members SET ${targetColumn} = $1 WHERE id = $2 RETURNING *;`,
     [finalValue, userId],
     platform?.env
   );
 
+  let updatedRow: Record<string, any> | null = pickCosmeticFields(primaryUpdateRes?.rows?.[0]);
+
   // Synchronize comment banner if equipping profile banner or comment banner
   if (effectiveSlot === 'PROFILE_BANNER' || effectiveSlot === 'COMMENT_BANNER') {
-    await executePostgresSql(
-      `UPDATE public.members SET equipped_comment_banner_id = $1, equipped_banner_id = $1 WHERE id = $2;`,
+    const bannerSyncRes = await executePostgresSql<Record<string, any>>(
+      `UPDATE public.members SET equipped_comment_banner_id = $1, equipped_banner_id = $1 WHERE id = $2 RETURNING *;`,
       [finalValue, userId],
       platform?.env
     );
+    if (bannerSyncRes?.rows?.[0]) {
+      updatedRow = pickCosmeticFields(bannerSyncRes.rows[0]);
+    }
   }
+
+  let equippedTitleName: string | null | undefined;
+  let equippedTitleRarity: string | null | undefined;
+  const activeTitleId = updatedRow ? updatedRow.equipped_title_id : (effectiveSlot === 'TITLE' ? finalValue : undefined);
+  if (effectiveSlot === 'TITLE') {
+    if (isUnequip) {
+      equippedTitleName = null;
+      equippedTitleRarity = null;
+    } else {
+      try {
+        equippedTitleName = await resolveTitleDisplayName(finalValue, [], platform?.env);
+      } catch {
+        equippedTitleName = finalValue;
+      }
+      const lower = String(finalValue || '').toLowerCase();
+      const curated = CURATED_COSMETIC_ITEMS.find((entry) => entry.id === finalValue || entry.name.toLowerCase() === lower);
+      const noxTitle = NOX_TITLES.find((t) => t.id.toLowerCase() === lower || t.name.toLowerCase() === lower);
+      equippedTitleRarity = curated?.rarity || (noxTitle?.tier ? noxTitle.tier.toUpperCase() : null);
+    }
+  } else if (typeof activeTitleId === 'string' && activeTitleId.trim()) {
+    const lower = activeTitleId.trim().toLowerCase();
+    const curated = CURATED_COSMETIC_ITEMS.find((entry) => entry.id === activeTitleId || entry.name.toLowerCase() === lower);
+    const noxTitle = NOX_TITLES.find((t) => t.id.toLowerCase() === lower || t.name.toLowerCase() === lower);
+    if (curated) {
+      equippedTitleName = curated.name;
+      equippedTitleRarity = curated.rarity || null;
+    } else if (noxTitle) {
+      equippedTitleName = noxTitle.name;
+      equippedTitleRarity = noxTitle.tier ? noxTitle.tier.toUpperCase() : null;
+    }
+  } else if (activeTitleId === null) {
+    equippedTitleName = null;
+    equippedTitleRarity = null;
+  }
+
+  const activeSiteTitleId = updatedRow
+    ? updatedRow.equipped_site_title_id
+    : (effectiveSlot === 'SITE_TITLE' ? finalValue : undefined);
+  const siteTitleDef = activeSiteTitleId
+    ? SITE_TITLE_DEFINITIONS.find((d) => d.id === activeSiteTitleId) || null
+    : null;
+
+  const fallbackFields: Record<string, any> = {
+    [targetColumn]: finalValue,
+    ...(effectiveSlot === 'PROFILE_BANNER' || effectiveSlot === 'COMMENT_BANNER'
+      ? { equipped_banner_id: finalValue, equipped_comment_banner_id: finalValue }
+      : {})
+  };
+  const canonicalCosmetics: Record<string, any> = {
+    ...(updatedRow || fallbackFields),
+    ...(equippedTitleName !== undefined ? { equipped_title_name: equippedTitleName } : {}),
+    ...(equippedTitleRarity !== undefined ? { equipped_title_rarity: equippedTitleRarity } : {}),
+    ...(activeSiteTitleId !== undefined
+      ? {
+          equipped_site_title_name: siteTitleDef?.name || null,
+          equipped_site_title_tier: siteTitleDef?.tier || null
+        }
+      : {})
+  };
 
   invalidateUserSession(userId);
 
@@ -214,6 +301,11 @@ export const POST = async ({ request, locals, platform }: any) => {
     kind: kind || effectiveSlot,
     slot: effectiveSlot,
     equipped: !isUnequip,
-    item_id: finalValue
+    item_id: finalValue,
+    ...canonicalCosmetics,
+    profile: {
+      id: userId,
+      ...canonicalCosmetics
+    }
   });
 };

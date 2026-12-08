@@ -31,6 +31,10 @@
     frameFit?: 'contain' | 'cover' | null;
     crop?: { x?: number; y?: number; zoom?: number } | any | null;
     loading?: 'eager' | 'lazy';
+    preferPoster?: boolean;
+    animated?: boolean;
+    pauseOnScroll?: boolean;
+    contained?: boolean;
     class?: string;
   };
 
@@ -65,9 +69,39 @@
     frameFit = null,
     crop = null,
     loading = 'lazy',
+    preferPoster = false,
+    animated = true,
+    pauseOnScroll = true,
+    contained = undefined,
     class: className = ''
   }: Props = $props();
 
+  function resolveAvatarVariantWidth(px: number): number {
+    const target = Math.max(96, Math.min(512, Math.round((Number(px) || 40) * 2)));
+    if (target <= 96) return 96;
+    if (target <= 128) return 128;
+    if (target <= 192) return 192;
+    if (target <= 256) return 256;
+    if (target <= 384) return 384;
+    return 512;
+  }
+
+  function withMediaVariant(src: string | null, width: number, poster: boolean): string | null {
+    if (!src || !src.startsWith('/media/')) return src;
+    const [baseAndQuery, hashPart] = src.split('#');
+    const [pathname, queryPart] = baseAndQuery.split('?');
+    const pairs = (queryPart || '').split('&').filter(Boolean);
+    if (!pairs.some((p) => p.startsWith('w=') || p.startsWith('size='))) {
+      pairs.push(`w=${width}`);
+    }
+    if (poster && !pairs.some((p) => p.startsWith('poster='))) {
+      pairs.push('poster=1');
+    }
+    const qs = pairs.join('&');
+    return `${pathname}${qs ? `?${qs}` : ''}${hashPart ? `#${hashPart}` : ''}`;
+  }
+
+  let isHovered = $state(false);
   let rawAvatarId = $derived(
     avatarId ||
     user?.avatar_id ||
@@ -82,7 +116,11 @@
   );
   let resolvedAvatarUrl = $derived(avatarUrl || user?.avatar_url || user?.avatarUrl || null);
   let resolvedDisplayName = $derived(displayName || user?.display_name || user?.displayName || user?.username || 'Leitor');
-  let resolvedSrc = $derived(resolvedAvatarUrl || (resolvedAvatarId ? `/media/${resolvedAvatarId}` : null));
+  let rawBaseSrc = $derived(resolvedAvatarUrl || (resolvedAvatarId ? `/media/${resolvedAvatarId}` : null));
+  let targetAvatarWidth = $derived(resolveAvatarVariantWidth(size));
+  let shouldUsePoster = $derived(!animated || (preferPoster && !isHovered));
+  let resolvedSrc = $derived(withMediaVariant(rawBaseSrc, targetAvatarWidth, shouldUsePoster));
+  let gifPerfEnabled = $derived(animated && (!preferPoster || isHovered));
   let initial = $derived((resolvedDisplayName?.[0] || 'N').toUpperCase());
   let effectiveCrop = $derived(
     crop ??
@@ -102,14 +140,31 @@
 
   let resolvedFrameConfig = $derived(getFrameConfig(parsedFrameId));
   let resolvedFrameUrl = $derived(frameUrl || resolvedFrameConfig?.asset_url || null);
-  let resolvedFrameScale = $derived(
+  let hasFrame = $derived(Boolean(parsedFrameId || resolvedFrameUrl));
+  let isContained = $derived(contained !== undefined ? Boolean(contained) : Number(size) <= 56);
+  let rawFrameScale = $derived(
     Number(frameScale ?? resolvedFrameConfig?.style_data?.frame_scale ?? 1.25)
   );
-  let resolvedFrameOffsetX = $derived(
+  let resolvedFrameScale = $derived.by(() => {
+    const base = Number.isFinite(rawFrameScale) && rawFrameScale > 0 ? rawFrameScale : 1.25;
+    if (isContained) {
+      // In compact/contained contexts, .avatar-inner shrinks to 80% so the frame
+      // stays bounded within ~108% of the declared size x size footprint.
+      return Math.min(1.08, Math.max(0.85, Number((base * 0.8).toFixed(3))));
+    }
+    return Math.min(1.42, Math.max(0.85, base));
+  });
+  let rawFrameOffsetX = $derived(
     Number(frameOffsetX ?? resolvedFrameConfig?.style_data?.frame_offset_x ?? 0)
   );
-  let resolvedFrameOffsetY = $derived(
+  let rawFrameOffsetY = $derived(
     Number(frameOffsetY ?? resolvedFrameConfig?.style_data?.frame_offset_y ?? 0)
+  );
+  let resolvedFrameOffsetX = $derived(
+    isContained ? Math.max(-6, Math.min(6, rawFrameOffsetX * 0.8)) : rawFrameOffsetX
+  );
+  let resolvedFrameOffsetY = $derived(
+    isContained ? Math.max(-6, Math.min(6, rawFrameOffsetY * 0.8)) : rawFrameOffsetY
   );
   let resolvedFrameFit = $derived(
     (frameFit ?? resolvedFrameConfig?.style_data?.frame_fit ?? 'contain') as 'contain' | 'cover'
@@ -241,7 +296,8 @@
 
 <div
   class="user-avatar-root {className}"
-  class:has-frame={!!parsedFrameId || !!resolvedFrameUrl}
+  class:has-frame={hasFrame}
+  class:contained={isContained}
     class:frame-cosmic={resolvedFrameKey === 'cosmic'}
   class:frame-cyber={resolvedFrameKey === 'cyber'}
   class:frame-emerald={resolvedFrameKey === 'emerald'}
@@ -356,6 +412,8 @@
   class:tint-white={parsedFrameColor === 'white' || parsedFrameColor === 'pure' || parsedFrameColor === 'light'}
   class:tint-rose={parsedFrameColor === 'rose' || parsedFrameColor === 'sakura'}
   style="--avatar-size: {size}px;"
+  onmouseenter={() => { if (preferPoster && animated) isHovered = true; }}
+  onmouseleave={() => { if (isHovered) isHovered = false; }}
 >
   <div class="avatar-inner">
     {#if resolvedSrc && failedSrc !== resolvedSrc}
@@ -367,8 +425,9 @@
         class="avatar-image"
         style={cropStyle}
         loading={loading}
+        decoding="async"
         use:handleImgError
-        use:gifPerf
+        use:gifPerf={{ enabled: gifPerfEnabled, pauseOnScroll }}
       />
     {:else}
       <span class="avatar-fallback" style="font-size: {Math.max(12, Math.round(size * 0.42))}px;">
@@ -392,7 +451,8 @@
         alt=""
         class="avatar-custom-frame-asset"
         style="object-fit: {resolvedFrameFit};"
-        use:gifPerf
+        decoding="async"
+        use:gifPerf={{ enabled: gifPerfEnabled, pauseOnScroll }}
       />
     </div>
   {:else if parsedFrameId}
@@ -1699,10 +1759,17 @@
     justify-content: center;
     box-sizing: border-box;
     contain: layout style;
+    isolation: isolate;
+    transform: translateZ(0);
   }
 
   .user-avatar-root.has-frame .avatar-inner {
     box-shadow: 0 0 12px var(--frame-glow, rgba(167, 139, 250, 0.28));
+  }
+
+  .user-avatar-root.has-frame.contained .avatar-inner {
+    width: 80%;
+    height: 80%;
   }
 
   .avatar-inner {
@@ -1715,6 +1782,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    contain: layout paint;
+    isolation: isolate;
+    transform: translateZ(0);
   }
 
   .avatar-image {
@@ -1734,14 +1804,20 @@
 
   .avatar-frame-overlay {
     position: absolute;
-    inset: -22%;
-    width: 144%;
-    height: 144%;
+    inset: -21%;
+    width: 142%;
+    height: 142%;
     pointer-events: none;
     z-index: 2;
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+
+  .user-avatar-root.has-frame.contained .avatar-frame-overlay {
+    inset: -4%;
+    width: 108%;
+    height: 108%;
   }
 
   .frame-svg {
@@ -1785,6 +1861,11 @@
     object-fit: contain;
     pointer-events: none;
     z-index: 2;
+  }
+
+  .user-avatar-root.has-frame.contained .avatar-frame-image {
+    width: 106%;
+    height: 106%;
   }
 
 
@@ -2394,6 +2475,13 @@
   .frame-sovereignwyrm .ring-sovereignwyrm-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
   .frame-noxsingularity .ring-noxsingularity-pulse { transform-origin: 50px 50px; animation: noxRotateFrame 18s linear infinite; }
   .frame-noxsingularity .ring-noxsingularity-base { transform-origin: 50px 50px; animation: noxPulseRing 4.5s ease-in-out infinite; }
+
+  :global(html.nox-scrolling) .user-avatar-root .avatar-frame-overlay,
+  :global(html.nox-scrolling) .user-avatar-root .avatar-frame-overlay *,
+  :global(html.nox-scrolling) .user-avatar-root .avatar-custom-frame-overlay,
+  :global(html.nox-scrolling) .user-avatar-root .avatar-custom-frame-overlay * {
+    animation-play-state: paused !important;
+  }
 
   :global(html.animations-paused) .user-avatar-root .avatar-frame-overlay,
   :global(html.animations-paused) .user-avatar-root .avatar-frame-overlay *,

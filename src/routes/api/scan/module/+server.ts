@@ -7,6 +7,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   if (!locals.user) {
     return json({ error: 'Unauthorized' }, { status: 401 });
   }
+  const userId = locals.user.id;
 
   const scanId = url.searchParams.get('scan_id');
   const moduleName = url.searchParams.get('module');
@@ -20,7 +21,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   const memberRes = await executePostgresSql<{ role: string }>(
     `SELECT role FROM public.scan_members
      WHERE scan_id = $1 AND user_id = $2 AND COALESCE(hidden_by_admin, false) = false`,
-    [scanId, locals.user.id],
+    [scanId, userId],
     sessionEnv
   );
 
@@ -33,6 +34,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
   const isGlobalEditor = ['ADMIN', 'STAFF_SITE'].includes(locals.role || '');
   const canManageRecruitment = isScanLeader || isGlobalEditor;
   const canReadAllApplicationAnswers = isScanLeader || locals.role === 'ADMIN';
+  const canViewMuralVersions = isScanLeader || ['ADMIN', 'MODERATOR'].includes(locals.role || '');
 
   switch (moduleName) {
     case 'recruitment': {
@@ -96,7 +98,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
            LEFT JOIN public.scan_recruitment_questions question ON question.id = answer.question_id
            WHERE application.scan_id = $1 AND ($2::boolean OR application.user_id = $3)
            ORDER BY answer.created_at ASC`,
-          [scanId, canReadAllApplicationAnswers, locals.user.id],
+          [scanId, canReadAllApplicationAnswers, userId],
           sessionEnv
         )
       ]);
@@ -117,6 +119,62 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
         applications,
         recruitmentQuestions: qRes.rows,
         applicationAnswers: aRes.rows
+      });
+    }
+
+    case 'conhecimento': {
+      const [tutRes, attRes, posRes, wikiRes, glossRes] = await Promise.all([
+        executePostgresSql(
+          `SELECT tutorial.* FROM public.scan_academy_tutorials tutorial
+           WHERE tutorial.scan_id = $1 ORDER BY tutorial.display_order ASC, tutorial.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executePostgresSql(
+          `SELECT attachment.* FROM public.scan_attachments attachment
+           WHERE attachment.scan_id = $1 AND attachment.context_type = 'TUTORIAL'
+           ORDER BY attachment.created_at ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executePostgresSql(
+          `SELECT position.* FROM public.scan_positions position
+           WHERE position.scan_id = $1 AND position.is_active = true
+           ORDER BY position.display_order ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executePostgresSql(
+          `SELECT wiki_page.* FROM public.scan_wiki_pages wiki_page
+           WHERE wiki_page.scan_id = $1 ORDER BY wiki_page.is_pinned DESC, wiki_page.title ASC`,
+          [scanId],
+          sessionEnv
+        ),
+        executePostgresSql(
+          `SELECT glossary_entry.* FROM public.work_glossary_entries glossary_entry
+           WHERE glossary_entry.scan_id = $1 ORDER BY glossary_entry.source_term ASC`,
+          [scanId],
+          sessionEnv
+        )
+      ]);
+      return json({
+        tutorials: tutRes.rows,
+        attachments: attRes.rows,
+        positions: posRes.rows,
+        wikiPages: wikiRes.rows,
+        glossary: glossRes.rows
+      });
+    }
+
+    case 'fontes': {
+      const refRes = await executePostgresSql(
+        `SELECT work_reference.* FROM public.work_references work_reference
+         WHERE work_reference.scan_id = $1 ORDER BY work_reference.created_at DESC`,
+        [scanId],
+        sessionEnv
+      );
+      return json({
+        references: refRes.rows
       });
     }
 
@@ -243,7 +301,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
            LEFT JOIN public.members sender ON sender.id = transfer_request.from_user_id
            WHERE transfer_request.to_user_id = $1 AND transfer_request.status = 'PENDING'
            ORDER BY transfer_request.created_at DESC LIMIT 1`,
-          [locals.user.id],
+          [userId],
           sessionEnv
         )
       ]);
@@ -413,7 +471,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
     }
 
     case 'mural': {
-      const [postsRes, commentsRes, reactionsRes, attachmentsRes] = await Promise.all([
+      const [postsRes, commentsRes, reactionsRes, attachmentsRes, versionsRes] = await Promise.all([
         executePostgresSql(
           `SELECT post.*, jsonb_build_object('id', author.id, 'username', author.username,
              'display_name', author.display_name, 'avatar_id', author.avatar_id,
@@ -445,13 +503,78 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
            WHERE attachment.scan_id = $1 ORDER BY attachment.created_at ASC`,
           [scanId],
           sessionEnv
-        )
+        ),
+        canViewMuralVersions
+          ? executePostgresSql(
+              `SELECT v.*,
+                 CASE WHEN editor.id IS NULL THEN NULL ELSE jsonb_build_object(
+                   'id', editor.id, 'username', editor.username,
+                   'display_name', editor.display_name, 'avatar_id', editor.avatar_id
+                 ) END AS editor
+               FROM public.scan_mural_post_versions v
+               LEFT JOIN public.members editor ON editor.id = v.edited_by
+               WHERE v.scan_id = $1
+               ORDER BY v.version_number DESC, v.created_at DESC`,
+              [scanId],
+              sessionEnv
+            ).catch(() => ({ rows: [] as any[] }))
+          : Promise.resolve({ rows: [] as any[] })
       ]);
+
+      const commentsByPostId = new Map<string, any[]>();
+      for (const c of commentsRes.rows || []) {
+        if (!commentsByPostId.has(c.post_id)) commentsByPostId.set(c.post_id, []);
+        commentsByPostId.get(c.post_id)!.push(c);
+      }
+
+      const reactionsByPostId = new Map<string, any[]>();
+      for (const r of reactionsRes.rows || []) {
+        if (r.post_id) {
+          if (!reactionsByPostId.has(r.post_id)) reactionsByPostId.set(r.post_id, []);
+          reactionsByPostId.get(r.post_id)!.push(r);
+        }
+      }
+
+      const attachmentsByPostId = new Map<string, any[]>();
+      for (const a of attachmentsRes.rows || []) {
+        if (a.context_type === 'MURAL_POST') {
+          if (!attachmentsByPostId.has(a.context_id)) attachmentsByPostId.set(a.context_id, []);
+          attachmentsByPostId.get(a.context_id)!.push(a);
+        }
+      }
+
+      const versionsByPostId = new Map<string, any[]>();
+      if (canViewMuralVersions) {
+        for (const v of versionsRes.rows || []) {
+          if (!versionsByPostId.has(v.post_id)) versionsByPostId.set(v.post_id, []);
+          versionsByPostId.get(v.post_id)!.push(v);
+        }
+      }
+
+      const posts = (postsRes.rows || []).map((p: any) => {
+        const postComments = commentsByPostId.get(p.id) || [];
+        const postReactions = reactionsByPostId.get(p.id) || [];
+        const postAttachments = attachmentsByPostId.get(p.id) || [];
+        const basePost = {
+          ...p,
+          comments: postComments,
+          scan_mural_comments: postComments,
+          reactions: postReactions,
+          scan_mural_reactions: postReactions,
+          attachments: postAttachments,
+          scan_attachments: postAttachments
+        };
+        return canViewMuralVersions
+          ? { ...basePost, versions: versionsByPostId.get(p.id) || [] }
+          : basePost;
+      });
+
       return json({
-        posts: postsRes.rows,
+        posts,
         comments: commentsRes.rows,
         reactions: reactionsRes.rows,
-        attachments: attachmentsRes.rows
+        attachments: attachmentsRes.rows,
+        isMuralPrivileged: canViewMuralVersions
       });
     }
 
@@ -513,7 +636,7 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
         ),
         executePostgresSql<{ cnt: number }>(
           `SELECT count(*)::int AS cnt FROM public.scan_notifications WHERE scan_id = $1 AND user_id = $2 AND is_read = false`,
-          [scanId, locals.user.id],
+          [scanId, userId],
           sessionEnv
         )
       ]);
@@ -531,12 +654,12 @@ export const GET: RequestHandler = async ({ locals, url, platform }) => {
           `SELECT * FROM public.scan_notifications
            WHERE scan_id = $1 AND user_id = $2
            ORDER BY created_at DESC LIMIT 100`,
-          [scanId, locals.user.id],
+          [scanId, userId],
           sessionEnv
         ),
         executePostgresSql<{ cnt: number }>(
           `SELECT count(*)::int AS cnt FROM public.scan_notifications WHERE scan_id = $1 AND user_id = $2 AND is_read = false`,
-          [scanId, locals.user.id],
+          [scanId, userId],
           sessionEnv
         )
       ]);

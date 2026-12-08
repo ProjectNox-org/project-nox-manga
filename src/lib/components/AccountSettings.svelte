@@ -23,7 +23,17 @@
     ip: string | null;
   };
 
-  type ActionData = { success?: boolean; action?: string; error?: string; message?: string; username?: string; secret?: string; qrSvg?: string; recoveryCodes?: string[] };
+  type ActionData = {
+    success?: boolean;
+    action?: string;
+    error?: string;
+    message?: string;
+    username?: string;
+    secret?: string;
+    qrSvg?: string;
+    recoveryCodes?: string[];
+    settings?: Partial<Member>;
+  };
 
   let {
     member,
@@ -61,15 +71,34 @@
   let privacyShowReadingHistory = $state(member.privacy_show_reading_history ?? true);
   let privacyShowScans = $state(member.privacy_show_scans ?? true);
   let privacyScanMode = $state(member.privacy_scan_mode ?? 'PRIMARY');
+  let lastMemberPrivacyKey = $state('');
+
+  const buildPrivacyKey = (m: Partial<Member>) =>
+    JSON.stringify([
+      Boolean(m.blur_nsfw),
+      m.privacy_show_achievements ?? true,
+      m.privacy_show_cosmetics ?? true,
+      m.privacy_show_favorites ?? true,
+      m.privacy_show_reading_history ?? true,
+      m.privacy_show_scans ?? true,
+      m.privacy_scan_mode ?? 'PRIMARY'
+    ]);
+
+  const applyPrivacyValues = (m: Partial<Member>) => {
+    blurNsfw = Boolean(m.blur_nsfw);
+    privacyShowAchievements = m.privacy_show_achievements ?? true;
+    privacyShowCosmetics = m.privacy_show_cosmetics ?? true;
+    privacyShowFavorites = m.privacy_show_favorites ?? true;
+    privacyShowReadingHistory = m.privacy_show_reading_history ?? true;
+    privacyShowScans = m.privacy_show_scans ?? true;
+    privacyScanMode = m.privacy_scan_mode ?? 'PRIMARY';
+  };
 
   $effect(() => {
-    blurNsfw = Boolean(member.blur_nsfw);
-    privacyShowAchievements = member.privacy_show_achievements ?? true;
-    privacyShowCosmetics = member.privacy_show_cosmetics ?? true;
-    privacyShowFavorites = member.privacy_show_favorites ?? true;
-    privacyShowReadingHistory = member.privacy_show_reading_history ?? true;
-    privacyShowScans = member.privacy_show_scans ?? true;
-    privacyScanMode = member.privacy_scan_mode ?? 'PRIMARY';
+    const nextKey = buildPrivacyKey(member);
+    if (nextKey === lastMemberPrivacyKey) return;
+    lastMemberPrivacyKey = nextKey;
+    applyPrivacyValues(member);
   });
   let openUsername = $state(false);
   let openEmail = $state(false);
@@ -230,6 +259,10 @@
         const data = (result.type === 'success' || result.type === 'failure' ? result.data : {}) as ActionData;
 
         if (result.type === 'success' && data.success) {
+          if (name === 'settings' && data.settings) {
+            lastMemberPrivacyKey = buildPrivacyKey(data.settings);
+            applyPrivacyValues(data.settings);
+          }
           onSuccess?.(data);
           formSuccess = data.message || (data.action === 'username'
             ? `@${data.username} salvo.`
@@ -1079,7 +1112,7 @@
   }
   .recovery-modal {
     position: fixed;
-    z-index: 60;
+    z-index: var(--z-modal, 2000);
     inset: 50% auto auto 50%;
     transform: translate(-50%, -50%);
     width: min(32rem, calc(100vw - 2rem));
@@ -1105,6 +1138,7 @@
     color: #f8fafc;
   }
   dialog {
+    z-index: var(--z-modal, 2000);
     max-width: min(30rem, calc(100vw - 2rem));
     max-height: min(92dvh, 680px);
     overflow-y: auto;

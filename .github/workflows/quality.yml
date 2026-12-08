@@ -27,17 +27,17 @@ jobs:
       - name: Run ESLint on changed files
         if: steps.changed-files.outputs.any_changed == 'true'
         run: npx eslint ${{ steps.changed-files.outputs.all_changed_files }}
-      - name: Run Svelte-check (Baseline diff)
+      - name: Run Svelte-check (0 errors required)
         run: |
           npm run check > svelte-check-output.txt || true
           ERRORS=$(grep -oP '\d+(?= errors)' svelte-check-output.txt | head -n 1 || echo "0")
           if [ -z "$ERRORS" ]; then ERRORS=0; fi
-          if [ "$ERRORS" -gt 3500 ]; then
-             echo "Svelte-check errors increased to $ERRORS. Failing."
+          if [ "$ERRORS" -gt 0 ]; then
+             echo "Svelte-check reported $ERRORS errors (expected 0). Failing."
              cat svelte-check-output.txt
              exit 1
           fi
-          echo "Svelte-check errors ($ERRORS) are within the legacy baseline limit (3500)."
+          echo "Svelte-check passed with 0 errors."
       - run: npm test
       - run: node scripts/test-database.mjs
       - run: npm audit --omit=dev --audit-level=moderate

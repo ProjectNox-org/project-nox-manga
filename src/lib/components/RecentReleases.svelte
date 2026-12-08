@@ -108,7 +108,7 @@
             is_adult: rel.isAdult
           })}
         {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
-        {@const displayedChapters = rel.chapters.slice().sort((a, b) => compareChapterIdentity(b, a)).slice(0, 3)}
+        {@const displayedChapters = rel.chapters.slice().sort((a, b) => compareChapterIdentity(b, a)).slice(0, 4)}
         {@const thumbCover = resolveCoverUrl(rel.coverId, rel.workSlug, rel.workId, { size: 'thumb' })}
         {@const isEager = i < 3}
         {@const titleDecoded = decodeHtmlEntities(rel.workTitle)}
@@ -314,9 +314,9 @@
     align-items: center;
     gap: 1rem;
     padding: 0.85rem 1.05rem;
-    background: #0d101a;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 14px;
+    background: var(--card-surface, #0d101a);
+    border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
+    border-radius: var(--card-radius, 14px);
     transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     min-height: 112px;
     width: 100%;
@@ -326,7 +326,7 @@
 
   .release-row-card:hover {
     background: rgba(18, 22, 36, 0.95);
-    border-color: rgba(181, 154, 245, 0.38);
+    border-color: var(--card-border-hover, rgba(181, 154, 245, 0.38));
     box-shadow:
       0 10px 28px -6px rgba(0, 0, 0, 0.75),
       0 0 16px -2px rgba(124, 58, 237, 0.18);
@@ -344,10 +344,10 @@
     width: 68px;
     height: auto;
     aspect-ratio: 5 / 7;
-    border-radius: 9px;
+    border-radius: var(--card-cover-radius, 12px);
     overflow: hidden;
     background: #0f111c;
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
   }
 
@@ -488,6 +488,14 @@
     border-radius: 50%;
     background: #10b981;
     box-shadow: 0 0 6px #10b981;
+    flex-shrink: 0;
+  }
+
+  .ch-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   @media (max-width: 1100px) {
@@ -535,7 +543,7 @@
       padding: 0;
       gap: 0;
       min-height: auto;
-      border-radius: 14px;
+      border-radius: var(--card-radius, 14px);
       overflow: hidden;
     }
 
@@ -551,12 +559,13 @@
       aspect-ratio: 5 / 7;
       border-radius: 0;
       border: none;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-bottom: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
       box-shadow: none;
     }
 
     .adult-badge-mini {
-      top: 6px;
+      top: auto;
+      bottom: 6px;
       left: 6px;
       padding: 2px 6px;
       font-size: 9.5px;
@@ -612,13 +621,22 @@
     }
 
     .chapter-pills-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.35rem;
       margin-top: 0.25rem;
     }
 
     .chapter-pill {
+      width: 100%;
+      min-width: 0;
+      justify-content: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      box-sizing: border-box;
       min-height: 30px;
-      padding: 0.28rem 0.52rem;
+      padding: 0.28rem 0.45rem;
       font-size: 0.74rem;
       font-weight: 750;
       border-radius: 7px;

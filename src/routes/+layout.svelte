@@ -23,9 +23,9 @@
   import XpProgressionToast from '$lib/components/XpProgressionToast.svelte';
   import { getNameColorInfo, registerDynamicNameColor, clearDynamicNameColors } from '$lib/name-colors';
   import { registerDynamicFrame } from '$lib/frame-config';
-  import { registerDynamicBanner, clearDynamicBanners } from '$lib/cosmetic-banners';
+  import { registerDynamicBanner, clearDynamicBanners, resolveBannerBackground } from '$lib/cosmetic-banners';
   import { page, updated } from '$app/state';
-  import { beforeNavigate, invalidateAll } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, invalidateAll } from '$app/navigation';
   import { syncOfflineEvents } from '$lib/offline-storage';
   import { offlineReaderState } from '$lib/stores/offline-reader.svelte';
 
@@ -55,11 +55,40 @@
   let currentPath = $derived(page.url.pathname);
   let userMenuOpen = $state(false);
   let scrolled = $state(false);
+  let mobileNavHidden = $state(false);
   let reader = $derived(currentPath.startsWith('/ler/') || offlineReaderState.active);
   let profileOverride = $state<Record<string, any> | null>(null);
   let profile = $derived(profileOverride || data.profile);
   let rank = $derived(profile ? memberRank(profile.xp) : null);
   let dropColorInfo = $derived(getNameColorInfo(profile?.name_color));
+  let dropdownBannerBg = $derived(
+    resolveBannerBackground(profile?.equipped_banner_id || profile?.equipped_comment_banner_id)
+  );
+  let dropdownCosmeticTitle = $derived(
+    profile?.equipped_title_name || profile?.equipped_site_title_name || null
+  );
+  let dropdownTitleStyle = $derived.by(() => {
+    if (!dropdownCosmeticTitle) return '';
+    const color = typeof profile?.equipped_title_color === 'string' ? profile.equipped_title_color.trim() : '';
+    if (color) {
+      return `color: ${color}; border-color: ${color}55; background: ${color}1f;`;
+    }
+    const rarity = String(profile?.equipped_title_rarity || profile?.equipped_site_title_tier || '').toUpperCase();
+    switch (rarity) {
+      case 'MITICA':
+        return 'color: #fda4af; border-color: rgba(244, 63, 94, 0.45); background: rgba(244, 63, 94, 0.16);';
+      case 'LENDARIA':
+        return 'color: #fcd34d; border-color: rgba(251, 191, 36, 0.45); background: rgba(251, 191, 36, 0.14);';
+      case 'EPICA':
+        return 'color: #d8b4fe; border-color: rgba(192, 132, 252, 0.45); background: rgba(192, 132, 252, 0.14);';
+      case 'RARA':
+        return 'color: #7dd3fc; border-color: rgba(56, 189, 248, 0.42); background: rgba(56, 189, 248, 0.14);';
+      case 'INCOMUM':
+        return 'color: #6ee7b7; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.14);';
+      default:
+        return '';
+    }
+  });
   const isStaffAdmin = $derived(
     data.role === 'ADMIN' || data.role === 'MODERATOR' || data.role === 'STAFF_SITE'
   );
@@ -79,14 +108,24 @@
   });
 
   $effect(() => {
-    // Once the invalidated layout reaches the same canonical media again, the
-    // short-lived client override is no longer needed.
+    // Once the invalidated layout reaches the same canonical media & cosmetic state,
+    // the short-lived client override is no longer needed.
     if (
       profileOverride &&
       data.profile?.id === profileOverride.id &&
-      data.profile?.avatar_id === profileOverride.avatar_id &&
-      data.profile?.banner_id === profileOverride.banner_id &&
-      JSON.stringify(data.profile?.avatar_crop) === JSON.stringify(profileOverride.avatar_crop)
+      (data.profile?.avatar_id ?? null) === (profileOverride.avatar_id ?? null) &&
+      (data.profile?.banner_id ?? null) === (profileOverride.banner_id ?? null) &&
+      JSON.stringify(data.profile?.avatar_crop ?? null) === JSON.stringify(profileOverride.avatar_crop ?? null) &&
+      JSON.stringify(data.profile?.banner_crop ?? null) === JSON.stringify(profileOverride.banner_crop ?? null) &&
+      (data.profile?.avatar_frame_id ?? null) === (profileOverride.avatar_frame_id ?? null) &&
+      (data.profile?.name_color ?? null) === (profileOverride.name_color ?? null) &&
+      (data.profile?.equipped_title_id ?? null) === (profileOverride.equipped_title_id ?? null) &&
+      (data.profile?.equipped_title_name ?? null) === (profileOverride.equipped_title_name ?? null) &&
+      (data.profile?.equipped_site_title_id ?? null) === (profileOverride.equipped_site_title_id ?? null) &&
+      (data.profile?.equipped_scan_title_id ?? null) === (profileOverride.equipped_scan_title_id ?? null) &&
+      (data.profile?.equipped_badge_id ?? null) === (profileOverride.equipped_badge_id ?? null) &&
+      (data.profile?.equipped_banner_id ?? null) === (profileOverride.equipped_banner_id ?? null) &&
+      (data.profile?.equipped_comment_banner_id ?? null) === (profileOverride.equipped_comment_banner_id ?? null)
     ) {
       profileOverride = null;
     }
@@ -95,27 +134,57 @@
 
 
   onMount(() => {
+    let lastAnchorY = Math.max(0, window.scrollY || 0);
+    let scrollRafId: number | null = null;
+
+    function syncScrollState() {
+      scrollRafId = null;
+      const y = Math.max(0, window.scrollY || 0);
+      scrolled = y > 24;
+
+      if (userMenuOpen || y <= 48) {
+        mobileNavHidden = false;
+        lastAnchorY = y;
+        return;
+      }
+
+      const delta = y - lastAnchorY;
+      if (delta > 14) {
+        mobileNavHidden = true;
+        lastAnchorY = y;
+      } else if (delta < -6) {
+        mobileNavHidden = false;
+        lastAnchorY = y;
+      } else if (mobileNavHidden && delta > 0) {
+        lastAnchorY = y;
+      } else if (!mobileNavHidden && delta < 0) {
+        lastAnchorY = y;
+      }
+    }
+
     function handleScroll() {
-      scrolled = window.scrollY > 24;
+      if (scrollRafId !== null) return;
+      scrollRafId = requestAnimationFrame(syncScrollState);
     }
     window.addEventListener('scroll', handleScroll, { passive: true });
     const handleProfileUpdate = (event: Event) => {
       const next = (event as CustomEvent<Record<string, any>>).detail;
-      if (next?.id && next.id === data.profile?.id) {
-        profileOverride = { ...data.profile, ...next };
+      const base = profileOverride || data.profile;
+      if (next?.id && next.id === base?.id) {
+        profileOverride = { ...base, ...next };
       }
     };
     window.addEventListener('nox:profile-updated', handleProfileUpdate);
 
     const handleXpAwarded = (event: Event) => {
       const detail = (event as CustomEvent<{ amount?: number; total_xp?: number }>).detail;
-      if (data.profile) {
+      if (data.profile || profileOverride) {
         const total = Number(detail?.total_xp);
         const amount = Number(detail?.amount);
-        const currentXp = (profileOverride?.xp ?? data.profile.xp) || 0;
+        const base = profileOverride || data.profile;
+        const currentXp = base?.xp || 0;
         const newXp = total && total > 0 ? total : currentXp + (amount || 0);
-        profileOverride = { ...(profileOverride || data.profile), xp: newXp };
-        data.profile = { ...data.profile, xp: newXp };
+        profileOverride = { ...base, xp: newXp };
       }
       // Dados de XP/ranking sao dinamicos: recarrega do servidor em vez de confiar no cache.
       if (currentPath === '/ranking' || currentPath === '/loja' || currentPath === '/me' || currentPath.startsWith('/u/')) {
@@ -127,9 +196,9 @@
     const handleXpSync = (event: Event) => {
       const detail = (event as CustomEvent<{ total_xp?: number }>).detail;
       const total = Number(detail?.total_xp);
-      if (data.profile && Number.isFinite(total) && total >= 0 && total !== (profileOverride?.xp ?? data.profile.xp)) {
-        profileOverride = { ...(profileOverride || data.profile), xp: total };
-        data.profile = { ...data.profile, xp: total };
+      const base = profileOverride || data.profile;
+      if (base && Number.isFinite(total) && total >= 0 && total !== base.xp) {
+        profileOverride = { ...base, xp: total };
         if (currentPath === '/ranking' || currentPath === '/loja' || currentPath === '/me' || currentPath.startsWith('/u/')) {
           void invalidateAll();
         }
@@ -254,8 +323,9 @@
     window.addEventListener('online', handleOnlineSync);
     void syncOfflineEvents().catch(() => {});
 
-    handleScroll();
+    syncScrollState();
     return () => {
+      if (scrollRafId !== null) cancelAnimationFrame(scrollRafId);
       window.removeEventListener('scroll', handleScroll);
       window.removeEventListener('nox:profile-updated', handleProfileUpdate);
       window.removeEventListener('nox-xp-awarded', handleXpAwarded);
@@ -276,6 +346,11 @@
     if (updated.current && !willUnload && to?.url) {
       window.location.href = to.url.href;
     }
+  });
+
+  afterNavigate(() => {
+    mobileNavHidden = false;
+    userMenuOpen = false;
   });
 </script>
 
@@ -330,7 +405,7 @@
 {/if}
 
 {#if !reader}
-  <header class="site-header" class:scrolled class:admin-header={currentPath.startsWith('/admin')} class:scan-header={currentPath === '/scan' || currentPath.startsWith('/scan/')}>
+  <header class="site-header" class:scrolled class:nav-hidden={mobileNavHidden} class:admin-header={currentPath.startsWith('/admin')} class:scan-header={currentPath === '/scan' || currentPath.startsWith('/scan/')}>
     <div class="header-inner">
       <a href="/" class="brand" aria-label="Project Nox, início">
         <div class="brand-symbol-wrap">
@@ -434,6 +509,7 @@
               onclick={(e) => {
                 e.stopPropagation();
                 userMenuOpen = !userMenuOpen;
+                if (userMenuOpen) mobileNavHidden = false;
               }}
             >
               <UserAvatar
@@ -443,23 +519,31 @@
                 crop={profile.avatar_crop}
                 size={34}
                 loading="eager"
+                preferPoster={true}
+                contained={true}
               />
             </button>
 
             {#if userMenuOpen}
               <div class="user-dropdown" role="menu">
-                <a href="/u/{profile.username}" class="dropdown-header-link" onclick={() => (userMenuOpen = false)}>
+                <a href="/u/{profile.username}" class="dropdown-header-link" class:has-banner={Boolean(dropdownBannerBg)} onclick={() => (userMenuOpen = false)}>
+                  {#if dropdownBannerBg}
+                    <span class="dropdown-banner-layer" style="background: {dropdownBannerBg};" aria-hidden="true"></span>
+                  {/if}
                   <UserAvatar
                     avatarId={profile.avatar_id}
                     displayName={profile.display_name}
                     frameId={profile.avatar_frame_id}
                     crop={profile.avatar_crop}
                     size={42}
+                    contained={true}
                   />
                   <div class="dropdown-user-meta">
                     <span class="dropdown-user-name {dropColorInfo.className}" style={dropColorInfo.style}>{profile.display_name}</span>
                     <span class="dropdown-user-handle">@{profile.username || 'leitor'}</span>
-                    {#if rank}
+                    {#if dropdownCosmeticTitle}
+                      <span class="dropdown-rank-pill is-cosmetic" style={dropdownTitleStyle}>{dropdownCosmeticTitle}</span>
+                    {:else if rank}
                       <span class="dropdown-rank-pill">{rank.title}</span>
                     {/if}
                   </div>
@@ -609,7 +693,7 @@
 {/if}
 
 {#if !reader && !currentPath.startsWith('/admin') && !(currentPath === '/scan' || currentPath.startsWith('/scan/')) && !['/entrar', '/cadastrar', '/recuperar', '/redefinir'].includes(currentPath)}
-  <nav class="mobile-bottom" aria-label="Navegação Principal" data-sveltekit-preload-data="tap">
+  <nav class="mobile-bottom" class:nav-hidden={mobileNavHidden} aria-label="Navegação Principal" data-sveltekit-preload-data="tap">
     <a href="/" class:active={currentPath === '/'}>
       <BookOpen size={19} />
       <span>Início</span>
@@ -651,7 +735,7 @@
     z-index: 50;
     background: rgba(6, 7, 14, 0.94);
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-    transition: background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1), transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .site-header.scrolled {
@@ -1063,6 +1147,8 @@
   }
 
   .dropdown-header-link {
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -1074,12 +1160,32 @@
     transition: background 0.2s ease, border-color 0.2s ease;
   }
 
+  .dropdown-header-link.has-banner {
+    background: rgba(11, 13, 24, 0.72);
+    border-color: rgba(181, 154, 245, 0.22);
+  }
+
+  .dropdown-banner-layer {
+    position: absolute;
+    inset: 0;
+    opacity: 0.36;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .dropdown-header-link :global(.user-avatar-root) {
+    position: relative;
+    z-index: 1;
+  }
+
   .dropdown-header-link:hover {
     background: rgba(181, 154, 245, 0.08);
     border-color: rgba(181, 154, 245, 0.2);
   }
 
   .dropdown-user-meta {
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -1550,6 +1656,10 @@
   @media (max-width: 768px) {
     .site-header {
       height: 64px;
+    }
+
+    .site-header.nav-hidden {
+      transform: translateY(-100%);
     }
 
     .header-inner {

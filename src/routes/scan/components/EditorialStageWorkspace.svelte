@@ -416,6 +416,8 @@
         cleanFiles,
         tradFiles,
         typesetFiles: [],
+        validTypesetFiles: [] as any[],
+        hasIncompleteTypeset: false,
         rawFiles: [],
         hasClean: cleanFiles.length > 0,
         hasTrad: tradFiles.length > 0,
@@ -472,6 +474,8 @@
       cleanFiles: [],
       tradFiles: [],
       typesetFiles: [],
+      validTypesetFiles: [] as any[],
+      hasIncompleteTypeset: false,
       hasRaw: rawFiles.length > 0,
       hasClean: false,
       hasTrad: false,
@@ -828,7 +832,7 @@
           <div class="card-top-cluster">
             <WorkCover
               coverId={item.work?.cover_id || item.work?.cover_image_id || item.work?.coverId}
-              coverUrl={coverUrl}
+              coverUrl={coverUrl || undefined}
               title={item.work?.title || 'Obra'}
               width={54}
               height={78}
@@ -1022,7 +1026,7 @@
             <!-- Real work cover image or fallback -->
             <WorkCover
               coverId={item.work?.cover_id || item.work?.cover_image_id || item.work?.coverId}
-              coverUrl={coverUrl}
+              coverUrl={coverUrl || undefined}
               title={item.work?.title || 'Obra'}
               width={54}
               height={78}
@@ -1169,7 +1173,7 @@
                           completeFeedback = {
                             stageId: item.cs.id,
                             type: 'error',
-                            text: result.data?.message || 'Não foi possível concluir a etapa.'
+                            text: String(result.data?.message || 'Não foi possível concluir a etapa.')
                           };
                         } else {
                           completeFeedback = {
@@ -1873,7 +1877,7 @@
                             completeFeedback = {
                               stageId: item.cs.id,
                               type: 'error',
-                              text: result.data?.message || 'Não foi possível concluir a etapa.'
+                              text: String(result.data?.message || 'Não foi possível concluir a etapa.')
                             };
                           } else {
                             completeFeedback = {
@@ -2170,7 +2174,7 @@
             if (result.type === 'failure') {
               reworkFeedback = {
                 type: 'error',
-                text: result.data?.message || 'Falha ao solicitar correções.'
+                text: String(result.data?.message || 'Falha ao solicitar correções.')
               };
             } else {
               closeReworkModal();
@@ -2551,7 +2555,7 @@
             if (result.type === 'failure') {
               approveFeedback = {
                 type: 'error',
-                text: result.data?.message || 'Falha ao aprovar capítulo.'
+                text: String(result.data?.message || 'Falha ao aprovar capítulo.')
               };
             } else {
               closeApproveModal();
@@ -2699,7 +2703,7 @@
             if (result.type === 'failure') {
               addIssueFeedback = {
                 type: 'error',
-                text: result.data?.message || 'Falha ao registrar apontamento.'
+                text: String(result.data?.message || 'Falha ao registrar apontamento.')
               };
             } else {
               closeAddIssueModal();

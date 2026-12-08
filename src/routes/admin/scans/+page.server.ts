@@ -156,6 +156,7 @@ export const actions: Actions = {
   createScan: async ({ request, locals, platform }) => {
     if (locals.role !== 'ADMIN') return fail(403, { message: 'Acesso negado. Apenas ADMIN global.' });
     if (!locals.user?.id) return fail(401, { message: 'Sessão administrativa inválida.' });
+    const actorUserId = locals.user.id;
 
     const formData = await request.formData();
     const name = (formData.get('name') as string)?.trim() || '';
@@ -194,7 +195,7 @@ export const actions: Actions = {
         await client.query(
           `INSERT INTO public.scan_members (scan_id, user_id, role)
            VALUES ($1, $2, 'OWNER')`,
-          [scanId, locals.user.id]
+          [scanId, actorUserId]
         );
 
         const auditTable = await client.query<{ present: boolean }>(
@@ -205,7 +206,7 @@ export const actions: Actions = {
             `INSERT INTO public.scan_global_audit_log
               (scan_id, scan_name, admin_id, action, reason)
              VALUES ($1, $2, $3, 'SCAN_CREATED', 'Criação administrativa')`,
-            [scanId, name, locals.user.id]
+            [scanId, name, actorUserId]
           );
         }
 
@@ -215,14 +216,14 @@ export const actions: Actions = {
       invalidateScansDirectoryCache();
       invalidateAdminScansCache();
       invalidateAdminTicketsCache();
-      invalidateUserSession(locals.user.id);
+      invalidateUserSession(actorUserId);
       return { success: true, scanCreated: created };
     } catch (err: any) {
       const message = String(err?.message || 'Falha ao criar a Scan.');
       if (message.includes('SCAN_SLUG_EXISTS') || message.includes('duplicate key')) {
         return fail(409, { message: 'Esse slug já está em uso.' });
       }
-      console.error('admin_scan_create_ysql_failed', { actorId: locals.user.id, message: message.slice(0, 240) });
+      console.error('admin_scan_create_ysql_failed', { actorId: actorUserId, message: message.slice(0, 240) });
       return fail(503, { message: 'Não foi possível criar a Scan com segurança agora.' });
     }
   },

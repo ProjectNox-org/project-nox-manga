@@ -47,6 +47,7 @@ test.describe('Profile cosmetics inventory', () => {
     );
     const populatedCategory = categories.find(({ index, count }) => index > 0 && count > 0);
     test.skip(!populatedCategory, 'The test account has no category with owned cosmetics.');
+    if (!populatedCategory) return;
     await pills.nth(populatedCategory.index).click();
     await expect(grid.locator('.cosmetic-card')).toHaveCount(populatedCategory.count);
 

@@ -363,7 +363,8 @@ describe('Onda 5C: Multi-Shard Intra-Request 429 Failover', () => {
     const stored = await uploadBatchPageToTelegram({
       bytes: webpRes.pages[0].bytes,
       mime: 'image/webp',
-      purpose: 'staff_manual'
+      purpose: 'staff_manual',
+      userId: '00000000-0000-4000-8000-000000000001'
     });
 
     await flushPendingShardStats();

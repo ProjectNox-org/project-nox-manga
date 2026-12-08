@@ -2,6 +2,9 @@ import { withTimeout } from '$lib/server/resilience';
 import { executePostgresSql } from '$lib/server/postgres';
 import { siteSettingsCache } from '$lib/server/site-settings-cache';
 import { registerLayoutCosmeticInvalidator } from '$lib/server/admin-cache';
+import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
+import { NOX_TITLES } from '$lib/levels';
+import { resolveActiveSiteTitle } from '$lib/role-labels';
 
 const DEFAULT_CONFIG: Record<string, string> = {
   site_name: 'Project Nox',
@@ -16,7 +19,7 @@ const SETTINGS_CACHE_TTL_MS = 300_000;
 // Uploaded (image/GIF) avatar frames need their asset + framing metadata on every
 // page where an equipped frame can appear (comments, profiles, header...).
 type CustomFrame = { id: string; asset_url: string; style_data: Record<string, any> };
-type DynamicCosmeticOverride = { id: string; kind: string; name?: string; asset_url: string; style_data: Record<string, any> };
+type DynamicCosmeticOverride = { id: string; kind: string; name?: string; rarity?: string; asset_url: string; style_data: Record<string, any> };
 let cachedCustomFrames: { timestamp: number; frames: CustomFrame[]; cosmetics: DynamicCosmeticOverride[] } = {
   timestamp: 0,
   frames: [],
@@ -57,7 +60,10 @@ function observeFlight(flight: LayoutFlight, clear: () => void) {
   return { promise: flight.promise.finally(release), release };
 }
 
-export const load = async ({ locals, url, cookies, platform }: any) => {
+export const load = async ({ locals, url, cookies, platform, setHeaders }: any) => {
+  if (locals.user && typeof setHeaders === 'function') {
+    setHeaders({ 'cache-control': 'private, no-cache, no-store, must-revalidate' });
+  }
   const now = Date.now();
   const needFrames = now - cachedCustomFrames.timestamp > CUSTOM_FRAMES_TTL_MS;
   const needSettings = !siteSettingsCache || now - siteSettingsCache.timestamp > SETTINGS_CACHE_TTL_MS;
@@ -72,9 +78,9 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
       const run: Promise<void> = (async () => {
         try {
           const ybRes = await executePostgresSql(
-            `SELECT id, kind, name, asset_url, style_data
+            `SELECT id, kind, name, rarity, asset_url, style_data
              FROM shop_items
-             WHERE kind IN ('AVATAR_FRAME', 'NAME_COLOR', 'COMMENT_BANNER', 'PROFILE_BANNER', 'BADGE');`,
+             WHERE kind IN ('AVATAR_FRAME', 'NAME_COLOR', 'COMMENT_BANNER', 'PROFILE_BANNER', 'BADGE', 'TITLE');`,
             [],
             platform?.env,
             controller.signal
@@ -93,6 +99,7 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
                 id: f.id,
                 kind: f.kind,
                 name: f.name,
+                rarity: f.rarity,
                 asset_url: f.asset_url || '',
                 style_data: styleData
               };
@@ -246,6 +253,71 @@ export const load = async ({ locals, url, cookies, platform }: any) => {
 
   if (profile) {
     (profile as any).role = effectiveRole || (profile as any).role || 'LEITOR';
+
+    const titleId = typeof (profile as any).equipped_title_id === 'string' ? (profile as any).equipped_title_id.trim() : '';
+    let resolvedTitleName: string | null = null;
+    let resolvedTitleRarity: string | null = null;
+    let resolvedTitleColor: string | null = null;
+
+    if (titleId && titleId !== 'none') {
+      const lower = titleId.toLowerCase();
+      const fromCache = cachedCustomFrames.cosmetics.find(
+        (c) => c.kind === 'TITLE' && (c.id === titleId || (c.name || '').toLowerCase() === lower)
+      );
+      const fromCurated = CURATED_COSMETIC_ITEMS.find(
+        (c) => c.kind === 'TITLE' && (c.id === titleId || c.name.toLowerCase() === lower)
+      );
+      const fromNox = NOX_TITLES.find(
+        (t) => t.id.toLowerCase() === lower || t.name.toLowerCase() === lower
+      );
+
+      if (fromCache?.name) {
+        resolvedTitleName = fromCache.name;
+        resolvedTitleRarity = fromCache.rarity || null;
+        resolvedTitleColor = fromCache.style_data?.color || null;
+      } else if (fromCurated) {
+        resolvedTitleName = fromCurated.name;
+        resolvedTitleRarity = fromCurated.rarity || null;
+      } else if (fromNox) {
+        resolvedTitleName = fromNox.name;
+        resolvedTitleColor = fromNox.color || null;
+        resolvedTitleRarity = fromNox.tier ? fromNox.tier.toUpperCase() : null;
+      } else {
+        const titleAbort = new AbortController();
+        const dbTitle = await withTimeout(
+          executePostgresSql<{ name: string; rarity?: string; style_data?: any }>(
+            `SELECT name, rarity, style_data FROM public.shop_items WHERE kind = 'TITLE' AND (id = $1 OR lower(name) = lower($1)) LIMIT 1;`,
+            [titleId],
+            platform?.env,
+            titleAbort.signal
+          ).catch(() => ({ rows: [] as any[] })),
+          LAYOUT_DB_TIMEOUT_MS,
+          null,
+          'layout_title',
+          'DB',
+          () => titleAbort.abort()
+        );
+        const row = dbTitle?.rows?.[0];
+        resolvedTitleName = row?.name || titleId;
+        resolvedTitleRarity = row?.rarity || null;
+        resolvedTitleColor = row?.style_data?.color || null;
+      }
+    }
+
+    const activeSiteTitle = resolveActiveSiteTitle(
+      effectiveRole,
+      false,
+      (profile as any).equipped_site_title_id
+    );
+
+    profile = {
+      ...profile,
+      equipped_title_name: resolvedTitleName,
+      equipped_title_rarity: resolvedTitleRarity,
+      equipped_title_color: resolvedTitleColor,
+      equipped_site_title_name: activeSiteTitle?.name || null,
+      equipped_site_title_tier: activeSiteTitle?.tier || null
+    };
   }
 
   if (isPlatformOwner && (!userScans || userScans.length === 0)) {

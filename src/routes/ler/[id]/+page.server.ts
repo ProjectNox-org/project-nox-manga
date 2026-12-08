@@ -30,7 +30,7 @@ function firstPagePreloadHeader(
   if (!pages || pages.length === 0) return undefined;
   const base = mediaBaseUrl ? mediaBaseUrl.replace(/\/+$/, '') : '';
   const links = pages
-    .slice(0, 2)
+    .slice(0, 4)
     .map((p) => p?.media_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
     .map((id) => `<${base}/media/${id}>; rel=preload; as=image; fetchpriority=high`);
@@ -48,7 +48,7 @@ function computeResumePreloadLink(
     Number.isFinite(rawPage) && rawPage > 1
       ? Math.min(pages.length - 1, Math.max(0, Math.trunc(rawPage) - 1))
       : 0;
-  return firstPagePreloadHeader(pages.slice(resumeIdx, resumeIdx + 2), mediaBaseUrl);
+  return firstPagePreloadHeader(pages.slice(resumeIdx, resumeIdx + 4), mediaBaseUrl);
 }
 
 type ReaderCacheEntry = {
@@ -120,7 +120,12 @@ async function fetchPublicReaderBundle(chapterId: string, platformEnv: any): Pro
     return { kind: 'error', status: 404, message: 'Capítulo indisponível' };
   }
 
-  const contentPromise = safeDbQuery(readerContent(chapter.id, chapter.work_id, platformEnv), 6000, 'reader_content', 'YUGABYTE');
+  const contentPromise = safeDbQuery<{ pages?: any[]; siblings?: any[] }>(
+    readerContent(chapter.id, chapter.work_id, platformEnv),
+    6000,
+    'reader_content',
+    'YUGABYTE'
+  );
   const auxPromise = Promise.all([
     executePostgresSql(
       `SELECT c.id, c.user_id, c.body, c.created_at, c.parent_id, c.removed,
@@ -440,7 +445,12 @@ export async function _loadReaderByChapterId(
     }
   }
 
-  const contentPromise = safeDbQuery(readerContent(chapter.id, chapter.work_id, platform?.env), 6000, 'reader_content', 'YUGABYTE');
+  const contentPromise = safeDbQuery<{ pages?: any[]; siblings?: any[] }>(
+    readerContent(chapter.id, chapter.work_id, platform?.env),
+    6000,
+    'reader_content',
+    'YUGABYTE'
+  );
   const auxPromise = (async () => {
     try {
       const [commRes, scansRes, readRes] = await Promise.all([

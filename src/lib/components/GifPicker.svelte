@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { SvelteURLSearchParams } from 'svelte/reactivity';
-  import { Search, X, Loader2, Upload, Sparkles, AlertCircle } from '@lucide/svelte';
+  import { Search, X, Loader2, Upload, Sparkles, AlertCircle, Link2 } from '@lucide/svelte';
 
   export interface SelectedGif {
     id: string;
@@ -39,6 +39,8 @@
   let loading = $state(false);
   let available = $state(true);
   let unavailableReason = $state<string | null>(null);
+  let directUrl = $state('');
+  let directUrlError = $state('');
   let items = $state<
     Array<{
       id: string;
@@ -119,6 +121,37 @@
       e.stopPropagation();
       onclose?.();
     }
+  }
+
+  function handleAttachDirectUrl() {
+    directUrlError = '';
+    const trimmed = directUrl.trim();
+    if (!trimmed) {
+      directUrlError = 'Cole um link HTTPS de GIF.';
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      directUrlError = 'URL inválida.';
+      return;
+    }
+    if (parsed.protocol !== 'https:') {
+      directUrlError = 'Use apenas links seguros HTTPS.';
+      return;
+    }
+    const safeUrl = parsed.toString();
+    directUrl = '';
+    onselect({
+      id: `url-${Date.now()}`,
+      title: 'GIF via URL',
+      previewUrl: safeUrl,
+      gifUrl: safeUrl,
+      width: 320,
+      height: 240,
+      isGif: true
+    });
   }
 </script>
 
@@ -242,6 +275,45 @@
       </div>
     {/if}
   </div>
+
+  <div class="gif-picker-footer">
+    <div class="gif-url-row">
+      <Link2 size={13} class="url-icon" />
+      <input
+        type="url"
+        bind:value={directUrl}
+        placeholder="Ou cole URL HTTPS de GIF…"
+        class="gif-url-input"
+        aria-label="Colar URL HTTPS de GIF"
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            handleAttachDirectUrl();
+          }
+        }}
+      />
+      <button type="button" class="gif-url-btn" onclick={handleAttachDirectUrl}>
+        Usar
+      </button>
+      {#if onuploadclick}
+        <button
+          type="button"
+          class="gif-upload-mini-btn"
+          title="Enviar GIF ou imagem do aparelho"
+          aria-label="Enviar GIF ou imagem do aparelho"
+          onclick={() => {
+            onclose?.();
+            onuploadclick?.();
+          }}
+        >
+          <Upload size={13} />
+        </button>
+      {/if}
+    </div>
+    {#if directUrlError}
+      <p class="gif-url-error" role="alert">{directUrlError}</p>
+    {/if}
+  </div>
 </div>
 
 <style>
@@ -249,6 +321,9 @@
     position: relative;
     width: min(370px, calc(100vw - 24px));
     max-width: 100%;
+    max-height: min(440px, 75dvh);
+    display: flex;
+    flex-direction: column;
     background: rgba(16, 17, 26, 0.98);
     border: 1px solid rgba(168, 85, 247, 0.3);
     border-radius: 12px;
@@ -360,11 +435,94 @@
   }
 
   .gif-grid-container {
-    max-height: 250px;
+    flex: 1 1 auto;
+    min-height: 140px;
+    max-height: min(240px, 40dvh);
     overflow-y: auto;
     padding: 8px;
     scrollbar-width: thin;
     scrollbar-color: rgba(168, 85, 247, 0.35) transparent;
+  }
+
+  .gif-picker-footer {
+    padding: 7px 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(10, 11, 18, 0.92);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .gif-url-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .gif-url-row :global(.url-icon) {
+    color: #94a3b8;
+    flex-shrink: 0;
+  }
+
+  .gif-url-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 7px;
+    padding: 5px 8px;
+    color: #f8fafc;
+    font-size: 11.5px;
+    outline: none;
+  }
+
+  .gif-url-input:focus {
+    border-color: rgba(168, 85, 247, 0.55);
+  }
+
+  .gif-url-input::placeholder {
+    color: #64748b;
+  }
+
+  .gif-url-btn,
+  .gif-upload-mini-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 30px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid rgba(168, 85, 247, 0.4);
+    background: rgba(168, 85, 247, 0.18);
+    color: #f3e8ff;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+  }
+
+  .gif-upload-mini-btn {
+    padding: 0 8px;
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    color: #cbd5e1;
+  }
+
+  .gif-url-btn:hover {
+    background: rgba(168, 85, 247, 0.32);
+  }
+
+  .gif-upload-mini-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+  }
+
+  .gif-url-error {
+    margin: 0;
+    font-size: 11px;
+    color: #fca5a5;
   }
 
   .gif-results-grid {

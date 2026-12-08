@@ -58,7 +58,7 @@
     } catch {
       // Ignore if pointer capture already released
     }
-    if (e.type === 'pointerup' && (dy <= -34 || Math.abs(dx) >= 56)) {
+    if (e.type === 'pointerup' && (dy <= -32 || Math.abs(dx) >= 48)) {
       dismissToast();
     } else {
       swipeX = 0;
@@ -248,7 +248,7 @@
     left: 50%;
     bottom: auto;
     transform: translateX(-50%);
-    z-index: 9999;
+    z-index: var(--z-toast, 900);
     display: flex;
     justify-content: center;
     pointer-events: none;

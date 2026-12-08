@@ -1,3 +1,16 @@
+<script lang="ts" module>
+  const compactViewsFormatter = new Intl.NumberFormat('pt-BR', {
+    notation: 'compact',
+    compactDisplay: 'short'
+  });
+  const NEW_CHAPTER_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+  const VIRTUALIZE_THRESHOLD = 40;
+  const VIRTUAL_OVERSCAN = 10;
+  const VIRTUAL_ROW_GAP = 6;
+  const DESKTOP_ROW_HEIGHT = 74;
+  const MOBILE_ROW_HEIGHT = 76;
+</script>
+
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -171,6 +184,11 @@
       void syncOfflineEvents();
     };
     window.addEventListener('online', onOnline);
+    window.addEventListener('scroll', scheduleVirtualUpdate, { passive: true });
+    window.addEventListener('resize', handleWindowResize, { passive: true });
+    window.addEventListener('hashchange', scrollToChapterFromHash);
+    scheduleVirtualUpdate();
+    scrollToChapterFromHash();
     const unsubscribeOffline = subscribeOfflineChanges(async () => {
       if (!isOfflineSupported()) return;
       try {
@@ -187,6 +205,21 @@
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('scroll', scheduleVirtualUpdate);
+      window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('hashchange', scrollToChapterFromHash);
+      if (virtualRafId !== null) {
+        window.cancelAnimationFrame(virtualRafId);
+        virtualRafId = null;
+      }
+      if (longPressTimer) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+      if (suppressClickResetTimer) {
+        clearTimeout(suppressClickResetTimer);
+        suppressClickResetTimer = null;
+      }
       unsubscribeOffline();
     };
   });
@@ -386,7 +419,7 @@
   }
 
   function formatViews(n: number = 0) {
-    return new Intl.NumberFormat('pt-BR', { notation: 'compact', compactDisplay: 'short' }).format(n);
+    return compactViewsFormatter.format(n);
   }
 
   let isAdult = $derived(data.work.content_rating === 'ADULT_18');
@@ -432,19 +465,223 @@
     return artist;
   });
 
-  let chapters = $derived(
-    (ascending ? [...data.chapters].reverse() : data.chapters).filter((c) => {
-      const term = search.trim().toLowerCase();
-      if (!term) return true;
-      const matchNum = chapterIdentityLabel(c).toLowerCase().includes(term);
-      const matchTitle = (c.title || '').toLowerCase().includes(term);
-      return matchNum || matchTitle;
-    })
-  );
+  type ChapterViewModel = {
+    chapter: any;
+    id: string;
+    presentationLabel: string;
+    identityLabelLower: string;
+    trimmedTitle: string;
+    titleLower: string;
+    showSubTitle: boolean;
+    href: string | null;
+    rawViews: number;
+    formattedViews: string;
+    publishedAt: string | null;
+    formattedDate: string | null;
+    isNew: boolean;
+  };
 
-  let visibleLimit = $state(150);
-  let visibleChapters = $derived(
-    search.trim() ? chapters : chapters.slice(0, visibleLimit)
+  let allChapterViewModels = $derived.by((): ChapterViewModel[] => {
+    const source = data.chapters || [];
+    const workSlug = data.work?.slug;
+    const nowMs = Date.now();
+    return source.map((chapter: any) => {
+      const presentationLabel = chapterPresentationLabel(chapter);
+      const trimmedTitle = String(chapter.title ?? '').trim();
+      const showSubTitle = Boolean(
+        trimmedTitle &&
+          trimmedTitle.toLocaleLowerCase('pt-BR') !== `capítulo ${presentationLabel}`.toLocaleLowerCase('pt-BR')
+      );
+      const rawViews = chapter.views_total ?? 0;
+      const publishedAt = chapter.published_at || null;
+      const publishedMs = publishedAt ? new Date(publishedAt).getTime() : NaN;
+      const isNew = Number.isFinite(publishedMs) && nowMs - publishedMs < NEW_CHAPTER_WINDOW_MS;
+
+      return {
+        chapter,
+        id: chapter.id,
+        presentationLabel,
+        identityLabelLower: chapterIdentityLabel(chapter).toLowerCase(),
+        trimmedTitle,
+        titleLower: trimmedTitle.toLowerCase(),
+        showSubTitle,
+        href: chapterReaderHref(chapter, '', workSlug) || null,
+        rawViews,
+        formattedViews: compactViewsFormatter.format(rawViews),
+        publishedAt,
+        formattedDate: publishedAt ? date(publishedAt) : null,
+        isNew
+      };
+    });
+  });
+
+  let chapterViewModels = $derived.by((): ChapterViewModel[] => {
+    const ordered = ascending ? [...allChapterViewModels].reverse() : allChapterViewModels;
+    const term = search.trim().toLowerCase();
+    if (!term) return ordered;
+    return ordered.filter(
+      (vm) => vm.identityLabelLower.includes(term) || vm.titleLower.includes(term)
+    );
+  });
+
+  let chaptersListEl = $state<HTMLDivElement | null>(null);
+  let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+  let measuredRowHeight = $state<number | null>(null);
+
+  let isVirtualized = $derived(chapterViewModels.length > VIRTUALIZE_THRESHOLD);
+  let defaultRowHeight = $derived(viewportWidth <= 768 ? MOBILE_ROW_HEIGHT : DESKTOP_ROW_HEIGHT);
+  let rowHeight = $derived(measuredRowHeight ?? defaultRowHeight);
+  let rowPitch = $derived(rowHeight + VIRTUAL_ROW_GAP);
+
+  let visibleStartIndex = $state(0);
+  let visibleEndIndex = $state(VIRTUALIZE_THRESHOLD);
+  let virtualRafId: number | null = null;
+
+  function computeVirtualRange() {
+    const total = chapterViewModels.length;
+    if (!isVirtualized || total === 0) {
+      if (visibleStartIndex !== 0) visibleStartIndex = 0;
+      if (visibleEndIndex !== total) visibleEndIndex = total;
+      return;
+    }
+    if (!chaptersListEl || typeof window === 'undefined') {
+      const initialEnd = Math.min(total, VIRTUALIZE_THRESHOLD);
+      if (visibleStartIndex !== 0) visibleStartIndex = 0;
+      if (visibleEndIndex !== initialEnd) visibleEndIndex = initialEnd;
+      return;
+    }
+
+    const rect = chaptersListEl.getBoundingClientRect();
+    const viewportH = window.innerHeight || 800;
+    const pitch = rowPitch;
+
+    const rawStart = Math.floor(Math.max(0, -rect.top) / pitch);
+    const rawEnd = Math.ceil(Math.max(0, viewportH - rect.top) / pitch);
+
+    const clampedMaxStart = Math.max(0, total - VIRTUAL_OVERSCAN);
+    const nextStart = Math.max(0, Math.min(clampedMaxStart, rawStart - VIRTUAL_OVERSCAN));
+    const minInitialWindow = rawStart === 0 ? Math.min(total, 24) : 0;
+    const nextEnd = Math.max(
+      Math.min(total, nextStart + 1),
+      Math.min(total, Math.max(rawEnd + VIRTUAL_OVERSCAN, minInitialWindow))
+    );
+
+    if (nextStart !== visibleStartIndex) visibleStartIndex = nextStart;
+    if (nextEnd !== visibleEndIndex) visibleEndIndex = nextEnd;
+  }
+
+  function scheduleVirtualUpdate() {
+    if (typeof window === 'undefined') return;
+    if (virtualRafId !== null) return;
+    virtualRafId = window.requestAnimationFrame(() => {
+      virtualRafId = null;
+      computeVirtualRange();
+    });
+  }
+
+  function handleWindowResize() {
+    if (typeof window !== 'undefined') {
+      viewportWidth = window.innerWidth;
+    }
+    scheduleVirtualUpdate();
+  }
+
+  function scrollToChapterIndex(index: number, behavior: 'smooth' | 'auto' | 'instant' = 'smooth') {
+    if (index < 0 || index >= chapterViewModels.length || typeof window === 'undefined') return;
+    const targetVm = chapterViewModels[index];
+    if (isVirtualized && chaptersListEl) {
+      const total = chapterViewModels.length;
+      const preStart = Math.max(
+        0,
+        Math.min(Math.max(0, total - VIRTUAL_OVERSCAN), index - VIRTUAL_OVERSCAN)
+      );
+      const preEnd = Math.min(total, Math.max(preStart + 1, index + VIRTUAL_OVERSCAN + 1));
+      visibleStartIndex = preStart;
+      visibleEndIndex = preEnd;
+
+      const listTop = window.scrollY + chaptersListEl.getBoundingClientRect().top;
+      const viewportOffset = Math.max(80, Math.round((window.innerHeight - rowHeight) * 0.35));
+      const targetY = Math.max(0, listTop + index * rowPitch - viewportOffset);
+      window.scrollTo({ top: targetY, behavior });
+      scheduleVirtualUpdate();
+      return;
+    }
+
+    const rowEl = chaptersListEl?.querySelector<HTMLElement>(
+      `[data-chapter-id="${CSS.escape(targetVm.id)}"]`
+    );
+    rowEl?.scrollIntoView({ behavior, block: 'center' });
+  }
+
+  function scrollToChapterFromHash() {
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    const hash = window.location.hash.slice(1).trim();
+    if (!hash) return;
+    let idx = -1;
+    if (hash.startsWith('chapter-')) {
+      const id = decodeURIComponent(hash.slice('chapter-'.length));
+      idx = chapterViewModels.findIndex((vm) => vm.id === id);
+    } else if (hash.startsWith('cap-')) {
+      const label = decodeURIComponent(hash.slice('cap-'.length)).toLowerCase();
+      idx = chapterViewModels.findIndex(
+        (vm) => vm.identityLabelLower === label || vm.presentationLabel.toLowerCase() === label
+      );
+    }
+    if (idx >= 0) {
+      requestAnimationFrame(() => scrollToChapterIndex(idx, 'auto'));
+    }
+  }
+
+  $effect(() => {
+    void chapterViewModels;
+    void isVirtualized;
+    void chaptersListEl;
+    void rowPitch;
+    untrack(() => {
+      computeVirtualRange();
+    });
+  });
+
+  $effect(() => {
+    const el = chaptersListEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (typeof window !== 'undefined') {
+        viewportWidth = window.innerWidth;
+      }
+      if (isVirtualized) {
+        const firstCard = el.querySelector<HTMLElement>('.chapter-card');
+        if (firstCard) {
+          const h = Math.round(firstCard.getBoundingClientRect().height);
+          if (h > 0 && h !== measuredRowHeight) {
+            measuredRowHeight = h;
+          }
+        }
+      } else if (measuredRowHeight !== null) {
+        measuredRowHeight = null;
+      }
+      scheduleVirtualUpdate();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  let effectiveStartIndex = $derived(
+    isVirtualized ? Math.min(visibleStartIndex, Math.max(0, chapterViewModels.length - 1)) : 0
+  );
+  let effectiveEndIndex = $derived(
+    isVirtualized
+      ? Math.max(effectiveStartIndex, Math.min(visibleEndIndex, chapterViewModels.length))
+      : chapterViewModels.length
+  );
+  let renderedChapterViewModels = $derived(
+    isVirtualized
+      ? chapterViewModels.slice(effectiveStartIndex, effectiveEndIndex)
+      : chapterViewModels
+  );
+  let virtualPaddingTop = $derived(isVirtualized ? effectiveStartIndex * rowPitch : 0);
+  let virtualPaddingBottom = $derived(
+    isVirtualized ? (chapterViewModels.length - effectiveEndIndex) * rowPitch : 0
   );
 
   // Reactive local progress synced with SSR data so manual read/unread updates immediately without F5
@@ -510,6 +747,7 @@
   let selectionBusy = $state(false);
 
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  let suppressClickResetTimer: ReturnType<typeof setTimeout> | null = null;
   let longPressStartPos: { x: number; y: number } | null = null;
   let suppressNextChapterClick = false;
 
@@ -533,15 +771,15 @@
   }
 
   function selectContiguousRange(targetId: string) {
-    const list = chapters;
-    const anchorId = lastSelectedAnchorId || list.find((c: any) => selectedChapterIds.has(c.id))?.id;
+    const list = chapterViewModels;
+    const anchorId = lastSelectedAnchorId || list.find((vm) => selectedChapterIds.has(vm.id))?.id;
     if (!anchorId) {
       selectedChapterIds.add(targetId);
       lastSelectedAnchorId = targetId;
       return;
     }
-    const idxA = list.findIndex((c: any) => c.id === anchorId);
-    const idxB = list.findIndex((c: any) => c.id === targetId);
+    const idxA = list.findIndex((vm) => vm.id === anchorId);
+    const idxB = list.findIndex((vm) => vm.id === targetId);
     if (idxA === -1 || idxB === -1) {
       selectedChapterIds.add(targetId);
       lastSelectedAnchorId = targetId;
@@ -556,29 +794,32 @@
 
   function selectRangeBetweenSelected() {
     if (selectedChapterIds.size < 2) return;
-    const indices = chapters
-      .map((c: any, idx: number) => (selectedChapterIds.has(c.id) ? idx : -1))
-      .filter((idx: number) => idx >= 0);
-    if (indices.length < 2) return;
-    const min = Math.min(...indices);
-    const max = Math.max(...indices);
+    let min = -1;
+    let max = -1;
+    for (let i = 0; i < chapterViewModels.length; i++) {
+      if (selectedChapterIds.has(chapterViewModels[i].id)) {
+        if (min === -1) min = i;
+        max = i;
+      }
+    }
+    if (min === -1 || max <= min) return;
     for (let i = min; i <= max; i++) {
-      selectedChapterIds.add(chapters[i].id);
+      selectedChapterIds.add(chapterViewModels[i].id);
     }
   }
 
   function selectAllChapters() {
-    for (const c of chapters) {
-      selectedChapterIds.add(c.id);
+    for (const vm of chapterViewModels) {
+      selectedChapterIds.add(vm.id);
     }
   }
 
   function selectUnreadChapters() {
     selectedChapterIds.clear();
     manualSelectionActive = true;
-    for (const c of chapters) {
-      if (!readChapterIds.has(c.id)) {
-        selectedChapterIds.add(c.id);
+    for (const vm of chapterViewModels) {
+      if (!readChapterIds.has(vm.id)) {
+        selectedChapterIds.add(vm.id);
       }
     }
   }
@@ -597,15 +838,21 @@
     }
   }
 
-  function handleChapterPointerDown(chapter: any, e: PointerEvent) {
+  function handleListPointerDown(e: PointerEvent) {
     if (e.pointerType !== 'touch') return;
+    const target = e.target as HTMLElement | null;
+    if (!target || target.closest('.chapter-actions-col, .chapter-select-box')) return;
+    const card = target.closest<HTMLElement>('[data-chapter-id]');
+    const chapterId = card?.dataset.chapterId;
+    if (!chapterId) return;
+
     if (longPressTimer) clearTimeout(longPressTimer);
     longPressStartPos = { x: e.clientX, y: e.clientY };
     longPressTimer = setTimeout(() => {
       longPressTimer = null;
       suppressNextChapterClick = true;
       manualSelectionActive = true;
-      toggleChapterSelection(chapter.id);
+      toggleChapterSelection(chapterId);
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         try {
           navigator.vibrate(12);
@@ -616,7 +863,7 @@
     }, 450);
   }
 
-  function handleChapterPointerMove(e: PointerEvent) {
+  function handleListPointerMove(e: PointerEvent) {
     if (!longPressTimer || !longPressStartPos) return;
     const dist = Math.hypot(e.clientX - longPressStartPos.x, e.clientY - longPressStartPos.y);
     if (dist > 8) {
@@ -626,12 +873,19 @@
     }
   }
 
-  function handleChapterPointerEnd() {
+  function handleListPointerEnd() {
     if (longPressTimer) {
       clearTimeout(longPressTimer);
       longPressTimer = null;
     }
     longPressStartPos = null;
+    if (suppressNextChapterClick) {
+      if (suppressClickResetTimer) clearTimeout(suppressClickResetTimer);
+      suppressClickResetTimer = setTimeout(() => {
+        suppressClickResetTimer = null;
+        suppressNextChapterClick = false;
+      }, 150);
+    }
   }
 
   function handleChapterCardClick(chapter: any, e: MouseEvent) {
@@ -885,7 +1139,7 @@
   <div class="backdrop-gradient"></div>
 </div>
 
-<main class="container work-page-root spacer-bottom">
+<div class="container work-page-root spacer-bottom">
   <!-- Breadcrumb Navigation -->
   <nav class="work-breadcrumb" aria-label="Navegação estrutural">
     <a href="/catalogo">Catálogo</a>
@@ -1286,7 +1540,7 @@
         <div class="chapters-title-wrap">
           <h2 id="chapters-heading" class="chapters-title">Capítulos</h2>
           <p class="chapters-subtitle">
-            {chapters.length} disponíveis · Atualizado em {date(data.work.updated_at)}
+            {chapterViewModels.length} disponíveis · Atualizado em {date(data.work.updated_at)}
           </p>
         </div>
         {#if resumeHref}
@@ -1388,25 +1642,31 @@
       {/if}
 
       <!-- Chapter Cards List -->
-      <div class="chapter-list-wrap" role="list" aria-live="polite">
-        {#each visibleChapters as chapter (chapter.id)}
-          {@const isRead = readChapterIds.has(chapter.id)}
-          {@const isSelected = selectedChapterIds.has(chapter.id)}
-          {@const isNew = chapter.published_at && Date.now() - new Date(chapter.published_at).getTime() < 7 * 24 * 60 * 60 * 1000}
-          {@const isDownloaded = downloadedChapterIds.has(chapter.id)}
-          {@const downloadProgress = downloadingChapterIds[chapter.id]}
-
-          {@const chapterHref = chapterReaderHref(chapter, '', data.work?.slug)}
+      <div
+        bind:this={chaptersListEl}
+        class="chapter-list-wrap"
+        class:is-virtualized={isVirtualized}
+        style:padding-top={isVirtualized ? `${virtualPaddingTop}px` : undefined}
+        style:padding-bottom={isVirtualized ? `${virtualPaddingBottom}px` : undefined}
+        role="list"
+        aria-live="polite"
+        onpointerdown={handleListPointerDown}
+        onpointermove={handleListPointerMove}
+        onpointerup={handleListPointerEnd}
+        onpointercancel={handleListPointerEnd}
+      >
+        {#each renderedChapterViewModels as vm (vm.id)}
+          {@const isRead = readChapterIds.has(vm.id)}
+          {@const isSelected = selectedChapterIds.has(vm.id)}
+          {@const isDownloaded = downloadedChapterIds.has(vm.id)}
+          {@const downloadProgress = downloadingChapterIds[vm.id]}
 
           <div
             class="chapter-card"
+            data-chapter-id={vm.id}
             role="listitem"
             class:is-read={isRead}
             class:is-selected={isSelected}
-            onpointerdown={(e) => handleChapterPointerDown(chapter, e)}
-            onpointermove={handleChapterPointerMove}
-            onpointerup={handleChapterPointerEnd}
-            onpointercancel={handleChapterPointerEnd}
           >
             {#if selectionMode}
               <button
@@ -1415,10 +1675,10 @@
                 class:checked={isSelected}
                 onclick={(e) => {
                   e.stopPropagation();
-                  if (e.shiftKey) selectContiguousRange(chapter.id);
-                  else toggleChapterSelection(chapter.id);
+                  if (e.shiftKey) selectContiguousRange(vm.id);
+                  else toggleChapterSelection(vm.id);
                 }}
-                aria-label="Selecionar capítulo {chapterPresentationLabel(chapter)}"
+                aria-label="Selecionar capítulo {vm.presentationLabel}"
                 aria-pressed={isSelected}
               >
                 {#if isSelected}
@@ -1428,20 +1688,20 @@
                 {/if}
               </button>
             {/if}
-            {#if chapterHref}
+            {#if vm.href}
               <a
-                href={chapterHref}
+                href={vm.href}
                 class="chapter-card-link"
-                onclick={(e) => handleChapterCardClick(chapter, e)}
+                onclick={(e) => handleChapterCardClick(vm.chapter, e)}
               >
                 <span class="chapter-number-badge">
-                  {chapterPresentationLabel(chapter)}
+                  {vm.presentationLabel}
                 </span>
 
                 <div class="chapter-info-col">
                   <div class="chapter-name-line">
-                    <span class="chapter-label">Capítulo {chapterPresentationLabel(chapter)}</span>
-                    {#if isNew}
+                    <span class="chapter-label">Capítulo {vm.presentationLabel}</span>
+                    {#if vm.isNew}
                       <span class="badge-new-pill">Novo</span>
                     {/if}
                     {#if isRead}
@@ -1449,21 +1709,21 @@
                     {/if}
                   </div>
 
-                  {#if chapter.title && chapter.title.trim() && chapter.title.trim().toLocaleLowerCase('pt-BR') !== `capítulo ${chapterPresentationLabel(chapter)}`.toLocaleLowerCase('pt-BR')}
-                    <span class="chapter-sub-title">{chapter.title}</span>
+                  {#if vm.showSubTitle}
+                    <span class="chapter-sub-title">{vm.trimmedTitle}</span>
                   {/if}
 
                   <!-- Restored Chapter Views & Date Meta Line -->
                   <div class="chapter-card-meta">
-                    <span class="chapter-meta-views" title="{(chapter.views_total ?? 0)} visualizações">
+                    <span class="chapter-meta-views" title="{vm.rawViews} visualizações">
                       <Eye size={12} />
-                      <span>{formatViews(chapter.views_total ?? 0)}</span>
+                      <span>{vm.formattedViews}</span>
                     </span>
-                    {#if chapter.published_at}
+                    {#if vm.publishedAt && vm.formattedDate}
                       <span class="meta-dot" aria-hidden="true">·</span>
-                      <time class="chapter-meta-date" datetime={chapter.published_at}>
+                      <time class="chapter-meta-date" datetime={vm.publishedAt}>
                         <Calendar size={12} />
-                        <span>{date(chapter.published_at)}</span>
+                        <span>{vm.formattedDate}</span>
                       </time>
                     {/if}
                   </div>
@@ -1472,11 +1732,11 @@
             {:else}
               <div class="chapter-card-link is-disabled" aria-disabled="true">
                 <span class="chapter-number-badge">
-                  {chapterPresentationLabel(chapter)}
+                  {vm.presentationLabel}
                 </span>
                 <div class="chapter-info-col">
                   <div class="chapter-name-line">
-                    <span class="chapter-label">Capítulo {chapterPresentationLabel(chapter)}</span>
+                    <span class="chapter-label">Capítulo {vm.presentationLabel}</span>
                   </div>
                 </div>
               </div>
@@ -1492,12 +1752,12 @@
                 onclick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  void applyManualReadState([chapter.id], !isRead);
+                  void applyManualReadState([vm.id], !isRead);
                 }}
                 title={isRead ? 'Marcar como não lido' : 'Marcar como lido'}
                 aria-label={isRead
-                  ? `Marcar capítulo ${chapterPresentationLabel(chapter)} como não lido`
-                  : `Marcar capítulo ${chapterPresentationLabel(chapter)} como lido`}
+                  ? `Marcar capítulo ${vm.presentationLabel} como não lido`
+                  : `Marcar capítulo ${vm.presentationLabel} como lido`}
               >
                 {#if isRead}
                   <EyeOff size={15} />
@@ -1512,17 +1772,17 @@
                 class="btn-chapter-download"
                 class:is-downloaded={isDownloaded}
                 class:is-downloading={downloadProgress !== undefined}
-                onclick={(e) => handleToggleDownload(chapter, e)}
+                onclick={(e) => handleToggleDownload(vm.chapter, e)}
                 title={downloadProgress !== undefined
                   ? `Cancelar download (${downloadProgress}%)`
                   : isDownloaded
                     ? 'Remover do armazenamento offline'
                     : 'Baixar para ler offline'}
                 aria-label={downloadProgress !== undefined
-                  ? `Cancelar download do capítulo ${chapterPresentationLabel(chapter)} (${downloadProgress}%)`
+                  ? `Cancelar download do capítulo ${vm.presentationLabel} (${downloadProgress}%)`
                   : isDownloaded
-                    ? `Remover capítulo ${chapterPresentationLabel(chapter)} do armazenamento offline`
-                    : `Baixar capítulo ${chapterPresentationLabel(chapter)} para ler offline`}
+                    ? `Remover capítulo ${vm.presentationLabel} do armazenamento offline`
+                    : `Baixar capítulo ${vm.presentationLabel} para ler offline`}
               >
                 {#if downloadProgress !== undefined}
                   <span class="download-active-wrap">
@@ -1537,11 +1797,11 @@
                 {/if}
               </button>
 
-              {#if chapterHref}
+              {#if vm.href}
                 <a
-                  href={chapterHref}
+                  href={vm.href}
                   class="btn-chapter-read-icon"
-                  aria-label="Ler capítulo {chapterPresentationLabel(chapter)}"
+                  aria-label="Ler capítulo {vm.presentationLabel}"
                 >
                   <BookOpen size={17} />
                 </a>
@@ -1554,26 +1814,7 @@
           </div>
         {/each}
 
-        {#if !search.trim() && chapters.length > visibleLimit}
-          <div class="chapter-pagination-actions">
-            <button
-              type="button"
-              class="btn-load-more"
-              onclick={() => (visibleLimit += 150)}
-            >
-              Carregar mais ({chapters.length - visibleLimit} restantes)
-            </button>
-            <button
-              type="button"
-              class="btn-show-all"
-              onclick={() => (visibleLimit = chapters.length)}
-            >
-              Mostrar todos os {chapters.length}
-            </button>
-          </div>
-        {/if}
-
-        {#if !chapters.length}
+        {#if !chapterViewModels.length}
           <div class="chapter-empty-state">
             <BookOpen size={36} class="empty-icon" />
             <p>{search ? `Nenhum capítulo encontrado para “${search}”.` : 'Nenhum capítulo disponível no momento.'}</p>
@@ -1652,7 +1893,7 @@
       </div>
     </div>
   {/if}
-</main>
+</div>
 
 <style>
   /* Ambient Cinematic Backdrop */
@@ -2135,7 +2376,7 @@
     color: rgba(226, 232, 240, 0.55);
   }
 
-  /* Single Unified Editorial Panel (True 2x2 Symmetric Grid on Desktop) */
+  /* Single Unified Editorial Panel (True 2x2 Grid on Desktop, independent row 2 alignment) */
   .specs-unified-panel {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2147,10 +2388,10 @@
     backdrop-filter: blur(10px);
     width: 100%;
     box-sizing: border-box;
-    align-items: stretch;
+    align-items: start;
   }
 
-  /* Subpanel: Defined internal identity with symmetric equal height on rows */
+  /* Subpanel: Defined internal identity; row 2 panels expand independently */
   .specs-subpanel {
     display: flex;
     flex-direction: column;
@@ -2160,7 +2401,7 @@
     padding: 20px 22px;
     min-width: 0;
     min-height: 0;
-    height: 100%;
+    height: auto;
     box-sizing: border-box;
     transition: border-color 0.2s ease, background 0.2s ease;
   }
@@ -2173,21 +2414,27 @@
   #subpanel-info {
     grid-column: 1;
     grid-row: 1;
+    align-self: stretch;
+    height: 100%;
   }
 
   #subpanel-credits {
     grid-column: 2;
     grid-row: 1;
+    align-self: stretch;
+    height: 100%;
   }
 
   #subpanel-genres {
     grid-column: 1;
     grid-row: 2;
+    align-self: start;
   }
 
   #subpanel-aliases {
     grid-column: 2;
     grid-row: 2;
+    align-self: start;
   }
 
   .subpanel-header {
@@ -2708,7 +2955,7 @@
     border-radius: 8px;
     color: rgba(226, 232, 240, 0.65);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
     box-sizing: border-box;
   }
 
@@ -2731,12 +2978,11 @@
     bottom: 20px;
     z-index: 60;
     width: min(780px, calc(100vw - 24px));
-    background: rgba(13, 15, 28, 0.96);
+    background: rgba(13, 15, 28, 0.97);
     border: 1px solid rgba(167, 139, 250, 0.45);
     border-radius: 16px;
     padding: 12px 14px;
     box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
-    backdrop-filter: blur(14px);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -2785,10 +3031,7 @@
     font-size: 0.8rem;
     font-weight: 700;
     cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .btn-sel-action:hover:not(:disabled) {
+    transition: background-color 0.12s ease, border-color 0.12s ease;
     background: rgba(167, 139, 250, 0.28);
   }
 
@@ -2846,6 +3089,7 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    box-sizing: border-box;
   }
 
   .chapter-card {
@@ -2854,16 +3098,24 @@
     align-items: center;
     justify-content: space-between;
     padding: 8px 14px;
+    box-sizing: border-box;
+    contain: layout style paint;
     background: rgba(14, 16, 26, 0.6);
     border: 1px solid rgba(181, 154, 245, 0.1);
     border-radius: 12px;
-    transition: all 0.15s ease;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .chapter-list-wrap.is-virtualized .chapter-card {
+    height: 74px;
+    min-height: 74px;
+    max-height: 74px;
+    overflow: hidden;
   }
 
   .chapter-card:hover {
     background: rgba(22, 25, 40, 0.8);
     border-color: rgba(167, 139, 250, 0.25);
-    transform: translateX(2px);
   }
 
   .chapter-card.is-read {
@@ -2882,6 +3134,7 @@
 
   .chapter-number-badge {
     min-width: 44px;
+    max-width: 112px;
     height: 34px;
     display: inline-flex;
     align-items: center;
@@ -2893,6 +3146,9 @@
     border-radius: 8px;
     padding: 0 8px;
     flex-shrink: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .chapter-info-col {
@@ -2906,13 +3162,18 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
 
   .chapter-label {
     font-size: 0.92rem;
     font-weight: 600;
     color: #f1f5f9;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   .badge-new-pill {
@@ -2925,6 +3186,7 @@
     border-radius: 999px;
     text-transform: uppercase;
     letter-spacing: 0.04em;
+    flex-shrink: 0;
   }
 
   .badge-read-pill {
@@ -2938,6 +3200,7 @@
     border: 1px solid rgba(52, 211, 153, 0.35);
     padding: 1px 6px;
     border-radius: 999px;
+    flex-shrink: 0;
   }
 
   .chapter-sub-title {
@@ -2963,6 +3226,8 @@
     font-size: 0.74rem;
     color: rgba(226, 232, 240, 0.55);
     margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
   }
 
   .chapter-meta-views {
@@ -2996,7 +3261,7 @@
     border-radius: 8px;
     color: rgba(226, 232, 240, 0.6);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
     box-sizing: border-box;
   }
 
@@ -3064,48 +3329,12 @@
     border-radius: 8px;
     color: #c4b5fd;
     text-decoration: none;
-    transition: all 0.15s;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
   }
 
   .btn-chapter-read-icon:hover {
     background: rgba(167, 139, 250, 0.25);
     color: #ffffff;
-  }
-
-  .chapter-pagination-actions {
-    display: flex;
-    gap: 10px;
-    margin-top: 14px;
-  }
-
-  .btn-load-more {
-    flex: 1;
-    min-height: 44px;
-    background: rgba(167, 139, 250, 0.12);
-    border: 1px solid rgba(167, 139, 250, 0.25);
-    border-radius: 10px;
-    color: #e2e8f0;
-    font-size: 0.88rem;
-    font-weight: 700;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .btn-load-more:hover {
-    background: rgba(167, 139, 250, 0.22);
-    color: #ffffff;
-  }
-
-  .btn-show-all {
-    min-height: 44px;
-    padding: 0 18px;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(181, 154, 245, 0.14);
-    border-radius: 10px;
-    color: rgba(226, 232, 240, 0.7);
-    font-size: 0.85rem;
-    font-weight: 600;
-    cursor: pointer;
   }
 
   .chapter-empty-state {
@@ -3302,6 +3531,12 @@
 
     .chapter-card {
       padding: 8px 10px;
+    }
+
+    .chapter-list-wrap.is-virtualized .chapter-card {
+      height: 76px;
+      min-height: 76px;
+      max-height: 76px;
     }
   }
 

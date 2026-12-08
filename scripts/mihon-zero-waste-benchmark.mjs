@@ -60,7 +60,7 @@ async function getActiveDeploymentInfo() {
       };
     }
   } catch (err) {
-    console.warn('[DEPLOYMENT_LOOKUP_WARN]', err?.message);
+    console.warn('[DEPLOYMENT_LOOKUP_WARN]', (/** @type {{ message?: string }} */ (err))?.message);
   }
   return {
     deploymentId: 'DEPLOYMENT_NOT_VERIFIED',
@@ -71,6 +71,7 @@ async function getActiveDeploymentInfo() {
   };
 }
 
+/** @param {string} query */
 async function queryCloudflareGraphQL(query) {
   const token = getCloudflareToken();
   const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
@@ -88,6 +89,10 @@ async function queryCloudflareGraphQL(query) {
   return data.data;
 }
 
+/**
+ * @param {string} sinceIso
+ * @param {string} [untilIso]
+ */
 async function getCloudflareMetrics(sinceIso, untilIso = new Date().toISOString()) {
   const filterClause = `datetime_geq: "${sinceIso}", datetime_leq: "${untilIso}"`;
   const query = `
@@ -141,6 +146,36 @@ async function getCloudflareMetrics(sinceIso, untilIso = new Date().toISOString(
   return queryCloudflareGraphQL(query);
 }
 
+/**
+ * @typedef {{
+ *   valid: boolean;
+ *   category?: string;
+ *   size?: number;
+ *   imageReceived?: boolean;
+ *   nonEmpty?: boolean;
+ *   format?: string;
+ *   formatRecognized?: boolean;
+ *   sizeConsistent?: boolean;
+ *   etagPresent?: boolean;
+ *   etagUsableAsSha256?: boolean;
+ *   sha256Compared?: boolean;
+ *   sha256Approved?: boolean;
+ *   sha256Unavailable?: boolean;
+ *   sha256Divergent?: boolean;
+ *   sha256Status?: string;
+ *   sha256Valid?: boolean;
+ *   computedSha256?: string;
+ *   errorType?: string;
+ *   reason?: string;
+ * }} BodyValidationResult
+ */
+
+/**
+ * @param {ArrayBuffer | null} buffer
+ * @param {number} status
+ * @param {Headers | null | undefined} headers
+ * @returns {BodyValidationResult}
+ */
 function validateResponseBody(buffer, status, headers) {
   const etag = headers?.get('etag');
   const etagPresent = Boolean(etag);
@@ -299,7 +334,7 @@ function validateResponseBody(buffer, status, headers) {
   let sha256Valid;
 
   // We can ONLY compare SHA-256 for complete 200 responses where ETag is a 64-hex SHA-256
-  if (status === 200 && etagUsableAsSha256) {
+  if (status === 200 && etagUsableAsSha256 && rawTag) {
     sha256Compared = true;
     if (computedSha256.toLowerCase() === rawTag.toLowerCase()) {
       sha256Approved = true;
@@ -355,6 +390,7 @@ function validateResponseBody(buffer, status, headers) {
   };
 }
 
+/** @param {number[]} numbers */
 function computePercentiles(numbers) {
   if (!numbers || numbers.length === 0) return { p50: 0, p95: 0, p99: 0, min: 0, max: 0, avg: 0 };
   const sorted = [...numbers].sort((a, b) => a - b);
@@ -426,7 +462,7 @@ async function main() {
           }
         }
       } catch (err) {
-        console.warn(`    Warning on work ${w.slug}:`, err?.message);
+        console.warn(`    Warning on work ${w.slug}:`, (/** @type {{ message?: string }} */ (err))?.message);
       }
     }
     page++;
@@ -455,9 +491,12 @@ async function main() {
   const distinctImagesSha256ApprovedSet = new Set();
   const distinctImagesSha256UnavailableSet = new Set();
   const distinctImagesSha256DivergentSet = new Set();
+  /** @type {Array<{ url: string; phase: string; method: string; status: number; durationMs: number; error: string; reason: string }>} */
   const errorLog = [];
 
+  /** @type {Array<{ url: string; phase: string; method: string; status: number; durationMs: number; cfCache: string; xMediaCache: string; contentType: string; cacheTag: string; bytes: number; etag: string | null; format?: string; formatRecognized?: boolean; sizeConsistent?: boolean; etagUsableAsSha256?: boolean; sha256Compared?: boolean; sha256Approved?: boolean; sha256Unavailable?: boolean; sha256Divergent?: boolean; sha256Status?: string; sha256Valid?: boolean; error?: string; errorType?: string }>} */
   const results = [];
+  /** @type {number[]} */
   const latencies = [];
   let cacheHits = 0;
   let cacheMisses = 0;
@@ -480,6 +519,12 @@ async function main() {
   };
 
   // Helper for performing requests with timing, cryptographic validation and recording
+  /**
+   * @param {string} url
+   * @param {Record<string, string>} headers
+   * @param {string} phaseName
+   * @param {{ method?: string; headers?: Record<string, string> }} [extraOpts]
+   */
   async function executeRequest(url, headers, phaseName, extraOpts = {}) {
     const method = extraOpts.method || 'GET';
     const mediaId = url.split('/media/')[1]?.split('?')[0];
@@ -519,6 +564,7 @@ async function main() {
       }
 
       let transferredBytes = contentLength;
+      /** @type {BodyValidationResult} */
       let bodyValidation = { valid: true };
 
       if (method !== 'HEAD') {
@@ -534,7 +580,7 @@ async function main() {
             bodyValidation = {
               valid: false,
               errorType: 'BODY_INTEGRITY_FAILURE',
-              reason: `Body stream read error: ${readErr?.message || readErr}`
+              reason: `Body stream read error: ${(/** @type {{ message?: string }} */ (readErr))?.message || readErr}`
             };
           }
         }
@@ -641,7 +687,8 @@ async function main() {
       const duration = Math.round(performance.now() - t0);
       latencies.push(duration);
       cacheMisses++;
-      const isTimeout = err?.name === 'AbortError' || err?.message?.includes('timeout') || err?.message?.includes('aborted');
+      const errObj = /** @type {{ name?: string; message?: string }} */ (err && typeof err === 'object' ? err : {});
+      const isTimeout = errObj?.name === 'AbortError' || errObj?.message?.includes('timeout') || errObj?.message?.includes('aborted');
       const errType = isTimeout ? 'TIMEOUT' : 'UNEXPECTED_HTTP_FAILURE';
       const record = {
         url,
@@ -655,7 +702,7 @@ async function main() {
         cacheTag: '',
         bytes: 0,
         etag: null,
-        error: err?.message || 'Request failed',
+        error: errObj?.message || 'Request failed',
         errorType: errType
       };
       errorLog.push({
@@ -665,7 +712,7 @@ async function main() {
         status: 0,
         durationMs: duration,
         error: errType,
-        reason: err?.message || 'Network / Timeout failure'
+        reason: errObj?.message || 'Network / Timeout failure'
       });
       results.push(record);
       return record;
@@ -723,7 +770,7 @@ async function main() {
     const batch = revalSample.slice(i, i + concurrency);
     await Promise.all(batch.map(item => {
       const prev = results.find(r => r.url === item.url && r.etag);
-      const etag = prev ? prev.etag : '"528f9a9f6d4f937bcae9b81c5ed66dd4a8b3c11a5fccdb19541a643c37357915"';
+      const etag = prev?.etag ?? '"528f9a9f6d4f937bcae9b81c5ed66dd4a8b3c11a5fccdb19541a643c37357915"';
       return executeRequest(item.url, mihonHeaders, 'PHASE_B_REVALIDATION_304', {
         headers: { 'If-None-Match': etag }
       });

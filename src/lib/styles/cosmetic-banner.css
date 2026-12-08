@@ -1,10 +1,24 @@
+:root {
+  --cosmetic-banner-surface-bg: #0d101c;
+  --cosmetic-banner-surface-border: rgba(168, 85, 247, 0.34);
+  --cosmetic-banner-surface-shadow: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 16px rgba(168, 85, 247, 0.14);
+  --cosmetic-banner-mask-gradient: linear-gradient(
+    90deg,
+    rgba(10, 12, 22, 0.62) 0%,
+    rgba(10, 12, 22, 0.38) 58%,
+    rgba(10, 12, 22, 0.24) 100%
+  );
+  --cosmetic-banner-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+
 .cosmetic-banner-backdrop-wrap {
   position: absolute;
   inset: 0;
-  border-radius: 10px;
+  border-radius: inherit;
   overflow: hidden;
   pointer-events: none;
   z-index: 0;
+  background: var(--cosmetic-banner-surface-bg);
 }
 
 .cosmetic-banner-bg {
@@ -18,6 +32,16 @@
   pointer-events: none;
 }
 
+.cosmetic-banner-backdrop-wrap.is-stack-capped .cosmetic-banner-bg {
+  top: 0;
+  right: 0;
+  bottom: auto;
+  left: 0;
+  height: min(100%, 168px);
+  -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 58%, transparent 100%);
+}
+
 .cosmetic-banner-img {
   width: 100%;
   height: 100%;
@@ -29,11 +53,25 @@
 .cosmetic-banner-mask {
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    90deg,
-    rgba(10, 12, 22, 0.54) 0%,
-    rgba(10, 12, 22, 0.30) 58%,
-    rgba(10, 12, 22, 0.20) 100%
-  );
+  background: var(--cosmetic-banner-mask-gradient);
   pointer-events: none;
+  z-index: 1;
+}
+
+.cosmetic-title-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 0.14rem 0.5rem;
+  border-radius: 9999px;
+  background: rgba(223, 194, 141, 0.15);
+  color: #dfc28d;
+  border: 1px solid rgba(223, 194, 141, 0.38);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  flex-shrink: 1;
 }

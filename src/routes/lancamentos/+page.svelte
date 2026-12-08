@@ -200,7 +200,7 @@
             is_adult: (rel as any).isAdult
           })}
           {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
-          {@const sortedChapters = rel.chapters.slice().sort((a, b) => compareChapterIdentity(b, a))}
+          {@const sortedChapters = rel.chapters.slice().sort((a, b) => compareChapterIdentity(b, a)).slice(0, 4)}
           {@const thumbCover = resolveCoverUrl(rel.coverId, rel.workSlug, rel.workId, { size: 'thumb' })}
           <article class="release-row-card">
             <!-- Mini Cover Thumbnail -->
@@ -1057,7 +1057,8 @@
     }
 
     .adult-badge-mini {
-      top: 6px;
+      top: auto;
+      bottom: 6px;
       left: 6px;
       padding: 2px 6px;
       font-size: 9.5px;
@@ -1111,15 +1112,35 @@
     }
 
     .chapter-pills-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.35rem;
       margin-top: 0.25rem;
     }
 
     .chapter-pill {
+      width: 100%;
+      min-width: 0;
+      justify-content: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      box-sizing: border-box;
       min-height: 30px;
-      padding: 0.28rem 0.52rem;
+      padding: 0.28rem 0.45rem;
       font-size: 0.74rem;
       border-radius: 7px;
+    }
+
+    .chapter-pill :global(.pill-dot) {
+      flex-shrink: 0;
+    }
+
+    .chapter-pill .ch-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .pagination-controls {

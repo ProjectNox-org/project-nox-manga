@@ -269,7 +269,9 @@
                   src="/media/{member.avatarId}"
                   alt=""
                   class="avatar-img"
-                  onerror={() => failedAvatars.add(member.avatarId)}
+                  onerror={() => {
+                    if (member.avatarId) failedAvatars.add(member.avatarId);
+                  }}
                 />
               {:else}
                 <div class="avatar-initial">

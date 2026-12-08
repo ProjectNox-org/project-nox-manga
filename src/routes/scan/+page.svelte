@@ -49,9 +49,8 @@
   import PipelineTab from './components/PipelineTab.svelte';
   import PipelineStageView from './components/PipelineStageView.svelte';
   import TasksTab from './components/TasksTab.svelte';
-  import WikiTab from './components/WikiTab.svelte';
-  import GlossaryTab from './components/GlossaryTab.svelte';
-  import ReferencesTab from './components/ReferencesTab.svelte';
+  import KnowledgeHubTab from './components/KnowledgeHubTab.svelte';
+  import SourcesTab from './components/SourcesTab.svelte';
   import SettingsTab from './components/SettingsTab.svelte';
   import AnalyticsTab from './components/AnalyticsTab.svelte';
   import CalendarTab from './components/CalendarTab.svelte';
@@ -59,7 +58,6 @@
   import ChatTab from './components/ChatTab.svelte';
   import InboxTab from './components/InboxTab.svelte';
   import QCTab from './components/QCTab.svelte';
-  import AcademiaTab from './components/AcademiaTab.svelte';
   import WorkloadTab from './components/WorkloadTab.svelte';
   import WorkspaceCommandPalette from './components/WorkspaceCommandPalette.svelte';
   import ScanSidebar from './components/ScanSidebar.svelte';
@@ -118,10 +116,14 @@
   function triggerModuleLoadForTab(tab: string) {
     if (tab === 'recrutamento' || tab === 'candidaturas' || tab === 'positions') {
       if (!dynamicModuleData.recruitment) ensureModuleLoaded('recruitment');
-    } else if (tab === 'wiki' || tab === 'glossario' || tab === 'referencias') {
-      if (!(data.wikiPages?.length || data.glossary?.length || data.references?.length)) ensureModuleLoaded('knowledge');
-    } else if (tab === 'tutoriais') {
-      if (!data.tutorials || data.tutorials.length === 0) ensureModuleLoaded('academy');
+    } else if (tab === 'conhecimento' || tab === 'wiki' || tab === 'glossario' || tab === 'tutoriais') {
+      if (!dynamicModuleData.conhecimento && !(data.wikiPages?.length && data.tutorials?.length)) {
+        ensureModuleLoaded('conhecimento');
+      }
+    } else if (tab === 'fontes' || tab === 'referencias') {
+      if (!dynamicModuleData.fontes && !(data.references?.length)) {
+        ensureModuleLoaded('fontes');
+      }
     } else if (tab === 'activity') {
       if (!data.activity || data.activity.length === 0) ensureModuleLoaded('activity');
     } else if (tab === 'staff_notes') {
@@ -141,7 +143,9 @@
     } else if (tab === 'minha_fila' || tab === 'pipeline' || tab === 'qc_leitor' || tab === 'pre_aprovado' || tab === 'publicado') {
       if (!data.workOverrides || data.workOverrides.length === 0) ensureModuleLoaded('queue_metadata');
       if (!data.productionFiles || data.productionFiles.length === 0) ensureModuleLoaded('pipeline_files');
-      if (tab === 'pipeline' && (!data.references || data.references.length === 0)) ensureModuleLoaded('knowledge');
+      if (tab === 'pipeline' && (!data.references || data.references.length === 0) && !dynamicModuleData.fontes && !dynamicModuleData.knowledge) {
+        ensureModuleLoaded('fontes');
+      }
     } else if (tab === 'capitulo') {
       ensureModuleLoaded('pipeline_files');
     } else if (tab === 'inbox') {
@@ -164,11 +168,12 @@
   let applications = $derived(dynamicModuleData.recruitment?.applications || data.applications || []);
   let applicationAnswers = $derived(dynamicModuleData.recruitment?.applicationAnswers || data.applicationAnswers || []);
 
-  let wikiPages = $derived(dynamicModuleData.knowledge?.wikiPages || data.wikiPages || []);
-  let glossary = $derived(dynamicModuleData.knowledge?.glossary || data.glossary || []);
-  let references = $derived(dynamicModuleData.knowledge?.references || data.references || []);
+  let wikiPages = $derived(dynamicModuleData.conhecimento?.wikiPages || dynamicModuleData.knowledge?.wikiPages || data.wikiPages || []);
+  let glossary = $derived(dynamicModuleData.conhecimento?.glossary || dynamicModuleData.knowledge?.glossary || data.glossary || []);
+  let references = $derived(dynamicModuleData.fontes?.references || dynamicModuleData.knowledge?.references || data.references || []);
 
-  let tutorials = $derived(dynamicModuleData.academy?.tutorials || data.tutorials || []);
+  let tutorials = $derived(dynamicModuleData.conhecimento?.tutorials || dynamicModuleData.academy?.tutorials || data.tutorials || []);
+  let knowledgeAttachments = $derived(dynamicModuleData.conhecimento?.attachments || dynamicModuleData.academy?.attachments || data.attachments || []);
   let activity = $derived(dynamicModuleData.activity?.activity || data.activity || []);
   let staffNotes = $derived(dynamicModuleData.staff_notes?.staffNotes || data.staffNotes || []);
   let integrations = $derived(dynamicModuleData.settings?.integrations || data.integrations || []);
@@ -176,23 +181,30 @@
   let projectRequests = $derived(dynamicModuleData.obras_metadata?.projectRequests || data.projectRequests || []);
   let invites = $derived(dynamicModuleData.team_invites?.invites || data.invites || []);
   let muralPosts = $derived(dynamicModuleData.mural?.posts || data.muralPosts || []);
-  let workOverrides = $derived(dynamicModuleData.queue_metadata?.workOverrides || data.workOverrides || []);
-  let creditSnapshots = $derived(dynamicModuleData.queue_metadata?.creditSnapshots || data.creditSnapshots || []);
+  let isMuralPrivileged = $derived(Boolean(dynamicModuleData.mural?.isMuralPrivileged ?? data.isMuralPrivileged));
   let productionFiles = $derived(dynamicModuleData.pipeline_files?.productionFiles ?? data.productionFiles ?? []);
   let chapterNotes = $derived(dynamicModuleData.pipeline_files?.chapterNotes ?? data.chapterNotes ?? []);
   let qcIssues = $derived(dynamicModuleData.pipeline_files?.qcIssues ?? data.qcIssues ?? []);
   let localReadNotifIds = $state<Record<string, boolean>>({});
   let allReadTimestamp = $state<number>(0);
+  let localClearedNotifIds = $state<Record<string, boolean>>({});
+  let clearAllBeforeTimestamp = $state<number>(0);
+  let clearReadBeforeTimestamp = $state<number>(0);
+  let clearUnreadBeforeTimestamp = $state<number>(0);
   let notifications = $derived.by(() => {
     const base = dynamicModuleData.inbox?.notifications ?? data.notifications ?? [];
-    return base.map((n: any) => {
-      if (!n) return n;
-      const markedByTime = allReadTimestamp > 0 && new Date(n.created_at || 0).getTime() <= allReadTimestamp;
-      if (n.is_read || localReadNotifIds[n.id] || markedByTime) {
-        return { ...n, is_read: true };
-      }
-      return n;
-    });
+    const list: any[] = [];
+    for (const n of base) {
+      if (!n) continue;
+      if (localClearedNotifIds[n.id]) continue;
+      const createdMs = new Date(n.created_at || 0).getTime() || 0;
+      if (clearAllBeforeTimestamp > 0 && createdMs <= clearAllBeforeTimestamp) continue;
+      const isReadEffective = Boolean(n.is_read || localReadNotifIds[n.id] || (allReadTimestamp > 0 && createdMs <= allReadTimestamp));
+      if (isReadEffective && clearReadBeforeTimestamp > 0 && createdMs <= clearReadBeforeTimestamp) continue;
+      if (!isReadEffective && clearUnreadBeforeTimestamp > 0 && createdMs <= clearUnreadBeforeTimestamp) continue;
+      list.push(isReadEffective ? { ...n, is_read: true } : n);
+    }
+    return list;
   });
   let unreadNotificationsCountOverride = $state<number | null>(null);
   let unreadNotificationsCount = $derived(
@@ -202,6 +214,7 @@
       data.unreadNotificationsCount ??
       notifications.filter((n: any) => !n.is_read).length
   );
+  let readNotificationsCount = $derived(notifications.filter((n: any) => n.is_read).length);
 
   function applyLocalNotificationsRead(target: string, unreadCount?: number) {
     if (target === 'ALL') {
@@ -221,9 +234,37 @@
     }
   }
 
+  function applyLocalNotificationsCleared(
+    mode: 'one' | 'read' | 'unread' | 'all',
+    notificationId?: string | null,
+    unreadCount?: number
+  ) {
+    const nowMs = Date.now();
+    if (mode === 'one' && notificationId) {
+      localClearedNotifIds = { ...localClearedNotifIds, [notificationId]: true };
+    } else if (mode === 'read') {
+      clearReadBeforeTimestamp = nowMs;
+    } else if (mode === 'unread') {
+      clearUnreadBeforeTimestamp = nowMs;
+    } else if (mode === 'all') {
+      clearAllBeforeTimestamp = nowMs;
+    }
+    if (typeof unreadCount === 'number') {
+      unreadNotificationsCountOverride = unreadCount;
+    } else if (mode === 'unread' || mode === 'all') {
+      unreadNotificationsCountOverride = 0;
+    } else if (mode === 'one' && notificationId) {
+      unreadNotificationsCountOverride = Math.max(
+        0,
+        notifications.filter((n: any) => !n.is_read && n.id !== notificationId).length
+      );
+    }
+  }
+
   let showQuickInbox = $state(false);
   let quickInboxBusyId = $state<string | null>(null);
   let quickInboxMarkingAll = $state(false);
+  let quickInboxClearingMode = $state<string | null>(null);
   let quickInboxError = $state('');
 
   async function markQuickNotificationRead(notificationId?: string) {
@@ -254,11 +295,76 @@
       } catch {
         // ignore
       }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nox:scan-notifications-updated', { detail: { scanId, unreadCount: unreadNotificationsCount } }));
+      }
     } catch {
       quickInboxError = 'Falha de rede ao atualizar notificações.';
     } finally {
       quickInboxBusyId = null;
       quickInboxMarkingAll = false;
+    }
+  }
+
+  async function clearQuickNotifications(mode: 'one' | 'read' | 'unread' | 'all', notificationId?: string) {
+    const scanId = data.currentScan?.id;
+    if (!scanId) return;
+    if (mode === 'all' && typeof window !== 'undefined' && !window.confirm('Excluir todas as suas notificações desta Scan?')) {
+      return;
+    }
+    if (mode === 'unread' && typeof window !== 'undefined' && !window.confirm('Excluir todas as notificações não lidas desta Scan?')) {
+      return;
+    }
+    quickInboxError = '';
+    quickInboxClearingMode = mode === 'one' && notificationId ? `one:${notificationId}` : mode;
+    try {
+      const res = await fetch('/api/scan/notifications/clear', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          scanId,
+          mode,
+          ...(mode === 'one' && notificationId ? { notificationId } : {})
+        })
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.ok) {
+        quickInboxError = resData?.error || 'Não foi possível limpar notificações.';
+        return;
+      }
+      const nextUnread = typeof resData.unreadCount === 'number' ? resData.unreadCount : undefined;
+      applyLocalNotificationsCleared(mode, notificationId || null, nextUnread);
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('nox_notifications');
+          bc.postMessage({
+            type: 'SCAN_NOTIF_CLEARED',
+            scanId,
+            mode,
+            notificationId: notificationId || null,
+            unreadCount: unreadNotificationsCount
+          });
+          bc.close();
+        }
+      } catch {
+        // ignore
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('nox:scan-notifications-updated', {
+            detail: {
+              scanId,
+              mode,
+              notificationId: notificationId || null,
+              unreadCount: unreadNotificationsCount
+            }
+          })
+        );
+      }
+    } catch {
+      quickInboxError = 'Falha de rede ao limpar notificações.';
+    } finally {
+      quickInboxClearingMode = null;
     }
   }
   let sidebarOpenQueueCount = $derived.by(() => {
@@ -306,14 +412,22 @@
     | 'applications'
     | 'onboarding'
     | 'positions'
-    | 'academia'
-    | 'glossary'
-    | 'references'
-    | 'wiki'
+    | 'conhecimento'
+    | 'fontes'
     | 'staff_notes'
     | 'analytics'
     | 'activity'
     | 'settings';
+
+  function resolveKnowledgeSection(rawTab: string | null, categoriaParam?: string | null): 'ALL' | 'tutoriais' | 'wiki' | 'glossario' {
+    const clean = (rawTab || '').toLowerCase().trim();
+    if (clean === 'wiki') return 'wiki';
+    if (clean === 'glossario') return 'glossario';
+    if (clean === 'tutoriais' || clean === 'academia' || clean === 'academy') return 'tutoriais';
+    const cat = (categoriaParam || '').toLowerCase().trim();
+    if (cat === 'tutoriais' || cat === 'wiki' || cat === 'glossario') return cat;
+    return 'ALL';
+  }
 
   function normalizeTab(t: string | null): string {
     if (!t) return 'home';
@@ -325,11 +439,17 @@
     if (clean === 'notificacoes' || clean === 'notifications') return 'inbox';
     if (clean === 'capitulo' || clean === 'detalhes_capitulo' || clean === 'chapter') return 'capitulo';
     if (clean === 'qc_leitor' || clean === 'revisor_leitor' || clean === 'qc_reader') return 'qc_leitor';
+    if (['tutoriais', 'academia', 'academy', 'wiki', 'glossario', 'conhecimento'].includes(clean)) return 'conhecimento';
+    if (clean === 'referencias' || clean === 'fontes') return 'fontes';
     if (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(clean)) return 'pipeline';
     return clean;
   }
 
   let currentWorkspaceTab = $state<string>(normalizeTab(page.url.searchParams.get('tab')));
+  let knowledgeSectionHint = $state<'ALL' | 'tutoriais' | 'wiki' | 'glossario'>(
+    resolveKnowledgeSection(page.url.searchParams.get('tab'), page.url.searchParams.get('categoria'))
+  );
+  let knowledgeItemHint = $state<string>('');
   let currentPipelineStage = $state<string>(page.url.searchParams.get('stage') || (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(page.url.searchParams.get('tab') || '') ? (page.url.searchParams.get('tab') as string) : 'clean_redraw'));
   let pendingAutoOpenAppId = $state<string | null>(page.url.searchParams.get('app'));
   let sidebarMobileOpen = $state(false);
@@ -373,6 +493,7 @@
       }
       if (rawTab && tabParam !== currentWorkspaceTab) {
         currentWorkspaceTab = tabParam;
+        knowledgeSectionHint = resolveKnowledgeSection(rawTab, page.url.searchParams.get('categoria'));
         triggerModuleLoadForTab(tabParam);
       } else if (!rawTab && typeof window !== 'undefined' && !window.location.search.includes('tab=') && currentWorkspaceTab !== 'home') {
         currentWorkspaceTab = 'home';
@@ -415,6 +536,12 @@
           const msg = ev?.data;
           if (msg?.type === 'SCAN_NOTIF_READ' && (!msg.scanId || msg.scanId === data.currentScan?.id)) {
             applyLocalNotificationsRead(String(msg.target || 'ALL'), typeof msg.unreadCount === 'number' ? msg.unreadCount : undefined);
+          } else if (msg?.type === 'SCAN_NOTIF_CLEARED' && (!msg.scanId || msg.scanId === data.currentScan?.id)) {
+            applyLocalNotificationsCleared(
+              msg.mode || 'all',
+              msg.notificationId || null,
+              typeof msg.unreadCount === 'number' ? msg.unreadCount : undefined
+            );
           }
         };
       }
@@ -425,13 +552,15 @@
     const onPopState = () => {
       if (typeof window === 'undefined') return;
       const url = new URL(window.location.href);
-      const tab = normalizeTab(url.searchParams.get('tab'));
+      const rawTab = url.searchParams.get('tab');
+      const tab = normalizeTab(rawTab);
       const stage = url.searchParams.get('stage') || 'clean_redraw';
       const chParam =
         url.searchParams.get('id') ||
         url.searchParams.get('chapter_id') ||
         url.searchParams.get('chapterId');
       currentWorkspaceTab = tab;
+      knowledgeSectionHint = resolveKnowledgeSection(rawTab, url.searchParams.get('categoria'));
       currentPipelineStage = stage;
       if (tab === 'capitulo' && chParam) {
         const all = [...(data.productionChapters || []), ...(chapters || [])];
@@ -452,9 +581,27 @@
       if (appParam) pendingAutoOpenAppId = appParam;
       triggerModuleLoadForTab(tab);
     };
+    const onScanNotifsUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || (detail.scanId && detail.scanId !== data.currentScan?.id)) return;
+      if (detail.mode) {
+        applyLocalNotificationsCleared(
+          detail.mode,
+          detail.notificationId || null,
+          typeof detail.unreadCount === 'number' ? detail.unreadCount : undefined
+        );
+      } else if (typeof detail.unreadCount === 'number') {
+        unreadNotificationsCountOverride = detail.unreadCount;
+      }
+      if (!detail.mode && dynamicModuleData.inbox) {
+        ensureModuleLoaded('inbox', true);
+      }
+    };
+
     window.addEventListener('popstate', onPopState);
+    window.addEventListener('nox:scan-notifications-updated', onScanNotifsUpdated);
     if (
-      ['candidaturas', 'recrutamento', 'positions', 'inbox'].includes(currentWorkspaceTab) ||
+      ['candidaturas', 'recrutamento', 'positions', 'inbox', 'conhecimento', 'fontes'].includes(currentWorkspaceTab) ||
       pendingAutoOpenAppId
     ) {
       triggerModuleLoadForTab(currentWorkspaceTab);
@@ -471,6 +618,7 @@
     return () => {
       bc?.close();
       window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('nox:scan-notifications-updated', onScanNotifsUpdated);
       if (typeof window !== 'undefined') {
         window.removeEventListener('touchstart', handleWindowTouchStart);
         window.removeEventListener('touchmove', handleWindowTouchMove);
@@ -483,7 +631,12 @@
   function handleSelectTab(tab: string, stageOrOpts?: string | { stage?: string; appId?: string }) {
     const stage = typeof stageOrOpts === 'string' ? stageOrOpts : stageOrOpts?.stage;
     const appId = typeof stageOrOpts === 'object' ? stageOrOpts?.appId : undefined;
+    const rawClean = (tab || '').toLowerCase().trim();
     tab = normalizeTab(tab);
+    if (tab === 'conhecimento') {
+      knowledgeSectionHint = resolveKnowledgeSection(rawClean);
+      knowledgeItemHint = '';
+    }
     currentWorkspaceTab = tab;
     activeWorkspaceChapter = null;
     activeQcReaderChapter = null;
@@ -1453,7 +1606,6 @@
           userRole={data.userRole}
           activeTab={currentWorkspaceTab}
           activeStage={currentPipelineStage}
-          stages={data.stages}
           chapterStages={data.chapterStages}
           chapters={data.productionChapters}
           userPositions={data.userPositions || []}
@@ -1558,7 +1710,7 @@
                       <button
                         type="button"
                         class="btn-quick-mark-all"
-                        disabled={quickInboxMarkingAll}
+                        disabled={quickInboxMarkingAll || Boolean(quickInboxClearingMode)}
                         onclick={() => markQuickNotificationRead()}
                       >
                         <CheckCheck size={13} />
@@ -1570,6 +1722,41 @@
                     </button>
                   </div>
                 </header>
+                {#if (notifications || []).length > 0}
+                  <div class="quick-inbox-bulk-bar">
+                    {#if readNotificationsCount > 0}
+                      <button
+                        type="button"
+                        class="btn-quick-clear"
+                        disabled={Boolean(quickInboxClearingMode)}
+                        onclick={() => clearQuickNotifications('read')}
+                      >
+                        <Trash2 size={12} />
+                        <span>{quickInboxClearingMode === 'read' ? 'Limpando...' : 'Limpar lidas'}</span>
+                      </button>
+                    {/if}
+                    {#if unreadNotificationsCount > 0}
+                      <button
+                        type="button"
+                        class="btn-quick-clear"
+                        disabled={Boolean(quickInboxClearingMode)}
+                        onclick={() => clearQuickNotifications('unread')}
+                      >
+                        <Trash2 size={12} />
+                        <span>{quickInboxClearingMode === 'unread' ? 'Limpando...' : 'Limpar não lidas'}</span>
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="btn-quick-clear danger"
+                      disabled={Boolean(quickInboxClearingMode)}
+                      onclick={() => clearQuickNotifications('all')}
+                    >
+                      <Trash2 size={12} />
+                      <span>{quickInboxClearingMode === 'all' ? 'Limpando...' : 'Limpar todas'}</span>
+                    </button>
+                  </div>
+                {/if}
                 {#if quickInboxError}
                   <div class="quick-inbox-error" role="alert">{quickInboxError}</div>
                 {/if}
@@ -1591,7 +1778,7 @@
                             <button
                               type="button"
                               class="btn-quick-mark-one"
-                              disabled={quickInboxBusyId === qn.id || quickInboxMarkingAll}
+                              disabled={quickInboxBusyId === qn.id || quickInboxMarkingAll || Boolean(quickInboxClearingMode)}
                               onclick={() => markQuickNotificationRead(qn.id)}
                             >
                               <Check size={12} />
@@ -1604,6 +1791,17 @@
                               <ExternalLink size={12} />
                             </a>
                           {/if}
+                          <button
+                            type="button"
+                            class="btn-quick-delete-one"
+                            title="Excluir notificação"
+                            aria-label="Excluir notificação"
+                            disabled={quickInboxClearingMode === `one:${qn.id}` || quickInboxBusyId === qn.id}
+                            onclick={() => clearQuickNotifications('one', qn.id)}
+                          >
+                            <Trash2 size={12} />
+                            <span>{quickInboxClearingMode === `one:${qn.id}` ? 'Excluindo...' : 'Excluir'}</span>
+                          </button>
                         </div>
                       </div>
                     {/each}
@@ -1670,7 +1868,6 @@
               />
             {:else if currentWorkspaceTab === 'home'}
               <ScanHome
-                currentScan={data.currentScan}
                 userProfile={{
                   id: data.userId,
                   display_name: currentMember?.display_name || currentMember?.username || 'Membro',
@@ -1695,6 +1892,7 @@
                 scanId={data.currentScan.id}
                 userProfile={{ id: data.userId }}
                 userRole={data.userRole}
+                isMuralPrivileged={isMuralPrivileged}
                 muralPosts={muralPosts}
                 positions={positions}
                 team={team}
@@ -1707,8 +1905,6 @@
                 productionChapters={data.productionChapters || chapters || []}
                 productionFiles={productionFiles}
                 chapterTimeline={data.chapterTimeline || []}
-                workOverrides={workOverrides}
-                creditSnapshots={creditSnapshots}
                 team={team}
                 positions={positions}
                 userPositions={data.userPositions || []}
@@ -2674,8 +2870,6 @@
           works={works}
           tasks={data.tasks || []}
           qcIssues={qcIssues}
-          userRole={data.userRole}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
           onOpenChapter={handleOpenChapter}
         />
 
@@ -2688,8 +2882,6 @@
           productionChapters={data.productionChapters || chapters || []}
           productionFiles={productionFiles}
           chapterTimeline={data.chapterTimeline || []}
-          workOverrides={data.workOverrides || []}
-          creditSnapshots={data.creditSnapshots || []}
           team={team}
           positions={positions}
           userPositions={data.userPositions || []}
@@ -2721,36 +2913,34 @@
       {:else if currentWorkspaceTab === 'onboarding' || activeDashTab === 'onboarding'}
         <OnboardingTab
           team={data.team}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          scanId={data.currentScan?.id}
         />
 
-      <!-- TAB PANE: GLOSSÁRIO -->
-      {:else if currentWorkspaceTab === 'glossario' || activeDashTab === 'glossary'}
-        <GlossaryTab
+      <!-- TAB PANE: CENTRAL DE CONHECIMENTO (UNIFICADO: TUTORIAIS + WIKI + GLOSSÁRIO) -->
+      {:else if currentWorkspaceTab === 'conhecimento'}
+        <KnowledgeHubTab
+          tutorials={tutorials}
+          attachments={knowledgeAttachments}
+          positions={positions}
+          wikiPages={wikiPages}
           glossary={glossary}
           works={data.works}
-          scanId={data.currentScan?.id}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          isUploader={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
+          scanName={data.currentScan?.name || 'Scan'}
+          scanId={data.currentScan?.id || ''}
+          isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
+          canEditGlossary={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
+          initialSection={knowledgeSectionHint}
+          initialItemId={knowledgeItemHint}
         />
 
-      <!-- TAB PANE: REFERÊNCIAS -->
-      {:else if currentWorkspaceTab === 'referencias' || activeDashTab === 'references'}
-        <ReferencesTab
+      <!-- TAB PANE: FONTES -->
+      {:else if currentWorkspaceTab === 'fontes'}
+        <SourcesTab
           references={references}
           works={data.works}
+          team={team}
           scanId={data.currentScan?.id}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
           isUploader={['OWNER', 'ADMIN', 'MANAGER', 'MEMBER', 'UPLOADER'].includes(data.userRole)}
-        />
-
-      <!-- TAB PANE: WIKI -->
-      {:else if currentWorkspaceTab === 'wiki' || activeDashTab === 'wiki'}
-        <WikiTab
-          wikiPages={wikiPages}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          scanId={data.currentScan?.id}
         />
 
       <!-- TAB PANE: CHAT -->
@@ -2815,17 +3005,6 @@
           onOpenChapter={handleOpenChapter}
         />
 
-      <!-- TAB PANE: ACADEMIA -->
-      {:else if currentWorkspaceTab === 'tutoriais' || activeDashTab === 'academia'}
-        <AcademiaTab
-          tutorials={tutorials}
-          attachments={data.attachments || []}
-          positions={positions}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
-          scanName={data.currentScan?.name || 'Scan'}
-          currentScanId={data.currentScan?.id || ''}
-        />
-
       <!-- TAB PANE: ANALYTICS -->
       {:else if currentWorkspaceTab === 'analytics' || activeDashTab === 'analytics'}
         <AnalyticsTab
@@ -2844,9 +3023,11 @@
         tasks={data.tasks || []}
         tutorials={tutorials}
         wikiPages={wikiPages}
+        glossary={glossary}
+        references={references}
         channels={data.channels || []}
         team={team}
-        onSelect={(type, id) => {
+        onSelect={(type: string, id: string) => {
           if (type === 'OPEN_PALETTE') {
             showCommandPalette = true;
           } else if (type === 'action') {
@@ -2855,9 +3036,28 @@
             else if (id === 'tab-pipeline') handleSelectTab('pipeline');
             else if (id === 'tab-tasks') handleSelectTab('tarefas');
             else if (id === 'tab-team') handleSelectTab('membros');
-            else if (id === 'tab-academia') handleSelectTab('tutoriais');
+            else if (id === 'tab-conhecimento' || id === 'tab-academia') handleSelectTab('conhecimento');
+            else if (id === 'tab-fontes') handleSelectTab('fontes');
             else if (id === 'tab-mural') handleSelectTab('mural');
             else if (id === 'tab-home') handleSelectTab('home');
+            showCommandPalette = false;
+          } else if (type === 'tutorial') {
+            handleSelectTab('conhecimento');
+            knowledgeSectionHint = 'tutoriais';
+            knowledgeItemHint = id;
+            showCommandPalette = false;
+          } else if (type === 'wiki') {
+            handleSelectTab('conhecimento');
+            knowledgeSectionHint = 'wiki';
+            knowledgeItemHint = id;
+            showCommandPalette = false;
+          } else if (type === 'glossary') {
+            handleSelectTab('conhecimento');
+            knowledgeSectionHint = 'glossario';
+            knowledgeItemHint = '';
+            showCommandPalette = false;
+          } else if (type === 'reference') {
+            handleSelectTab('fontes');
             showCommandPalette = false;
           } else if (type === 'chapter') {
             const ch = (data.productionChapters || []).find((c: any) => c.id === id || c.target_chapter_id === id) || chapters.find((c: any) => c.id === id);
@@ -3773,10 +3973,10 @@
             return async ({ result, update }) => {
               manageMemberSubmitting = false;
               if (result.type === 'failure') {
-                manageMemberError = result.data?.message || 'Erro ao atualizar membro.';
+                manageMemberError = String(result.data?.message || 'Erro ao atualizar membro.');
               } else if (result.type === 'success') {
                 if (result.data?.requiresConfirmation) {
-                  manageMemberWarning = result.data.warning;
+                  manageMemberWarning = result.data.warning ? String(result.data.warning) : null;
                 } else {
                   editingMember = null;
                   await update();
@@ -4243,6 +4443,49 @@
     border-color: rgba(148, 163, 184, 0.24);
     background: rgba(255, 255, 255, 0.05);
     color: #e2e8f0;
+  }
+
+  .quick-inbox-bulk-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.015);
+  }
+
+  .btn-quick-clear,
+  .btn-quick-delete-one {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+  }
+
+  .btn-quick-clear:hover,
+  .btn-quick-delete-one:hover {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fecaca;
+  }
+
+  .btn-quick-clear.danger {
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+  }
+
+  .btn-quick-clear:disabled,
+  .btn-quick-delete-one:disabled {
+    opacity: 0.55;
+    cursor: wait;
   }
 
   .btn-quick-mark-all:disabled,

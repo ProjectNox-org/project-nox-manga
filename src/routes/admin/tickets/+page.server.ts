@@ -729,6 +729,7 @@ export const actions: Actions = {
     if (!locals.user || !isSiteStaffRole(locals.role)) {
       return fail(403, { error: 'Não autorizado.' });
     }
+    const actorUserId = locals.user.id;
 
     const formData = await request.formData();
     const rawIds = formData.get('reportIds') as string;
@@ -756,7 +757,7 @@ export const actions: Actions = {
       if (unassigned) {
         return fail(400, { error: 'Todos os tickets do lote precisam ser assumidos antes de emitir um veredito.' });
       }
-      const otherAssigned = reps.find((r: any) => r.assigned_to !== locals.user.id);
+      const otherAssigned = reps.find((r: any) => r.assigned_to !== actorUserId);
       if (otherAssigned && !isSiteAdminRole(locals.role)) {
         return fail(403, { error: 'Você só pode resolver relatórios atribuídos a você.' });
       }
@@ -765,13 +766,13 @@ export const actions: Actions = {
     let resolvedBy = null;
     let resolvedAt = null;
     if (newStatus === 'RESOLVIDO' || newStatus === 'REJEITADO') {
-      resolvedBy = locals.user.id;
+      resolvedBy = actorUserId;
       resolvedAt = new Date().toISOString();
     }
     let assignedTo = null;
     let assignedAt = null;
     if (newStatus === 'EM_ANALISE') {
-      assignedTo = locals.user.id;
+      assignedTo = actorUserId;
       assignedAt = new Date().toISOString();
     }
 
@@ -889,7 +890,7 @@ export const actions: Actions = {
         },
         entityType: 'REPORT',
         entityId: reportId,
-        priority: 'HIGH',
+        priority: 'URGENT',
         platform
       }).catch(() => {});
     }
@@ -1003,9 +1004,10 @@ export const actions: Actions = {
 
   reviewScanPartner: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only global ADMIN can review Scan Partner applications
-    if (!isSiteAdminRole(locals.role)) {
+    if (!locals.user || !isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Acesso negado. Apenas Administradores Globais podem avaliar solicitações de scan.' });
     }
+    const reviewerId = locals.user.id;
 
     const formData = await request.formData();
     const requestId = formData.get('request_id') as string;
@@ -1032,7 +1034,7 @@ export const actions: Actions = {
     if (!partnerReq.assigned_to) {
       return fail(400, { message: 'Você precisa assumir esta candidatura antes de emitir um veredito (Aprovar ou Recusar).' });
     }
-    if (partnerReq.assigned_to !== locals.user.id && !isSiteAdminRole(locals.role)) {
+    if (partnerReq.assigned_to !== reviewerId && !isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Apenas o operador responsável pode avaliar esta candidatura.' });
     }
 
@@ -1041,7 +1043,7 @@ export const actions: Actions = {
     try {
       decision = await decidePartnerRequest(platform?.env, {
         requestId,
-        reviewerId: locals.user!.id,
+        reviewerId,
         action: actionType as 'APPROVE' | 'REJECT',
         reason,
         meta
@@ -1290,6 +1292,7 @@ export const actions: Actions = {
     if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
       return fail(403, { message: 'Não autorizado.' });
     }
+    const actorUserId = locals.user.id;
 
     const formData = await request.formData();
     const ticketId = formData.get('ticket_id') as string;
@@ -1357,7 +1360,7 @@ export const actions: Actions = {
 
       if (!currents || currents.length === 0) return fail(404, { message: 'Relatório não encontrado.' });
       
-      const alreadyAssignedOther = currents.find((c: any) => c.assigned_to && c.assigned_to !== locals.user.id);
+      const alreadyAssignedOther = currents.find((c: any) => c.assigned_to && c.assigned_to !== actorUserId);
       if (alreadyAssignedOther && !isAdmin) {
         return fail(409, { message: 'Este ticket já está sendo atendido por outro operador.' });
       }
@@ -1369,7 +1372,7 @@ export const actions: Actions = {
              updated_at = now(),
              status = CASE WHEN status = 'NOVO' THEN 'EM_ANALISE' ELSE status END
          WHERE id = ANY($2::uuid[]) AND (assigned_to IS NULL OR assigned_to = $1 OR $3::boolean);`,
-        [locals.user.id, ids, isAdmin],
+        [actorUserId, ids, isAdmin],
         platform?.env
       );
       if (!claimed.rowCount) {
@@ -1393,6 +1396,7 @@ export const actions: Actions = {
     if (!locals.user || !['ADMIN', 'MODERATOR', 'STAFF_SITE'].includes(locals.role || '')) {
       return fail(403, { message: 'Não autorizado.' });
     }
+    const actorUserId = locals.user.id;
 
     const formData = await request.formData();
     const ticketId = formData.get('ticket_id') as string;
@@ -1446,7 +1450,7 @@ export const actions: Actions = {
 
       if (!currents || currents.length === 0) return fail(404, { message: 'Relatório não encontrado.' });
       
-      const assignedToOther = currents.find((c: any) => c.assigned_to && c.assigned_to !== locals.user.id);
+      const assignedToOther = currents.find((c: any) => c.assigned_to && c.assigned_to !== actorUserId);
       if (assignedToOther && !isAdmin) {
         return fail(403, { message: 'Você não tem permissão para liberar o ticket de outro operador.' });
       }
@@ -1477,9 +1481,10 @@ export const actions: Actions = {
 
   deleteTicket: async ({ request, locals, platform }) => {
     // STRICT ACCESS: Only Global ADMIN can delete tickets
-    if (!isSiteAdminRole(locals.role)) {
+    if (!locals.user || !isSiteAdminRole(locals.role)) {
       return fail(403, { message: 'Apenas Administradores Globais podem excluir tickets.' });
     }
+    const actorUserId = locals.user.id;
 
     const formData = await request.formData();
     const ticketId = formData.get('ticket_id') as string;
@@ -1500,14 +1505,14 @@ export const actions: Actions = {
         `UPDATE public.scan_partner_requests
          SET deleted_at = now(), deleted_by = $1, deletion_reason = $2
          WHERE id = $3;`,
-        [locals.user.id, reason || 'Exclusão administrativa de ticket', ticketId],
+        [actorUserId, reason || 'Exclusão administrativa de ticket', ticketId],
         platform?.env
       );
 
       try {
         await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_delete', $2, $3::jsonb);`,
-          [locals.user.id, ticketId, JSON.stringify({ ticket_type: 'scan', reason })],
+          [actorUserId, ticketId, JSON.stringify({ ticket_type: 'scan', reason })],
           platform?.env
         );
       } catch { /* best effort */ }
@@ -1522,14 +1527,14 @@ export const actions: Actions = {
         `UPDATE public.reports
          SET deleted_at = now(), deleted_by = $1, deletion_reason = $2
          WHERE id = ANY($3::uuid[]);`,
-        [locals.user.id, reason || 'Exclusão administrativa de ticket', ids],
+        [actorUserId, reason || 'Exclusão administrativa de ticket', ids],
         platform?.env
       );
 
       try {
         await executePostgresSql(
           `INSERT INTO public.audit_log (actor_id, action, target_id, metadata) VALUES ($1, 'ticket_delete', $2, $3::jsonb);`,
-          [locals.user.id, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids, reason })],
+          [actorUserId, ids[0], JSON.stringify({ ticket_type: ticketType, count: ids.length, ids, reason })],
           platform?.env
         );
       } catch { /* best effort */ }

@@ -8,8 +8,6 @@
     Pin,
     Inbox,
     GraduationCap,
-    FileText,
-    BookA,
     Link2,
     Users,
     Activity,
@@ -44,6 +42,25 @@
     mobileOpen = false,
     onCloseMobile,
     onOpenCommandPalette = () => {}
+  }: {
+    currentScan: any;
+    myScans?: any[];
+    userRole?: string;
+    userPositions?: any[];
+    seenStages?: any[];
+    currentUserId?: string;
+    activeTab?: string;
+    activeStage?: string;
+    chapterStages?: any[];
+    chapters?: any[];
+    onSelectTab: (tab: string, stage?: string, category?: string) => void;
+    unreadNotifications?: number;
+    unreadMessages?: number;
+    pendingAppsCount?: number;
+    openTasksCount?: number;
+    mobileOpen?: boolean;
+    onCloseMobile?: () => void;
+    onOpenCommandPalette?: () => void;
   } = $props();
 
   let scanSelectorOpen = $state(false);
@@ -492,41 +509,21 @@
       <button
         type="button"
         class="nav-link-btn"
-        class:active={activeTab === 'tutoriais'}
-        onclick={() => selectTab('tutoriais')}
+        class:active={['conhecimento', 'tutoriais', 'wiki', 'glossario'].includes(activeTab)}
+        onclick={() => selectTab('conhecimento')}
       >
         <GraduationCap size={16} class="nav-icon text-gold" />
-        <span>Tutoriais</span>
+        <span>Central de Conhecimento</span>
       </button>
 
       <button
         type="button"
         class="nav-link-btn"
-        class:active={activeTab === 'wiki'}
-        onclick={() => selectTab('wiki')}
-      >
-        <FileText size={16} class="nav-icon" />
-        <span>Wiki</span>
-      </button>
-
-      <button
-        type="button"
-        class="nav-link-btn"
-        class:active={activeTab === 'glossario'}
-        onclick={() => selectTab('glossario')}
-      >
-        <BookA size={16} class="nav-icon" />
-        <span>Glossário</span>
-      </button>
-
-      <button
-        type="button"
-        class="nav-link-btn"
-        class:active={activeTab === 'referencias'}
-        onclick={() => selectTab('referencias')}
+        class:active={activeTab === 'fontes' || activeTab === 'referencias'}
+        onclick={() => selectTab('fontes')}
       >
         <Link2 size={16} class="nav-icon" />
-        <span>Referências</span>
+        <span>Fontes</span>
       </button>
     </div>
 

@@ -136,7 +136,7 @@ describe('P0 Definitivo — Route Handlers & Trending SQL Behavior', () => {
   });
 
   it('§06: getTrendingWorks uses LEFT JOIN cur so sparse periods still fill even rows', async () => {
-    const works = await getTrendingWorks('NORMAL', '7d', {} as any, 18);
+    const works = await getTrendingWorks({} as any, 'week', { limit: 18, mode: 'NORMAL' });
     expect(works.length).toBeGreaterThan(0);
     const trendingQuery = state.executedSql.find((q) => q.sql.includes('LEFT JOIN cur'));
     expect(trendingQuery).toBeDefined();

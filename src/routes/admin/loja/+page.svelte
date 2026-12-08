@@ -99,6 +99,7 @@
   let showModal = $state(false);
   let editingItem = $state<any>(null);
   let modalError = $state('');
+  let formId = $state('');
   let existingItemIds = $derived(new Set((data.items || []).map((i: any) => String(i.id))));
   let existingIdCollision = $derived(
     !editingItem && formId.trim()
@@ -114,7 +115,6 @@
   }
 
   // Form fields
-  let formId = $state('');
   let formName = $state('');
   let formDescription = $state('');
   let formKind = $state<'AVATAR_FRAME' | 'COMMENT_BANNER' | 'NAME_COLOR' | 'TITLE' | 'BADGE'>('AVATAR_FRAME');
