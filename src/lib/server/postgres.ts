@@ -1,7 +1,21 @@
-import { Client, Pool } from 'pg';
+import * as pgModule from 'pg';
+import type { Client as PgClient, Pool as PgPool } from 'pg';
 import { isAdultTag, type HomeMode } from '../adult-classification';
 import { workIsAdultSql, workIsNormalSql, workModeSql } from './adult-classification';
 import { enforceSieveSqlParams } from './data-sieve';
+
+type Client = PgClient;
+type Pool = PgPool;
+const Client = pgModule.Client;
+
+function getPgPoolConstructor(): typeof PgPool | null {
+  try {
+    const poolCtor = (pgModule as any).Pool;
+    return typeof poolCtor === 'function' ? poolCtor : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface SqlResponse<T = any> {
   rows: T[];
@@ -10,6 +24,26 @@ export interface SqlResponse<T = any> {
 
 const DEFAULT_GATEWAY_URL = 'https://project-nox-importer-gateway.project-nox-awerkori.workers.dev';
 const QUERY_ABORTED = 'POSTGRES_QUERY_ABORTED';
+
+function isRealNodeProcess(): boolean {
+  if (typeof navigator !== 'undefined' && navigator?.userAgent === 'Cloudflare-Workers') {
+    return false;
+  }
+  if (typeof process === 'undefined' || !process.versions?.node) {
+    return false;
+  }
+  return true;
+}
+
+function isNodeVpsRuntime(): boolean {
+  if (!isRealNodeProcess()) {
+    return false;
+  }
+  if (process.env.VITEST || process.env.NODE_ENV === 'test') {
+    return false;
+  }
+  return getPgPoolConstructor() !== null;
+}
 
 function brokenConnectionError(err: any): boolean {
   const code = String(err?.code || '');
@@ -398,17 +432,24 @@ class PostgresReadSession {
   }
 }
 
+export function unwrapBasePostgresEnv(platformEnv?: any): any {
+  return platformEnv?.[POSTGRES_BASE_ENV_KEY] ?? platformEnv;
+}
+
 /**
  * Multiplexes many concurrent YugabyteDB read queries inside a single SSR/API request
- * over at most `maxConcurrency` reused Hyperdrive connections (default 1, max 2) instead of
- * opening dozens of simultaneous `pg.Client` connections against `max_connections = 13`.
+ * over at most `maxConcurrency` reused Hyperdrive connections (default 1, max 2) on Workers,
+ * while routing Node.js VPS requests directly through `getSharedPool()` without per-request
+ * `new pg.Client()` handshakes.
  */
 export async function withPostgresReadSession<T>(
   platformEnv: any,
   operation: (scopedEnv: any) => Promise<T>,
   maxConcurrency = 1
 ): Promise<T> {
-  const existingSession = platformEnv?.[POSTGRES_READ_SESSION_KEY] as PostgresReadSession | undefined;
+  const existingSession = platformEnv?.[POSTGRES_READ_SESSION_KEY] as
+    | { isClosed(): boolean; close(): Promise<void> }
+    | undefined;
   if (existingSession && !existingSession.isClosed()) {
     return operation(platformEnv);
   }
@@ -417,7 +458,16 @@ export async function withPostgresReadSession<T>(
   if (!connectionString) {
     return operation(baseEnv);
   }
-  const session = new PostgresReadSession(connectionString, maxConcurrency);
+  let pooledClosed = false;
+  const session: { isClosed(): boolean; close(): Promise<void>; query?: PostgresReadSession['query'] } =
+    isNodeVpsRuntime()
+      ? {
+          isClosed: () => pooledClosed,
+          close: async () => {
+            pooledClosed = true;
+          }
+        }
+      : new PostgresReadSession(connectionString, maxConcurrency);
   const scopedEnv = Object.create(baseEnv, {
     [POSTGRES_READ_SESSION_KEY]: {
       value: session,
@@ -442,16 +492,19 @@ export async function withPostgresReadSession<T>(
 let sharedPool: Pool | null = null;
 let sharedPoolConnStr = '';
 
-function getSharedPool(connStr: string): Pool {
+function getSharedPool(connStr: string, PoolCtor: typeof PgPool): Pool {
   if (!sharedPool || sharedPoolConnStr !== connStr) {
     if (sharedPool) {
       sharedPool.end().catch(() => {});
     }
-    sharedPool = new Pool({
+    sharedPool = new PoolCtor({
       connectionString: connStr,
-      max: (() => { const raw = Number(process.env?.PG_POOL_MAX || 8); return Number.isFinite(raw) && raw >= 2 ? Math.min(15, Math.floor(raw)) : 8; })(),
+      max: (() => {
+        const raw = Number(process.env?.PG_POOL_MAX || 16);
+        return Number.isFinite(raw) && raw >= 2 ? Math.min(20, Math.floor(raw)) : 16;
+      })(),
       connectionTimeoutMillis: 5000,
-      idleTimeoutMillis: 15000,
+      idleTimeoutMillis: 30000,
       // Without a query timeout a hung statement holds a pool slot forever.
       query_timeout: 8000
     });
@@ -465,7 +518,7 @@ function getSharedPool(connStr: string): Pool {
 
 /**
  * Execute raw SQL query against authoritative YugabyteDB.
- * Strategy 1: Hyperdrive native connection via platform.env.HYPERDRIVE (sub-millisecond connection in worker)
+ * Strategy 1: Shared pg.Pool on Node.js VPS or Hyperdrive native connection in Workers.
  * Strategy 2: Internal Cloudflare Worker Gateway when Hyperdrive is not configured.
  * Once a query is attempted, its outcome may be unknown: do not replay it through
  * another connection, since this helper is also used for writes. An abort signal
@@ -485,16 +538,20 @@ export async function executePostgresSql<T = any>(
     throw new Error(sieveCheck.error);
   }
 
-  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const isNode = isNodeVpsRuntime();
+  const poolCtor = isRealNodeProcess() ? getPgPoolConstructor() : null;
+  const useSharedPool = Boolean(poolCtor);
   const customTimeout = options?.queryTimeoutMs ? Math.min(45_000, Math.max(1000, Math.floor(options.queryTimeoutMs))) : null;
-  const activeSession = platformEnv?.[POSTGRES_READ_SESSION_KEY] as PostgresReadSession | undefined;
+  const activeSession = platformEnv?.[POSTGRES_READ_SESSION_KEY] as
+    | { isClosed(): boolean; query?: PostgresReadSession['query'] }
+    | undefined;
   if (activeSession) {
     if (activeSession.isClosed()) {
       // A response timeout may leave asynchronous work running. Never open a
       // fallback connection after its request-scoped session has been closed.
       throw new Error('POSTGRES_READ_SESSION_CLOSED');
     }
-    if (!isNode || !customTimeout || customTimeout <= 8000) {
+    if (!isNode && typeof activeSession.query === 'function' && (!customTimeout || customTimeout <= 8000)) {
       return activeSession.query<T>(query, params, signal);
     }
   }
@@ -502,11 +559,11 @@ export async function executePostgresSql<T = any>(
   // Strategy 1: Hyperdrive native pooled connection if available (or Node DATABASE_URL fallback)
   const connectionString =
     platformEnv?.HYPERDRIVE?.connectionString ||
-    (isNode ? process.env?.DATABASE_URL : undefined);
+    (isRealNodeProcess() ? process.env?.DATABASE_URL : undefined);
   if (connectionString) {
-    if (isNode) {
+    if (useSharedPool && poolCtor) {
       if (signal?.aborted) throw new Error(QUERY_ABORTED);
-      if (customTimeout) {
+      if (customTimeout && customTimeout > 8000) {
         const client = new Client({
           connectionString,
           connectionTimeoutMillis: 5000,
@@ -531,7 +588,7 @@ export async function executePostgresSql<T = any>(
           await client.end().catch(() => {});
         }
       }
-      const pool = getSharedPool(connectionString);
+      const pool = getSharedPool(connectionString, poolCtor);
       const client = await raceWithAbort(pool.connect(), signal, (late) => late.release());
       // The signal may fire while the pool is handing us a connection. Release
       // it healthy instead of dispatching a query the caller already cancelled.
@@ -660,14 +717,14 @@ export async function withPostgresTransaction<T>(
   platformEnv: any,
   operation: (client: Client) => Promise<T>
 ): Promise<T> {
-  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
   const connectionString =
     platformEnv?.HYPERDRIVE?.connectionString ||
-    (isNode ? process.env?.DATABASE_URL : undefined);
+    (isRealNodeProcess() ? process.env?.DATABASE_URL : undefined);
   if (!connectionString) throw new Error('POSTGRES_TRANSACTION_UNAVAILABLE');
 
   const isTestEnv = typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
-  if (isTestEnv) {
+  const poolCtor = isTestEnv ? null : getPgPoolConstructor();
+  if (!poolCtor) {
     const client = new Client({ connectionString, connectionTimeoutMillis: 1_500 });
     await client.connect();
     try {
@@ -683,7 +740,7 @@ export async function withPostgresTransaction<T>(
     }
   }
 
-  const pool = getSharedPool(connectionString);
+  const pool = getSharedPool(connectionString, poolCtor);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -777,21 +834,65 @@ const WORK_SELECT_COLUMNS = `
   updated_at, created_at, content_rating, views_total
 `;
 
+let worksHasAdultTagDetected: boolean | null = null;
+let worksHasAdultTagCheckedAt = 0;
+let worksHasAdultTagFlight: Promise<boolean> | null = null;
+
+export async function resolveWorksHasAdultTagFlag(platformEnv?: any): Promise<boolean> {
+  if (worksHasAdultTagDetected === true) return true;
+  const isTestEnv = typeof process !== 'undefined' && Boolean(process.env?.VITEST || process.env?.NODE_ENV === 'test');
+  if (isTestEnv) return false;
+  const now = Date.now();
+  if (worksHasAdultTagDetected === false && now - worksHasAdultTagCheckedAt < 60_000) {
+    return false;
+  }
+  if (worksHasAdultTagFlight) return worksHasAdultTagFlight;
+  worksHasAdultTagFlight = (async () => {
+    try {
+      const res = await executePostgresSql<{ ok: number }>(
+        `SELECT 1 AS ok
+           FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'works'
+            AND column_name = 'has_adult_tag'
+          LIMIT 1;`,
+        [],
+        platformEnv
+      );
+      const found = (res.rows?.length || 0) > 0;
+      worksHasAdultTagDetected = found;
+      worksHasAdultTagCheckedAt = Date.now();
+      return found;
+    } catch {
+      worksHasAdultTagDetected = false;
+      worksHasAdultTagCheckedAt = Date.now();
+      return false;
+    } finally {
+      worksHasAdultTagFlight = null;
+    }
+  })();
+  return worksHasAdultTagFlight;
+}
+
 // Home SSR serializes these rows into the document. Keep this deliberately
 // small: detail-only fields such as aliases and description can otherwise add
 // substantial CPU and response size to every cold public Home render.
-const HOME_WORK_SELECT_COLUMNS = `
+function homeWorkSelectColumns(isAdultValueSql: string): string {
+  return `
   w.id, w.slug, w.title, LEFT(COALESCE(w.synopsis, ''), 1200) AS synopsis,
   w.author, w.artist, w.kind, w.status, w.featured, w.cover_id,
   w.content_rating, w.age_rating, w.views_total,
-  (${workIsAdultSql('w')}) AS is_adult
+  ${isAdultValueSql} AS is_adult
 `;
+}
 
-const HOME_MOST_READ_SELECT_COLUMNS = `
+function homeMostReadSelectColumns(isAdultValueSql: string): string {
+  return `
   w.id, w.slug, w.title, w.author, w.kind, w.status, w.featured, w.cover_id,
   w.content_rating, w.age_rating, w.views_total,
-  (${workIsAdultSql('w')}) AS is_adult
+  ${isAdultValueSql} AS is_adult
 `;
+}
 
 export interface PostgresHomeBundle {
   homeWorks: PostgresWork[];
@@ -806,8 +907,10 @@ export interface PostgresHomeBundle {
  */
 export async function fetchHomeBundleFromPostgres(
   platformEnv?: any,
-  mode: HomeMode = 'NORMAL'
+  mode: HomeMode = 'NORMAL',
+  options?: { skipMostRead?: boolean }
 ): Promise<PostgresHomeBundle> {
+  const skipMostRead = Boolean(options?.skipMostRead);
   // If unit test mocks are active on individual fetchers, respect them
   if (
     typeof (fetchHomeWorksFromPostgres as any).mock !== 'undefined' ||
@@ -816,49 +919,59 @@ export async function fetchHomeBundleFromPostgres(
   ) {
     const [homeWorks, mostRead, recentReleases] = await Promise.all([
       mode === 'NORMAL' ? fetchHomeWorksFromPostgres(platformEnv) : fetchHomeWorksFromPostgres(platformEnv, mode),
-      mode === 'NORMAL' ? fetchMostReadFromPostgres(platformEnv) : fetchMostReadFromPostgres(platformEnv, mode),
+      skipMostRead
+        ? Promise.resolve([])
+        : mode === 'NORMAL'
+          ? fetchMostReadFromPostgres(platformEnv)
+          : fetchMostReadFromPostgres(platformEnv, mode),
       mode === 'NORMAL'
-        ? fetchRecentReleasesFromPostgres(15, 4, null, null, platformEnv)
-        : fetchRecentReleasesFromPostgres(15, 4, null, null, platformEnv, null, mode)
+        ? fetchRecentReleasesFromPostgres(18, 4, null, null, platformEnv)
+        : fetchRecentReleasesFromPostgres(18, 4, null, null, platformEnv, null, mode)
     ]);
     return { homeWorks, mostRead, recentReleases };
   }
 
-  const modeFilter = workModeSql(mode, 'w');
+  const useFlag = await resolveWorksHasAdultTagFlag(platformEnv);
+  const modeFilter = workModeSql(mode, 'w', useFlag);
+  const modeIsAdultLiteral = mode === 'ADULT' ? 'true' : 'false';
+  const lkgKey = `home_bundle_${mode.toLowerCase()}${skipMostRead ? '_nomr' : ''}`;
 
   return withPostgresLkg(
-    `home_bundle_${mode.toLowerCase()}`,
+    lkgKey,
     async () => {
+      const mostReadSubquery = skipMostRead
+        ? `'[]'::json AS most_read`
+        : `COALESCE((SELECT json_agg(mr) FROM (
+            SELECT ${homeMostReadSelectColumns(modeIsAdultLiteral)}
+            FROM works w
+            WHERE w.published = true
+              AND ${modeFilter}
+            ORDER BY w.views_total DESC, w.id ASC
+            LIMIT 24
+          ) mr), '[]'::json) AS most_read`;
       const sql = `
         SELECT
           COALESCE((SELECT json_agg(w_row) FROM (
-            SELECT ${HOME_WORK_SELECT_COLUMNS}
+            SELECT ${homeWorkSelectColumns(modeIsAdultLiteral)}
             FROM works w
             WHERE w.published = true
               AND ${modeFilter}
             ORDER BY first_published_at DESC, id DESC
             LIMIT 24
           ) w_row), '[]'::json) AS home_works,
-          COALESCE((SELECT json_agg(mr) FROM (
-            SELECT ${HOME_MOST_READ_SELECT_COLUMNS}
-            FROM works w
-            WHERE w.published = true
-              AND ${modeFilter}
-            ORDER BY w.views_total DESC
-            LIMIT 24
-          ) mr), '[]'::json) AS most_read,
+          ${mostReadSubquery},
           COALESCE((SELECT json_agg(rr) FROM (
             WITH latest_works AS MATERIALIZED (
               SELECT w.id as work_id, w.slug as work_slug, w.title as work_title, w.cover_id as work_cover_id,
                      w.kind as work_kind, w.content_rating as work_content_rating,
                      w.age_rating as work_age_rating,
-                     (${workIsAdultSql('w')}) as work_is_adult,
+                     ${modeIsAdultLiteral} as work_is_adult,
                      w.latest_chapter_published_at as latest_published_at
               FROM works w
               WHERE w.latest_chapter_published_at IS NOT NULL AND w.published = true
                 AND ${modeFilter}
-              ORDER BY w.latest_chapter_published_at DESC
-              LIMIT 15
+              ORDER BY w.latest_chapter_published_at DESC, w.id DESC
+              LIMIT 18
             )
             SELECT lw.work_id, lw.work_slug, lw.work_title, lw.work_cover_id, lw.work_kind, lw.work_content_rating,
                    lw.work_age_rating, lw.work_is_adult, lw.latest_published_at,
@@ -872,7 +985,7 @@ export async function fetchHomeBundleFromPostgres(
                      chapter_kind, edition, language, title, published_at
               FROM chapters
               WHERE work_id = lw.work_id AND published_at IS NOT NULL
-              ORDER BY published_at DESC
+              ORDER BY published_at DESC, id DESC
               LIMIT 4
             ) c
             ORDER BY lw.latest_published_at DESC, c.published_at DESC
@@ -892,7 +1005,7 @@ export async function fetchHomeBundleFromPostgres(
       };
     },
     { homeWorks: [], mostRead: [], recentReleases: [], isDegraded: true },
-    5_000
+    30_000
   );
 }
 
@@ -903,14 +1016,16 @@ export async function fetchHomeWorksFromPostgres(
   platformEnv?: any,
   mode: HomeMode = 'NORMAL'
 ): Promise<PostgresWork[]> {
+  const useFlag = await resolveWorksHasAdultTagFlag(platformEnv);
+  const modeIsAdultLiteral = mode === 'ADULT' ? 'true' : 'false';
   return withPostgresLkg(
     `home_works_${mode.toLowerCase()}`,
     async () => {
       const sql = `
-        SELECT ${HOME_WORK_SELECT_COLUMNS}
+        SELECT ${homeWorkSelectColumns(modeIsAdultLiteral)}
         FROM works w
         WHERE w.published = true
-          AND ${workModeSql(mode, 'w')}
+          AND ${workModeSql(mode, 'w', useFlag)}
         ORDER BY first_published_at DESC, id DESC
         LIMIT 24;
       `;
@@ -929,15 +1044,17 @@ export async function fetchMostReadFromPostgres(
   platformEnv?: any,
   mode: HomeMode = 'NORMAL'
 ): Promise<PostgresWork[]> {
+  const useFlag = await resolveWorksHasAdultTagFlag(platformEnv);
+  const modeIsAdultLiteral = mode === 'ADULT' ? 'true' : 'false';
   return withPostgresLkg(
     `home_most_read_${mode.toLowerCase()}`,
     async () => {
       const sql = `
-        SELECT ${HOME_MOST_READ_SELECT_COLUMNS}
+        SELECT ${homeMostReadSelectColumns(modeIsAdultLiteral)}
         FROM works w
         WHERE w.published = true
-          AND ${workModeSql(mode, 'w')}
-        ORDER BY w.views_total DESC
+          AND ${workModeSql(mode, 'w', useFlag)}
+        ORDER BY w.views_total DESC, w.id ASC
         LIMIT 24;
       `;
       const res = await executePostgresSql<PostgresWork>(sql, [], platformEnv);
@@ -952,7 +1069,7 @@ export async function fetchMostReadFromPostgres(
  * Fetch recent releases with their latest chapters.
  */
 export async function fetchRecentReleasesFromPostgres(
-  limit = 15,
+  limit = 18,
   chaptersPerWork = 4,
   cursorTime?: string | null,
   cursorId?: string | null,
@@ -962,6 +1079,7 @@ export async function fetchRecentReleasesFromPostgres(
 ): Promise<PostgresReleaseRow[]> {
   const modeSuffix = mode ? `_${mode.toLowerCase()}` : '';
   const opKey = `recent_releases_${limit}_${chaptersPerWork}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}${modeSuffix}`;
+  const useFlag = await resolveWorksHasAdultTagFlag(platformEnv);
   return withPostgresLkg(
     opKey,
     async () => {
@@ -969,7 +1087,10 @@ export async function fetchRecentReleasesFromPostgres(
       // works/latest and chapters/work/published indexes, not a catalogue-wide GROUP BY.
       let cursorClause = '';
       let kindClause = '';
-      const modeClause = mode ? `AND ${workModeSql(mode, 'w')}` : '';
+      const modeClause = mode ? `AND ${workModeSql(mode, 'w', useFlag)}` : '';
+      const workIsAdultExpr = mode
+        ? (mode === 'ADULT' ? 'true' : 'false')
+        : `(${workIsAdultSql('w', useFlag)})`;
       const params: any[] = [limit, chaptersPerWork];
       if (cursorTime && cursorId) {
         params.push(cursorTime, cursorId);
@@ -985,14 +1106,14 @@ export async function fetchRecentReleasesFromPostgres(
           SELECT w.id as work_id, w.slug as work_slug, w.title as work_title, w.cover_id as work_cover_id,
                  w.kind as work_kind, w.content_rating as work_content_rating,
                  w.age_rating as work_age_rating,
-                 (${workIsAdultSql('w')}) as work_is_adult,
+                 ${workIsAdultExpr} as work_is_adult,
                  w.latest_chapter_published_at as latest_published_at
           FROM works w
           WHERE w.latest_chapter_published_at IS NOT NULL AND w.published = true
             ${modeClause}
             ${kindClause}
             ${cursorClause}
-          ORDER BY w.latest_chapter_published_at DESC
+          ORDER BY w.latest_chapter_published_at DESC, w.id DESC
           LIMIT $1
         )
         SELECT lw.work_id, lw.work_slug, lw.work_title, lw.work_cover_id, lw.work_kind, lw.work_content_rating,
@@ -1007,7 +1128,7 @@ export async function fetchRecentReleasesFromPostgres(
                  chapter_kind, edition, language, title, published_at
           FROM chapters
           WHERE work_id = lw.work_id AND published_at IS NOT NULL
-          ORDER BY published_at DESC
+          ORDER BY published_at DESC, id DESC
           LIMIT $2
         ) c
         ORDER BY lw.latest_published_at DESC, c.published_at DESC;
@@ -1017,7 +1138,7 @@ export async function fetchRecentReleasesFromPostgres(
       return res.rows;
     },
     [],
-    5_000
+    15_000
   );
 }
 
@@ -1230,12 +1351,16 @@ export async function fetchRecentReleaseTimelineFromPostgres(
 ): Promise<PostgresReleaseRow[]> {
   const modeSuffix = mode ? `_${mode.toLowerCase()}` : '';
   const opKey = `recent_release_timeline_${limit}_${cursorTime || 'top'}_${cursorId || 'top'}_${kind || 'all'}${modeSuffix}`;
+  const useFlag = await resolveWorksHasAdultTagFlag(platformEnv);
   return withPostgresLkg(
     opKey,
     async () => {
       let cursorClause = '';
       let kindClause = '';
-      const modeClause = mode ? `AND ${workModeSql(mode, 'w')}` : '';
+      const modeClause = mode ? `AND ${workModeSql(mode, 'w', useFlag)}` : '';
+      const workIsAdultExpr = mode
+        ? (mode === 'ADULT' ? 'true' : 'false')
+        : `(${workIsAdultSql('w', useFlag)})`;
       const params: any[] = [limit];
       if (cursorTime && cursorId) {
         params.push(cursorTime, cursorId);
@@ -1251,7 +1376,7 @@ export async function fetchRecentReleaseTimelineFromPostgres(
                w.cover_id AS work_cover_id, w.kind AS work_kind,
                w.content_rating AS work_content_rating,
                w.age_rating AS work_age_rating,
-               (${workIsAdultSql('w')}) AS work_is_adult,
+               ${workIsAdultExpr} AS work_is_adult,
                c.published_at AS latest_published_at,
                c.id AS chapter_id, c.number AS chapter_number,
                c.display_number AS chapter_display_number,
@@ -1511,9 +1636,10 @@ export async function fetchPublishedWorksCountFromPostgres(
   if (current && Date.now() - current.timestamp < PUBLISHED_COUNT_TTL_MS) {
     return current.count;
   }
+  const useFlag = includeAdult ? false : await resolveWorksHasAdultTagFlag(platformEnv);
   const whereClause = includeAdult
     ? 'published = true'
-    : `published = true AND ${workIsNormalSql('works')}`;
+    : `published = true AND ${workIsNormalSql('works', useFlag)}`;
   return withPostgresLkg(
     `published_works_count_${scope}`,
     async () => {
@@ -1606,6 +1732,7 @@ async function computeCatalogFilterTags(platformEnv?: any, includeAdult = false)
     /* fallback to dynamic aggregate if table missing */
   }
 
+  const useFlag = includeAdult ? false : await resolveWorksHasAdultTagFlag(platformEnv);
   const fallbackSql = includeAdult
     ? `SELECT t.id, t.name, t.slug, t.kind
          FROM tags t
@@ -1617,7 +1744,7 @@ async function computeCatalogFilterTags(platformEnv?: any, includeAdult = false)
            SELECT wt.tag_id
              FROM work_tags wt
              JOIN works w ON w.id = wt.work_id
-            WHERE w.published = true AND ${workIsNormalSql('w')}
+            WHERE w.published = true AND ${workIsNormalSql('w', useFlag)}
             GROUP BY wt.tag_id
            HAVING count(*) >= $1
          ) used ON used.tag_id = t.id
@@ -1815,6 +1942,8 @@ export async function fetchCatalogFromPostgres(
     };
   };
 
+  const useFlag = adultScope === 'ALL' ? false : await resolveWorksHasAdultTagFlag(platformEnv);
+
   return withPostgresLkg<{
     works: PostgresWork[];
     total: number;
@@ -1830,7 +1959,7 @@ export async function fetchCatalogFromPostgres(
             `SELECT ${WORK_SELECT_COLUMNS}
              FROM works
              WHERE published = true
-               AND ${workIsNormalSql('works')}
+               AND ${workIsNormalSql('works', useFlag)}
              ORDER BY ${sortCol} ${sortDir}${nullsClause}, id ASC
              LIMIT $1 OFFSET $2;`,
             [queryLimit, offset],
@@ -1846,9 +1975,9 @@ export async function fetchCatalogFromPostgres(
       const where: string[] = ['published = true'];
 
       if (adultScope === 'ADULT') {
-        where.push(workModeSql('ADULT', 'works'));
+        where.push(workModeSql('ADULT', 'works', useFlag));
       } else if (adultScope === 'NORMAL') {
-        where.push(workIsNormalSql('works'));
+        where.push(workIsNormalSql('works', useFlag));
       }
 
       const appendFacetFilters = (useBatchedTagLookup: boolean) => {
@@ -2063,9 +2192,9 @@ export async function fetchCatalogFromPostgres(
               `%${tail3}%`
             ];
             if (adultScope === 'ADULT') {
-              sugWhere.push(workModeSql('ADULT', 'works'));
+              sugWhere.push(workModeSql('ADULT', 'works', useFlag));
             } else if (adultScope === 'NORMAL') {
-              sugWhere.push(workIsNormalSql('works'));
+              sugWhere.push(workIsNormalSql('works', useFlag));
             }
             if (kind) {
               sugParams.push(kind);

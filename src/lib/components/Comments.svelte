@@ -1344,7 +1344,7 @@
                 return text;
               })()}
               <div class="preview-rendered-card">
-                <header class="comment-author-row">
+                <div class="comment-avatar-col">
                   <UserAvatar
                     avatarId={profile?.avatar_id}
                     frameId={profile?.avatar_frame_id}
@@ -1352,54 +1352,37 @@
                     displayName={profile?.display_name || profile?.username || 'Você'}
                     size={30}
                   />
-                  <div class="author-details">
-                    <div class="author-headline">
-                      <span class="author-name">{profile?.display_name || 'Você'}</span>
-                      <span class="author-tag">@{profile?.username || 'voce'}</span>
-                      <span class="badge-self">Você (Prévia)</span>
-                      <time class="comment-time">Agora mesmo</time>
+                </div>
+                <div class="comment-main-col">
+                  <header class="comment-author-row">
+                    <div class="author-details">
+                      <div class="author-headline">
+                        <span class="author-name">{profile?.display_name || 'Você'}</span>
+                        <span class="author-tag">@{profile?.username || 'voce'}</span>
+                        <span class="badge-self">Você (Prévia)</span>
+                        <time class="comment-time">Agora mesmo</time>
+                      </div>
                     </div>
-                  </div>
-                </header>
+                  </header>
 
-                <div class="comment-text-body">
-                  {#each parseCommentBody(previewRawText) as chunk, idx (idx)}
-                    {#if chunk.type === 'spoiler'}
-                      <button
-                        type="button"
-                        class="discord-spoiler"
-                        class:is-revealed={revealedSpoilers.has('preview:' + idx)}
-                        onclick={() => toggleSpoiler('preview:' + idx)}
-                        title={revealedSpoilers.has('preview:' + idx) ? 'Clique para ocultar spoiler' : 'Spoiler oculto: clique para testar'}
-                      >{chunk.content}</button>
-                    {:else if chunk.type === 'media'}
-                      <div class="comment-media-card">
-                        {#if chunk.isSpoiler && !revealedSpoilers.has('preview:media:' + idx)}
-                          <button
-                            type="button"
-                            class="media-spoiler-card"
-                            onclick={() => toggleSpoiler('preview:media:' + idx)}
-                            title="Spoiler: Toque para ver"
-                          >
-                            <img
-                              src={chunk.mediaUrl}
-                              alt={chunk.mediaAlt || 'Mídia'}
-                              class="comment-rendered-img"
-                              data-gif={chunk.isGif || mainMedia?.isGif ? 'true' : undefined}
-                              use:gifPerf={{ enabled: Boolean(chunk.isGif || mainMedia?.isGif) }}
-                            />
-                            <div class="media-spoiler-overlay">
-                              <EyeOff size={16} />
-                              <span>SPOILER — TOQUE PARA VER</span>
-                            </div>
-                          </button>
-                        {:else}
-                          <div class="media-view-wrapper">
+                  <div class="comment-text-body">
+                    {#each parseCommentBody(previewRawText) as chunk, idx (idx)}
+                      {#if chunk.type === 'spoiler'}
+                        <button
+                          type="button"
+                          class="discord-spoiler"
+                          class:is-revealed={revealedSpoilers.has('preview:' + idx)}
+                          onclick={() => toggleSpoiler('preview:' + idx)}
+                          title={revealedSpoilers.has('preview:' + idx) ? 'Clique para ocultar spoiler' : 'Spoiler oculto: clique para testar'}
+                        >{chunk.content}</button>
+                      {:else if chunk.type === 'media'}
+                        <div class="comment-media-card">
+                          {#if chunk.isSpoiler && !revealedSpoilers.has('preview:media:' + idx)}
                             <button
                               type="button"
-                              class="media-view-btn"
-                              onclick={() => openLightbox(chunk.mediaUrl, chunk.mediaAlt)}
-                              title="Clique para ampliar em tela cheia"
+                              class="media-spoiler-card"
+                              onclick={() => toggleSpoiler('preview:media:' + idx)}
+                              title="Spoiler: Toque para ver"
                             >
                               <img
                                 src={chunk.mediaUrl}
@@ -1408,33 +1391,54 @@
                                 data-gif={chunk.isGif || mainMedia?.isGif ? 'true' : undefined}
                                 use:gifPerf={{ enabled: Boolean(chunk.isGif || mainMedia?.isGif) }}
                               />
-                              {#if chunk.isGif || mainMedia?.isGif}
-                                <span class="media-type-badge">GIF</span>
-                              {/if}
+                              <div class="media-spoiler-overlay">
+                                <EyeOff size={16} />
+                                <span>SPOILER — TOQUE PARA VER</span>
+                              </div>
                             </button>
-                            {#if chunk.isSpoiler}
+                          {:else}
+                            <div class="media-view-wrapper">
                               <button
                                 type="button"
-                                class="media-rehide-btn"
-                                onclick={(e) => {
-                                  e.stopPropagation();
-                                  toggleSpoiler('preview:media:' + idx);
-                                }}
-                                title="Ocultar spoiler novamente"
+                                class="media-view-btn"
+                                onclick={() => openLightbox(chunk.mediaUrl, chunk.mediaAlt)}
+                                title="Clique para ampliar em tela cheia"
                               >
-                                <EyeOff size={11} />
-                                <span>Ocultar</span>
+                                <img
+                                  src={chunk.mediaUrl}
+                                  alt={chunk.mediaAlt || 'Mídia'}
+                                  class="comment-rendered-img"
+                                  data-gif={chunk.isGif || mainMedia?.isGif ? 'true' : undefined}
+                                  use:gifPerf={{ enabled: Boolean(chunk.isGif || mainMedia?.isGif) }}
+                                />
+                                {#if chunk.isGif || mainMedia?.isGif}
+                                  <span class="media-type-badge">GIF</span>
+                                {/if}
                               </button>
-                            {/if}
-                          </div>
-                        {/if}
-                      </div>
-                    {:else if chunk.type === 'mention'}
-                      <span class="mention-chip">@{chunk.content}</span>
-                    {:else}
-                      <span>{chunk.content}</span>
-                    {/if}
-                  {/each}
+                              {#if chunk.isSpoiler}
+                                <button
+                                  type="button"
+                                  class="media-rehide-btn"
+                                  onclick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSpoiler('preview:media:' + idx);
+                                  }}
+                                  title="Ocultar spoiler novamente"
+                                >
+                                  <EyeOff size={11} />
+                                  <span>Ocultar</span>
+                                </button>
+                              {/if}
+                            </div>
+                          {/if}
+                        </div>
+                      {:else if chunk.type === 'mention'}
+                        <span class="mention-chip">@{chunk.content}</span>
+                      {:else}
+                        <span>{chunk.content}</span>
+                      {/if}
+                    {/each}
+                  </div>
                 </div>
               </div>
             {/if}
@@ -1636,8 +1640,8 @@
           {/if}
 
           <div class="comment-content-wrap">
-            <!-- Compact Author Row -->
-            <header class="comment-author-row">
+            <!-- Column 1: Avatar with cosmetic frame -->
+            <div class="comment-avatar-col">
               <UserAvatar
                 avatarId={comment.members?.avatar_id}
                 frameId={comment.members?.avatar_frame_id}
@@ -1645,164 +1649,145 @@
                 displayName={comment.members?.display_name || 'Leitor'}
                 size={node.depth === 0 ? 36 : 28}
               />
-              <div class="author-details">
-                <div class="author-headline">
-                  <a
-                    href="/u/{comment.members?.username}"
-                    class="author-name {authorColor.className}"
-                    style={authorColor.style}
-                  >
-                    {comment.members?.display_name || 'Leitor'}
-                  </a>
-                  <span class="author-tag">@{comment.members?.username || 'leitor'}</span>
-                  {#if isAuthor}
-                    <span class="badge-self">Você</span>
-                  {/if}
-                  {#if node.parentAuthor}
-                    <span class="reply-target-tag">
-                      <span class="reply-target-arrow" aria-hidden="true">↳</span>
-                      <span class="reply-target-label">em resposta a</span>
-                      <a
-                        href={`/u/${node.parentAuthor.username}`}
-                        class="reply-target-link"
-                        title={`Ver perfil de @${node.parentAuthor.username}`}
-                        onclick={(e) => e.stopPropagation()}
-                      >
-                        @{node.parentAuthor.username}
-                      </a>
-                    </span>
-                  {/if}
-                  <span class="meta-separator" aria-hidden="true">·</span>
-                  <time class="comment-time" datetime={comment.created_at}>{date(comment.created_at)}</time>
-                </div>
-              </div>
+            </div>
 
-              <!-- Thread Collapse Button -->
-              <button
-                type="button"
-                class="btn-thread-collapse"
-                onclick={() => toggleCollapse(comment.id)}
-                title="Recolher esta conversa"
-                aria-label="Recolher conversa"
-              >
-                <Minus size={12} />
-              </button>
-            </header>
-
-            <!-- Body or Inline Edit Mode -->
-            {#if isEditing}
-              <div class="inline-edit-box">
-                <MentionAutocomplete
-                  bind:this={editMentionRef}
-                  bind:value={editBody}
-                  textareaEl={editTextareaEl}
-                  position="auto"
-                />
-                <textarea
-                  bind:value={editBody}
-                  bind:this={editTextareaEl}
-                  rows="2"
-                  maxlength="2000"
-                  class="inline-edit-textarea"
-                  aria-label="Editar comentário"
-                  oninput={(e) => editMentionRef?.handleInput((e.target as HTMLTextAreaElement).value)}
-                  onclick={() => editMentionRef?.handleInput(editBody)}
-                  onkeyup={(e) => {
-                    if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
-                      editMentionRef?.handleInput(editBody);
-                    }
-                  }}
-                  onkeydown={(e) => {
-                    if (editMentionRef?.handleKeyDown(e)) return;
-                    if (e.key === 'Escape') cancelInlineEdit();
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') void saveInlineEdit(comment.id);
-                  }}
-                ></textarea>
-                <div class="inline-edit-actions">
-                  <button
-                    type="button"
-                    class="btn-inline-cancel"
-                    onclick={cancelInlineEdit}
-                    disabled={busy}
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-inline-save"
-                    onclick={() => saveInlineEdit(comment.id)}
-                    disabled={busy || !editBody.trim()}
-                  >
-                    {busy ? 'Salvando…' : 'Salvar'}
-                  </button>
+            <!-- Column 2: Author header + body / inline edit + footer actions -->
+            <div class="comment-main-col">
+              <!-- Compact Author Row -->
+              <header class="comment-author-row">
+                <div class="author-details">
+                  <div class="author-headline">
+                    <a
+                      href="/u/{comment.members?.username}"
+                      class="author-name {authorColor.className}"
+                      style={authorColor.style}
+                    >
+                      {comment.members?.display_name || 'Leitor'}
+                    </a>
+                    <span class="author-tag">@{comment.members?.username || 'leitor'}</span>
+                    {#if isAuthor}
+                      <span class="badge-self">Você</span>
+                    {/if}
+                    {#if node.parentAuthor}
+                      <span class="reply-target-tag">
+                        <span class="reply-target-arrow" aria-hidden="true">↳</span>
+                        <span class="reply-target-label">em resposta a</span>
+                        <a
+                          href={`/u/${node.parentAuthor.username}`}
+                          class="reply-target-link"
+                          title={`Ver perfil de @${node.parentAuthor.username}`}
+                          onclick={(e) => e.stopPropagation()}
+                        >
+                          @{node.parentAuthor.username}
+                        </a>
+                      </span>
+                    {/if}
+                    <span class="meta-separator" aria-hidden="true">·</span>
+                    <time class="comment-time" datetime={comment.created_at}>{date(comment.created_at)}</time>
+                  </div>
                 </div>
-              </div>
-            {:else}
-              <!-- Comment Text with Spoilers & Media -->
-              <div class="comment-text-body">
-                {#each parseCommentBody(comment.body) as chunk, idx (idx)}
-                  {#if chunk.type === 'spoiler'}
+
+                <!-- Thread Collapse Button -->
+                <button
+                  type="button"
+                  class="btn-thread-collapse"
+                  onclick={() => toggleCollapse(comment.id)}
+                  title="Recolher esta conversa"
+                  aria-label="Recolher conversa"
+                >
+                  <Minus size={12} />
+                </button>
+              </header>
+
+              <!-- Body or Inline Edit Mode -->
+              {#if isEditing}
+                <div class="inline-edit-box">
+                  <MentionAutocomplete
+                    bind:this={editMentionRef}
+                    bind:value={editBody}
+                    textareaEl={editTextareaEl}
+                    position="auto"
+                  />
+                  <textarea
+                    bind:value={editBody}
+                    bind:this={editTextareaEl}
+                    rows="2"
+                    maxlength="2000"
+                    class="inline-edit-textarea"
+                    aria-label="Editar comentário"
+                    oninput={(e) => editMentionRef?.handleInput((e.target as HTMLTextAreaElement).value)}
+                    onclick={() => editMentionRef?.handleInput(editBody)}
+                    onkeyup={(e) => {
+                      if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+                        editMentionRef?.handleInput(editBody);
+                      }
+                    }}
+                    onkeydown={(e) => {
+                      if (editMentionRef?.handleKeyDown(e)) return;
+                      if (e.key === 'Escape') cancelInlineEdit();
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') void saveInlineEdit(comment.id);
+                    }}
+                  ></textarea>
+                  <div class="inline-edit-actions">
                     <button
                       type="button"
-                      class="discord-spoiler"
-                      class:is-revealed={revealedSpoilers.has(comment.id + ':' + idx)}
-                      onclick={() => toggleSpoiler(comment.id + ':' + idx)}
-                      aria-expanded={revealedSpoilers.has(comment.id + ':' + idx)}
-                      title={revealedSpoilers.has(comment.id + ':' + idx) ? 'Clique para ocultar spoiler' : 'Spoiler oculto: clique para ler'}
+                      class="btn-inline-cancel"
+                      onclick={cancelInlineEdit}
+                      disabled={busy}
                     >
-                      {#if revealedSpoilers.has(comment.id + ':' + idx)}
-                        {#each parseMentionSubChunks(chunk.content) as subChunk, subIdx (`${subIdx}:${subChunk.type}`)}
-                          {#if subChunk.type === 'mention'}
-                            <a
-                              href={`/u/${subChunk.username || subChunk.content}`}
-                              class="mention-chip"
-                              onclick={(e) => e.stopPropagation()}
-                            >@{subChunk.content}</a>
-                          {:else}
-                            <span>{subChunk.content}</span>
-                          {/if}
-                        {/each}
-                      {:else}
-                        {chunk.content}
-                      {/if}
+                      Cancelar
                     </button>
-                  {:else if chunk.type === 'media'}
-                    <div class="comment-media-card">
-                      {#if chunk.isSpoiler && !revealedSpoilers.has(comment.id + ':media:' + idx)}
-                        <button
-                          type="button"
-                          class="media-spoiler-card"
-                          onclick={() => toggleSpoiler(comment.id + ':media:' + idx)}
-                          title="Spoiler: Toque para ver a imagem"
-                        >
-                          <img
-                            src={chunk.mediaUrl}
-                            alt={chunk.mediaAlt || 'Mídia com spoiler'}
-                            class="comment-rendered-img"
-                            data-gif={chunk.isGif ? 'true' : undefined}
-                            loading="lazy"
-                            referrerpolicy="no-referrer"
-                            use:gifPerf={{ enabled: Boolean(chunk.isGif) }}
-                            onerror={(e) => {
-                              (e.currentTarget as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                          <div class="media-spoiler-overlay">
-                            <EyeOff size={16} />
-                            <span>SPOILER — TOQUE PARA VER</span>
-                          </div>
-                        </button>
-                      {:else}
-                        <div class="media-view-wrapper">
+                    <button
+                      type="button"
+                      class="btn-inline-save"
+                      onclick={() => saveInlineEdit(comment.id)}
+                      disabled={busy || !editBody.trim()}
+                    >
+                      {busy ? 'Salvando…' : 'Salvar'}
+                    </button>
+                  </div>
+                </div>
+              {:else}
+                <!-- Comment Text with Spoilers & Media -->
+                <div class="comment-text-body">
+                  {#each parseCommentBody(comment.body) as chunk, idx (idx)}
+                    {#if chunk.type === 'spoiler'}
+                      <button
+                        type="button"
+                        class="discord-spoiler"
+                        class:is-revealed={revealedSpoilers.has(comment.id + ':' + idx)}
+                        onclick={() => toggleSpoiler(comment.id + ':' + idx)}
+                        aria-expanded={revealedSpoilers.has(comment.id + ':' + idx)}
+                        title={revealedSpoilers.has(comment.id + ':' + idx) ? 'Clique para ocultar spoiler' : 'Spoiler oculto: clique para ler'}
+                      >
+                        {#if revealedSpoilers.has(comment.id + ':' + idx)}
+                          {#each parseMentionSubChunks(chunk.content) as subChunk, subIdx (`${subIdx}:${subChunk.type}`)}
+                            {#if subChunk.type === 'mention'}
+                              <a
+                                href={`/u/${subChunk.username || subChunk.content}`}
+                                class="mention-chip"
+                                onclick={(e) => e.stopPropagation()}
+                              >@{subChunk.content}</a>
+                            {:else}
+                              <span>{subChunk.content}</span>
+                            {/if}
+                          {/each}
+                        {:else}
+                          {chunk.content}
+                        {/if}
+                      </button>
+                    {:else if chunk.type === 'media'}
+                      <div class="comment-media-card">
+                        {#if chunk.isSpoiler && !revealedSpoilers.has(comment.id + ':media:' + idx)}
                           <button
                             type="button"
-                            class="media-view-btn"
-                            onclick={() => openLightbox(chunk.mediaUrl, chunk.mediaAlt)}
-                            title="Clique para ampliar em tela cheia"
+                            class="media-spoiler-card"
+                            onclick={() => toggleSpoiler(comment.id + ':media:' + idx)}
+                            title="Spoiler: Toque para ver a imagem"
                           >
                             <img
                               src={chunk.mediaUrl}
-                              alt={chunk.mediaAlt || 'Mídia do comentário'}
+                              alt={chunk.mediaAlt || 'Mídia com spoiler'}
                               class="comment-rendered-img"
                               data-gif={chunk.isGif ? 'true' : undefined}
                               loading="lazy"
@@ -1812,180 +1797,206 @@
                                 (e.currentTarget as HTMLElement).style.display = 'none';
                               }}
                             />
-                            {#if chunk.isGif}
-                              <span class="media-type-badge">GIF</span>
-                            {/if}
+                            <div class="media-spoiler-overlay">
+                              <EyeOff size={16} />
+                              <span>SPOILER — TOQUE PARA VER</span>
+                            </div>
                           </button>
-
-                          <!-- Clean media rendering: no overlaid buttons over the image/GIF -->
-                          {#if chunk.isSpoiler}
+                        {:else}
+                          <div class="media-view-wrapper">
                             <button
                               type="button"
-                              class="media-action-pill btn-media-rehide"
-                              onclick={(e) => {
-                                e.stopPropagation();
-                                toggleSpoiler(comment.id + ':media:' + idx);
-                              }}
-                              title="Ocultar spoiler novamente"
+                              class="media-view-btn"
+                              onclick={() => openLightbox(chunk.mediaUrl, chunk.mediaAlt)}
+                              title="Clique para ampliar em tela cheia"
                             >
-                              <EyeOff size={11} />
-                              <span>Ocultar spoiler</span>
+                              <img
+                                src={chunk.mediaUrl}
+                                alt={chunk.mediaAlt || 'Mídia do comentário'}
+                                class="comment-rendered-img"
+                                data-gif={chunk.isGif ? 'true' : undefined}
+                                loading="lazy"
+                                referrerpolicy="no-referrer"
+                                use:gifPerf={{ enabled: Boolean(chunk.isGif) }}
+                                onerror={(e) => {
+                                  (e.currentTarget as HTMLElement).style.display = 'none';
+                                }}
+                              />
+                              {#if chunk.isGif}
+                                <span class="media-type-badge">GIF</span>
+                              {/if}
                             </button>
+
+                            <!-- Clean media rendering: no overlaid buttons over the image/GIF -->
+                            {#if chunk.isSpoiler}
+                              <button
+                                type="button"
+                                class="media-action-pill btn-media-rehide"
+                                onclick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSpoiler(comment.id + ':media:' + idx);
+                                }}
+                                title="Ocultar spoiler novamente"
+                              >
+                                <EyeOff size={11} />
+                                <span>Ocultar spoiler</span>
+                              </button>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                    {:else if chunk.type === 'mention'}
+                      <a href={`/u/${chunk.username || chunk.content}`} class="mention-chip">@{chunk.content}</a>
+                    {:else}
+                      <span>{chunk.content}</span>
+                    {/if}
+                  {/each}
+                </div>
+
+                <!-- Footer Action Row (Multi-Emoji Reactions + Responder alinhados à esquerda) -->
+                <div class="comment-footer-actions">
+                  <div class="footer-primary-actions">
+                    <div class="comment-reactions-bar" role="group" aria-label="Reações ao comentário">
+                      {#each QUICK_REACTION_EMOJIS as emoji (emoji)}
+                        {@const entry = commentReactions.counts.find((c) => c.emoji === emoji)}
+                        {@const count = entry?.count || 0}
+                        {@const reacted = Boolean(entry?.viewerReacted)}
+                        <button
+                          type="button"
+                          class="reaction-pill"
+                          class:reacted={reacted}
+                          class:has-count={count > 0}
+                          onclick={() => toggleReaction(comment, emoji)}
+                          aria-pressed={reacted}
+                          title={formatReactionTooltip(entry, emoji)}
+                        >
+                          <span class="reaction-emoji">{emoji}</span>
+                          {#if count > 0}
+                            <span class="reaction-count">{count}</span>
+                          {/if}
+                        </button>
+                      {/each}
+
+                      {#each extraReactionCounts as extra (extra.emoji)}
+                        <button
+                          type="button"
+                          class="reaction-pill is-custom"
+                          class:reacted={extra.viewerReacted}
+                          class:has-count={extra.count > 0}
+                          onclick={() => toggleReaction(comment, extra.emoji)}
+                          aria-pressed={extra.viewerReacted}
+                          title={formatReactionTooltip(extra, extra.emoji)}
+                        >
+                          <span class="reaction-emoji">{extra.emoji}</span>
+                          <span class="reaction-count">{extra.count}</span>
+                        </button>
+                      {/each}
+
+                      {#if profile}
+                        <div class="reaction-picker-wrap">
+                          <button
+                            type="button"
+                            class="btn-add-reaction"
+                            class:is-active={openReactionPickerFor === comment.id}
+                            onclick={() =>
+                              (openReactionPickerFor =
+                                openReactionPickerFor === comment.id ? null : comment.id)}
+                            title="Adicionar outra reação"
+                            aria-label="Adicionar reação com emoji"
+                            aria-expanded={openReactionPickerFor === comment.id}
+                          >
+                            <Smile size={14} />
+                            <Plus size={10} />
+                          </button>
+
+                          {#if openReactionPickerFor === comment.id}
+                            <div class="reaction-picker-popover">
+                              <EmojiPicker
+                                mode="reaction"
+                                onselect={(emoji) => void toggleReaction(comment, emoji)}
+                                onclose={() => (openReactionPickerFor = null)}
+                              />
+                            </div>
                           {/if}
                         </div>
                       {/if}
                     </div>
-                  {:else if chunk.type === 'mention'}
-                    <a href={`/u/${chunk.username || chunk.content}`} class="mention-chip">@{chunk.content}</a>
-                  {:else}
-                    <span>{chunk.content}</span>
-                  {/if}
-                {/each}
-              </div>
-
-              <!-- Footer Action Row (Multi-Emoji Reactions + Responder alinhados à esquerda) -->
-              <div class="comment-footer-actions">
-                <div class="footer-primary-actions">
-                  <div class="comment-reactions-bar" role="group" aria-label="Reações ao comentário">
-                    {#each QUICK_REACTION_EMOJIS as emoji (emoji)}
-                      {@const entry = commentReactions.counts.find((c) => c.emoji === emoji)}
-                      {@const count = entry?.count || 0}
-                      {@const reacted = Boolean(entry?.viewerReacted)}
-                      <button
-                        type="button"
-                        class="reaction-pill"
-                        class:reacted={reacted}
-                        class:has-count={count > 0}
-                        onclick={() => toggleReaction(comment, emoji)}
-                        aria-pressed={reacted}
-                        title={formatReactionTooltip(entry, emoji)}
-                      >
-                        <span class="reaction-emoji">{emoji}</span>
-                        {#if count > 0}
-                          <span class="reaction-count">{count}</span>
-                        {/if}
-                      </button>
-                    {/each}
-
-                    {#each extraReactionCounts as extra (extra.emoji)}
-                      <button
-                        type="button"
-                        class="reaction-pill is-custom"
-                        class:reacted={extra.viewerReacted}
-                        class:has-count={extra.count > 0}
-                        onclick={() => toggleReaction(comment, extra.emoji)}
-                        aria-pressed={extra.viewerReacted}
-                        title={formatReactionTooltip(extra, extra.emoji)}
-                      >
-                        <span class="reaction-emoji">{extra.emoji}</span>
-                        <span class="reaction-count">{extra.count}</span>
-                      </button>
-                    {/each}
 
                     {#if profile}
-                      <div class="reaction-picker-wrap">
-                        <button
-                          type="button"
-                          class="btn-add-reaction"
-                          class:is-active={openReactionPickerFor === comment.id}
-                          onclick={() =>
-                            (openReactionPickerFor =
-                              openReactionPickerFor === comment.id ? null : comment.id)}
-                          title="Adicionar outra reação"
-                          aria-label="Adicionar reação com emoji"
-                          aria-expanded={openReactionPickerFor === comment.id}
-                        >
-                          <Smile size={14} />
-                          <Plus size={10} />
-                        </button>
-
-                        {#if openReactionPickerFor === comment.id}
-                          <div class="reaction-picker-popover">
-                            <EmojiPicker
-                              mode="reaction"
-                              onselect={(emoji) => void toggleReaction(comment, emoji)}
-                              onclose={() => (openReactionPickerFor = null)}
-                            />
-                          </div>
-                        {/if}
-                      </div>
+                      <button
+                        type="button"
+                        class="btn-footer-reply"
+                        onclick={() => openInlineReply(comment)}
+                        title="Responder diretamente a este comentário"
+                      >
+                        <CornerDownRight size={15} />
+                        <span>Responder</span>
+                      </button>
                     {/if}
                   </div>
 
-                  {#if profile}
-                    <button
-                      type="button"
-                      class="btn-footer-reply"
-                      onclick={() => openInlineReply(comment)}
-                      title="Responder diretamente a este comentário"
-                    >
-                      <CornerDownRight size={15} />
-                      <span>Responder</span>
-                    </button>
-                  {/if}
-                </div>
-
-                <div class="footer-secondary-actions">
-                  {#if isAuthor}
-                    <button
-                      type="button"
-                      class="btn-footer-secondary"
-                      onclick={() => startInlineEdit(comment)}
-                      title="Editar seu comentário"
-                    >
-                      <Edit3 size={13} />
-                      <span>Editar</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-footer-secondary text-danger"
-                      disabled={busy || deleteBusy}
-                      onclick={() => {
-                        selectedMediaIdx = 0;
-                        commentToDelete = comment;
-                      }}
-                      title="Excluir seu comentário"
-                    >
-                      <Trash2 size={13} />
-                      <span>Apagar</span>
-                    </button>
-                  {:else}
-                    {#if canModerate}
+                  <div class="footer-secondary-actions">
+                    {#if isAuthor}
                       <button
                         type="button"
-                        class="btn-footer-secondary text-danger btn-admin-delete"
+                        class="btn-footer-secondary"
+                        onclick={() => startInlineEdit(comment)}
+                        title="Editar seu comentário"
+                      >
+                        <Edit3 size={13} />
+                        <span>Editar</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-footer-secondary text-danger"
                         disabled={busy || deleteBusy}
                         onclick={() => {
                           selectedMediaIdx = 0;
                           commentToDelete = comment;
                         }}
-                        title="Moderação: Apagar comentário de outro usuário"
+                        title="Excluir seu comentário"
                       >
                         <Trash2 size={13} />
                         <span>Apagar</span>
                       </button>
+                    {:else}
+                      {#if canModerate}
+                        <button
+                          type="button"
+                          class="btn-footer-secondary text-danger btn-admin-delete"
+                          disabled={busy || deleteBusy}
+                          onclick={() => {
+                            selectedMediaIdx = 0;
+                            commentToDelete = comment;
+                          }}
+                          title="Moderação: Apagar comentário de outro usuário"
+                        >
+                          <Trash2 size={13} />
+                          <span>Apagar</span>
+                        </button>
+                      {/if}
+                      {#if profile}
+                        <button
+                          type="button"
+                          class="btn-footer-secondary btn-footer-report text-muted-flag"
+                          onclick={() => {
+                            reportingTarget = {
+                              commentId: comment.id,
+                              authorName: comment.members?.display_name || comment.members?.username,
+                              mediaUrls: getCommentMediaUrls(comment)
+                            };
+                          }}
+                          title="Denunciar este comentário para a moderação"
+                        >
+                          <Flag size={13} />
+                          <span>Denunciar</span>
+                        </button>
+                      {/if}
                     {/if}
-                    {#if profile}
-                      <button
-                        type="button"
-                        class="btn-footer-secondary btn-footer-report text-muted-flag"
-                        onclick={() => {
-                          reportingTarget = {
-                            commentId: comment.id,
-                            authorName: comment.members?.display_name || comment.members?.username,
-                            mediaUrls: getCommentMediaUrls(comment)
-                          };
-                        }}
-                        title="Denunciar este comentário para a moderação"
-                      >
-                        <Flag size={13} />
-                        <span>Denunciar</span>
-                      </button>
-                    {/if}
-                  {/if}
+                  </div>
                 </div>
-              </div>
-            {/if}
+              {/if}
+            </div>
           </div>
         </article>
 
@@ -3200,20 +3211,42 @@
     position: relative;
     z-index: 1;
     padding: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: start;
+  }
+
+  .comment-avatar-col {
+    position: relative;
+    flex-shrink: 0;
+    overflow: visible;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 1px;
+  }
+
+  .comment-main-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   /* Author Row */
   .comment-author-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    margin-bottom: 6px;
+    gap: 8px;
+    margin-bottom: 4px;
+    min-width: 0;
   }
 
   .author-details {
     display: flex;
     align-items: center;
     flex-grow: 1;
+    min-width: 0;
     overflow: hidden;
   }
 
@@ -3333,9 +3366,15 @@
     font-size: 14.5px;
     line-height: 1.6;
     color: #e2e8f0;
-    margin-bottom: 0;
+    margin-bottom: 8px;
+    min-width: 0;
     word-break: break-word;
+    overflow-wrap: anywhere;
     white-space: pre-wrap;
+  }
+
+  .comment-text-body:last-child {
+    margin-bottom: 0;
   }
 
   /* Discord-style Inline Spoilers */
@@ -3395,7 +3434,7 @@
     align-items: center;
     justify-content: flex-start;
     gap: 10px;
-    margin-top: 14px;
+    margin-top: 4px;
     margin-left: 0;
     margin-right: 0;
     margin-bottom: 0;
@@ -3581,7 +3620,9 @@
   /* In-Place Inline Edit Box */
   .inline-edit-box {
     position: relative;
-    margin-top: 6px;
+    width: 100%;
+    min-width: 0;
+    margin-top: 4px;
     margin-bottom: 6px;
   }
 
@@ -4021,6 +4062,10 @@
   }
 
   .preview-rendered-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: start;
     background: #0c0e18;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 8px;
@@ -4696,6 +4741,11 @@
 
     .comment-content-wrap {
       padding: 0;
+      column-gap: 10px;
+    }
+
+    .preview-rendered-card {
+      column-gap: 10px;
     }
 
     .is-nested-card .comment-content-wrap {
@@ -4707,7 +4757,7 @@
     }
 
     .comment-footer-actions {
-      margin-top: 12px;
+      margin-top: 4px;
       gap: 8px;
       padding: 0;
       border: none;

@@ -22,6 +22,8 @@
     NOX_SEASON_ACHIEVEMENT_TITLES,
     NOX_HALL_OF_FAME_TITLES
   } from '$lib/levels';
+  import { restoreScrollPosition } from '$lib/home-snapshot';
+  import type { Snapshot } from './$types';
 
   let { data } = $props();
 
@@ -45,6 +47,26 @@
   let isSearching = $state(false);
   let liveSearchResults = $state<any[]>(data.searchResults || []);
   let searchDebounceTimer: any = null;
+
+  export const snapshot: Snapshot<{
+    searchQuery: string;
+    liveSearchResults: any[];
+    scrollY: number;
+  }> = {
+    capture: () => ({
+      searchQuery,
+      liveSearchResults: [...liveSearchResults],
+      scrollY: typeof window !== 'undefined' ? window.scrollY : 0
+    }),
+    restore: (value) => {
+      if (!value) return;
+      searchQuery = value.searchQuery || '';
+      liveSearchResults = Array.isArray(value.liveSearchResults) ? value.liveSearchResults : [];
+      if (value.scrollY > 0) {
+        void restoreScrollPosition(value.scrollY);
+      }
+    }
+  };
 
   // Season countdown & BRT formatted dates
   function formatSeasonDateBrt(iso: string | Date | null | undefined, withTime = false): string {

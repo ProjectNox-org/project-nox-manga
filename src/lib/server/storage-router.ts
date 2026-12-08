@@ -116,6 +116,9 @@ export function resolveStoragePoolForPurpose(purpose: string): StoragePoolKey {
     case 'scan_logo':
     case 'scan_banner':
     case 'scan_media':
+    case 'scan_candidate_logo':
+    case 'scan_candidate_banner':
+    case 'scan_candidate_media':
       return 'SCAN_MEDIA';
     case 'overflow':
       return 'OVERFLOW_STORAGE';
@@ -713,9 +716,17 @@ export async function uploadToStorageSupremo(options: MediaUploadOptions): Promi
       const isOverflow = Boolean(shard.is_overflow);
 
       // 6. Reserve media record (zero artificial hourly limit, clean in-flight debounce)
+      // Candidate scan assets are uploaded by regular authenticated users before a scan exists;
+      // reserve_media() and media_purpose_check authorize/accept 'avatar'/'banner' while pool routing still uses SCAN_MEDIA.
+      const reservePurpose =
+        purpose === 'scan_candidate_logo'
+          ? 'avatar'
+          : purpose === 'scan_candidate_banner' || purpose === 'scan_candidate_media'
+            ? 'banner'
+            : purpose;
       await executePostgresSql(
         `SELECT public.reserve_media($1, $2, 'telegram', $3, $4, $5, $6, $7, $8);`,
-        [mediaId, userId, info.mime, info.width, info.height, bytes.byteLength, hash, purpose]
+        [mediaId, userId, info.mime, info.width, info.height, bytes.byteLength, hash, reservePurpose]
       );
 
       await executePostgresSql(

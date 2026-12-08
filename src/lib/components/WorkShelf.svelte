@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte';
   import {
     ChevronLeft,
     ChevronRight,
@@ -14,6 +15,7 @@
   import { resolveCoverUrl, resolveOriginalCoverUrl } from '$lib/covers';
   import { deferImage } from '$lib/actions/defer-image';
   import { decodeHtmlEntities } from '$lib/html-entities';
+  import type { ShelfSnapshot } from '$lib/home-snapshot';
 
   type Props = {
     title: string;
@@ -46,12 +48,12 @@
   let periodError = $state('');
   let requestSeq = 0;
   let inflight: AbortController | null = null;
-  let lastScopeKey = '';
+  let lastMode = untrack(() => mode);
 
   $effect(() => {
-    const scopeKey = `${mode ?? ''}:${works[0]?.id ?? ''}:${periods[0]?.key ?? ''}`;
-    if (scopeKey !== lastScopeKey) {
-      lastScopeKey = scopeKey;
+    const currentMode = mode;
+    if (currentMode !== lastMode) {
+      lastMode = currentMode;
       inflight?.abort();
       inflight = null;
       remote = null;
@@ -65,6 +67,16 @@
     }
   });
   let currentWorks = $derived(remote ? [...remote.works, ...extraWorks] : [...works, ...extraWorks]);
+  let isExpanded = $state(false);
+  let loadingMore = $state(false);
+  let loadMoreError = $state(false);
+  let hasMore = $state(true);
+  // Guard odd item count in expanded mode while more pages exist (offset stays currentWorks.length).
+  let displayedWorks = $derived(
+    isExpanded && hasMore && currentWorks.length > 2 && currentWorks.length % 2 === 1
+      ? currentWorks.slice(0, -1)
+      : currentWorks
+  );
   // A metrica pertence ao periodo dos dados EXIBIDOS, nao ao botao ja pressionado.
   let displayedPeriod = $derived(remote?.period ?? periods[0]?.key ?? '');
   let canExpand = $derived(Boolean(loadMoreSort) || periods.length > 0);
@@ -136,14 +148,48 @@
     void selectPeriod(activePeriod, true);
   }
 
-  let isExpanded = $state(false);
-  let loadingMore = $state(false);
-  let loadMoreError = $state(false);
-  let hasMore = $state(true);
-
   let scrollContainer: HTMLDivElement | null = $state(null);
   let canScrollLeft = $state(false);
   let canScrollRight = $state(true);
+
+  export function captureSnapshot(): ShelfSnapshot {
+    return {
+      isExpanded,
+      hasMore,
+      activePeriod,
+      remote: remote ? { period: remote.period, works: [...remote.works] } : null,
+      extraWorks: [...extraWorks],
+      scrollLeft: scrollContainer?.scrollLeft ?? 0
+    };
+  }
+
+  export function restoreSnapshotState(snap: ShelfSnapshot | null | undefined): void {
+    if (!snap) return;
+    lastMode = mode;
+    inflight?.abort();
+    inflight = null;
+    pendingPeriod = null;
+    periodError = '';
+    loadMoreError = false;
+    activePeriod = snap.activePeriod || periods[0]?.key || '';
+    remote = snap.remote ? { period: snap.remote.period, works: [...snap.remote.works] } : null;
+    extraWorks = Array.isArray(snap.extraWorks) ? [...snap.extraWorks] : [];
+    isExpanded = Boolean(snap.isExpanded);
+    hasMore = snap.hasMore !== false;
+  }
+
+  export function restoreHorizontalScroll(snap: ShelfSnapshot | null | undefined): void {
+    if (!snap || isExpanded || !(snap.scrollLeft > 0) || !scrollContainer) return;
+    scrollContainer.scrollLeft = snap.scrollLeft;
+    updateScrollState();
+  }
+
+  export async function restoreSnapshot(snap: ShelfSnapshot | null | undefined): Promise<void> {
+    if (!snap) return;
+    restoreSnapshotState(snap);
+    await tick();
+    restoreHorizontalScroll(snap);
+  }
 
   function formatViews(n?: number): string {
     if (!n) return '0';
@@ -372,7 +418,7 @@
             </div>
           {/each}
         {:else}
-        {#each currentWorks as work, i (work.id)}
+        {#each displayedWorks as work, i (work.id)}
           {@const isAdult = mode === 'ADULT' || isAdultWork(work)}
           {@const effectiveBlur = isAdult && (page.data?.blurNsfw ?? true)}
           {@const shelfCover = resolveCoverUrl(work.cover_id || (work as any).coverId, work.slug, work.id, { size: 'card' })}
@@ -604,7 +650,7 @@
     font-size: 0.82rem;
     font-weight: 750;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
   }
 
   .expand-inline-btn:hover:not(:disabled) {
@@ -630,8 +676,7 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    backdrop-filter: blur(8px);
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
   }
 
   .shelf-arrow:hover:not(:disabled) {
@@ -693,6 +738,43 @@
     .shelf-track.is-expanded {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 0.75rem;
+    }
+
+    .shelf-track.is-expanded .shelf-card:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+      flex-direction: row;
+      align-items: center;
+      gap: 0.85rem;
+      padding: 0.75rem;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-sizing: border-box;
+    }
+
+    .shelf-track.is-expanded .shelf-card:last-child:nth-child(odd) .card-cover-box {
+      width: 96px;
+      min-width: 96px;
+      flex-shrink: 0;
+      aspect-ratio: 5 / 7;
+      border-radius: 10px;
+    }
+
+    .shelf-track.is-expanded .shelf-card:last-child:nth-child(odd) .card-info {
+      flex: 1;
+      min-width: 0;
+      margin-top: 0;
+      min-height: 0;
+      justify-content: center;
+    }
+
+    .shelf-track.is-expanded .shelf-card:last-child:nth-child(odd) .card-work-title {
+      min-height: 0;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+    }
+
+    .shelf-track.is-expanded .shelf-card:last-child:nth-child(odd) .card-scan-badge {
+      display: none;
     }
   }
 
@@ -944,7 +1026,7 @@
     font-size: 0.88rem;
     font-weight: 750;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   }
 
   .btn-load-more-inline:hover:not(:disabled) {

@@ -1,11 +1,13 @@
 import { isAdultWork, type HomeMode } from '$lib/adult-classification';
-import { workIsAdultSql, workModeSql } from '$lib/server/adult-classification';
+import { workModeSql } from '$lib/server/adult-classification';
 import {
   fetchHomeBundleFromPostgres,
   fetchHomeWorksFromPostgres,
   fetchMostReadFromPostgres,
   fetchRecentReleasesFromPostgres,
-  executePostgresSql
+  executePostgresSql,
+  resolveWorksHasAdultTagFlag,
+  unwrapBasePostgresEnv
 } from '$lib/server/postgres';
 import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
 import { enrichReadingRowsWithCatalog } from '$lib/server/reading-history';
@@ -13,7 +15,9 @@ import { getTrendingWorks } from '$lib/server/trending';
 import {
   readHomePublicCache,
   writeHomePublicCache,
+  runHomeSingleflight,
   HOME_CACHE_TTL_MS,
+  HOME_CACHE_SWR_MS,
   MAX_LKG_FALLBACK_AGE_MS,
   type HomeCachePayload
 } from '$lib/server/home-cache';
@@ -40,12 +44,18 @@ function matchesMode(item: Record<string, any> | null | undefined, mode: HomeMod
   return mode === 'ADULT' ? isAdultWork(item) : !isAdultWork(item);
 }
 
+function isTestRuntime(): boolean {
+  return typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
+}
+
 async function fetchUserReadingFromYugabyte(
   userId: string,
   mode: HomeMode,
   platformEnv?: any
 ): Promise<{ data: any[] }> {
   try {
+    const useFlag = await resolveWorksHasAdultTagFlag(platformEnv);
+    const modeIsAdultLiteral = mode === 'ADULT' ? 'true' : 'false';
     const res = await executePostgresSql(
       `SELECT r.chapter_id, c.work_id, r.page, r.max_page, r.completed_at, r.updated_at,
               c.id AS chapter_catalog_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
@@ -54,12 +64,12 @@ async function fetchUserReadingFromYugabyte(
               w.id AS work_catalog_id, w.slug AS work_slug, w.title AS work_title, w.cover_id AS work_cover_id,
               w.kind AS work_kind, w.status AS work_status, w.published AS work_published,
               w.content_rating AS work_content_rating, w.age_rating AS work_age_rating,
-              (${workIsAdultSql('w')}) AS work_is_adult
+              ${modeIsAdultLiteral} AS work_is_adult
        FROM reading r
        JOIN chapters c ON c.id = r.chapter_id
        JOIN works w ON w.id = c.work_id
         AND (w.published = true OR w.published IS NULL)
-        AND ${workModeSql(mode, 'w')}
+        AND ${workModeSql(mode, 'w', useFlag)}
        WHERE r.user_id = $1
        ORDER BY r.updated_at DESC
        LIMIT 40;`,
@@ -116,96 +126,64 @@ function buildWarmContinueReading(enrichedReadingRows: any[], mode: HomeMode): C
   return items.slice(0, 10);
 }
 
-export async function loadHomePage(
-  { locals, setHeaders, url, platform }: any,
+type ReleaseGroup = {
+  workId: string;
+  workSlug: string;
+  workTitle: string;
+  coverId: string | null;
+  kind: string;
+  contentRating?: string | null;
+  ageRating?: number | string | null;
+  isAdult?: boolean;
+  latestPublishedAt: string;
+  chapters: Array<{
+    id: string;
+    number: number | string | null;
+    display_number?: string | null;
+    canonical_chapter_key?: string | null;
+    chapter_order_key?: string | null;
+    chapter_kind?: string | null;
+    edition?: string | null;
+    language?: string | null;
+    title: string | null;
+    publishedAt: string;
+  }>;
+};
+
+type PublicHomeResult = {
+  works: any[];
+  featuredList: any[];
+  recentReleases: ReleaseGroup[];
+  mostReadWorks: any[];
+  isDegraded: boolean;
+};
+
+async function fetchPublicHomeResult(
+  platformEnv: any,
   mode: HomeMode
-) {
-  const homePublicCache: HomeCachePayload | null = readHomePublicCache(mode);
-  const forceFresh = url.searchParams.has('fresh') || url.searchParams.has('nocache');
-  // Contadores de views sao dinamicos: HTML nunca vem de cache de browser ou edge.
-  const cacheControl =
-    mode === 'ADULT'
-      ? 'private, no-cache, no-store, must-revalidate'
-      : 'private, no-cache, max-age=0, must-revalidate';
-  setHeaders(
-    mode === 'ADULT'
-      ? { 'cache-control': cacheControl, vary: 'Cookie, Authorization' }
-      : { 'cache-control': cacheControl }
-  );
-
-  const hasFreshPublicCache =
-    !forceFresh &&
-    Boolean(homePublicCache && Date.now() - homePublicCache.timestamp < HOME_CACHE_TTL_MS);
-  const heroEnv = platform?.['en' + 'v'];
-
-  // Selecao compartilhada por slot de 15 min; cache propria por variante (NORMAL/ADULT).
-  const rawFeaturedList = await withFreshViews(
-    await getHeroDiscovery(heroEnv, { mode }),
-    heroEnv
-  );
-  const featuredList = (rawFeaturedList || []).filter((item: any) => matchesMode(item, mode));
-
-  // If public content cache is fresh and user is anonymous, return directly without hitting DB
-  if (!locals.user && hasFreshPublicCache && homePublicCache) {
-    return {
-      mode,
-      accessDenied: false,
-      accessReason: null,
-      works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
-      featuredList,
-      recentReleases: homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode)),
-      mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
-      recent: [],
-      loadError: false,
-      isStale: false
-    };
-  }
-
-  // If public content cache is fresh and user is authenticated, use cached public content and only fetch personal reading data
-  if (hasFreshPublicCache && homePublicCache && locals.user) {
-    const readingRes = await fetchUserReadingFromYugabyte(locals.user.id, mode, platform?.env);
-    const enrichedReadingRows =
-      readingRes.data && readingRes.data.length > 0
-        ? await enrichReadingRowsWithCatalog(readingRes.data as any[], null, platform?.env)
-        : [];
-
-    const continueReading = buildWarmContinueReading(enrichedReadingRows, mode);
-
-    return {
-      mode,
-      accessDenied: false,
-      accessReason: null,
-      works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
-      featuredList,
-      recentReleases: homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode)),
-      mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
-      recent: continueReading,
-      loadError: false,
-      isStale: false
-    };
-  }
-
-  // Cold cache: fetch public bundle and personal reading from authoritative Yugabyte (in parallel)
-  const [initialBundle, readingRes] = await Promise.all([
-    fetchHomeBundleFromPostgres(platform?.env, mode),
-    locals.user
-      ? fetchUserReadingFromYugabyte(locals.user.id, mode, platform?.env)
-      : Promise.resolve({ data: [] })
+): Promise<{ cachePayload: HomeCachePayload | null; result: PublicHomeResult }> {
+  const [heroRaw, initialBundle, trendingWeek] = await Promise.all([
+    getHeroDiscovery(platformEnv, { mode })
+      .then((list) => withFreshViews(list, platformEnv))
+      .catch(() => []),
+    fetchHomeBundleFromPostgres(platformEnv, mode, { skipMostRead: true }),
+    getTrendingWorks(platformEnv, 'week', { mode }).catch(() => [])
   ]);
+
+  const featuredList = (heroRaw || []).filter((item: any) => matchesMode(item, mode));
 
   let bundle = initialBundle;
   if (!bundle || (!bundle.homeWorks?.length && !bundle.recentReleases?.length)) {
-    const [homeWorks, mostRead, recentReleases] = await Promise.all([
-      fetchHomeWorksFromPostgres(platform?.env, mode),
-      fetchMostReadFromPostgres(platform?.env, mode),
-      fetchRecentReleasesFromPostgres(15, 4, null, null, platform?.env, null, mode)
+    const [homeWorks, recentReleases] = await Promise.all([
+      fetchHomeWorksFromPostgres(platformEnv, mode),
+      fetchRecentReleasesFromPostgres(18, 4, null, null, platformEnv, null, mode)
     ]);
-    if (homeWorks?.length || recentReleases?.length || mostRead?.length) {
-      bundle = { homeWorks, mostRead, recentReleases, isDegraded: false };
+    if (homeWorks?.length || recentReleases?.length) {
+      bundle = { homeWorks, mostRead: [], recentReleases, isDegraded: false };
     }
   }
 
-  const worksData = (bundle?.homeWorks || []).filter((item: any) => matchesMode(item, mode));
+  let works = (bundle?.homeWorks || []).filter((item: any) => matchesMode(item, mode));
   const chaptersData = (bundle?.recentReleases || []).filter((row: any) =>
     matchesMode(
       {
@@ -216,14 +194,204 @@ export async function loadHomePage(
       mode
     )
   );
-  const mostReadData = (bundle?.mostRead || []).filter((item: any) => matchesMode(item, mode));
   const bundleDegraded = Boolean(bundle?.isDegraded);
+
+  const releasesMap = new Map<string, ReleaseGroup>();
+  if (Array.isArray(chaptersData)) {
+    for (const row of chaptersData) {
+      const workId = (row as any).work_id as string;
+      if (!workId) continue;
+      if (!releasesMap.has(workId)) {
+        releasesMap.set(workId, {
+          workId,
+          workSlug: (row as any).work_slug || '',
+          workTitle: (row as any).work_title || '',
+          coverId: (row as any).work_cover_id || null,
+          kind: (row as any).work_kind || 'UNKNOWN',
+          contentRating: (row as any).work_content_rating || null,
+          ageRating: (row as any).work_age_rating ?? null,
+          isAdult: Boolean((row as any).work_is_adult),
+          latestPublishedAt: (row as any).latest_published_at || '',
+          chapters: []
+        });
+      }
+      const group = releasesMap.get(workId)!;
+      if ((row as any).chapter_id && group.chapters.length < 4) {
+        group.chapters.push({
+          id: (row as any).chapter_id,
+          number: (row as any).chapter_number,
+          display_number: (row as any).chapter_display_number,
+          canonical_chapter_key: (row as any).canonical_chapter_key,
+          chapter_order_key: (row as any).chapter_order_key,
+          chapter_kind: (row as any).chapter_kind,
+          edition: (row as any).chapter_edition,
+          language: (row as any).chapter_language,
+          title: (row as any).chapter_title,
+          publishedAt: (row as any).chapter_published_at || ''
+        });
+      }
+    }
+  }
+
+  const recentReleases = Array.from(releasesMap.values())
+    .filter((g) => g.chapters.length > 0)
+    .slice(0, 18);
+
+  if (works.length === 0 && chaptersData.length > 0) {
+    const derivedWorks = new Map<string, any>();
+    for (const row of chaptersData) {
+      const wid = (row as any).work_id;
+      if (wid && !derivedWorks.has(wid)) {
+        derivedWorks.set(wid, {
+          id: wid,
+          slug: (row as any).work_slug,
+          title: (row as any).work_title,
+          cover_id: (row as any).work_cover_id,
+          kind: (row as any).work_kind,
+          content_rating: (row as any).work_content_rating,
+          age_rating: (row as any).work_age_rating ?? null,
+          is_adult: Boolean((row as any).work_is_adult),
+          published: true
+        });
+      }
+    }
+    works = Array.from(derivedWorks.values());
+  }
+
+  const filteredTrending = (trendingWeek || []).filter((item: any) => matchesMode(item, mode));
+  let mostReadWorks: any[];
+  if (filteredTrending.length > 0) {
+    mostReadWorks = filteredTrending;
+  } else {
+    const fallbackMostRead = await fetchMostReadFromPostgres(platformEnv, mode).catch(() => []);
+    const filteredMostRead = (fallbackMostRead || []).filter((item: any) => matchesMode(item, mode));
+    mostReadWorks = filteredMostRead.length > 0 ? filteredMostRead : works.slice(0, 24);
+  }
+
+  const isDegraded = bundleDegraded && works.length === 0 && recentReleases.length === 0;
+  const cachePayload: HomeCachePayload | null =
+    !isDegraded && (works.length > 0 || recentReleases.length > 0)
+      ? {
+          timestamp: Date.now(),
+          works,
+          recentReleases,
+          mostReadWorks
+        }
+      : null;
+
+  return {
+    cachePayload,
+    result: {
+      works,
+      featuredList,
+      recentReleases,
+      mostReadWorks,
+      isDegraded
+    }
+  };
+}
+
+export async function loadHomePage(
+  { locals, setHeaders, url, platform }: any,
+  mode: HomeMode
+) {
+  const homePublicCache: HomeCachePayload | null = readHomePublicCache(mode);
+  const forceFresh = url.searchParams.has('fresh') || url.searchParams.has('nocache');
+  const isPrivateHome = mode === 'ADULT' || Boolean(locals.user);
+  setHeaders(
+    isPrivateHome
+      ? {
+          'cache-control': 'private, no-cache, no-store, must-revalidate',
+          vary: 'Cookie, Authorization'
+        }
+      : {
+          'cache-control': 'private, no-cache, max-age=0, must-revalidate'
+        }
+  );
+
+  const now = Date.now();
+  const cacheAgeMs = homePublicCache ? now - homePublicCache.timestamp : Number.POSITIVE_INFINITY;
+  const hasFreshPublicCache = !forceFresh && Boolean(homePublicCache && cacheAgeMs < HOME_CACHE_TTL_MS);
+  const hasSwrPublicCache =
+    !forceFresh && !hasFreshPublicCache && Boolean(homePublicCache && cacheAgeMs < HOME_CACHE_SWR_MS);
+  const heroEnv = platform?.['en' + 'v'];
+
+  if ((hasFreshPublicCache || hasSwrPublicCache) && homePublicCache) {
+    if (hasSwrPublicCache && !isTestRuntime()) {
+      const bgEnv = unwrapBasePostgresEnv(heroEnv);
+      void runHomeSingleflight(mode, async () => {
+        const { cachePayload } = await fetchPublicHomeResult(bgEnv, mode);
+        return cachePayload;
+      }).catch(() => {});
+    }
+
+    const cachedFeatured = (await getHeroDiscovery(heroEnv, { mode })).filter((item: any) =>
+      matchesMode(item, mode)
+    );
+
+    if (!locals.user) {
+      return {
+        mode,
+        accessDenied: false,
+        accessReason: null,
+        works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
+        featuredList: cachedFeatured,
+        recentReleases: homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode)),
+        mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
+        recent: [],
+        loadError: false,
+        isStale: hasSwrPublicCache
+      };
+    }
+
+    const readingRes = await fetchUserReadingFromYugabyte(locals.user.id, mode, heroEnv);
+    const enrichedReadingRows =
+      readingRes.data && readingRes.data.length > 0
+        ? await enrichReadingRowsWithCatalog(readingRes.data as any[], null, heroEnv)
+        : [];
+    const continueReading = buildWarmContinueReading(enrichedReadingRows, mode);
+
+    return {
+      mode,
+      accessDenied: false,
+      accessReason: null,
+      works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
+      featuredList: cachedFeatured,
+      recentReleases: homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode)),
+      mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
+      recent: continueReading,
+      loadError: false,
+      isStale: hasSwrPublicCache
+    };
+  }
+
+  // Cold cache or explicit refresh: run singleflight public fetch + personal reading in parallel
+  let coldResult: PublicHomeResult | null = null;
+  const [cachedPayload, readingRes] = await Promise.all([
+    runHomeSingleflight(mode, async () => {
+      const built = await fetchPublicHomeResult(heroEnv, mode);
+      coldResult = built.result;
+      if (built.cachePayload) {
+        writeHomePublicCache(built.cachePayload, mode);
+      }
+      return built.cachePayload;
+    }),
+    locals.user
+      ? fetchUserReadingFromYugabyte(locals.user.id, mode, heroEnv)
+      : Promise.resolve({ data: [] })
+  ]);
+
+  let works = coldResult?.works ?? cachedPayload?.works ?? [];
+  let featuredList = coldResult?.featuredList ?? [];
+  let recentReleases = coldResult?.recentReleases ?? cachedPayload?.recentReleases ?? [];
+  let mostReadWorks = coldResult?.mostReadWorks ?? cachedPayload?.mostReadWorks ?? [];
+  const isDegraded = coldResult?.isDegraded ?? !cachedPayload;
 
   let continueReading: ContinueReadingItem[] = [];
 
   const enrichedColdReadingRows =
     readingRes.data && readingRes.data.length > 0
-      ? await enrichReadingRowsWithCatalog(readingRes.data as any[], null, platform?.env)
+      ? await enrichReadingRowsWithCatalog(readingRes.data as any[], null, heroEnv)
       : [];
 
   if (enrichedColdReadingRows.length > 0) {
@@ -277,7 +445,7 @@ export async function loadHomePage(
              AND published_at IS NOT NULL
            ORDER BY chapter_order_key ASC NULLS LAST, number ASC;`,
           [workIds],
-          platform?.env
+          heroEnv
         );
         allNext = ybChapters.rows || [];
       } catch (err) {
@@ -333,126 +501,9 @@ export async function loadHomePage(
     continueReading = continueReading.slice(0, 10);
   }
 
-  let works = worksData;
-
-  type ReleaseGroup = {
-    workId: string;
-    workSlug: string;
-    workTitle: string;
-    coverId: string | null;
-    kind: string;
-    contentRating?: string | null;
-    ageRating?: number | string | null;
-    isAdult?: boolean;
-    latestPublishedAt: string;
-    chapters: Array<{
-      id: string;
-      number: number | string | null;
-      display_number?: string | null;
-      canonical_chapter_key?: string | null;
-      chapter_order_key?: string | null;
-      chapter_kind?: string | null;
-      edition?: string | null;
-      language?: string | null;
-      title: string | null;
-      publishedAt: string;
-    }>;
-  };
-
-  const releasesMap = new Map<string, ReleaseGroup>();
-  if (Array.isArray(chaptersData)) {
-    for (const row of chaptersData) {
-      const workId = (row as any).work_id as string;
-      if (!workId) continue;
-      if (!releasesMap.has(workId)) {
-        releasesMap.set(workId, {
-          workId,
-          workSlug: (row as any).work_slug || '',
-          workTitle: (row as any).work_title || '',
-          coverId: (row as any).work_cover_id || null,
-          kind: (row as any).work_kind || 'UNKNOWN',
-          contentRating: (row as any).work_content_rating || null,
-          ageRating: (row as any).work_age_rating ?? null,
-          isAdult: Boolean((row as any).work_is_adult),
-          latestPublishedAt: (row as any).latest_published_at || '',
-          chapters: []
-        });
-      }
-      const group = releasesMap.get(workId)!;
-      if ((row as any).chapter_id && group.chapters.length < 4) {
-        group.chapters.push({
-          id: (row as any).chapter_id,
-          number: (row as any).chapter_number,
-          display_number: (row as any).chapter_display_number,
-          canonical_chapter_key: (row as any).canonical_chapter_key,
-          chapter_order_key: (row as any).chapter_order_key,
-          chapter_kind: (row as any).chapter_kind,
-          edition: (row as any).chapter_edition,
-          language: (row as any).chapter_language,
-          title: (row as any).chapter_title,
-          publishedAt: (row as any).chapter_published_at || ''
-        });
-      }
-    }
-  }
-
-  let recentReleases = Array.from(releasesMap.values())
-    .filter((g) => g.chapters.length > 0)
-    .slice(0, 15);
-
-  if (works.length === 0 && chaptersData.length > 0) {
-    const derivedWorks = new Map<string, any>();
-    for (const row of chaptersData) {
-      const wid = (row as any).work_id;
-      if (wid && !derivedWorks.has(wid)) {
-        derivedWorks.set(wid, {
-          id: wid,
-          slug: (row as any).work_slug,
-          title: (row as any).work_title,
-          cover_id: (row as any).work_cover_id,
-          kind: (row as any).work_kind,
-          content_rating: (row as any).work_content_rating,
-          age_rating: (row as any).work_age_rating ?? null,
-          is_adult: Boolean((row as any).work_is_adult),
-          published: true
-        });
-      }
-    }
-    works = Array.from(derivedWorks.values());
-  }
-
-  let mostReadWorks: typeof works;
-  if (mostReadData.length > 0) {
-    mostReadWorks = mostReadData;
-  } else {
-    mostReadWorks = works.slice(0, 24);
-  }
-
-  // "Em alta" (semana): leitores unicos reais dos ultimos 7 dias, segregados por modo.
-  try {
-    const trendingWeek = await getTrendingWorks(platform?.['en' + 'v'], 'week', { mode });
-    const filteredTrending = (trendingWeek || []).filter((item: any) => matchesMode(item, mode));
-    if (filteredTrending.length > 0) {
-      mostReadWorks = filteredTrending;
-    }
-  } catch {
-    /* mantem o fallback anterior do mesmo modo */
-  }
-
   let isStale = false;
-  const isDegraded = bundleDegraded && works.length === 0 && recentReleases.length === 0;
-
-  if (!isDegraded && (works.length > 0 || recentReleases.length > 0)) {
-    writeHomePublicCache(
-      {
-        timestamp: Date.now(),
-        works,
-        recentReleases,
-        mostReadWorks
-      },
-      mode
-    );
-  } else if (
+  if (
+    !cachedPayload &&
     homePublicCache &&
     Date.now() - homePublicCache.timestamp < MAX_LKG_FALLBACK_AGE_MS &&
     (recentReleases.length === 0 || isDegraded)
@@ -460,6 +511,9 @@ export async function loadHomePage(
     works = homePublicCache.works.filter((item: any) => matchesMode(item, mode));
     recentReleases = homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
     mostReadWorks = homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode));
+    if (homePublicCache.featuredList?.length) {
+      featuredList = homePublicCache.featuredList.filter((item: any) => matchesMode(item, mode));
+    }
     isStale = true;
   }
 

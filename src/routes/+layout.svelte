@@ -27,6 +27,7 @@
   import { page, updated } from '$app/state';
   import { beforeNavigate, invalidateAll } from '$app/navigation';
   import { syncOfflineEvents } from '$lib/offline-storage';
+  import { offlineReaderState } from '$lib/stores/offline-reader.svelte';
 
   let { data, children } = $props();
 
@@ -54,7 +55,7 @@
   let currentPath = $derived(page.url.pathname);
   let userMenuOpen = $state(false);
   let scrolled = $state(false);
-  let reader = $derived(currentPath.startsWith('/ler/'));
+  let reader = $derived(currentPath.startsWith('/ler/') || offlineReaderState.active);
   let profileOverride = $state<Record<string, any> | null>(null);
   let profile = $derived(profileOverride || data.profile);
   let rank = $derived(profile ? memberRank(profile.xp) : null);
@@ -558,7 +559,12 @@
   </header>
 {/if}
 
-<main id="conteudo" class:reader-main={reader} class:admin-main={currentPath.startsWith('/admin')}>
+<main
+  id="conteudo"
+  class:reader-main={reader}
+  class:admin-main={currentPath.startsWith('/admin')}
+  class:scan-main={currentPath === '/scan' || currentPath.startsWith('/scan/')}
+>
   {@render children()}
 </main>
 
@@ -643,15 +649,13 @@
     right: 0;
     height: 78px;
     z-index: 50;
-    background: rgba(6, 7, 14, 0.65);
+    background: rgba(6, 7, 14, 0.94);
     border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
     transition: background-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .site-header.scrolled {
-    background: rgba(6, 7, 14, 0.92);
+    background: rgba(6, 7, 14, 0.98);
     border-bottom-color: rgba(181, 154, 245, 0.2);
     box-shadow: 0 10px 30px -8px rgba(0, 0, 0, 0.75);
   }
@@ -700,8 +704,7 @@
     width: 46px;
     height: 46px;
     object-fit: contain;
-    filter: drop-shadow(0 0 12px rgba(181, 154, 245, 0.38));
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), filter 0.3s ease;
+    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .brand-symbol-glow {
@@ -720,7 +723,6 @@
 
   .brand:hover .header-symbol {
     transform: scale(1.06) rotate(1deg);
-    filter: drop-shadow(0 0 20px rgba(181, 154, 245, 0.6));
   }
 
   .brand-text {
@@ -743,7 +745,6 @@
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
-    filter: drop-shadow(0 1px 6px rgba(223, 194, 141, 0.2));
   }
 
   .brand-nox {
@@ -757,7 +758,6 @@
     -webkit-background-clip: text;
     background-clip: text;
     -webkit-text-fill-color: transparent;
-    filter: drop-shadow(0 2px 12px rgba(181, 154, 245, 0.35));
   }
 
   /* Desktop Navigation in Segmented Glass Capsule */
@@ -1375,8 +1375,9 @@
     position: relative;
   }
 
-  /* B-105: app.css `main { z-index: 1 }` makes a stacking context that traps every fixed admin modal under the header (z50) and footer (z10). */
-  main#conteudo.admin-main {
+  /* B-105: app.css `main { z-index: 1 }` makes a stacking context that traps every fixed admin/scan modal under the header (z50) and footer (z10). */
+  main#conteudo.admin-main,
+  main#conteudo.scan-main {
     z-index: auto;
   }
 

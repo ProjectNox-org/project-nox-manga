@@ -31,7 +31,7 @@
   } from '@lucide/svelte';
   import { onMount, onDestroy, tick } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-  import { enhance } from '$app/forms';
+  import { enhance, deserialize } from '$app/forms';
   import UserAvatar from '$lib/components/UserAvatar.svelte';
   import EmojiPicker from '$lib/components/EmojiPicker.svelte';
   import GifPicker, { type SelectedGif } from '$lib/components/GifPicker.svelte';
@@ -330,7 +330,7 @@
       const fd = new FormData();
       fd.set('scan_id', currentScanId);
       fd.set('orders', JSON.stringify(payload));
-      await fetch('?/reorderChannels', { method: 'POST', body: fd });
+      await postChatAction('?/reorderChannels', fd);
       await loadChatSnapshot();
       localChannelOrder = null;
     } catch (e) {
@@ -361,7 +361,7 @@
       const fd = new FormData();
       fd.set('scan_id', currentScanId);
       fd.set('orders', JSON.stringify(payload));
-      await fetch('?/reorderChannels', { method: 'POST', body: fd });
+      await postChatAction('?/reorderChannels', fd);
       await loadChatSnapshot();
       localChannelOrder = null;
     } catch (e) {
@@ -552,6 +552,29 @@
     return Object.values(grouped);
   }
 
+  async function postChatAction(
+    actionUrl: string,
+    fd: FormData
+  ): Promise<{ ok: boolean; status: number; data: any }> {
+    const res = await fetch(actionUrl, {
+      method: 'POST',
+      body: fd,
+      headers: {
+        Accept: 'application/json',
+        'x-sveltekit-action': 'true'
+      }
+    });
+    const rawText = await res.text();
+    let parsed: any;
+    try {
+      parsed = deserialize(rawText);
+    } catch {
+      parsed = null;
+    }
+    const ok = res.ok && parsed?.type === 'success';
+    return { ok, status: res.status, data: parsed?.data ?? parsed };
+  }
+
   // Toggle Reaction Action
   async function toggleReaction(messageId: string, emoji: string) {
     activeEmojiPickerMsgId = null;
@@ -559,7 +582,7 @@
       const fd = new FormData();
       fd.set('messageId', messageId);
       fd.set('emoji', emoji);
-      await fetch('?/toggleReaction', { method: 'POST', body: fd });
+      await postChatAction('?/toggleReaction', fd);
       await loadChatSnapshot();
     } catch (e) {
       console.error('Failed to toggle reaction:', e);
@@ -573,7 +596,11 @@
       const fd = new FormData();
       fd.set('messageId', messageId);
       fd.set('content', editingContent.trim());
-      await fetch('?/editMessage', { method: 'POST', body: fd });
+      const res = await postChatAction('?/editMessage', fd);
+      if (!res.ok) {
+        showDeepLinkNotice(String(res.data?.message || 'Não foi possível editar a mensagem.'));
+        return;
+      }
       editingMessageId = null;
       await loadChatSnapshot();
     } catch (e) {
@@ -600,10 +627,7 @@
       const fd = new FormData();
       fd.set('messageId', msg.id);
       fd.set('pinned', String(!msg.pinned));
-      await fetch(`?/togglePinMessage&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
+      await postChatAction(`?/togglePinMessage&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
       await loadChatSnapshot();
     } catch (e) {
       console.error('Failed to toggle pin:', e);
@@ -618,13 +642,9 @@
       const fd = new FormData();
       fd.set('messageId', targetId);
       fd.set('scan_id', currentScanId);
-      const res = await fetch(`?/deleteMessage&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
-        const msg = payload?.data?.message || payload?.message || 'Não foi possível excluir esta mensagem.';
+      const res = await postChatAction(`?/deleteMessage&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
+      if (!res.ok) {
+        const msg = res.data?.message || 'Não foi possível excluir esta mensagem.';
         showDeepLinkNotice(String(msg));
         messageToDelete = null;
         return;
@@ -774,7 +794,7 @@
       fd.set('scanId', currentScanId);
       fd.set('channelId', activeChannelId);
       fd.set('messageId', latest.id);
-      await fetch('?/markChannelRead', { method: 'POST', body: fd });
+      await postChatAction('?/markChannelRead', fd);
     } catch {
       // ignore
     }
@@ -920,10 +940,11 @@
 
       const res = await fetch('/api/scan/attachments/upload', {
         method: 'POST',
+        headers: { Accept: 'application/json' },
         body: formData
       });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Falha ao anexar arquivo');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.error) throw new Error(data?.error || 'Falha ao anexar arquivo');
 
       const fileLink = '📎 [' + data.attachment.original_filename + '](/api/scan/attachments/' + data.attachment.id + '?download=1) (' + Math.round(data.attachment.size / 1024) + ' KB)';
       messageInput = (messageInput ? messageInput + '\n' : '') + fileLink;
@@ -1322,13 +1343,9 @@
         fd.set('clear_write_roles', '1');
       }
       const actionName = editingCategoryObj ? 'updateCategory' : 'createCategory';
-      const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
-        categoryActionError = String(payload?.data?.message || payload?.message || 'Não foi possível salvar a categoria.');
+      const res = await postChatAction(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
+      if (!res.ok) {
+        categoryActionError = String(res.data?.message || 'Não foi possível salvar a categoria.');
         return;
       }
       closeCreateCategoryModal();
@@ -1370,13 +1387,9 @@
         appendGranularPermissionsToFormData(fd, createPermissionStateFromRecord({ type: newChannelType }), true);
       }
       const actionName = editingChannelObj ? 'updateChannel' : 'createChannel';
-      const res = await fetch(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
-        createChannelError = String(payload?.data?.message || payload?.message || 'Não foi possível salvar o canal.');
+      const res = await postChatAction(`?/${actionName}&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
+      if (!res.ok) {
+        createChannelError = String(res.data?.message || 'Não foi possível salvar o canal.');
         return;
       }
       closeCreateChannelModal();
@@ -1406,13 +1419,9 @@
       if (categoryDeleteStrategy === 'move' && categoryDeleteTargetId) {
         fd.set('target_category_id', categoryDeleteTargetId);
       }
-      const res = await fetch(`?/deleteCategory&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
-        categoryDeleteError = String(payload?.data?.message || payload?.message || 'Não foi possível excluir a categoria.');
+      const res = await postChatAction(`?/deleteCategory&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
+      if (!res.ok) {
+        categoryDeleteError = String(res.data?.message || 'Não foi possível excluir a categoria.');
         return;
       }
       deletingCategoryObj = null;
@@ -1433,13 +1442,9 @@
       fd.set('scan_id', currentScanId);
       fd.set('channel_id', ch.id);
       fd.set('archived', 'true');
-      const res = await fetch(`?/archiveChannel&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
-      const payload = await res.json().catch(() => null);
-      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
-        channelDeleteError = String(payload?.data?.message || payload?.message || 'Não foi possível arquivar o canal.');
+      const res = await postChatAction(`?/archiveChannel&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
+      if (!res.ok) {
+        channelDeleteError = String(res.data?.message || 'Não foi possível arquivar o canal.');
         return;
       }
       deletingChannelObj = null;
@@ -1465,19 +1470,15 @@
       if (channelDeleteForceWithMessages) {
         fd.set('confirm_with_messages', 'true');
       }
-      const res = await fetch(`?/deleteChannel&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
-      const payload = await res.json().catch(() => null);
-      if (payload?.data?.hasMessages) {
+      const res = await postChatAction(`?/deleteChannel&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
+      if (res.data?.hasMessages) {
         channelDeleteHasMessages = true;
-        channelDeleteMessageCount = Number(payload.data.messageCount || 0);
-        channelDeleteError = String(payload.data.message || 'Este canal possui mensagens.');
+        channelDeleteMessageCount = Number(res.data.messageCount || 0);
+        channelDeleteError = String(res.data.message || 'Este canal possui mensagens.');
         return;
       }
-      if (!res.ok || payload?.type === 'failure' || payload?.type === 'error') {
-        channelDeleteError = String(payload?.data?.message || payload?.message || 'Não foi possível excluir o canal.');
+      if (!res.ok) {
+        channelDeleteError = String(res.data?.message || 'Não foi possível excluir o canal.');
         return;
       }
       const removedId = deletingChannelObj.id;
@@ -1506,10 +1507,7 @@
       const fd = new FormData();
       fd.set('scan_id', currentScanId);
       fd.set('orders', JSON.stringify(orders));
-      await fetch(`?/reorderCategories&id=${encodeURIComponent(currentScanId)}&tab=chat`, {
-        method: 'POST',
-        body: fd
-      });
+      await postChatAction(`?/reorderCategories&id=${encodeURIComponent(currentScanId)}&tab=chat`, fd);
       await loadChatSnapshot();
     } catch (e) {
       console.error('Failed to reorder categories:', e);

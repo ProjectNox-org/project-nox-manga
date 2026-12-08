@@ -3,7 +3,6 @@
     ArrowLeft,
     Briefcase,
     ShieldCheck,
-    Star,
     Sparkles,
     Image,
     Upload,
@@ -16,13 +15,10 @@
     Edit3,
     ArrowRight,
     Globe,
-    Layers,
     BookOpen,
     Users,
     MessageSquare,
-    Check,
     Send,
-    HelpCircle,
     LayoutDashboard
   } from "@lucide/svelte";
   import { enhance } from "$app/forms";
@@ -226,16 +222,43 @@
 
   // Upload helper for candidate media
   async function uploadCandidateMedia(file: Blob, purpose: string): Promise<string> {
-    const res = await fetch(`/api/upload?purpose=${encodeURIComponent(purpose)}`, {
+    const fd = new FormData();
+    fd.set("purpose", purpose);
+    const ext =
+      file.type === "image/png"
+        ? "png"
+        : file.type === "image/gif"
+          ? "gif"
+          : file.type === "image/webp"
+            ? "webp"
+            : "jpg";
+    const filename = file instanceof File && file.name ? file.name : `${purpose}.${ext}`;
+    fd.set("file", file, filename);
+
+    const res = await fetch("/scan/media/upload", {
       method: "POST",
-      body: file,
+      body: fd,
       headers: {
+        Accept: "application/json",
         "x-media-purpose": purpose
       }
     });
-    const result = await res.json();
-    if (!res.ok || result.error) {
-      throw new Error(result.error || "Falha ao enviar arquivo de imagem.");
+
+    const contentType = res.headers.get("content-type")?.toLowerCase() || "";
+    const result = contentType.includes("application/json")
+      ? await res.json().catch(() => null)
+      : null;
+
+    if (!res.ok || !result || result.error || !result.id) {
+      throw new Error(
+        result?.error ||
+          result?.message ||
+          (res.status === 413
+            ? "A imagem enviada excede o tamanho máximo permitido."
+            : res.status === 401
+              ? "Sua sessão expirou. Faça login novamente para enviar as imagens."
+              : "Falha ao enviar arquivo de imagem para o servidor. Tente novamente.")
+      );
     }
     return result.id;
   }
@@ -348,7 +371,7 @@
           </div>
         </div>
 
-        <a href="/login?redirectTo=/scans/cadastrar" class="btn-gate-login">
+        <a href="/entrar?redirect=/scans/cadastrar" class="btn-gate-login">
           <span>Fazer Login ou Criar Conta</span>
           <ArrowRight size={16} />
         </a>
@@ -753,8 +776,20 @@
               return;
             }
 
-            return async ({ update }) => {
+            return async ({ result, update }) => {
               isSubmitting = false;
+              if (result.type === "failure") {
+                const msg = (result.data as { message?: string } | undefined)?.message;
+                submitError = msg || "Não foi possível registrar sua candidatura. Verifique os dados informados.";
+                await update({ reset: false });
+                return;
+              }
+              if (result.type === "error") {
+                submitError =
+                  (result.error as { message?: string } | undefined)?.message ||
+                  "Ocorreu uma instabilidade no servidor ao enviar sua candidatura. Tente novamente em instantes.";
+                return;
+              }
               await update();
             };
           }}

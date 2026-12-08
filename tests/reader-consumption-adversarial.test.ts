@@ -395,7 +395,7 @@ describe('Project Nox — Adversarial Reader Consumption & Resource Matrix', () 
       const swCode = readFileSync('src/service-worker.ts', 'utf8');
 
       // 1. Isolamento de CacheStorage para mídia
-      expect(swCode).toContain("const CACHE_MEDIA = 'nox-media-v1';");
+      expect(swCode).toContain("const CACHE_MEDIA = 'nox-media-v2';");
       expect(swCode).toContain('MAX_MEDIA_ENTRIES = 2500');
 
       // 2. TTL de 7 dias com carimbo X-Nox-Cached-At e descarte de entradas sem carimbo

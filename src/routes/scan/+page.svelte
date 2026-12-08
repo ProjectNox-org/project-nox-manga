@@ -117,7 +117,7 @@
 
   function triggerModuleLoadForTab(tab: string) {
     if (tab === 'recrutamento' || tab === 'candidaturas' || tab === 'positions') {
-      if (!data.positions || data.positions.length === 0) ensureModuleLoaded('recruitment');
+      if (!dynamicModuleData.recruitment) ensureModuleLoaded('recruitment');
     } else if (tab === 'wiki' || tab === 'glossario' || tab === 'referencias') {
       if (!(data.wikiPages?.length || data.glossary?.length || data.references?.length)) ensureModuleLoaded('knowledge');
     } else if (tab === 'tutoriais') {
@@ -146,6 +146,7 @@
       ensureModuleLoaded('pipeline_files');
     } else if (tab === 'inbox') {
       ensureModuleLoaded('inbox');
+      if (!dynamicModuleData.recruitment) ensureModuleLoaded('recruitment');
     }
   }
 
@@ -319,6 +320,7 @@
     const clean = t.toLowerCase().trim();
     if (clean === 'tarefas' || clean === 'tasks' || clean === 'queue') return 'minha_fila';
     if (clean === 'capitulos' || clean === 'works') return 'obras';
+    if (clean === 'applications') return 'candidaturas';
     if (clean === 'dashboard') return 'home';
     if (clean === 'notificacoes' || clean === 'notifications') return 'inbox';
     if (clean === 'capitulo' || clean === 'detalhes_capitulo' || clean === 'chapter') return 'capitulo';
@@ -329,6 +331,7 @@
 
   let currentWorkspaceTab = $state<string>(normalizeTab(page.url.searchParams.get('tab')));
   let currentPipelineStage = $state<string>(page.url.searchParams.get('stage') || (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(page.url.searchParams.get('tab') || '') ? (page.url.searchParams.get('tab') as string) : 'clean_redraw'));
+  let pendingAutoOpenAppId = $state<string | null>(page.url.searchParams.get('app'));
   let sidebarMobileOpen = $state(false);
 
   // Global Realtime synchronization across sessions
@@ -358,12 +361,16 @@
 
     const rawTab = page.url.searchParams.get('tab');
     const tabParam = normalizeTab(rawTab);
+    const appParam = page.url.searchParams.get('app');
     const stageParam = page.url.searchParams.get('stage') || (['revisor_qc', 'typeset', 'clean_redraw', 'traducao', 'raw_provider'].includes(rawTab || '') ? rawTab : null);
     const chParam =
       page.url.searchParams.get('id') ||
       page.url.searchParams.get('chapter_id') ||
       page.url.searchParams.get('chapterId');
     untrack(() => {
+      if (appParam) {
+        pendingAutoOpenAppId = appParam;
+      }
       if (rawTab && tabParam !== currentWorkspaceTab) {
         currentWorkspaceTab = tabParam;
         triggerModuleLoadForTab(tabParam);
@@ -441,9 +448,17 @@
         activeQcReaderChapter = null;
       }
       lastNavigatedHref = window.location.href;
+      const appParam = url.searchParams.get('app');
+      if (appParam) pendingAutoOpenAppId = appParam;
       triggerModuleLoadForTab(tab);
     };
     window.addEventListener('popstate', onPopState);
+    if (
+      ['candidaturas', 'recrutamento', 'positions', 'inbox'].includes(currentWorkspaceTab) ||
+      pendingAutoOpenAppId
+    ) {
+      triggerModuleLoadForTab(currentWorkspaceTab);
+    }
 
     // Passive touch listeners directly bound to window for 100% Android Chrome/Firefox compatibility
     if (typeof window !== 'undefined') {
@@ -465,13 +480,18 @@
     };
   });
 
-  function handleSelectTab(tab: string, stage?: string) {
+  function handleSelectTab(tab: string, stageOrOpts?: string | { stage?: string; appId?: string }) {
+    const stage = typeof stageOrOpts === 'string' ? stageOrOpts : stageOrOpts?.stage;
+    const appId = typeof stageOrOpts === 'object' ? stageOrOpts?.appId : undefined;
     tab = normalizeTab(tab);
     currentWorkspaceTab = tab;
     activeWorkspaceChapter = null;
     activeQcReaderChapter = null;
     if (stage) {
       currentPipelineStage = stage;
+    }
+    if (appId) {
+      pendingAutoOpenAppId = appId;
     }
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
@@ -480,6 +500,11 @@
         url.searchParams.set('stage', currentPipelineStage);
       } else {
         url.searchParams.delete('stage');
+      }
+      if (appId) {
+        url.searchParams.set('app', appId);
+      } else if (tab !== 'candidaturas') {
+        url.searchParams.delete('app');
       }
       url.searchParams.delete('id');
       url.searchParams.delete('from_stage');
@@ -599,7 +624,9 @@
     applications.filter((a: any) => a.status === 'REJECTED').length
   );
   let pendingAppsCount = $derived(
-    applications.filter((a: any) => ['PENDING', 'UNDER_REVIEW'].includes(a.status)).length
+    dynamicModuleData.recruitment || (data.applications && data.applications.length > 0)
+      ? applications.filter((a: any) => ['PENDING', 'UNDER_REVIEW'].includes(a.status)).length
+      : (data.pendingAppsCount ?? 0)
   );
 
   let showSuccess = $state(false);
@@ -840,14 +867,44 @@
   let reviewNotes = $state('');
   let reviewAddToTeam = $state(true);
   let reviewInitialRole = $state('MEMBER');
+  let reviewError = $state('');
+
+  function mapStatusToReviewAction(status: string | undefined): 'APPROVE' | 'REJECT' | 'UNDER_REVIEW' {
+    switch (status) {
+      case 'UNDER_REVIEW':
+        return 'UNDER_REVIEW';
+      case 'REJECTED':
+        return 'REJECT';
+      case 'APPROVED':
+      case 'PENDING':
+      default:
+        return 'APPROVE';
+    }
+  }
 
   function openReviewModal(app: any) {
     reviewingApp = app;
-    reviewAction = app.status === 'PENDING' ? 'APPROVE' : (app.status as any);
+    reviewAction = mapStatusToReviewAction(app?.status);
     reviewNotes = app.internal_notes || '';
     reviewAddToTeam = true;
     reviewInitialRole = 'MEMBER';
+    reviewError = '';
   }
+
+  $effect(() => {
+    const targetAppId = pendingAutoOpenAppId;
+    if (!targetAppId || currentWorkspaceTab !== 'candidaturas') return;
+    const found = applications.find((a: any) => a.id === targetAppId);
+    if (found) {
+      untrack(() => {
+        if (['PENDING', 'UNDER_REVIEW', 'APPROVED', 'REJECTED'].includes(found.status)) {
+          appFilter = found.status;
+        }
+        openReviewModal(found);
+        pendingAutoOpenAppId = null;
+      });
+    }
+  });
 
   function getPositionIcon(name: string): string {
     const n = normalizePositionName(name);
@@ -1113,7 +1170,7 @@
           </p>
           <div class="onboarding-actions">
             <a href="/entrar" class="btn-primary">Entrar na Conta</a>
-            <a href="/registro" class="btn-secondary">Criar Conta</a>
+            <a href="/cadastrar" class="btn-secondary">Criar Conta</a>
           </div>
         </section>
       {:else if data.infraError}
@@ -2017,7 +2074,7 @@
                     </div>
                   {/if}
 
-                  {#if ['OWNER', 'ADMIN'].includes(data.userRole)}
+                  {#if ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                     <div class="op-card-actions-bar">
                       <button
                         type="button"
@@ -2106,7 +2163,7 @@
               <Briefcase size={36} />
               <h4>Nenhuma Vaga Aberta</h4>
               <p>Sua scan ainda não publicou nenhuma vaga de recrutamento. Abra vagas para encontrar tradutores, revisores e typesetters.</p>
-              {#if ['OWNER', 'ADMIN'].includes(data.userRole)}
+              {#if ['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
                 <button type="button" class="btn-primary mt-4" onclick={openCreateOpeningModal}>
                   <Plus size={15} />
                   <span>Criar Primeira Vaga</span>
@@ -2723,7 +2780,8 @@
           qcIssues={qcIssues}
           currentUserId={data.userId}
           scanId={data.currentScan?.id || ''}
-          isOwnerOrAdmin={['OWNER', 'ADMIN'].includes(data.userRole)}
+          isOwnerOrAdmin={['OWNER', 'ADMIN', 'MANAGER'].includes(data.userRole)}
+          onSelectTab={handleSelectTab}
           onUnreadCountChange={(count: number) => {
             unreadNotificationsCountOverride = count;
           }}
@@ -3413,10 +3471,15 @@
 
   {#if reviewingApp}
     {@const appAnswers = (applicationAnswers || []).filter((a: any) => a.application_id === reviewingApp.id)}
+    {@const isFinalizedApp = ['APPROVED', 'REJECTED', 'WITHDRAWN'].includes(reviewingApp.status)}
+    {@const statusLabel = reviewingApp.status === 'PENDING' ? 'Pendente' : reviewingApp.status === 'UNDER_REVIEW' ? 'Em Análise' : reviewingApp.status === 'APPROVED' ? 'Aprovada' : reviewingApp.status === 'REJECTED' ? 'Recusada' : 'Retirada'}
     <div class="modal-backdrop" role="dialog" aria-modal="true" tabindex="-1" onclick={(event) => dismissBackdrop(event, () => (reviewingApp = null))} onkeydown={(event) => dismissOnEscape(event, () => (reviewingApp = null))}>
       <div class="modal-card">
         <div class="modal-header">
-          <h2 class="modal-title">Avaliar Candidatura</h2>
+          <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+            <h2 class="modal-title">Avaliar Candidatura</h2>
+            <span class="status-pill status-{String(reviewingApp.status || 'PENDING').toLowerCase()}">{statusLabel}</span>
+          </div>
           <button class="btn-close-modal" onclick={() => (reviewingApp = null)}><X size={18} /></button>
         </div>
 
@@ -3502,77 +3565,109 @@
           action="?/reviewApplication"
           use:enhance={() => {
             reviewSubmitting = true;
-            return async ({ update }) => {
+            reviewError = '';
+            return async ({ result, update }) => {
               reviewSubmitting = false;
+              if (result.type === 'failure') {
+                const msg = (result.data as { message?: string } | undefined)?.message;
+                reviewError = msg || 'Não foi possível concluir a avaliação desta candidatura.';
+                return;
+              }
+              if (result.type === 'error') {
+                reviewError =
+                  (result.error as { message?: string } | undefined)?.message ||
+                  'Ocorreu uma instabilidade no servidor ao avaliar a candidatura.';
+                return;
+              }
               reviewingApp = null;
               await update();
-              await ensureModuleLoaded('recruitment', true);
               await invalidateAll();
+              await ensureModuleLoaded('recruitment', true);
             };
           }}
           class="modal-form review-form"
         >
           <input type="hidden" name="application_id" value={reviewingApp.id} />
 
-          <div class="form-field">
-            <label for="rev-action">Decisão da Avaliação *:</label>
-            <div class="decision-radios">
-              <label class="decision-radio-label approve" class:active={reviewAction === 'APPROVE'}>
-                <input type="radio" name="action" value="APPROVE" bind:group={reviewAction} />
-                <span>✓ Aprovar Candidato</span>
-              </label>
-              <label class="decision-radio-label under-review" class:active={reviewAction === 'UNDER_REVIEW'}>
-                <input type="radio" name="action" value="UNDER_REVIEW" bind:group={reviewAction} />
-                <span>⌛ Em Análise / Teste</span>
-              </label>
-              <label class="decision-radio-label reject" class:active={reviewAction === 'REJECT'}>
-                <input type="radio" name="action" value="REJECT" bind:group={reviewAction} />
-                <span>✗ Recusar</span>
-              </label>
-            </div>
-          </div>
-
-          {#if reviewAction === 'APPROVE'}
-            <div class="approve-options-box">
-              <label class="checkbox-container">
-                <input type="checkbox" name="add_to_team" value="true" bind:checked={reviewAddToTeam} />
-                <span class="checkbox-label">
-                  Adicionar automaticamente à equipe da scan com o cargo <strong>{reviewingApp.scan_positions?.name}</strong>
-                </span>
-              </label>
-
-              {#if reviewAddToTeam}
-                <div class="form-field mt-2">
-                  <label for="rev-role">Nível de Acesso na Scan:</label>
-                  <select id="rev-role" name="initial_role" bind:value={reviewInitialRole} class="form-select">
-                    <option value="MEMBER">Staff da Scan (Padrão editorial)</option>
-                    {#if data.userRole === 'OWNER'}
-                      <option value="ADMIN">Gerente da Scan (Gestão da equipe)</option>
-                    {/if}
-                  </select>
-                </div>
-              {/if}
+          {#if reviewError}
+            <div class="modal-alert-error" role="alert">
+              <AlertTriangle size={16} />
+              <span>{reviewError}</span>
             </div>
           {/if}
 
-          <div class="form-field">
-            <label for="rev-notes">Feedback / Anotação Interna:</label>
-            <textarea
-              id="rev-notes"
-              name="notes"
-              rows={2}
-              bind:value={reviewNotes}
-              placeholder="Ex: Aprovado no teste de edição. Contato realizado pelo Discord..."
-              class="form-textarea"
-            ></textarea>
-          </div>
+          {#if isFinalizedApp}
+            <div class="modal-alert-warning">
+              <AlertCircle size={16} />
+              <span>
+                Esta candidatura já foi finalizada como <strong>{statusLabel}</strong>. As decisões finais (Aprovada/Recusada) não podem ser alteradas após confirmação.
+              </span>
+            </div>
+          {:else}
+            <div class="form-field">
+              <label for="rev-action">Decisão da Avaliação *:</label>
+              <div class="decision-radios">
+                <label class="decision-radio-label approve" class:active={reviewAction === 'APPROVE'}>
+                  <input type="radio" name="action" value="APPROVE" bind:group={reviewAction} />
+                  <span>✓ Aprovar Candidato</span>
+                </label>
+                <label class="decision-radio-label under-review" class:active={reviewAction === 'UNDER_REVIEW'}>
+                  <input type="radio" name="action" value="UNDER_REVIEW" bind:group={reviewAction} />
+                  <span>⌛ Em Análise / Teste</span>
+                </label>
+                <label class="decision-radio-label reject" class:active={reviewAction === 'REJECT'}>
+                  <input type="radio" name="action" value="REJECT" bind:group={reviewAction} />
+                  <span>✗ Recusar</span>
+                </label>
+              </div>
+            </div>
+
+            {#if reviewAction === 'APPROVE'}
+              <div class="approve-options-box">
+                <label class="checkbox-container">
+                  <input type="checkbox" name="add_to_team" value="true" bind:checked={reviewAddToTeam} />
+                  <span class="checkbox-label">
+                    Adicionar automaticamente à equipe da scan com o cargo <strong>{reviewingApp.scan_positions?.name}</strong>
+                  </span>
+                </label>
+
+                {#if reviewAddToTeam}
+                  <div class="form-field mt-2">
+                    <label for="rev-role">Nível de Acesso na Scan:</label>
+                    <select id="rev-role" name="initial_role" bind:value={reviewInitialRole} class="form-select">
+                      <option value="MEMBER">Staff da Scan (Padrão editorial)</option>
+                      {#if data.userRole === 'OWNER'}
+                        <option value="ADMIN">Gerente da Scan (Gestão da equipe)</option>
+                      {/if}
+                    </select>
+                  </div>
+                {/if}
+              </div>
+            {/if}
+
+            <div class="form-field">
+              <label for="rev-notes">Feedback / Anotação Interna:</label>
+              <textarea
+                id="rev-notes"
+                name="notes"
+                rows={2}
+                bind:value={reviewNotes}
+                placeholder="Ex: Aprovado no teste de edição. Contato realizado pelo Discord..."
+                class="form-textarea"
+              ></textarea>
+            </div>
+          {/if}
 
           <div class="modal-actions">
-            <button type="button" class="btn-secondary" onclick={() => (reviewingApp = null)}>Cancelar</button>
-            <button type="submit" class="btn-primary" disabled={reviewSubmitting}>
-              <UserCheck size={15} />
-              <span>{reviewSubmitting ? 'Salvando...' : 'Confirmar Avaliação'}</span>
+            <button type="button" class="btn-secondary" onclick={() => (reviewingApp = null)}>
+              {isFinalizedApp ? 'Fechar' : 'Cancelar'}
             </button>
+            {#if !isFinalizedApp}
+              <button type="submit" class="btn-primary" disabled={reviewSubmitting}>
+                <UserCheck size={15} />
+                <span>{reviewSubmitting ? 'Salvando...' : 'Confirmar Avaliação'}</span>
+              </button>
+            {/if}
           </div>
         </form>
       </div>

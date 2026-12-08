@@ -33,7 +33,7 @@ describe('admin panel polish regressions', () => {
     expect(scansServer).toMatch(/createScan:[\s\S]*?INSERT INTO public\.scan_members/);
     expect(scansServer).toMatch(/createScan:[\s\S]*?SCAN_SLUG_EXISTS/);
     expect(scansPage).toContain("fetch('/admin/scans?/createScan'");
-    expect(scansPage).toMatch(/if \(!editingScan\)[\s\S]*?createScan[\s\S]*?else \{[\s\S]*?action\('editor', 'scan'/);
+    expect(scansPage).toMatch(/if \(!editingScan\)[\s\S]*?createScan[\s\S]*?else \{[\s\S]*?updateScan/);
   });
 
   it('uses the canonical avatar renderer and persisted crop in admin chrome', () => {

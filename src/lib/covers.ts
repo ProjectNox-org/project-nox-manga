@@ -59,7 +59,7 @@ export function resolveOriginalCoverUrl(src: string): string {
 }
 
 /** Width-limited webp variant of the canonical cover, served by the media gateway (?w=). */
-export function coverVariantUrl(coverId?: string | null, width = 650, version = 3): string | null {
+export function coverVariantUrl(coverId?: string | null, width = 650, version = 4): string | null {
   if (!coverId || typeof coverId !== 'string') return null;
   const trimmed = coverId.trim();
   if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('http')) return null;

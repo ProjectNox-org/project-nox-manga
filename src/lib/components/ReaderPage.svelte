@@ -17,7 +17,7 @@
             if (cb) cb(entry);
           }
         },
-        { rootMargin: '1400px 0px' }
+        { rootMargin: '2400px 0px' }
       );
     }
     return sharedPreloadObserver;
@@ -43,29 +43,47 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { purgeMediaFromClientCache } from '$lib/client/sw-purge';
+
   let {
     page,
     onSeen,
     eager = false,
-    mediaBaseUrl = ''
+    activeWindow = undefined,
+    deferDirectSrc = false,
+    mediaBaseUrl = '',
+    onImgStart = undefined,
+    onImgLoad = undefined,
+    onImgError = undefined
   }: {
     page: { position: number; media_id: string; width: number; height: number; blobUrl?: string };
     onSeen: (page: number, visible: boolean) => void;
     eager?: boolean;
+    activeWindow?: boolean;
+    deferDirectSrc?: boolean;
     mediaBaseUrl?: string;
+    onImgStart?: (mediaId: string, position: number) => void;
+    onImgLoad?: (mediaId: string, position: number, img: HTMLImageElement) => void;
+    onImgError?: (mediaId: string, position: number) => void;
   } = $props();
+
   let root: HTMLDivElement;
-  let loaded = false,
-    visibleNow = false;
-  let near = $state(false),
-    broken = $state(false),
-    ignoreBlob = $state(false),
-    retry = $state(0);
+  let loaded = false;
+  let visibleNow = false;
+  let near = $state(false);
+  let broken = $state(false);
+  let ignoreBlob = $state(false);
+  let retry = $state(0);
 
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const imageSrc = $derived(
     !ignoreBlob && page.blobUrl ? page.blobUrl : `${mediaBaseUrl}/media/${page.media_id}`
+  );
+  const inRenderWindow = $derived(
+    eager || near || (activeWindow === true)
+  );
+  const canRenderImg = $derived(
+    inRenderWindow && !broken && (!deferDirectSrc || Boolean(!ignoreBlob && page.blobUrl) || ignoreBlob)
   );
 
   onMount(() => {
@@ -73,12 +91,9 @@
     const vObs = getSharedVisibleObserver();
 
     if (pObs && root) {
+      // Keep observing so far-offscreen (>2400px & outside activeWindow) pages unmount cleanly
       preloadCallbacks.set(root, (entry) => {
-        if (entry.isIntersecting) {
-          near = true;
-          preloadCallbacks.delete(root);
-          pObs.unobserve(root);
-        }
+        near = entry.isIntersecting;
       });
       pObs.observe(root);
     } else {
@@ -105,9 +120,14 @@
   });
 
   function setupPageImg(node: HTMLImageElement, _currentRetry?: number) {
+    loaded = false;
     const handleLoad = () => {
       loaded = true;
       broken = false;
+      if ('decode' in node) {
+        void node.decode().catch(() => {});
+      }
+      onImgLoad?.(page.media_id, page.position, node);
       onSeen(page.position, visibleNow);
     };
     const handleError = () => {
@@ -115,18 +135,23 @@
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = setTimeout(() => {
           retry++;
-        }, 500 * (retry + 1));
+        }, 400 * (retry + 1));
       } else {
         loaded = false;
         broken = true;
         purgeMediaFromClientCache(page.media_id);
+        onImgError?.(page.media_id, page.position);
         onSeen(page.position, false);
       }
     };
 
     node.addEventListener('load', handleLoad);
     node.addEventListener('error', handleError);
-    if (node.complete && node.naturalWidth > 0) handleLoad();
+    if (node.complete && node.naturalWidth > 0) {
+      handleLoad();
+    } else {
+      onImgStart?.(page.media_id, page.position);
+    }
 
     return {
       update(newRetry: number) {
@@ -137,6 +162,7 @@
         }
       },
       destroy() {
+        loaded = false;
         node.removeEventListener('load', handleLoad);
         node.removeEventListener('error', handleError);
       }
@@ -148,9 +174,9 @@
   bind:this={root}
   id="pagina-{page.position}"
   class="reader-page"
-  style="aspect-ratio:{page.width && page.height ? `${page.width}/${page.height}` : '2/3'}; min-height: 350px;"
+  style="aspect-ratio:{page.width && page.height ? `${page.width}/${page.height}` : '2/3'};{page.width && page.height ? '' : ' min-height: 350px;'}"
 >
-  {#if (eager || near) && !broken}<img
+  {#if canRenderImg}<img
       use:setupPageImg={retry}
       src={imageSrc}
       alt="Página {page.position}"
@@ -171,7 +197,7 @@
           broken = false;
         }}>Tentar novamente</button
       >
-    </div>{:else if !near && !eager}<span class="page-placeholder">{page.position}</span>{/if}
+    </div>{:else if !canRenderImg}<span class="page-placeholder">{page.position}</span>{/if}
 </div>
 
 <style>
@@ -183,11 +209,13 @@
   .reader-page img {
     width: 100%;
     height: auto;
+    display: block;
   }
   .page-placeholder {
     position: absolute;
     top: 40px;
     left: 50%;
+    transform: translateX(-50%);
     color: #68616f;
     font-size: 12px;
   }

@@ -83,7 +83,7 @@
     </div>
 
     <div class="header-right-tools">
-      <a href={mode === 'ADULT' ? '/catalogo?tag=adulto-18' : '/lancamentos'} class="view-all-link">
+      <a href={mode === 'ADULT' ? '/catalogo?tag=adulto-18&adult=1' : '/lancamentos'} class="view-all-link">
         <span>{mode === 'ADULT' ? 'Ver catálogo +18' : 'Ver todos os lançamentos'}</span>
         <ArrowRight size={14} />
       </a>
@@ -127,7 +127,7 @@
                   width="68"
                   height="94"
                   loading="eager"
-                  fetchpriority="high"
+                  fetchpriority="auto"
                   decoding="async"
                 />
               {:else}
@@ -279,7 +279,7 @@
     font-weight: 600;
     color: #94a3b8;
     text-decoration: none;
-    transition: all 0.2s ease;
+    transition: color 0.2s ease;
   }
 
   .view-all-link:hover {
@@ -317,7 +317,7 @@
     background: #0d101a;
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
     min-height: 112px;
     width: 100%;
     min-width: 0;
@@ -465,7 +465,7 @@
     color: #cbd5e1;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.09);
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
   }
 
   .chapter-pill:hover {
@@ -520,9 +520,9 @@
     }
 
     .releases-grid {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
       width: 100%;
-      gap: 0.85rem;
+      gap: 0.75rem;
     }
 
     .release-row-card {
@@ -530,43 +530,67 @@
       min-width: 0;
       max-width: 100%;
       box-sizing: border-box;
-      padding: 0.85rem;
-      gap: 0.9rem;
-      align-items: flex-start;
+      flex-direction: column;
+      align-items: stretch;
+      padding: 0;
+      gap: 0;
       min-height: auto;
       border-radius: 14px;
+      overflow: hidden;
+    }
+
+    .cover-thumb-link {
+      display: block;
+      width: 100%;
     }
 
     .thumb-wrap {
-      width: 72px;
+      width: 100%;
       height: auto;
-      min-width: 72px;
+      min-width: 0;
       aspect-ratio: 5 / 7;
-      border-radius: 10px;
+      border-radius: 0;
+      border: none;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: none;
+    }
+
+    .adult-badge-mini {
+      top: 6px;
+      left: 6px;
+      padding: 2px 6px;
+      font-size: 9.5px;
+      border-radius: 5px;
     }
 
     .release-main {
-      gap: 0.45rem;
+      padding: 9px 10px 10px;
+      gap: 0.4rem;
+      width: 100%;
+      box-sizing: border-box;
     }
 
     .release-top-row {
       flex-direction: column;
       align-items: flex-start;
-      gap: 0.35rem;
+      gap: 0.25rem;
     }
 
     .work-title-group {
       width: 100%;
-      flex-wrap: wrap;
-      gap: 0.4rem;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.3rem;
     }
 
     .work-link {
-      flex: 1 1 140px;
+      flex: none;
+      width: 100%;
       min-width: 0;
-      font-size: 0.96rem;
+      font-size: 13.5px;
       font-weight: 750;
-      line-height: 1.32;
+      line-height: 1.3;
+      min-height: 2.6em;
       white-space: normal;
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -578,44 +602,38 @@
     }
 
     .kind-tag {
-      font-size: 10px;
+      font-size: 9.5px;
       padding: 2px 6px;
     }
 
     .timestamp-box {
-      font-size: 0.75rem;
+      font-size: 0.7rem;
       color: #94a3b8;
     }
 
     .chapter-pills-row {
-      gap: 0.45rem;
-      margin-top: 0.35rem;
+      gap: 0.35rem;
+      margin-top: 0.25rem;
     }
 
     .chapter-pill {
-      min-height: 38px;
-      padding: 0.42rem 0.8rem;
-      font-size: 0.84rem;
+      min-height: 30px;
+      padding: 0.28rem 0.52rem;
+      font-size: 0.74rem;
       font-weight: 750;
-      border-radius: 8px;
+      border-radius: 7px;
     }
   }
 
   @media (max-width: 380px) {
-    .thumb-wrap {
-      width: 64px;
-      height: auto;
-      min-width: 64px;
-    }
-
     .work-link {
-      font-size: 0.94rem;
+      font-size: 13px;
     }
 
     .chapter-pill {
-      min-height: 36px;
-      padding: 0.38rem 0.65rem;
-      font-size: 0.8rem;
+      min-height: 28px;
+      padding: 0.24rem 0.46rem;
+      font-size: 0.72rem;
     }
   }
 

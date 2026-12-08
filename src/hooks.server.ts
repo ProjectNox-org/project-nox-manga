@@ -3,7 +3,7 @@
 
 import { error } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit';
-import { withPostgresReadSession } from '$lib/server/postgres';
+import { withPostgresReadSession, unwrapBasePostgresEnv } from '$lib/server/postgres';
 
 import { building, dev } from '$app/environment';
 import { extractFullAuthCookie, decodeSessionJwt, resolveSessionData } from '$lib/server/session-cache';
@@ -29,6 +29,23 @@ const PUBLIC_ROUTES: Array<{ pattern: RegExp; methods: string[] }> = [
 ];
 function isAllowedDuringOutage(method: string, pathname: string): boolean {
   return PUBLIC_ROUTES.some((route) => route.methods.includes(method) && route.pattern.test(pathname));
+}
+
+const SESSION_TOUCH_WINDOW_MS = 5 * 60 * 1000;
+const MAX_SESSION_TOUCH_CACHE = 5_000;
+const sessionLastTouchedAt = new Map<string, number>();
+
+function shouldTouchSession(sessionId: string, now = Date.now()): boolean {
+  const last = sessionLastTouchedAt.get(sessionId);
+  if (last !== undefined && now - last < SESSION_TOUCH_WINDOW_MS) {
+    return false;
+  }
+  if (!sessionLastTouchedAt.has(sessionId) && sessionLastTouchedAt.size >= MAX_SESSION_TOUCH_CACHE) {
+    const oldestKey = sessionLastTouchedAt.keys().next().value;
+    if (oldestKey !== undefined) sessionLastTouchedAt.delete(oldestKey);
+  }
+  sessionLastTouchedAt.set(sessionId, now);
+  return true;
 }
 
 const vpsCommentLimiterStore = new Map<string, number[]>();
@@ -163,8 +180,8 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
           event.locals.user = user;
           event.locals.role = role;
 
-          if (jwt.session_id) {
-            void touchSessionLastSeen(jwt.sub, jwt.session_id, event.platform?.env);
+          if (jwt.session_id && shouldTouchSession(jwt.session_id)) {
+            void touchSessionLastSeen(jwt.sub, jwt.session_id, unwrapBasePostgresEnv(event.platform?.env));
           }
 
           // Sliding session renewal: if less than 7 days left on 30-day session, renew

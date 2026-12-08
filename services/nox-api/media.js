@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -31,8 +32,33 @@ const CONCURRENCY = Number(process.env.NOX_MEDIA_CONCURRENCY || 8);
 const TOKEN_FILE = process.env.NOX_MEDIA_BOTS || '/etc/nox/media-bots.conf';
 const TIMEOUT_MS = 12000;
 
+function isWritableDir(dir) {
+  if (!dir) return false;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.accessSync(dir, fs.constants.W_OK | fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveVariantDir() {
+  const envDir = process.env.NOX_MEDIA_VARIANT_DIR || process.env.NOX_MEDIA_VARIANTS;
+  if (envDir && isWritableDir(envDir)) return envDir;
+  if (fs.existsSync('/srv/project-nox/shared/cache')) {
+    const sharedVariants = '/srv/project-nox/shared/cache/media-variants';
+    if (isWritableDir(sharedVariants)) return sharedVariants;
+  }
+  const releaseFallback = '/srv/project-nox/releases/api-01/var/media-variants';
+  if (isWritableDir(releaseFallback)) return releaseFallback;
+  const tmpFallback = path.join(os.tmpdir(), 'nox-media-variants');
+  isWritableDir(tmpFallback);
+  return tmpFallback;
+}
+
 // variantes otimizadas (webp) geradas sob demanda a partir do original
-const VARIANT_DIR = process.env.NOX_MEDIA_VARIANT_DIR || process.env.NOX_MEDIA_VARIANTS || '/srv/project-nox/releases/api-01/var/media-variants';
+let VARIANT_DIR = resolveVariantDir();
 const VARIANT_WIDTHS = new Set([325, 650, 750, 900]);
 const VARIANT_MAX_BYTES = Number(process.env.NOX_MEDIA_VARIANTS_BYTES || 512 * 1024 * 1024);
 const VARIANT_CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.NOX_VARIANT_CONCURRENCY || 2) || 2));
@@ -87,13 +113,13 @@ function variantSpecFor(query, mime) {
   return { width, poster: Boolean(isGif && poster) };
 }
 
-function variantPath(id, sha, width, poster = false) {
+function variantPath(id, sha, width, poster = false, variantDir = VARIANT_DIR) {
   const suffix = poster ? `-w${width}-poster.webp` : `-w${width}.webp`;
   const key = `${id}-${(sha || 'nosha').slice(0, 16)}${suffix}`;
-  return path.join(VARIANT_DIR, key.slice(0, 2), key);
+  return path.join(variantDir, key.slice(0, 2), key);
 }
 
-function maybeScheduleVariantSweep() {
+function maybeScheduleVariantSweep(variantDir = VARIANT_DIR) {
   variantMissCount += 1;
   if (variantSweepRunning) return;
   const now = Date.now();
@@ -103,22 +129,22 @@ function maybeScheduleVariantSweep() {
   variantMissCount = 0;
   lastVariantSweepAt = now;
   variantSweepRunning = true;
-  variantBytesSweep()
+  variantBytesSweep(variantDir)
     .catch(() => {})
     .finally(() => {
       variantSweepRunning = false;
     });
 }
 
-async function variantBytesSweep() {
+async function variantBytesSweep(variantDir = VARIANT_DIR) {
   try {
-    const dirs = await fsp.readdir(VARIANT_DIR).catch(() => []);
+    const dirs = await fsp.readdir(variantDir).catch(() => []);
     const stats = [];
     let total = 0;
     for (const d of dirs) {
-      const files = await fsp.readdir(path.join(VARIANT_DIR, d)).catch(() => []);
+      const files = await fsp.readdir(path.join(variantDir, d)).catch(() => []);
       for (const f of files) {
-        const fp = path.join(VARIANT_DIR, d, f);
+        const fp = path.join(variantDir, d, f);
         try {
           const s = await fsp.stat(fp);
           stats.push({ fp, size: s.size, at: s.mtimeMs });
@@ -152,11 +178,65 @@ async function withVariantSlot(fn) {
 
 const variantInflight = new Map();
 
+async function encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster = false, variantDir = VARIANT_DIR) {
+  const sharp = await getSharp();
+  if (!sharp) return null;
+  const out = variantPath(id, sha, width, poster, variantDir);
+  const key = `${id}:${sha || 'nosha'}:${width}:${poster ? 'poster' : 'std'}`;
+  let p = variantInflight.get(key);
+  if (!p) {
+    p = withVariantSlot(async () => {
+      try {
+        const existing = await fsp.readFile(out);
+        if (existing.length > 0) return existing;
+      } catch {}
+      const src = buffer || (originalPath ? await fsp.readFile(originalPath) : null);
+      if (!src || !src.length) throw new Error('origem_ausente');
+      const input = poster ? sharp(src, { page: 0 }) : sharp(src);
+      const encoded = await input
+        .rotate()
+        .resize({ width, withoutEnlargement: true, fit: 'inside' })
+        .webp({ quality: 72, effort: 4 })
+        .toBuffer();
+      await fsp.mkdir(path.dirname(out), { recursive: true }).catch((e) => console.warn('[MEDIA_VARIANT_MKDIR]', e?.code, e?.message));
+      const tmp = `${out}.${process.pid}.tmp`;
+      await fsp.writeFile(tmp, encoded).catch((e) => console.warn('[MEDIA_VARIANT_WRITE]', e?.code, e?.message));
+      await fsp.rename(tmp, out).catch((e) => console.warn('[MEDIA_VARIANT_RENAME]', e?.code, e?.message));
+      maybeScheduleVariantSweep(variantDir);
+      return encoded;
+    });
+    variantInflight.set(key, p);
+    p.finally(() => variantInflight.delete(key)).catch(() => {});
+  }
+  return await p;
+}
+
+export async function warmCoverVariants(id, buffer, opts = {}) {
+  if (!id || !buffer || !buffer.length) return;
+  const mimeLower = String(opts?.mime || '').toLowerCase();
+  if (mimeLower && (!mimeLower.startsWith('image/') || mimeLower === 'image/gif')) return;
+  const sharp = await getSharp();
+  if (!sharp) return;
+  const sha = opts?.sha256 || null;
+  const variantDir = opts?.variantDir || VARIANT_DIR;
+  for (const width of [325, 650]) {
+    const out = variantPath(id, sha, width, false, variantDir);
+    try {
+      await fsp.access(out);
+      continue;
+    } catch {}
+    try {
+      await encodeAndStoreVariant(id, sha, width, null, buffer, false, variantDir);
+    } catch {}
+  }
+}
+
 async function sendVariant(reply, id, sha, width, originalPath, buffer, options = {}) {
   const sharp = await getSharp();
   if (!sharp) return false;
   const poster = Boolean(options?.poster);
-  const out = variantPath(id, sha, width, poster);
+  const variantDir = options?.variantDir || VARIANT_DIR;
+  const out = variantPath(id, sha, width, poster, variantDir);
   try {
     const cached = await fsp.readFile(out);
     await fsp.utimes(out, new Date(), new Date()).catch(() => {});
@@ -167,30 +247,9 @@ async function sendVariant(reply, id, sha, width, originalPath, buffer, options 
     return true;
   } catch {}
 
-  const key = `${id}:${sha || 'nosha'}:${width}:${poster ? 'poster' : 'std'}`;
   try {
-    let p = variantInflight.get(key);
-    if (!p) {
-      p = withVariantSlot(async () => {
-        const src = buffer || (originalPath ? await fsp.readFile(originalPath) : null);
-        if (!src || !src.length) throw new Error('origem_ausente');
-        const input = poster ? sharp(src, { page: 0 }) : sharp(src);
-        const encoded = await input
-          .rotate()
-          .resize({ width, withoutEnlargement: true, fit: 'inside' })
-          .webp({ quality: 72, effort: 4 })
-          .toBuffer();
-        await fsp.mkdir(path.dirname(out), { recursive: true }).catch((e) => console.warn('[MEDIA_VARIANT_MKDIR]', e?.code, e?.message));
-        const tmp = `${out}.${process.pid}.tmp`;
-        await fsp.writeFile(tmp, encoded).catch((e) => console.warn('[MEDIA_VARIANT_WRITE]', e?.code, e?.message));
-        await fsp.rename(tmp, out).catch((e) => console.warn('[MEDIA_VARIANT_RENAME]', e?.code, e?.message));
-        maybeScheduleVariantSweep();
-        return encoded;
-      });
-      variantInflight.set(key, p);
-      p.finally(() => variantInflight.delete(key)).catch(() => {});
-    }
-    const encoded = await p;
+    const encoded = await encodeAndStoreVariant(id, sha, width, originalPath, buffer, poster, variantDir);
+    if (!encoded) return false;
     reply.header('content-length', String(encoded.length));
     reply.header('x-nox-cache', 'MISS');
     reply.header('x-nox-opt', poster ? 'webp-poster' : 'webp');
@@ -244,14 +303,14 @@ function loadTokens() {
 
 // cache em disco com limite e LRU
 let cacheBytes = 0;
-async function cacheSweep() {
+async function cacheSweep(cacheDir = CACHE_DIR) {
   try {
-    const names = await fsp.readdir(CACHE_DIR);
+    const names = await fsp.readdir(cacheDir);
     const stats = [];
     let total = 0;
     for (const n of names) {
       try {
-        const s = await fsp.stat(path.join(CACHE_DIR, n));
+        const s = await fsp.stat(path.join(cacheDir, n));
         stats.push({ n, size: s.size, at: s.mtimeMs });
         total += s.size;
       } catch {}
@@ -261,7 +320,7 @@ async function cacheSweep() {
     stats.sort((a, b) => a.at - b.at);
     for (const e of stats) {
       if (total <= CACHE_MAX) break;
-      await fsp.unlink(path.join(CACHE_DIR, e.n)).catch(() => {});
+      await fsp.unlink(path.join(cacheDir, e.n)).catch(() => {});
       total -= e.size;
     }
     cacheBytes = total;
@@ -443,9 +502,48 @@ export default async function mediaRoutes(app, opts) {
   const tgRetryFn = opts?.tgRetry || tgRetry;
   const downloadFn = opts?.download || download;
   const getTokens = () => (opts?.tokens ? opts.tokens : (loadTokens(), tokens));
-  await fsp.mkdir(CACHE_DIR, { recursive: true }).catch(() => {});
-  await cacheSweep();
-  app.log.info({ cache: CACHE_DIR, max: CACHE_MAX, bots: Object.keys(getTokens()).length }, 'media gateway');
+  const cacheDir = opts?.cacheDir || process.env.NOX_MEDIA_CACHE || CACHE_DIR;
+  const variantDir = opts?.variantDir || resolveVariantDir();
+  VARIANT_DIR = variantDir;
+  await fsp.mkdir(cacheDir, { recursive: true }).catch(() => {});
+  await cacheSweep(cacheDir);
+  app.log.info({ cache: cacheDir, variants: variantDir, max: CACHE_MAX, bots: Object.keys(getTokens()).length }, 'media gateway');
+
+  // Bounded in-memory LRU metadata cache for immutable PUBLIC media rows
+  const META_CACHE_MAX = 10000;
+  const META_CACHE_TTL_MS = 10 * 60 * 1000;
+  const metaCache = new Map();
+
+  function getCachedPublicMedia(mediaId) {
+    const entry = metaCache.get(mediaId);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      metaCache.delete(mediaId);
+      return null;
+    }
+    metaCache.delete(mediaId);
+    metaCache.set(mediaId, entry);
+    return entry.row;
+  }
+
+  function setCachedPublicMedia(mediaId, mediaRow) {
+    if (
+      !mediaRow ||
+      !mediaRow.provider_key ||
+      !ALLOWED_MEDIA_STATUS.has(mediaRow.status) ||
+      mediaRow.access_class !== 'PUBLIC'
+    ) {
+      metaCache.delete(mediaId);
+      return;
+    }
+    if (metaCache.has(mediaId)) {
+      metaCache.delete(mediaId);
+    } else if (metaCache.size >= META_CACHE_MAX) {
+      const oldestKey = metaCache.keys().next().value;
+      if (oldestKey !== undefined) metaCache.delete(oldestKey);
+    }
+    metaCache.set(mediaId, { row: mediaRow, expiresAt: Date.now() + META_CACHE_TTL_MS });
+  }
 
   // encaminha a midia para um canal de destino e devolve buffer + file_id novo.
   // reaproveita media_recovery quando existir: nao encaminha de novo.
@@ -535,6 +633,7 @@ export default async function mediaRoutes(app, opts) {
       throw err;
     }
     await pool.query('update media set provider_key = $2, bot_reference = $3 where id = $1', [mediaId, fileId, RECOVERY_SRC_TOKEN]).catch(() => {});
+    metaCache.delete(mediaId);
     return buffer;
   }
 
@@ -562,22 +661,25 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     const neg = negative.get(id);
     if (neg && neg > Date.now()) return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
 
-    let row;
-    try {
-      const q = await pool.query(
-        'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready from media where id = $1',
-        [id]
-      );
-      row = q.rows[0];
-    } catch {
-      return sendNoStoreError(reply, 503, { erro: 'banco_indisponivel' });
-    }
-    if (!row || !row.provider_key) {
-      negative.set(id, Date.now() + 60000);
-      return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
-    }
-    if (!ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') {
-      return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
+    let row = getCachedPublicMedia(id);
+    if (!row) {
+      try {
+        const q = await pool.query(
+          'select id, provider_key, bot_reference, mime, bytes, sha256, access_class, status, storage_ready, purpose from media where id = $1',
+          [id]
+        );
+        row = q.rows[0];
+      } catch {
+        return sendNoStoreError(reply, 503, { erro: 'banco_indisponivel' });
+      }
+      if (!row || !row.provider_key) {
+        negative.set(id, Date.now() + 60000);
+        return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
+      }
+      if (!ALLOWED_MEDIA_STATUS.has(row.status) || row.access_class !== 'PUBLIC') {
+        return sendNoStoreError(reply, 404, { erro: 'midia_inexistente' });
+      }
+      setCachedPublicMedia(id, row);
     }
 
     const { width: variantWidth, poster: variantPoster } = variantSpecFor(req.query, row.mime);
@@ -585,7 +687,25 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       ? `"${row.sha256 || id}-w${variantWidth}${variantPoster ? '-poster' : ''}"`
       : row.sha256 ? `"${row.sha256}"` : `"${id}"`;
 
-    const cachePath = path.join(CACHE_DIR, id);
+    // 1. Check pre-encoded WebP variant on disk BEFORE original cachePath
+    if (variantWidth) {
+      const vPath = variantPath(id, row.sha256, variantWidth, variantPoster, variantDir);
+      try {
+        const cachedVariant = await fsp.readFile(vPath);
+        if (cachedVariant.length > 0) {
+          await fsp.utimes(vPath, new Date(), new Date()).catch(() => {});
+          setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
+          if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+          reply.header('content-length', String(cachedVariant.length));
+          reply.header('x-nox-cache', 'HIT');
+          reply.header('x-nox-opt', variantPoster ? 'webp-poster' : 'webp');
+          return reply.send(cachedVariant);
+        }
+      } catch {}
+    }
+
+    // 2. Check original file in cacheDir
+    const cachePath = path.join(cacheDir, id);
     try {
       const st = await fsp.stat(cachePath);
       const now = new Date();
@@ -593,7 +713,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
       if (req.headers['if-none-match'] === etag) return reply.code(304).send();
       if (variantWidth) {
-        const sent = await sendVariant(reply, id, row.sha256, variantWidth, cachePath, null, { poster: variantPoster });
+        const sent = await sendVariant(reply, id, row.sha256, variantWidth, cachePath, null, { poster: variantPoster, variantDir });
         if (sent) return;
         resetVariantHeaders(reply, row, id);
       }
@@ -688,6 +808,7 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
       }
       if (!buffer || buffer.length === 0) throw new Error('vazio');
     } catch (err) {
+      metaCache.delete(id);
       req.log.warn({ id, bot: row.bot_reference, status: err?.status, code: scrubToken(err?.code), desc: scrubToken(err?.desc), recovery: err?.shaOk }, 'falha ao buscar midia');
       return sendNoStoreError(reply, 502, { erro: 'midia_indisponivel', detalhe: err?.shaOk === false ? 'sha256_divergente' : 'midia_indisponivel' });
     }
@@ -696,12 +817,20 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     await fsp.writeFile(tmp, buffer).catch(() => {});
     await fsp.rename(tmp, cachePath).catch(() => {});
     cacheBytes += buffer.length;
-    if (cacheBytes > CACHE_MAX) cacheSweep().catch(() => {});
+    if (cacheBytes > CACHE_MAX) cacheSweep(cacheDir).catch(() => {});
+
+    const mimeLower = String(row.mime || '').toLowerCase();
+    const isCoverOrRaw = (!variantWidth && (!row.purpose || row.purpose === 'cover')) || row.purpose === 'cover' || req.query?.purpose === 'cover';
+    if (isCoverOrRaw && mimeLower.startsWith('image/') && mimeLower !== 'image/gif') {
+      setImmediate(() => {
+        warmCoverVariants(id, buffer, { sha256: row.sha256, mime: row.mime, variantDir }).catch(() => {});
+      });
+    }
 
     setSuccessMediaHeaders(reply, row, id, variantWidth, etag);
     if (req.headers['if-none-match'] === etag) return reply.code(304).send();
     if (variantWidth) {
-      const sent = await sendVariant(reply, id, row.sha256, variantWidth, null, buffer, { poster: variantPoster });
+      const sent = await sendVariant(reply, id, row.sha256, variantWidth, null, buffer, { poster: variantPoster, variantDir });
       if (sent) return;
       resetVariantHeaders(reply, row, id);
     }
@@ -723,7 +852,8 @@ function setSuccessMediaHeaders(reply, row, id, variantWidth, etag) {
     return {
       bots_configurados: Object.keys(curTokens).length,
       bots: Object.keys(curTokens).sort(),
-      cache_dir: CACHE_DIR,
+      cache_dir: cacheDir,
+      variant_dir: variantDir,
       cache_bytes: cacheBytes,
       cache_max: CACHE_MAX,
       concorrencia: CONCURRENCY,

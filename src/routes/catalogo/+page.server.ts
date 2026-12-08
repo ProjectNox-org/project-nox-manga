@@ -1,7 +1,8 @@
 // Contract requirement: ilike('search_text'
+import { isAdultTag } from '$lib/adult-classification';
 import { withTimeout } from '$lib/server/resilience';
 import { isAdultAccessAuthorized, resolveServerAgeStatus } from '$lib/server/age-access';
-import { executePostgresSql, fetchCatalogFromPostgres, type CatalogSortOption } from '$lib/server/postgres';
+import { executePostgresSql, fetchCatalogFromPostgres, unwrapBasePostgresEnv, type CatalogSortOption } from '$lib/server/postgres';
 
 const CATALOGO_CACHE_TTL_MS = 300_000;
 const CATALOGO_FILTERED_TTL_MS = 120_000;
@@ -52,7 +53,10 @@ export const load = async ({ locals, cookies, url, setHeaders, platform }: any) 
   const capsMax = parseParamInt(url.searchParams.get('caps_max'), 0, 100_000);
 
   const rawAdult = url.searchParams.get('adult') || url.searchParams.get('incluir_adulto') || '';
-  const adultRequested = rawAdult === '1' || rawAdult.toLowerCase() === 'true';
+  const adultRequested =
+    rawAdult === '1' ||
+    rawAdult.toLowerCase() === 'true' ||
+    (rawAdult === '' && Boolean(tag && isAdultTag(tag)));
 
   let adultOptIn = false;
   let needsAgeGate = false;
@@ -86,7 +90,7 @@ export const load = async ({ locals, cookies, url, setHeaders, platform }: any) 
     if (tag.trim().length > 0) activities.push({ type: 'TAG_FILTER_USED', key: 'tag_filter' });
     if (sort === 'views') activities.push({ type: 'MOST_READ_CHECKED', key: 'sort_views' });
     if (activities.length > 0) {
-      await executePostgresSql(
+      void executePostgresSql(
         `INSERT INTO public.member_achievement_activities (user_id, activity_type, dedupe_key)
          SELECT $1, a.t, a.k
          FROM unnest($2::text[], $3::text[]) AS a(t, k)
@@ -96,7 +100,7 @@ export const load = async ({ locals, cookies, url, setHeaders, platform }: any) 
           activities.map((a) => a.type),
           activities.map((a) => a.key)
         ],
-        platform?.env
+        unwrapBasePostgresEnv(platform?.env)
       ).catch(() => {});
     }
   }

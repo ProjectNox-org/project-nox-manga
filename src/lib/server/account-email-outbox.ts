@@ -183,6 +183,7 @@ export async function completeAccountEmailOutbox(
 ): Promise<boolean> {
   return withPostgresTransaction(env, async (client) => {
     try {
+      await client.query('SAVEPOINT sp_outbox_v3');
       const res = await client.query(
         `UPDATE public.account_email_outbox
             SET status = $3,
@@ -213,10 +214,13 @@ export async function completeAccountEmailOutbox(
           incrementDeferred ? 1 : 0
         ]
       );
+      await client.query('RELEASE SAVEPOINT sp_outbox_v3');
       return res.rowCount === 1;
     } catch (colErr: any) {
       if (colErr?.code !== '42703') throw colErr;
+      await client.query('ROLLBACK TO SAVEPOINT sp_outbox_v3');
       try {
+        await client.query('SAVEPOINT sp_outbox_v2');
         const res = await client.query(
           `UPDATE public.account_email_outbox
               SET status = $3,
@@ -232,9 +236,11 @@ export async function completeAccountEmailOutbox(
             WHERE id = $1 AND lease_version = $2 AND status = 'PROCESSING'`,
           [id, leaseVersion, status, error ?? null, retryInSeconds ?? null, provider ?? null, providerMessageId ?? null, providerLatencyMs ?? null]
         );
+        await client.query('RELEASE SAVEPOINT sp_outbox_v2');
         return res.rowCount === 1;
       } catch (legacyErr: any) {
         if (legacyErr?.code !== '42703') throw legacyErr;
+        await client.query('ROLLBACK TO SAVEPOINT sp_outbox_v2');
         const res = await client.query(
           `UPDATE public.account_email_outbox
               SET status = $3,

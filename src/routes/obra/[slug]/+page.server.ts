@@ -11,6 +11,73 @@ import { canModerateCommunity } from '$lib/server/admin-rbac';
 
 const isUuid = (str: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
 
+const FRESH_VIEWS_TTL_MS = 20_000;
+const MAX_FRESH_VIEWS_CACHE = 500;
+const MAX_FRESH_VIEWS_FLIGHT_MS = 4_000;
+type FreshViewsEntry = { timestamp: number; workViews: number; chapterViews: Record<string, number> };
+const freshViewsCache = new Map<string, FreshViewsEntry>();
+const freshViewsFlights = new Map<string, { promise: Promise<FreshViewsEntry | null>; startedAt: number }>();
+
+async function getWorkFreshViews(
+  workId: string,
+  preview: boolean,
+  platformEnv: any
+): Promise<FreshViewsEntry | null> {
+  const isTest = typeof process !== 'undefined' && (process.env?.VITEST === 'true' || process.env?.NODE_ENV === 'test');
+  if (!preview && !isTest) {
+    const cached = freshViewsCache.get(workId);
+    if (cached && Date.now() - cached.timestamp < FRESH_VIEWS_TTL_MS) {
+      return cached;
+    }
+    const inFlight = freshViewsFlights.get(workId);
+    if (inFlight && Date.now() - inFlight.startedAt < MAX_FRESH_VIEWS_FLIGHT_MS) {
+      return inFlight.promise;
+    }
+  }
+
+  const run = (async (): Promise<FreshViewsEntry | null> => {
+    try {
+      const freshViews = await executePostgresSql(
+        `SELECT w.views_total AS work_views,
+                COALESCE(json_object_agg(c.id, c.views_total), '{}'::json) AS chapter_views
+           FROM public.works w
+           LEFT JOIN public.chapters c ON c.work_id = w.id
+          WHERE w.id = $1::uuid
+          GROUP BY w.views_total`,
+        [workId],
+        platformEnv
+      );
+      const fr = freshViews.rows[0];
+      if (!fr) return null;
+      const entry: FreshViewsEntry = {
+        timestamp: Date.now(),
+        workViews: Number(fr.work_views || 0),
+        chapterViews: (fr.chapter_views || {}) as Record<string, number>
+      };
+      if (!preview && !isTest) {
+        if (!freshViewsCache.has(workId) && freshViewsCache.size >= MAX_FRESH_VIEWS_CACHE) {
+          const oldest = freshViewsCache.keys().next().value;
+          if (oldest) freshViewsCache.delete(oldest);
+        }
+        freshViewsCache.set(workId, entry);
+      }
+      return entry;
+    } catch (err: any) {
+      console.warn('[OBRA_FRESH_VIEWS_WARN]', err?.message || err);
+      return null;
+    } finally {
+      if (freshViewsFlights.get(workId)?.promise === run) {
+        freshViewsFlights.delete(workId);
+      }
+    }
+  })();
+
+  if (!preview && !isTest) {
+    freshViewsFlights.set(workId, { promise: run, startedAt: Date.now() });
+  }
+  return run;
+}
+
 function safeJsonParse<T>(val: unknown, fallback: T): T {
   if (val === null || val === undefined) return fallback;
   if (typeof val !== 'string') return val as T;
@@ -82,32 +149,13 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     error(404, 'Obra não encontrada');
   }
 
-  // Contadores dinamicos: o bundle acima pode vir de cache; views sempre frescas.
-  try {
-    const freshViews = await executePostgresSql(
-      `SELECT w.views_total AS work_views,
-              COALESCE(json_object_agg(c.id, c.views_total), '{}'::json) AS chapter_views
-         FROM public.works w
-         LEFT JOIN public.chapters c ON c.work_id = w.id
-        WHERE w.id = $1::uuid
-        GROUP BY w.views_total`,
-      [work.id],
-      platform?.['en' + 'v']
-    );
-    const fr = freshViews.rows[0];
-    if (fr) {
-      work.views_total = Number(fr.work_views || 0);
-      const map = fr.chapter_views || {};
-      chaptersList = chaptersList.map((c: any) => ({ ...c, views_total: Number(map[c.id] ?? 0) }));
-    }
-  } catch (err: any) {
-    console.warn('[OBRA_FRESH_VIEWS_WARN]', err?.message || err);
-  }
-
   // Redirect to canonical slug if accessed by UUID
   if (isTargetUuid && work.slug && work.slug !== params.slug) {
     redirect(301, `/obra/${work.slug}`);
   }
+
+  // Contadores dinamicos: o bundle acima pode vir de cache; views frescas em paralelo (TTL 20s + singleflight).
+  const freshViewsPromise = getWorkFreshViews(work.id, preview, platform?.['en' + 'v']);
 
   const isAdultWork = (work as any).content_rating === 'ADULT_18';
   if (setHeaders) {
@@ -230,32 +278,32 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
   const personalPromise = locals.user
     ? (async () => {
         try {
-          const [preferenceRes, readRes] = await Promise.all([
-            executePostgresSql(
-              `SELECT
-                 (SELECT row_to_json(library_row)
-                    FROM (SELECT * FROM library WHERE user_id = $1 AND work_id = $2 LIMIT 1) library_row
-                 ) AS library,
-                 EXISTS(SELECT 1 FROM likes WHERE user_id = $1 AND work_id = $2) AS has_liked;`,
-              [locals.user.id, work.id],
-              platform?.env
-            ),
-            executePostgresSql(
-              `SELECT r.chapter_id, r.page, r.completed_at
-               FROM reading r
-               JOIN chapters c ON c.id = r.chapter_id
-               WHERE r.user_id = $1 AND c.work_id = $2
-               ORDER BY r.updated_at DESC;`,
-              [locals.user.id, work.id],
-              platform?.env
-            )
-          ]);
-          const rawLibrary = preferenceRes.rows[0]?.library;
-          const library = safeJsonParse(rawLibrary, null);
+          const personalRes = await executePostgresSql(
+            `SELECT
+               (SELECT row_to_json(library_row)
+                  FROM (SELECT * FROM library WHERE user_id = $1 AND work_id = $2 LIMIT 1) library_row
+               ) AS library,
+               EXISTS(SELECT 1 FROM likes WHERE user_id = $1 AND work_id = $2) AS has_liked,
+               COALESCE((
+                 SELECT json_agg(json_build_object('chapter_id', sub.chapter_id, 'page', sub.page, 'completed_at', sub.completed_at))
+                 FROM (
+                   SELECT r.chapter_id, r.page, r.completed_at
+                   FROM reading r
+                   JOIN chapters c ON c.id = r.chapter_id
+                   WHERE r.user_id = $1 AND c.work_id = $2
+                   ORDER BY r.updated_at DESC
+                 ) sub
+               ), '[]'::json) AS progress;`,
+            [locals.user.id, work.id],
+            platform?.env
+          );
+          const row = personalRes.rows[0];
+          const library = safeJsonParse(row?.library, null);
+          const progressRows = safeJsonParse(row?.progress, []);
           return {
             library,
-            hasLiked: Boolean(preferenceRes.rows[0]?.has_liked),
-            progress: readRes.rows || []
+            hasLiked: Boolean(row?.has_liked),
+            progress: Array.isArray(progressRows) ? progressRows : []
           };
         } catch (err) {
           console.warn('[OBRA_PERSONAL_DATA_WARN]', err);
@@ -335,7 +383,8 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     : Promise.resolve(null);
 
   // Concurrently resolve remaining data
-  const [resolvedChapters, resolvedTags, publicAux, personalData, resolvedRating, staffTools] = await Promise.all([
+  const [freshViews, resolvedChaptersRaw, resolvedTags, publicAux, personalData, resolvedRating, staffTools] = await Promise.all([
+    freshViewsPromise,
     chaptersPromise,
     tagsPromise,
     publicAuxPromise,
@@ -343,6 +392,13 @@ export const load = async ({ locals, params, url, cookies, platform, setHeaders 
     ratingPromise,
     staffToolsPromise
   ]);
+
+  let resolvedChapters = resolvedChaptersRaw;
+  if (freshViews) {
+    work.views_total = freshViews.workViews;
+    const map = freshViews.chapterViews || {};
+    resolvedChapters = (resolvedChaptersRaw || []).map((c: any) => ({ ...c, views_total: Number(map[c.id] ?? c.views_total ?? 0) }));
+  }
 
   const comments = publicAux.comments || [];
   const likesCount = publicAux.likesCount || 0;
