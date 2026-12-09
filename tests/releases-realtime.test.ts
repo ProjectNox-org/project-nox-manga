@@ -43,27 +43,29 @@ describe('Real-Time Event-Driven Releases (§Priority Addendum)', () => {
     await getOrLoadCachedReleases('norm-k', 'NORMAL', async () => [{ workId: 'n1' }]);
     await getOrLoadCachedReleases('adult-k', 'ADULT', async () => [{ workId: 'a1' }]);
 
-    // Default TTL=0 keeps /lancamentos and /api/releases strictly live (no stale hits)
-    expect(readLancamentosCache('1_ALL', 1)).toBeNull();
+    // Shared server cache holds page-1 /lancamentos & /api/releases until invalidation
+    expect(readLancamentosCache('1_ALL', 1)).not.toBeNull();
     expect(readHomePublicCache('NORMAL')).not.toBeNull();
     expect(readHomePublicCache('ADULT')).not.toBeNull();
 
-    // Publish an ADULT chapter -> only ADULT home/api state invalidates; NORMAL home cache stays intact
+    // Publish an ADULT chapter -> only ADULT home/api state invalidates; NORMAL caches stay intact
     handleReleaseChangeEvent({ op: 'INSERT', mode: 'ADULT', workId: 'a2', workSlug: 'adult-2', chapterId: 'c-a2' });
     expect(readHomePublicCache('ADULT')).toBeNull();
     expect(readHomePublicCache('NORMAL')).not.toBeNull();
+    expect(readLancamentosCache('1_ALL', 1)).not.toBeNull();
 
-    // Subsequent API reads fetch live data (never stale temporal cache)
+    // Subsequent API reads: NORMAL hits shared cache (0 reload), ADULT invalidated fetches fresh data
     const normalReload = vi.fn(async () => [{ workId: 'n1-live' }]);
     const adultReload = vi.fn(async () => [{ workId: 'a2-fresh' }]);
-    expect(await getOrLoadCachedReleases('norm-k', 'NORMAL', normalReload)).toEqual([{ workId: 'n1-live' }]);
-    expect(normalReload).toHaveBeenCalledTimes(1);
+    expect(await getOrLoadCachedReleases('norm-k', 'NORMAL', normalReload)).toEqual([{ workId: 'n1' }]);
+    expect(normalReload).toHaveBeenCalledTimes(0);
     expect(await getOrLoadCachedReleases('adult-k', 'ADULT', adultReload)).toEqual([{ workId: 'a2-fresh' }]);
     expect(adultReload).toHaveBeenCalledTimes(1);
 
-    // Publish a NORMAL chapter -> invalidates NORMAL home cache and delivers live data on reload
+    // Publish a NORMAL chapter -> invalidates NORMAL home, /lancamentos, and NORMAL API caches
     handleReleaseChangeEvent({ op: 'INSERT', mode: 'NORMAL', workId: 'n2', workSlug: 'norm-2', chapterId: 'c-n2' });
     expect(readHomePublicCache('NORMAL')).toBeNull();
+    expect(readLancamentosCache('1_ALL', 1)).toBeNull();
     const normalAfterEvt = vi.fn(async () => [{ workId: 'n2-fresh' }]);
     expect(await getOrLoadCachedReleases('norm-k', 'NORMAL', normalAfterEvt)).toEqual([{ workId: 'n2-fresh' }]);
     expect(normalAfterEvt).toHaveBeenCalledTimes(1);
@@ -170,8 +172,18 @@ describe('Real-Time Event-Driven Releases (§Priority Addendum)', () => {
     expect(merged[1].workId).toBe('w2');
   });
 
-  it('excludes /lancamentos from Nginx X-Accel-Expires micro-cache in hooks.server.ts', () => {
+  it('excludes / and /lancamentos from Nginx X-Accel-Expires micro-cache in hooks.server.ts and keeps client releases static', () => {
     const src = readFileSync('src/hooks.server.ts', 'utf8');
+    expect(src).toContain("path !== '/'");
     expect(src).toContain("!path.startsWith('/lancamentos')");
+
+    const recentComp = readFileSync('src/lib/components/RecentReleases.svelte', 'utf8');
+    expect(recentComp).not.toContain('connectReleasesRealtime');
+    expect(recentComp).not.toContain('EventSource');
+
+    const lancPage = readFileSync('src/routes/lancamentos/+page.svelte', 'utf8');
+    expect(lancPage).not.toContain('connectReleasesRealtime');
+    expect(lancPage).not.toContain('hasNewerPage1Banner');
+    expect(lancPage).toContain('export const snapshot');
   });
 });

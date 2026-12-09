@@ -111,7 +111,7 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
     vi.setSystemTime(new Date('2026-11-29T03:00:00Z'));
   });
 
-  it('serves live fresh releases without temporal stale cache, deduplicates concurrent traffic via single-flight, and invalidates cleanly', async () => {
+  it('serves shared server-cached releases with single-flight, no-store browser cache, and instant invalidation on publish', async () => {
     let dbVersion = 1;
     let sqlQueries = 0;
     let resolveFirstFlight!: (v: any) => void;
@@ -154,21 +154,22 @@ describe('SITE-003 /lancamentos freshness, single-flight efficiency and invalida
     const burst = await burstPromise;
     expect(sqlQueries).toBe(1);
     expect(burst[0].releases[0].workSlug).toBe('obra-v1');
-    expect(headersLog[0]['cache-control']).toBe('private, no-cache, max-age=0, must-revalidate');
+    expect(headersLog[0]['cache-control']).toBe('private, no-cache, no-store, must-revalidate');
     expect(mocks.fetchPaginatedReleasesFromPostgres).toHaveBeenCalledWith(1, 24, 4, {}, null, 0);
-    expect(LANCAMENTOS_PAGE1_TTL_MS).toBe(0);
+    expect(LANCAMENTOS_PAGE1_TTL_MS).toBeGreaterThan(0);
 
-    // Subsequent sequential request immediately reads live updated data without waiting 60s
+    // Subsequent sequential request before publication reuses shared server cache (0 extra DB queries)
     dbVersion = 2;
-    const liveNext = await loadLancamentos(makeEvent());
-    expect(liveNext.releases[0].workSlug).toBe('obra-v2');
-    expect(sqlQueries).toBe(2);
+    const cachedNext = await loadLancamentos(makeEvent());
+    expect(cachedNext.releases[0].workSlug).toBe('obra-v1');
+    expect(sqlQueries).toBe(1);
 
+    // Publication event immediately invalidates shared cache so next navigation gets fresh releases
     invalidateLancamentosCache();
     dbVersion = 3;
     const invalidated = await loadLancamentos(makeEvent());
     expect(invalidated.releases[0].workSlug).toBe('obra-v3');
-    expect(sqlQueries).toBe(3);
+    expect(sqlQueries).toBe(2);
 
     vi.useRealTimers();
   });

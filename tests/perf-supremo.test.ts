@@ -260,21 +260,27 @@ describe('Paginated /api/comments endpoint guards', () => {
   });
 });
 
-describe('Adendo Final: Realtime Lançamentos & HeroCarousel', () => {
-  it('removes stale temporary cache notice and temporal TTLs from Lançamentos pipeline', () => {
+describe('Static Lançamentos on page + Event-Invalidated Shared Server Cache', () => {
+  it('removes continuous client realtime updates while using event-invalidated shared caches and no-store browser headers', () => {
     const recentComp = fs.readFileSync(path.join(rootDir, 'src/lib/components/RecentReleases.svelte'), 'utf8');
     expect(recentComp).not.toContain('stale-notice');
     expect(recentComp).not.toContain('cache temporário');
+    expect(recentComp).not.toContain('connectReleasesRealtime');
+
+    const lancPage = fs.readFileSync(path.join(rootDir, 'src/routes/lancamentos/+page.svelte'), 'utf8');
+    expect(lancPage).not.toContain('connectReleasesRealtime');
+    expect(lancPage).toContain('export const snapshot');
 
     const homeLoader = fs.readFileSync(path.join(rootDir, 'src/lib/server/home-loader.ts'), 'utf8');
     expect(homeLoader).not.toContain('isStale: hasSwrPublicCache');
-    expect(homeLoader).toContain('fetchRecentReleasesFromPostgres(18, 4, null, null, heroEnv, null, mode)');
+    expect(homeLoader).toContain('fetchRecentReleasesFromPostgres(18, 4, null, null, platformEnv, null, mode)');
+    expect(homeLoader).toContain('recentReleases: cachedRecentReleases');
 
     const lancCache = fs.readFileSync(path.join(rootDir, 'src/lib/server/lancamentos-cache.ts'), 'utf8');
-    expect(lancCache).toContain('export const LANCAMENTOS_PAGE1_TTL_MS = 0');
+    expect(lancCache).toContain('export const LANCAMENTOS_PAGE1_TTL_MS = 60_000');
 
     const apiCache = fs.readFileSync(path.join(rootDir, 'src/lib/server/releases-api-cache.ts'), 'utf8');
-    expect(apiCache).toContain('export const RELEASES_API_CACHE_TTL_MS = 0');
+    expect(apiCache).toContain('export const RELEASES_API_CACHE_TTL_MS = 60_000');
   });
 
   it('prevents HeroCarousel overlap via single-node CSS animation, keyed side cards and perf-tier adaptation', () => {

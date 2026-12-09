@@ -1,11 +1,11 @@
 import { broadcastClusterInvalidation, registerClusterInvalidator } from '$lib/server/cluster-ipc';
 
 /**
- * Single-flight request deduplicator for `/lancamentos` SSR pages.
- * Temporal cache TTL is 0 so newly published chapters appear immediately without stale lag.
+ * Single-flight & shared server cache for `/lancamentos` SSR pages.
+ * Invalidated immediately on publication via PG LISTEN `nox_releases_changed` / Scan hooks.
  */
-export const LANCAMENTOS_PAGE1_TTL_MS = 0;
-export const LANCAMENTOS_DEEP_PAGE_TTL_MS = 0;
+export const LANCAMENTOS_PAGE1_TTL_MS = 60_000;
+export const LANCAMENTOS_DEEP_PAGE_TTL_MS = 60_000;
 const MAX_LANCAMENTOS_CACHE_ENTRIES = 24;
 
 type CacheEntry = { timestamp: number; generation: number; result: any };
