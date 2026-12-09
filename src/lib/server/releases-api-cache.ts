@@ -4,7 +4,7 @@
  */
 export type ReleaseCacheMode = 'NORMAL' | 'ADULT';
 
-export const RELEASES_API_CACHE_TTL_MS = 0;
+export const RELEASES_API_CACHE_TTL_MS = 60_000;
 const MAX_RELEASES_CACHE_SIZE = 100;
 
 type CacheRecord = { expiresAt: number; mode: ReleaseCacheMode; value: unknown };

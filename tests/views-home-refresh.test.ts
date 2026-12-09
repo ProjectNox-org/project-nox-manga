@@ -18,7 +18,7 @@ describe('home view counters refresh', () => {
     expect(page).toContain("from '$lib/server/home-loader'");
     expect(loader).toContain("from '$lib/server/home-cache'");
     expect(loader).toContain('writeHomePublicCache(');
-    expect(loader).toContain('private, no-cache, max-age=0, must-revalidate');
+    expect(loader).toContain('private, no-cache, no-store, must-revalidate');
     expect(loader).not.toContain('s-maxage=30');
   });
 

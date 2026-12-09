@@ -17,7 +17,6 @@
   import { decodeHtmlEntities } from '$lib/html-entities';
   import { chapterDisplayNumber, chapterReaderHref, compareChapterIdentity } from '$lib/chapter-identity';
   import { restoreScrollPosition } from '$lib/home-snapshot';
-  import { connectReleasesRealtime, mergeIncrementalReleases } from '$lib/releases-realtime-client';
   import type { Snapshot } from './$types';
 
   type ChapterItem = {
@@ -56,43 +55,7 @@
 
   let { data }: { data: PageData } = $props();
 
-  let liveReleases = $state<ReleaseItem[] | null>(null);
-  let hasNewerPage1Banner = $state(false);
-  $effect(() => {
-    void data.releases;
-    void data.currentPage;
-    void data.selectedKind;
-    liveReleases = null;
-    hasNewerPage1Banner = false;
-  });
-
-  let currentReleases = $derived(liveReleases ?? data.releases ?? []);
-
-  $effect(() => {
-    const pageNum = data.currentPage;
-    const selectedKind = data.selectedKind || 'ALL';
-    const maxItems = data.pageSize || 24;
-    return connectReleasesRealtime({
-      mode: 'NORMAL',
-      getCurrentTopTimestamp: () => currentReleases[0]?.latestPublishedAt || null,
-      onRefreshNeeded: async () => {
-        if (pageNum > 1) {
-          hasNewerPage1Banner = true;
-          return;
-        }
-        const kindQs = selectedKind !== 'ALL' ? `&kind=${encodeURIComponent(selectedKind)}` : '';
-        const res = await fetch(`/api/releases?mode=NORMAL&limit=${maxItems}${kindQs}&_ts=${Date.now()}`, {
-          cache: 'no-store',
-          credentials: 'same-origin'
-        });
-        if (!res.ok) return;
-        const payload = await res.json();
-        if (Array.isArray(payload?.releases) && payload.releases.length > 0) {
-          liveReleases = mergeIncrementalReleases(currentReleases, payload.releases, maxItems);
-        }
-      }
-    });
-  });
+  let currentReleases = $derived(data.releases ?? []);
 
   export const snapshot: Snapshot<{ scrollY: number }> = {
     capture: () => ({ scrollY: typeof window !== 'undefined' ? window.scrollY : 0 }),
@@ -227,14 +190,6 @@
         <span class="meta-pages">
           Página {data.currentPage} de {data.totalPages}
         </span>
-      </div>
-    {/if}
-
-    {#if hasNewerPage1Banner && data.currentPage > 1}
-      <div class="realtime-update-banner" role="status">
-        <RefreshCw size={14} />
-        <span>Novos capítulos publicados —</span>
-        <a href={getPageUrl(1)} class="realtime-update-link">ver página 1</a>
       </div>
     {/if}
 

@@ -469,6 +469,7 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
       const isAdultOrPreviewQuery = /(?:^|[?&])(?:adult|preview)(?:=|&|$)/.test(event.url.search);
       const canNginxMicroCache =
         !isPrivateArea &&
+        path !== '/' &&
         !path.startsWith('/lancamentos') &&
         isHtml &&
         event.request.method === 'GET' &&

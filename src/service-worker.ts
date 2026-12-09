@@ -273,6 +273,8 @@ self.addEventListener('fetch', (event: FetchEvent) => {
   }
 
   // 4. Other Public GET requests (e.g. static brand SVGs, badges): Cache first, fallback to network
+  // Never intercept SvelteKit route data payloads so navigation always receives fresh server state.
+  if (url.pathname.endsWith('/__data.json')) return;
   event.respondWith(
     caches.match(event.request).then(async (cached) => {
       if (cached) return cached;

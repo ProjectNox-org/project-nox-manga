@@ -6,7 +6,7 @@ import {
 } from "$lib/server/lancamentos-cache";
 import { getReleaseRealtimeState, noteObservedReleaseTimestamp } from "$lib/server/releases-realtime";
 
-const LANCAMENTOS_HTML_CACHE_CONTROL = "private, no-cache, max-age=0, must-revalidate";
+const LANCAMENTOS_HTML_CACHE_CONTROL = "private, no-cache, no-store, must-revalidate";
 
 export const load = async ({ url, platform, setHeaders }: any) => {
   const rawPage = url.searchParams.get("page");

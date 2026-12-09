@@ -313,7 +313,7 @@ export async function loadHomePage(
           vary: 'Cookie, Authorization'
         }
       : {
-          'cache-control': 'private, no-cache, max-age=0, must-revalidate'
+          'cache-control': 'private, no-cache, no-store, must-revalidate'
         }
   );
 
@@ -333,20 +333,17 @@ export async function loadHomePage(
       }).catch(() => {});
     }
 
-    const [cachedFeaturedRaw, liveReleaseRows, readingRes] = await Promise.all([
+    const [cachedFeaturedRaw, readingRes] = await Promise.all([
       (async () => await getHeroDiscovery(heroEnv, { mode }).catch(() => []))(),
-      fetchRecentReleasesFromPostgres(18, 4, null, null, heroEnv, null, mode).catch(() => null),
       locals.user
         ? fetchUserReadingFromYugabyte(locals.user.id, mode, heroEnv)
         : Promise.resolve({ data: [] })
     ]);
 
     const cachedFeatured = (cachedFeaturedRaw || []).filter((item: any) => matchesMode(item, mode));
-    const freshRecentReleases = Array.isArray(liveReleaseRows)
-      ? groupRecentReleasesRows(liveReleaseRows, mode).recentReleases
-      : homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
-    if (Array.isArray(liveReleaseRows) && freshRecentReleases[0]?.latestPublishedAt) {
-      noteObservedReleaseTimestamp(mode, freshRecentReleases[0].latestPublishedAt);
+    const cachedRecentReleases = homePublicCache.recentReleases.filter((item: any) => matchesMode(item, mode));
+    if (cachedRecentReleases[0]?.latestPublishedAt) {
+      noteObservedReleaseTimestamp(mode, cachedRecentReleases[0].latestPublishedAt);
     }
 
     if (!locals.user) {
@@ -356,7 +353,7 @@ export async function loadHomePage(
         accessReason: null,
         works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
         featuredList: cachedFeatured,
-        recentReleases: freshRecentReleases,
+        recentReleases: cachedRecentReleases,
         mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
         recent: [],
         loadError: false,
@@ -376,7 +373,7 @@ export async function loadHomePage(
       accessReason: null,
       works: homePublicCache.works.filter((item: any) => matchesMode(item, mode)),
       featuredList: cachedFeatured,
-      recentReleases: freshRecentReleases,
+      recentReleases: cachedRecentReleases,
       mostReadWorks: homePublicCache.mostReadWorks.filter((item: any) => matchesMode(item, mode)),
       recent: continueReading,
       loadError: false,

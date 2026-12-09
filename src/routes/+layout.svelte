@@ -254,7 +254,17 @@
       }
     };
     const handlePageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) revalidateViewsIfNeeded();
+      if (!event.persisted) return;
+      if (currentPath === '/' || currentPath === '/adulto' || currentPath === '/lancamentos') {
+        try {
+          sessionStorage.removeItem('nox:view-counted');
+        } catch {
+          /* ignore */
+        }
+        void invalidateAll();
+        return;
+      }
+      revalidateViewsIfNeeded();
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') revalidateViewsIfNeeded();
@@ -452,7 +462,7 @@
       </a>
 
       <nav class="desktop-nav" aria-label="Navegação principal" data-sveltekit-preload-data="hover">
-        <a class:active={currentPath === '/'} href="/">
+        <a class:active={currentPath === '/'} href="/" data-sveltekit-preload-data="tap">
           <span>Início</span>
         </a>
         <a
