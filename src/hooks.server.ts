@@ -419,11 +419,6 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
         response.headers.set('Cloudflare-CDN-Cache-Control', 'private, no-cache, no-store, must-revalidate');
       }
       response.headers.set('Vary', 'Cookie, Accept');
-    } else if (isSharedAnonymousHome) {
-      response.headers.set('Cache-Control', 'public, max-age=30, s-maxage=30, stale-while-revalidate=60');
-      response.headers.set('CDN-Cache-Control', 'private, no-cache, no-store, must-revalidate');
-      response.headers.set('Cloudflare-CDN-Cache-Control', 'private, no-cache, no-store, must-revalidate');
-      response.headers.set('Vary', 'Accept-Encoding');
     } else if (response.status >= 400) {
       response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
       response.headers.set('CDN-Cache-Control', 'no-store');
