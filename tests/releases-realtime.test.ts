@@ -176,6 +176,7 @@ describe('Real-Time Event-Driven Releases (§Priority Addendum)', () => {
     const src = readFileSync('src/hooks.server.ts', 'utf8');
     expect(src).toContain("path !== '/'");
     expect(src).toContain("!path.startsWith('/lancamentos')");
+    expect(src).not.toContain('public, max-age=30, s-maxage=30, stale-while-revalidate=60');
 
     const recentComp = readFileSync('src/lib/components/RecentReleases.svelte', 'utf8');
     expect(recentComp).not.toContain('connectReleasesRealtime');
