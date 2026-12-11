@@ -1134,7 +1134,11 @@ export async function fetchRecentReleasesFromPostgres(
       // works/latest and chapters/work/published indexes, not a catalogue-wide GROUP BY.
       let cursorClause = '';
       let kindClause = '';
-      const modeClause = mode ? `AND ${workModeSql(mode, 'w', useFlag)}` : '';
+      const modeClause = mode
+        ? mode === 'NORMAL'
+          ? `AND w.content_rating = 'GENERAL' AND ${workModeSql(mode, 'w', useFlag)}`
+          : `AND ${workModeSql(mode, 'w', useFlag)}`
+        : '';
       const workIsAdultExpr = mode
         ? (mode === 'ADULT' ? 'true' : 'false')
         : `(${workIsAdultSql('w', useFlag)})`;
@@ -1413,7 +1417,11 @@ export async function fetchRecentReleaseTimelineFromPostgres(
     async () => {
       let cursorClause = '';
       let kindClause = '';
-      const modeClause = mode ? `AND ${workModeSql(mode, 'w', useFlag)}` : '';
+      const modeClause = mode
+        ? mode === 'NORMAL'
+          ? `AND w.content_rating = 'GENERAL' AND ${workModeSql(mode, 'w', useFlag)}`
+          : `AND ${workModeSql(mode, 'w', useFlag)}`
+        : '';
       const workIsAdultExpr = mode
         ? (mode === 'ADULT' ? 'true' : 'false')
         : `(${workIsAdultSql('w', useFlag)})`;
