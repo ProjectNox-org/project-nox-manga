@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
 import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 
 const singleEventSchema = z.object({
   chapter_id: z.string().uuid(),
@@ -69,7 +70,7 @@ export const GET = async ({ request, url, platform }: any) => {
               c.number AS chapter_number, c.display_number AS chapter_display_number,
               (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages,
               r.page, r.max_page, r.completed_at, r.updated_at,
-              w.content_rating, w.age_rating
+              w.content_rating, w.age_rating, ${workIsAdultSql('w')} AS is_adult_work
        FROM public.reading r
        JOIN public.chapters c ON c.id = r.chapter_id
        JOIN public.works w ON w.id = c.work_id
@@ -87,8 +88,8 @@ export const GET = async ({ request, url, platform }: any) => {
   ]);
 
   const items = (res.rows || [])
-    .filter((row: any) => allowAdult || !isAdultWork(row))
-    .map(({ content_rating: _cr, age_rating: _ar, ...rest }: any) => rest);
+    .filter((row: any) => allowAdult || !(Boolean(row.is_adult_work) || isAdultWork(row)))
+    .map(({ content_rating: _cr, age_rating: _ar, is_adult_work: _iaw, ...rest }: any) => rest);
 
   return json(
     {
@@ -141,8 +142,10 @@ export const POST = async ({ request, platform }: any) => {
       total_pages: number;
       content_rating: string | null;
       age_rating: number | null;
+      is_adult_work: boolean;
     }>(
       `SELECT c.id, c.work_id, w.content_rating, w.age_rating,
+              ${workIsAdultSql('w')} AS is_adult_work,
               (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
        FROM public.chapters c
        JOIN public.works w ON w.id = c.work_id
@@ -159,7 +162,7 @@ export const POST = async ({ request, platform }: any) => {
       results.push({ ok: false, status: 404, chapter_id: ev.chapter_id, error: 'Capítulo não encontrado.' });
       continue;
     }
-    if (isAdultWork(ch) && !allowAdult) {
+    if ((Boolean(ch.is_adult_work) || isAdultWork(ch)) && !allowAdult) {
       results.push({ ok: false, status: 403, chapter_id: ev.chapter_id, error: 'Conteúdo adulto (+18) restrito.' });
       continue;
     }
@@ -173,6 +176,11 @@ export const POST = async ({ request, platform }: any) => {
       // Clear reading state ONLY — NEVER modifies public.xp_awards, members.xp, or achievements
       const unreadRes = await withPostgresTransaction(platform?.env, async (client) => {
         await client.query(`SELECT set_config('nox.skip_reading_ach_eval', '1', true);`);
+        await client.query(
+          `DELETE FROM public.reading_sync_events
+           WHERE user_id = $1::uuid AND client_source = 'mihon' AND chapter_id = $2::uuid;`,
+          [userId, ev.chapter_id]
+        );
         return client.query<{ page: number; max_page: number; completed_at: string | null }>(
           `UPDATE public.reading
            SET page = 1,
@@ -233,7 +241,10 @@ export const POST = async ({ request, platform }: any) => {
                  ELSE GREATEST(public.reading.page, EXCLUDED.page)
                END,
                max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
-               completed_at = COALESCE(public.reading.completed_at, EXCLUDED.completed_at),
+               completed_at = CASE
+                 WHEN $6::timestamptz IS NOT NULL AND public.reading.updated_at > $6::timestamptz THEN public.reading.completed_at
+                 ELSE COALESCE(public.reading.completed_at, EXCLUDED.completed_at)
+               END,
                updated_at = GREATEST(public.reading.updated_at, COALESCE($6::timestamptz, now()))
            RETURNING page, max_page, completed_at
          )

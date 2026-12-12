@@ -1,8 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
-import { verifyMihonAuth } from '$lib/server/mihon';
-import { executePostgresSql } from '$lib/server/postgres';
+import { verifyMihonAuth, hashToken } from '$lib/server/mihon';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 import { claimValidatedReadingXp } from '$lib/server/mihon-v1';
 
 const completeSchema = z.object({
@@ -37,8 +38,10 @@ export const POST = async ({ request, platform }: any) => {
     total_pages: number;
     content_rating: string | null;
     age_rating: number | null;
+    is_adult_work: boolean;
   }>(
     `SELECT c.id, c.work_id, w.kind, w.content_rating, w.age_rating,
+            ${workIsAdultSql('w')} AS is_adult_work,
             (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
      FROM public.chapters c
      JOIN public.works w ON w.id = c.work_id
@@ -50,25 +53,37 @@ export const POST = async ({ request, platform }: any) => {
 
   const ch = chRes.rows?.[0];
   if (!ch) return json({ error: 'Capítulo não encontrado.' }, { status: 404 });
-  if (isAdultWork(ch) && auth.ageStatus !== 'ADULT') {
+  if ((Boolean(ch.is_adult_work) || isAdultWork(ch)) && auth.ageStatus !== 'ADULT') {
     return json({ error: 'Conteúdo adulto (+18) restrito.' }, { status: 403 });
   }
 
   const totalPages = Math.max(1, Number(ch.total_pages || 1));
   const clampedPage = Math.min(body.page, totalPages);
 
+  const userId = auth.user.id;
   if (clampedPage >= totalPages) {
-    await executePostgresSql(
-      `INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
-       VALUES ($1::uuid, $2::uuid, $3, $3, now(), now(), now())
-       ON CONFLICT (user_id, chapter_id) DO UPDATE
-       SET page = GREATEST(public.reading.page, EXCLUDED.page),
-           max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
-           completed_at = COALESCE(public.reading.completed_at, now()),
-           updated_at = now();`,
-      [auth.user.id, ch.id, clampedPage],
-      platform?.env
-    ).catch(() => {});
+    const sessionHash = await hashToken(body.session_token);
+    await withPostgresTransaction(platform?.env, async (client) => {
+      await client.query(`SELECT set_config('nox.skip_reading_ach_eval', '1', true);`);
+      await client.query(
+        `INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
+         SELECT $1::uuid, $2::uuid, $3, $3, now(), now(), now()
+         WHERE EXISTS (
+           SELECT 1
+           FROM public.mihon_reading_sessions s
+           WHERE s.user_id = $1::uuid
+             AND s.chapter_id = $2::uuid
+             AND s.session_token_hash = $4
+             AND s.expires_at > now()
+         )
+         ON CONFLICT (user_id, chapter_id) DO UPDATE
+         SET page = GREATEST(public.reading.page, EXCLUDED.page),
+             max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
+             completed_at = COALESCE(public.reading.completed_at, now()),
+             updated_at = now();`,
+        [userId, ch.id, clampedPage, sessionHash]
+      );
+    }).catch(() => {});
   }
 
   const xpResult = await claimValidatedReadingXp(

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
 import { executePostgresSql } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 
 const syncLibSchema = z.object({
   work_id: z.string().uuid(),
@@ -26,7 +27,8 @@ export const GET = async ({ request, url, platform }: any) => {
   const res = await executePostgresSql(
     `SELECT l.work_id, l.status, l.favorite, l.following, l.updated_at,
             w.slug, w.title, w.kind, w.status AS work_status, w.cover_id,
-            w.content_rating, w.age_rating
+            w.content_rating, w.age_rating,
+            ${workIsAdultSql('w')} AS is_adult_work
      FROM public.library l
      JOIN public.works w ON w.id = l.work_id
      WHERE l.user_id = $1::uuid AND w.published IS NOT FALSE
@@ -37,7 +39,7 @@ export const GET = async ({ request, url, platform }: any) => {
   );
 
   const items = (res.rows || [])
-    .filter((row: any) => allowAdult || !isAdultWork(row))
+    .filter((row: any) => allowAdult || !(Boolean(row.is_adult_work) || isAdultWork(row)))
     .map((row: any) => ({
       work_id: row.work_id,
       slug: row.slug,
@@ -45,7 +47,7 @@ export const GET = async ({ request, url, platform }: any) => {
       kind: row.kind,
       work_status: row.work_status,
       cover_url: row.cover_id ? `${mediaBaseUrl}/media/${row.cover_id}` : null,
-      is_adult: isAdultWork(row),
+      is_adult: Boolean(row.is_adult_work) || isAdultWork(row),
       library_status: row.status,
       favorite: Boolean(row.favorite),
       following: Boolean(row.following),
@@ -72,13 +74,13 @@ export const POST = async ({ request, platform }: any) => {
   }
 
   const wRes = await executePostgresSql(
-    `SELECT id, content_rating, age_rating FROM public.works WHERE id = $1::uuid AND published IS NOT FALSE LIMIT 1;`,
+    `SELECT id, content_rating, age_rating, ${workIsAdultSql('w')} AS is_adult_work FROM public.works w WHERE w.id = $1::uuid AND w.published IS NOT FALSE LIMIT 1;`,
     [body.work_id],
     platform?.env
   );
   const work = wRes.rows?.[0];
   if (!work) return json({ error: 'Obra não encontrada.' }, { status: 404 });
-  if (isAdultWork(work) && auth.ageStatus !== 'ADULT') {
+  if ((Boolean(work.is_adult_work) || isAdultWork(work)) && auth.ageStatus !== 'ADULT') {
     return json({ error: 'Conteúdo adulto (+18) restrito.' }, { status: 403 });
   }
 

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { verifyMihonAuth, hashToken } from '$lib/server/mihon';
 import { executePostgresSql } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 import { requiredReadingDwellSeconds, requiredReadingHeartbeats } from '$lib/server/mihon-v1';
 
 const startSchema = z.object({
@@ -39,8 +40,10 @@ export const POST = async ({ request, platform }: any) => {
     kind: string | null;
     content_rating: string | null;
     age_rating: number | null;
+    is_adult_work: boolean;
   }>(
     `SELECT c.id, w.kind, w.content_rating, w.age_rating,
+            ${workIsAdultSql('w')} AS is_adult_work,
             (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
      FROM public.chapters c
      JOIN public.works w ON w.id = c.work_id
@@ -51,7 +54,7 @@ export const POST = async ({ request, platform }: any) => {
   );
   const ch = chRes.rows?.[0];
   if (!ch) return json({ error: 'Capítulo não encontrado.' }, { status: 404 });
-  if (isAdultWork(ch) && auth.ageStatus !== 'ADULT') {
+  if ((Boolean(ch.is_adult_work) || isAdultWork(ch)) && auth.ageStatus !== 'ADULT') {
     return json({ error: 'Conteúdo adulto (+18) restrito.' }, { status: 403 });
   }
 

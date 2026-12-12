@@ -1,6 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth, matchesETag } from '$lib/server/mihon';
 import { executePostgresSql } from '$lib/server/postgres';
+import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 
 type MihonPagesPayload = {
   chapter: any;
@@ -17,7 +19,9 @@ async function fetchChapterPagesData(id: string, platformEnv?: any): Promise<Mih
   const chRes = await executePostgresSql(
     `SELECT c.id, c.number, c.display_number, c.canonical_chapter_key, c.chapter_order_key,
             c.chapter_kind, c.edition, c.language, c.title, c.published_at, c.created_at, c.work_id,
-            w.title AS work_title, w.slug AS work_slug, w.content_rating, w.published AS work_published, w.updated_at AS work_updated_at,
+            w.title AS work_title, w.slug AS work_slug, w.content_rating, w.age_rating,
+            ${workIsAdultSql('w')} AS is_adult_work,
+            w.published AS work_published, w.updated_at AS work_updated_at,
             COALESCE(
               (SELECT json_agg(json_build_object(
                 'position', p.position,
@@ -93,9 +97,10 @@ export const GET = async ({ params, request, url, platform }: any) => {
   }
 
   const { chapter, pages, etag } = payload;
+  const adultChapter = Boolean(chapter.is_adult_work) || isAdultWork(chapter);
 
   // Zero-SQL fast path for public non-adult 304 revalidation
-  if (chapter.content_rating !== 'ADULT_18' && matchesETag(request.headers.get('if-none-match'), etag)) {
+  if (!adultChapter && matchesETag(request.headers.get('if-none-match'), etag)) {
     return new Response(null, {
       status: 304,
       headers: {
@@ -108,7 +113,7 @@ export const GET = async ({ params, request, url, platform }: any) => {
   const auth = await verifyMihonAuth(request, platform?.env);
   const allowAdult = auth.authenticated && auth.ageStatus === 'ADULT';
 
-  if (chapter.content_rating === 'ADULT_18' && !allowAdult) {
+  if (adultChapter && !allowAdult) {
     return json(
       { error: 'Conteúdo Adulto (+18). Requer autenticação com token de usuário maior de idade.' },
       {
@@ -121,10 +126,9 @@ export const GET = async ({ params, request, url, platform }: any) => {
     );
   }
 
-  const cacheControl =
-    chapter.content_rating === 'ADULT_18'
-      ? 'private, no-cache, no-store, must-revalidate'
-      : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=3600';
+  const cacheControl = adultChapter
+    ? 'private, no-cache, no-store, must-revalidate'
+    : 'public, max-age=300, s-maxage=3600, stale-while-revalidate=3600';
 
   if (matchesETag(request.headers.get('if-none-match'), etag)) {
     return new Response(null, {
@@ -132,7 +136,7 @@ export const GET = async ({ params, request, url, platform }: any) => {
       headers: {
         'Cache-Control': cacheControl,
         'ETag': etag,
-        'Vary': chapter.content_rating === 'ADULT_18' ? 'Authorization, Cookie' : 'Accept-Encoding'
+        'Vary': adultChapter ? 'Authorization, Cookie' : 'Accept-Encoding'
       }
     });
   }
@@ -160,7 +164,8 @@ export const GET = async ({ params, request, url, platform }: any) => {
   }, {
     headers: {
       'Cache-Control': cacheControl,
-      'ETag': etag
+      'ETag': etag,
+      ...(adultChapter ? { 'Vary': 'Authorization, Cookie' } : {})
     }
   });
 };

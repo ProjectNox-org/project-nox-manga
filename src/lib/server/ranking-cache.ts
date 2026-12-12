@@ -21,8 +21,8 @@ export const RANKING_CACHE_SWR_MS = 180_000;
 const MAX_RANKING_PAGES_CACHED = 25;
 const MAX_FLIGHT_AGE_MS = 8_000;
 
-const rankingPageCache = new Map<number, RankingPageCachePayload>();
-const rankingFlights = new Map<number, { promise: Promise<RankingPageCachePayload>; startedAt: number }>();
+const rankingPageCache = new Map<number | string, RankingPageCachePayload>();
+const rankingFlights = new Map<number | string, { promise: Promise<RankingPageCachePayload>; startedAt: number }>();
 
 export function getCachedRanking(): any[] | null {
   if (cachedRanking && Date.now() - cachedRanking.timestamp < RANKING_CACHE_TTL_MS) {
@@ -38,7 +38,7 @@ export function setCachedRanking(members: any[]) {
   };
 }
 
-function writeRankingPageCache(page: number, payload: RankingPageCachePayload) {
+function writeRankingPageCache(page: number | string, payload: RankingPageCachePayload) {
   if (!rankingPageCache.has(page) && rankingPageCache.size >= MAX_RANKING_PAGES_CACHED) {
     const oldest = rankingPageCache.keys().next().value;
     if (oldest !== undefined) rankingPageCache.delete(oldest);
@@ -47,7 +47,7 @@ function writeRankingPageCache(page: number, payload: RankingPageCachePayload) {
 }
 
 function runRankingSingleflight(
-  page: number,
+  page: number | string,
   fetcher: () => Promise<RankingPageCachePayload>
 ): Promise<RankingPageCachePayload> {
   const existing = rankingFlights.get(page);
@@ -71,7 +71,7 @@ function runRankingSingleflight(
 }
 
 export async function getOrFetchRankingPage(
-  page: number,
+  page: number | string,
   fetcher: () => Promise<RankingPageCachePayload>,
   bgFetcher?: () => Promise<RankingPageCachePayload>
 ): Promise<RankingPageCachePayload> {

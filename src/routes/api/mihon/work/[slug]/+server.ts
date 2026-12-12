@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth, matchesETag } from '$lib/server/mihon';
 import { fetchFullWorkPageFromPostgres } from '$lib/server/postgres';
+import { isAdultWork } from '$lib/adult-classification';
 
 type MihonWorkBundle = {
   work: any;
@@ -59,25 +60,26 @@ export const GET = async ({ params, request, url, platform }: any) => {
   }
 
   const { work, chapters, tags, etag } = bundle;
+  const adultWork = isAdultWork({ ...work, tags });
 
-  if (work.content_rating === 'ADULT_18' && !allowAdult) {
+  if (adultWork && !allowAdult) {
     return json(
       { error: 'Conteúdo Adulto (+18). Requer autenticação com token de usuário maior de idade.' },
-      { status: 403 }
+      { status: 403, headers: { 'Cache-Control': 'private, no-cache, no-store, must-revalidate', Vary: 'Authorization' } }
     );
   }
 
-  const cacheControl =
-    work.content_rating === 'ADULT_18'
-      ? 'private, no-cache, no-store, must-revalidate'
-      : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
+  const cacheControl = adultWork
+    ? 'private, no-cache, no-store, must-revalidate'
+    : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
 
   if (matchesETag(request.headers.get('if-none-match'), etag)) {
     return new Response(null, {
       status: 304,
       headers: {
         'Cache-Control': cacheControl,
-        'ETag': etag
+        'ETag': etag,
+        ...(adultWork ? { Vary: 'Authorization' } : {})
       }
     });
   }
@@ -123,7 +125,8 @@ export const GET = async ({ params, request, url, platform }: any) => {
   }, {
     headers: {
       'Cache-Control': cacheControl,
-      'ETag': etag
+      'ETag': etag,
+      ...(adultWork ? { Vary: 'Authorization' } : {})
     }
   });
 };

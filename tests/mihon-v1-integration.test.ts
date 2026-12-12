@@ -738,7 +738,7 @@ describe.runIf(HAS_LOCAL_PG)('Project Nox Mihon v1 End-to-End Integration & Anti
       }, { Authorization: `Bearer ${noxAppToken}` }, platformEnv),
     )).json();
     expect(overlapClaim.awarded).toBe(false);
-    expect(overlapClaim.reason).toBe('reading_time_not_met');
+    expect(overlapClaim.reason).toBe('cooldown_active');
 
     // Backdate last award 30s (past 15s dwell, inside 90s cooldown) and re-open session -> cooldown_active!
     await db.query(
@@ -774,6 +774,67 @@ describe.runIf(HAS_LOCAL_PG)('Project Nox Mihon v1 End-to-End Integration & Anti
     )).json();
     expect(cooldownClaim.awarded).toBe(false);
     expect(cooldownClaim.reason).toBe('cooldown_active');
+    // Session must NOT be marked completed when cooldown blocked it!
+    const unburnedCheck = await db.query(
+      `SELECT completed_at FROM public.mihon_reading_sessions WHERE user_id = $1::uuid AND chapter_id = $2::uuid ORDER BY started_at DESC LIMIT 1;`,
+      [IDS.userAdult, IDS.chSafeDec],
+    );
+    expect(unburnedCheck.rows[0]?.completed_at).toBeNull();
+
+    // Forged session_token in session/complete must NOT create public.reading rows
+    await db.query(`DELETE FROM public.reading WHERE user_id = $1::uuid AND chapter_id = $2::uuid;`, [IDS.userAdult, IDS.chSafePrologue]);
+    const forgedComplete = await (await postReadingComplete(
+      makeEvent('https://projectnox.org/api/mihon/v1/reading/session/complete', 'POST', {
+        chapter_id: IDS.chSafePrologue,
+        session_token: 'nox_rs_forged_token_never_issued_123456',
+        page: 1,
+      }, { Authorization: `Bearer ${noxAppToken}` }, platformEnv),
+    )).json();
+    expect(forgedComplete.awarded).toBe(false);
+    expect(forgedComplete.reason).toBe('session_not_found');
+    const forgedReading = await db.query(
+      `SELECT 1 FROM public.reading WHERE user_id = $1::uuid AND chapter_id = $2::uuid;`,
+      [IDS.userAdult, IDS.chSafePrologue],
+    );
+    expect(forgedReading.rows.length).toBe(0);
+
+    // Concurrent completion across TWO DIFFERENT unread chapters (both sessions valid, cooldown elapsed):
+    // pg_advisory_xact_lock guarantees STRICTLY 1 chapter awards 150 XP and the concurrent sibling hits cooldown_active!
+    await db.query(
+      `UPDATE public.xp_awards SET created_at = now() - interval '5 minutes' WHERE user_id = $1::uuid AND chapter_id = $2::uuid;`,
+      [IDS.userAdult, IDS.chSafe1],
+    );
+    const raceTokA = `nox_rs_race_a_${crypto.randomBytes(16).toString('hex')}`;
+    const raceTokB = `nox_rs_race_b_${crypto.randomBytes(16).toString('hex')}`;
+    const [raceHashA, raceHashB] = await Promise.all([hashToken(raceTokA), hashToken(raceTokB)]);
+    await db.query(
+      `INSERT INTO public.mihon_reading_sessions (user_id, chapter_id, session_token_hash, client_kind, total_pages, max_page_seen, heartbeat_count, started_at, last_heartbeat_at, expires_at)
+       VALUES
+         ($1::uuid, $2::uuid, $3, 'nox_app', 1, 1, 2, now() - interval '60 seconds', now(), now() + interval '1 hour'),
+         ($1::uuid, $4::uuid, $5, 'nox_app', 1, 1, 2, now() - interval '60 seconds', now(), now() + interval '1 hour');`,
+      [IDS.userAdult, IDS.chSafeDec, raceHashA, IDS.chSafePrologue, raceHashB],
+    );
+    const [raceResA, raceResB] = await Promise.all([
+      postReadingComplete(
+        makeEvent('https://projectnox.org/api/mihon/v1/reading/session/complete', 'POST', {
+          chapter_id: IDS.chSafeDec,
+          session_token: raceTokA,
+          page: 1,
+        }, { Authorization: `Bearer ${noxAppToken}` }, platformEnv),
+      ).then((r) => r.json()),
+      postReadingComplete(
+        makeEvent('https://projectnox.org/api/mihon/v1/reading/session/complete', 'POST', {
+          chapter_id: IDS.chSafePrologue,
+          session_token: raceTokB,
+          page: 1,
+        }, { Authorization: `Bearer ${noxAppToken}` }, platformEnv),
+      ).then((r) => r.json()),
+    ]);
+    const raceAwards = [raceResA, raceResB].filter((r) => r.awarded === true);
+    const raceBlocked = [raceResA, raceResB].filter((r) => r.awarded === false);
+    expect(raceAwards.length).toBe(1);
+    expect(raceBlocked.length).toBe(1);
+    expect(raceBlocked[0].reason).toBe('cooldown_active');
     expect(adultRefreshToken).toMatch(/^nox_mhr_/);
 
     // Anti-spoofing: mihon_extension NEVER receives xp:claim even if caller passes allowXpClaim:true;

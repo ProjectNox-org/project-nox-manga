@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
 import { executePostgresSql } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 
 const clearSchema = z.object({
   work_id: z.string().uuid().optional(),
@@ -24,32 +25,33 @@ export const GET = async ({ request, url, platform }: any) => {
   const allowAdult = auth.ageStatus === 'ADULT';
 
   const res = await executePostgresSql(
-    `SELECT r.chapter_id, r.page, r.max_page, r.completed_at, r.updated_at,
-            c.work_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
-            c.title AS chapter_title,
-            (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages,
-            w.slug AS work_slug, w.title AS work_title, w.kind AS work_kind,
-            w.cover_id, w.content_rating, w.age_rating
-     FROM public.reading r
-     JOIN public.chapters c ON c.id = r.chapter_id
-     JOIN public.works w ON w.id = c.work_id
-     WHERE r.user_id = $1::uuid
-       AND w.published IS NOT FALSE
-     ORDER BY r.updated_at DESC
-     LIMIT $2 OFFSET $3;`,
+     `SELECT r.chapter_id, r.page, r.max_page, r.completed_at, r.updated_at,
+             c.work_id, c.number AS chapter_number, c.display_number AS chapter_display_number,
+             c.title AS chapter_title,
+             (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages,
+             w.slug AS work_slug, w.title AS work_title, w.kind AS work_kind,
+             w.cover_id, w.content_rating, w.age_rating,
+             ${workIsAdultSql('w')} AS is_adult_work
+      FROM public.reading r
+      JOIN public.chapters c ON c.id = r.chapter_id
+      JOIN public.works w ON w.id = c.work_id
+      WHERE r.user_id = $1::uuid
+        AND w.published IS NOT FALSE
+      ORDER BY r.updated_at DESC
+      LIMIT $2 OFFSET $3;`,
     [auth.user.id, limit, offset],
     platform?.env
   );
 
   const items = (res.rows || [])
-    .filter((row: any) => allowAdult || !isAdultWork(row))
+    .filter((row: any) => allowAdult || !(Boolean(row.is_adult_work) || isAdultWork(row)))
     .map((row: any) => ({
       work_id: row.work_id,
       work_slug: row.work_slug,
       work_title: row.work_title,
       work_kind: row.work_kind,
       cover_url: row.cover_id ? `${mediaBaseUrl}/media/${row.cover_id}` : null,
-      is_adult: isAdultWork(row),
+      is_adult: Boolean(row.is_adult_work) || isAdultWork(row),
       chapter_id: row.chapter_id,
       chapter_number: row.chapter_number,
       chapter_display_number: row.chapter_display_number || String(row.chapter_number ?? ''),

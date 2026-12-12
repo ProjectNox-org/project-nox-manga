@@ -1,4 +1,4 @@
-import { executePostgresSql } from './postgres';
+import { executePostgresSql, withPostgresTransaction } from './postgres';
 import { loadUnifiedCosmeticsAndTitles } from './cosmetics-inventory';
 import { getLevelProgress, resolveRankingDisplay } from '$lib/levels';
 import { CURATED_COSMETIC_ITEMS } from '$lib/cosmetics-catalog';
@@ -328,125 +328,124 @@ export async function claimValidatedReadingXp(
   const minDwellSec = requiredReadingDwellSeconds(params.totalPages, params.workKind);
   const minHeartbeats = requiredReadingHeartbeats(params.totalPages);
 
-  const res = await executePostgresSql<{
-    awarded: boolean;
-    xp_gained: number;
-    reason: string;
-    previous_xp: number;
-    current_xp: number;
-    season_xp: number;
-    lifetime_xp: number;
-  }>(
-    `WITH lock_user AS (
-       SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
-     ),
-     prev_member AS (
-       SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp, COALESCE(lifetime_xp, xp, 0)::int AS lifetime_xp
-       FROM public.members
-       WHERE id = $1::uuid
-       LIMIT 1
-     ),
-     last_award AS (
-       SELECT max(created_at) AS last_award_at
-       FROM public.xp_awards
-       WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-     ),
-     sess AS (
-       SELECT id, started_at, last_heartbeat_at, max_page_seen, heartbeat_count, completed_at
-       FROM public.mihon_reading_sessions
-       WHERE user_id = $1::uuid
-         AND chapter_id = $2::uuid
-         AND session_token_hash = $3
-         AND expires_at > now()
-       LIMIT 1
-       FOR UPDATE
-     ),
-     checks AS (
+  const res = await withPostgresTransaction(platformEnv, async (client) => {
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text));`, [params.userId]);
+    return client.query<{
+      awarded: boolean;
+      xp_gained: number;
+      reason: string;
+      previous_xp: number;
+      current_xp: number;
+      season_xp: number;
+      lifetime_xp: number;
+    }>(
+      `WITH prev_member AS (
+         SELECT COALESCE(xp, 0)::int AS xp, COALESCE(season_xp, 0)::int AS season_xp, COALESCE(lifetime_xp, xp, 0)::int AS lifetime_xp
+         FROM public.members
+         WHERE id = $1::uuid
+         LIMIT 1
+       ),
+       last_award AS (
+         SELECT max(created_at) AS last_award_at
+         FROM public.xp_awards
+         WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+       ),
+       sess AS (
+         SELECT id, started_at, last_heartbeat_at, max_page_seen, heartbeat_count, completed_at
+         FROM public.mihon_reading_sessions
+         WHERE user_id = $1::uuid
+           AND chapter_id = $2::uuid
+           AND session_token_hash = $3
+           AND expires_at > now()
+         LIMIT 1
+         FOR UPDATE
+       ),
+       checks AS (
+         SELECT
+           (SELECT count(*) FROM sess) = 1 AS has_session,
+           (SELECT completed_at IS NULL FROM sess) AS session_unused,
+           (SELECT GREATEST(max_page_seen, $4::int) >= GREATEST(1, $5::int) FROM sess) AS reached_end,
+           (SELECT heartbeat_count >= $6::int FROM sess) AS enough_heartbeats,
+           (SELECT extract(epoch FROM (now() - GREATEST(started_at, COALESCE((SELECT last_award_at FROM last_award), started_at)))) >= $7::int FROM sess) AS dwell_met,
+           NOT EXISTS (
+             SELECT 1 FROM public.xp_awards
+             WHERE user_id = $1::uuid AND chapter_id = $2::uuid
+           ) AS not_already_awarded,
+           (SELECT count(*) FROM public.xp_awards
+            WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+              AND created_at > now() - interval '90 seconds') = 0 AS cooldown_ok,
+           (SELECT count(*) FROM public.xp_awards
+            WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+              AND created_at > now() - interval '1 hour') < $8::int AS hourly_ok,
+           (SELECT count(*) FROM public.xp_awards
+            WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+              AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
+                  (now() AT TIME ZONE 'America/Sao_Paulo')::date) < $9::int AS daily_ok
+       ),
+       mark_sess AS (
+         UPDATE public.mihon_reading_sessions s
+         SET completed_at = now(),
+             max_page_seen = GREATEST(s.max_page_seen, $4::int)
+         FROM checks c
+         WHERE s.id = (SELECT id FROM sess)
+           AND c.has_session AND c.session_unused AND c.reached_end AND c.enough_heartbeats AND c.dwell_met
+           AND c.cooldown_ok AND c.hourly_ok AND c.daily_ok
+         RETURNING s.id
+       ),
+       new_award AS (
+         INSERT INTO public.xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
+         SELECT gen_random_uuid(), $1::uuid, $2::uuid, $10::uuid, $11::int, 'mihon', now()
+         FROM checks c
+         WHERE c.has_session AND c.session_unused AND c.reached_end AND c.enough_heartbeats
+           AND c.dwell_met AND c.not_already_awarded AND c.cooldown_ok AND c.hourly_ok AND c.daily_ok
+         ON CONFLICT (user_id, chapter_id) DO NOTHING
+         RETURNING user_id, amount
+       ),
+       upd_member AS (
+         UPDATE public.members m
+         SET xp = COALESCE(m.xp, 0) + na.amount,
+             season_xp = COALESCE(m.season_xp, 0) + na.amount,
+             lifetime_xp = COALESCE(m.lifetime_xp, 0) + na.amount
+         FROM new_award na
+         WHERE m.id = na.user_id
+         RETURNING COALESCE(m.xp, 0)::int AS new_xp, COALESCE(m.season_xp, 0)::int AS new_season_xp, COALESCE(m.lifetime_xp, 0)::int AS new_lifetime_xp
+       )
        SELECT
-         (SELECT count(*) FROM sess) = 1 AS has_session,
-         (SELECT completed_at IS NULL FROM sess) AS session_unused,
-         (SELECT GREATEST(max_page_seen, $4::int) >= GREATEST(1, $5::int) FROM sess) AS reached_end,
-         (SELECT heartbeat_count >= $6::int FROM sess) AS enough_heartbeats,
-         (SELECT extract(epoch FROM (now() - GREATEST(started_at, COALESCE((SELECT last_award_at FROM last_award), started_at)))) >= $7::int FROM sess) AS dwell_met,
-         NOT EXISTS (
-           SELECT 1 FROM public.xp_awards
-           WHERE user_id = $1::uuid AND chapter_id = $2::uuid
-         ) AS not_already_awarded,
-         (SELECT count(*) FROM public.xp_awards
-          WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-            AND created_at > now() - interval '90 seconds') = 0 AS cooldown_ok,
-         (SELECT count(*) FROM public.xp_awards
-          WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-            AND created_at > now() - interval '1 hour') < $8::int AS hourly_ok,
-         (SELECT count(*) FROM public.xp_awards
-          WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-            AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
-                (now() AT TIME ZONE 'America/Sao_Paulo')::date) < $9::int AS daily_ok
-       FROM lock_user
-     ),
-     mark_sess AS (
-       UPDATE public.mihon_reading_sessions s
-       SET completed_at = now(),
-           max_page_seen = GREATEST(s.max_page_seen, $4::int)
-       FROM checks c
-       WHERE s.id = (SELECT id FROM sess)
-         AND c.has_session AND c.session_unused AND c.reached_end AND c.enough_heartbeats AND c.dwell_met
-       RETURNING s.id
-     ),
-     new_award AS (
-       INSERT INTO public.xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
-       SELECT gen_random_uuid(), $1::uuid, $2::uuid, $10::uuid, $11::int, 'mihon', now()
-       FROM checks c
-       WHERE c.has_session AND c.session_unused AND c.reached_end AND c.enough_heartbeats
-         AND c.dwell_met AND c.not_already_awarded AND c.cooldown_ok AND c.hourly_ok AND c.daily_ok
-       ON CONFLICT (user_id, chapter_id) DO NOTHING
-       RETURNING user_id, amount
-     ),
-     upd_member AS (
-       UPDATE public.members m
-       SET xp = COALESCE(m.xp, 0) + na.amount,
-           season_xp = COALESCE(m.season_xp, 0) + na.amount,
-           lifetime_xp = COALESCE(m.lifetime_xp, 0) + na.amount
-       FROM new_award na
-       WHERE m.id = na.user_id
-       RETURNING COALESCE(m.xp, 0)::int AS new_xp, COALESCE(m.season_xp, 0)::int AS new_season_xp, COALESCE(m.lifetime_xp, 0)::int AS new_lifetime_xp
-     )
-     SELECT
-       EXISTS(SELECT 1 FROM new_award) AS awarded,
-       COALESCE((SELECT amount FROM new_award), 0)::int AS xp_gained,
-       CASE
-         WHEN EXISTS(SELECT 1 FROM new_award) THEN 'awarded'
-         WHEN NOT c.has_session THEN 'session_not_found'
-         WHEN NOT c.session_unused THEN 'session_already_used'
-         WHEN NOT c.not_already_awarded THEN 'already_awarded'
-         WHEN NOT c.reached_end THEN 'not_finished'
-         WHEN NOT c.enough_heartbeats THEN 'insufficient_reading_events'
-         WHEN NOT c.dwell_met THEN 'reading_time_not_met'
-         WHEN NOT c.cooldown_ok THEN 'cooldown_active'
-         WHEN NOT c.hourly_ok THEN 'hourly_limit_reached'
-         WHEN NOT c.daily_ok THEN 'daily_limit_reached'
-         ELSE 'rejected'
-       END AS reason,
-       COALESCE((SELECT xp FROM prev_member), 0)::int AS previous_xp,
-       COALESCE((SELECT new_xp FROM upd_member), (SELECT xp FROM prev_member), 0)::int AS current_xp,
-       COALESCE((SELECT new_season_xp FROM upd_member), (SELECT season_xp FROM prev_member), 0)::int AS season_xp,
-       COALESCE((SELECT new_lifetime_xp FROM upd_member), (SELECT lifetime_xp FROM prev_member), 0)::int AS lifetime_xp
-     FROM checks c;`,
-    [
-      params.userId,
-      params.chapterId,
-      sessionHash,
-      params.finalPage,
-      params.totalPages,
-      minHeartbeats,
-      minDwellSec,
-      MIHON_XP_HOURLY_LIMIT,
-      MIHON_XP_DAILY_LIMIT,
-      params.workId,
-      MIHON_XP_CHAPTER_REWARD
-    ],
-    platformEnv
-  );
+         EXISTS(SELECT 1 FROM new_award) AS awarded,
+         COALESCE((SELECT amount FROM new_award), 0)::int AS xp_gained,
+         CASE
+           WHEN EXISTS(SELECT 1 FROM new_award) THEN 'awarded'
+           WHEN NOT c.has_session THEN 'session_not_found'
+           WHEN NOT c.session_unused THEN 'session_already_used'
+           WHEN NOT c.not_already_awarded THEN 'already_awarded'
+           WHEN NOT c.reached_end THEN 'not_finished'
+           WHEN NOT c.enough_heartbeats THEN 'insufficient_reading_events'
+           WHEN NOT c.cooldown_ok THEN 'cooldown_active'
+           WHEN NOT c.hourly_ok THEN 'hourly_limit_reached'
+           WHEN NOT c.daily_ok THEN 'daily_limit_reached'
+           WHEN NOT c.dwell_met THEN 'reading_time_not_met'
+           ELSE 'rejected'
+         END AS reason,
+         COALESCE((SELECT xp FROM prev_member), 0)::int AS previous_xp,
+         COALESCE((SELECT new_xp FROM upd_member), (SELECT xp FROM prev_member), 0)::int AS current_xp,
+         COALESCE((SELECT new_season_xp FROM upd_member), (SELECT season_xp FROM prev_member), 0)::int AS season_xp,
+         COALESCE((SELECT new_lifetime_xp FROM upd_member), (SELECT lifetime_xp FROM prev_member), 0)::int AS lifetime_xp
+       FROM checks c;`,
+      [
+        params.userId,
+        params.chapterId,
+        sessionHash,
+        params.finalPage,
+        params.totalPages,
+        minHeartbeats,
+        minDwellSec,
+        MIHON_XP_HOURLY_LIMIT,
+        MIHON_XP_DAILY_LIMIT,
+        params.workId,
+        MIHON_XP_CHAPTER_REWARD
+      ]
+    );
+  });
 
   const row = res.rows?.[0];
   const previousXp = Number(row?.previous_xp ?? 0);

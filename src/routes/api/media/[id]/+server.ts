@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { matchesETag } from '$lib/server/mihon';
+import { matchesETag, verifyMihonAuth } from '$lib/server/mihon';
 import {
   resolveBotDownloadClient,
   normalizeBotReference,
@@ -67,12 +67,17 @@ async function isAuthorizedForMedia(
   }
   const isStaff = isSiteStaffRole(verifiedSession?.role);
   const isOwner = Boolean(verifiedSession?.user?.id && mediaMeta.created_by === verifiedSession.user.id);
-  const isAuthenticatedAllowed = mediaMeta.access_class === 'AUTHENTICATED' && Boolean(verifiedSession?.user?.id);
+  let mihonAuth: Awaited<ReturnType<typeof verifyMihonAuth>> | null = null;
+  if (!verifiedSession?.user?.id && authHeader.startsWith('Bearer ')) {
+    mihonAuth = await verifyMihonAuth(request, platformEnv).catch(() => null);
+  }
+  const hasAuthedUser = Boolean(verifiedSession?.user?.id || (mihonAuth?.authenticated && mihonAuth.user?.id));
+  const isAuthenticatedAllowed = mediaMeta.access_class === 'AUTHENTICATED' && hasAuthedUser;
   const isAdultRestricted = classification.category === 'RESTRICTED' && classification.reason === 'CONTENT_RATING_ADULT_18';
   let isAdultAllowed = false;
   if (isAdultRestricted) {
     const ageCookie = cookies.get('nox-age-status');
-    const sessionAgeStatus = verifiedSession?.profile?.age_status;
+    const sessionAgeStatus = verifiedSession?.profile?.age_status || mihonAuth?.ageStatus;
     // Verified profile age wins over the client cookie, as in resolveServerAgeStatus (B-063).
     const effectiveAge = sessionAgeStatus === 'ADULT' || sessionAgeStatus === 'MINOR' ? sessionAgeStatus : ageCookie;
     if (isStaff || isOwner || effectiveAge === 'ADULT') {
