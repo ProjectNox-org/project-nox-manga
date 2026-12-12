@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
-import { executePostgresSql } from '$lib/server/postgres';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
 import { claimValidatedReadingXp } from '$lib/server/mihon-v1';
 import { invalidateUserSession } from '$lib/server/session-cache';
@@ -139,35 +139,37 @@ async function processSingleEvent(
   const eventKey =
     ev.client_event_id || `${ev.chapter_id}:${clampedPage}:${effectiveCompleted ? 1 : 0}`;
 
-  // Atomic single-statement dedupe + reading upsert (prevents diverged sync_events if reading write fails)
-  const syncRes = await executePostgresSql<{
-    dedupe_id: number | null;
-    page: number | null;
-    max_page: number | null;
-    completed_at: string | null;
-  }>(
-    `WITH dedupe AS (
-       INSERT INTO public.reading_sync_events (user_id, client_source, client_event_id, chapter_id, page, completed)
-       VALUES ($1, 'mihon', $2, $3, $4, $5)
-       ON CONFLICT (user_id, client_source, client_event_id) DO NOTHING
-       RETURNING id
-     ),
-     up AS (
-       INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
-       SELECT $1, $3, $4, $4, now(), now(), CASE WHEN $5::boolean THEN now() ELSE NULL END
-       FROM dedupe
-       ON CONFLICT (user_id, chapter_id) DO UPDATE
-       SET page = GREATEST(public.reading.page, EXCLUDED.page),
-           max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
-           completed_at = COALESCE(public.reading.completed_at, EXCLUDED.completed_at),
-           updated_at = now()
-       RETURNING page, max_page, completed_at
-     )
-     SELECT (SELECT id FROM dedupe) AS dedupe_id, up.page, up.max_page, up.completed_at
-     FROM up;`,
-    [userId, eventKey, ev.chapter_id, clampedPage, effectiveCompleted],
-    platformEnv
-  );
+  // Atomic single-statement dedupe + reading upsert without auto-triggering reading achievement XP
+  const syncRes = await withPostgresTransaction(platformEnv, async (client) => {
+    await client.query(`SELECT set_config('nox.skip_reading_ach_eval', '1', true);`);
+    return client.query<{
+      dedupe_id: number | null;
+      page: number | null;
+      max_page: number | null;
+      completed_at: string | null;
+    }>(
+      `WITH dedupe AS (
+         INSERT INTO public.reading_sync_events (user_id, client_source, client_event_id, chapter_id, page, completed)
+         VALUES ($1, 'mihon', $2, $3, $4, $5)
+         ON CONFLICT (user_id, client_source, client_event_id) DO NOTHING
+         RETURNING id
+       ),
+       up AS (
+         INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
+         SELECT $1, $3, $4, $4, now(), now(), CASE WHEN $5::boolean THEN now() ELSE NULL END
+         FROM dedupe
+         ON CONFLICT (user_id, chapter_id) DO UPDATE
+         SET page = GREATEST(public.reading.page, EXCLUDED.page),
+             max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
+             completed_at = COALESCE(public.reading.completed_at, EXCLUDED.completed_at),
+             updated_at = now()
+         RETURNING page, max_page, completed_at
+       )
+       SELECT (SELECT id FROM dedupe) AS dedupe_id, up.page, up.max_page, up.completed_at
+       FROM up;`,
+      [userId, eventKey, ev.chapter_id, clampedPage, effectiveCompleted]
+    );
+  });
 
   const row = syncRes.rows?.[0];
   if (!row?.dedupe_id) {

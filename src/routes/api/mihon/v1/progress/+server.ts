@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
-import { executePostgresSql } from '$lib/server/postgres';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
 
 const singleEventSchema = z.object({
@@ -170,17 +170,19 @@ export const POST = async ({ request, platform }: any) => {
       : null;
 
     if (ev.action === 'mark_unread') {
-      // Clear reading state ONLY — NEVER modifies public.xp_awards or members.xp
-      const unreadRes = await executePostgresSql<{ page: number; max_page: number; completed_at: string | null }>(
-        `UPDATE public.reading
-         SET page = 1,
-             completed_at = NULL,
-             updated_at = now()
-         WHERE user_id = $1::uuid AND chapter_id = $2::uuid
-         RETURNING page, max_page, completed_at;`,
-        [userId, ev.chapter_id],
-        platform?.env
-      );
+      // Clear reading state ONLY — NEVER modifies public.xp_awards, members.xp, or achievements
+      const unreadRes = await withPostgresTransaction(platform?.env, async (client) => {
+        await client.query(`SELECT set_config('nox.skip_reading_ach_eval', '1', true);`);
+        return client.query<{ page: number; max_page: number; completed_at: string | null }>(
+          `UPDATE public.reading
+           SET page = 1,
+               completed_at = NULL,
+               updated_at = now()
+           WHERE user_id = $1::uuid AND chapter_id = $2::uuid
+           RETURNING page, max_page, completed_at;`,
+          [userId, ev.chapter_id]
+        );
+      });
       const row = unreadRes.rows?.[0];
       results.push({
         ok: true,
@@ -203,41 +205,43 @@ export const POST = async ({ request, platform }: any) => {
       ev.client_event_id ||
       `${ev.chapter_id}:${ev.action}:${clampedPage}:${effectiveCompleted ? 1 : 0}`;
 
-    // Progress sync ONLY: updates public.reading without touching xp_awards
+    // Progress sync ONLY: updates public.reading without triggering XP/achievement rewards
     // Timestamp-aware conflict resolution avoids older offline syncs overwriting newer server reads
-    const syncRes = await executePostgresSql<{
-      dedupe_id: number | null;
-      page: number | null;
-      max_page: number | null;
-      completed_at: string | null;
-    }>(
-      `WITH dedupe AS (
-         INSERT INTO public.reading_sync_events (user_id, client_source, client_event_id, chapter_id, page, completed)
-         VALUES ($1::uuid, 'mihon', $2, $3::uuid, $4, $5)
-         ON CONFLICT (user_id, client_source, client_event_id) DO NOTHING
-         RETURNING id
-       ),
-       up AS (
-         INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
-         SELECT $1::uuid, $3::uuid, $4, $4, COALESCE($6::timestamptz, now()), COALESCE($6::timestamptz, now()),
-                CASE WHEN $5::boolean THEN COALESCE($6::timestamptz, now()) ELSE NULL END
-         FROM dedupe
-         ON CONFLICT (user_id, chapter_id) DO UPDATE
-         SET page = CASE
-               WHEN $6::timestamptz IS NOT NULL AND public.reading.updated_at > $6::timestamptz THEN public.reading.page
-               WHEN $7::boolean THEN EXCLUDED.page
-               ELSE GREATEST(public.reading.page, EXCLUDED.page)
-             END,
-             max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
-             completed_at = COALESCE(public.reading.completed_at, EXCLUDED.completed_at),
-             updated_at = GREATEST(public.reading.updated_at, COALESCE($6::timestamptz, now()))
-         RETURNING page, max_page, completed_at
-       )
-       SELECT (SELECT id FROM dedupe) AS dedupe_id, up.page, up.max_page, up.completed_at
-       FROM up;`,
-      [userId, eventKey, ev.chapter_id, clampedPage, effectiveCompleted, eventTimeIso, Boolean(eventTimeIso)],
-      platform?.env
-    );
+    const syncRes = await withPostgresTransaction(platform?.env, async (client) => {
+      await client.query(`SELECT set_config('nox.skip_reading_ach_eval', '1', true);`);
+      return client.query<{
+        dedupe_id: number | null;
+        page: number | null;
+        max_page: number | null;
+        completed_at: string | null;
+      }>(
+        `WITH dedupe AS (
+           INSERT INTO public.reading_sync_events (user_id, client_source, client_event_id, chapter_id, page, completed)
+           VALUES ($1::uuid, 'mihon', $2, $3::uuid, $4, $5)
+           ON CONFLICT (user_id, client_source, client_event_id) DO NOTHING
+           RETURNING id
+         ),
+         up AS (
+           INSERT INTO public.reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)
+           SELECT $1::uuid, $3::uuid, $4, $4, COALESCE($6::timestamptz, now()), COALESCE($6::timestamptz, now()),
+                  CASE WHEN $5::boolean THEN COALESCE($6::timestamptz, now()) ELSE NULL END
+           FROM dedupe
+           ON CONFLICT (user_id, chapter_id) DO UPDATE
+           SET page = CASE
+                 WHEN $6::timestamptz IS NOT NULL AND public.reading.updated_at > $6::timestamptz THEN public.reading.page
+                 WHEN $7::boolean THEN EXCLUDED.page
+                 ELSE GREATEST(public.reading.page, EXCLUDED.page)
+               END,
+               max_page = GREATEST(public.reading.max_page, EXCLUDED.max_page),
+               completed_at = COALESCE(public.reading.completed_at, EXCLUDED.completed_at),
+               updated_at = GREATEST(public.reading.updated_at, COALESCE($6::timestamptz, now()))
+           RETURNING page, max_page, completed_at
+         )
+         SELECT (SELECT id FROM dedupe) AS dedupe_id, up.page, up.max_page, up.completed_at
+         FROM up;`,
+        [userId, eventKey, ev.chapter_id, clampedPage, effectiveCompleted, eventTimeIso, Boolean(eventTimeIso)]
+      );
+    });
 
     const row = syncRes.rows?.[0];
     results.push({
