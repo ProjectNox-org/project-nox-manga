@@ -111,16 +111,22 @@ async function handleRequest(event: any, resolve: any, reqStart: number) {
     const isInternal =
       event.url.pathname.startsWith('/api/internal/') && !extractFullAuthCookie(event.cookies.getAll());
     const originHeader = event.request.headers.get('origin');
-    const isMihonBearerApi =
-      event.url.pathname === '/api/mihon/progress' &&
+    const isMihonPublicAuthApi =
+      event.request.method === 'POST' &&
+      ['/api/mihon/v1/auth/device', '/api/mihon/v1/auth/token', '/api/mihon/v1/auth/refresh'].includes(event.url.pathname) &&
       !originHeader &&
-      /^Bearer\s+[A-Za-z0-9_-]+$/i.test(event.request.headers.get('authorization') || '');
+      !extractFullAuthCookie(event.cookies.getAll());
+    const isMihonBearerApi =
+      event.url.pathname.startsWith('/api/mihon/') &&
+      !originHeader &&
+      !extractFullAuthCookie(event.cookies.getAll()) &&
+      /^Bearer\s+[A-Za-z0-9_.-]+$/i.test(event.request.headers.get('authorization') || '');
     const isEmailWebhook =
       event.request.method === 'POST' &&
       /^\/api\/webhooks\/email\/(brevo|sendpulse|mailjet|resend)$/.test(event.url.pathname) &&
       !originHeader &&
       !extractFullAuthCookie(event.cookies.getAll());
-    if (!isInternal && !isMihonBearerApi && !isEmailWebhook && originHeader !== event.url.origin) {
+    if (!isInternal && !isMihonPublicAuthApi && !isMihonBearerApi && !isEmailWebhook && originHeader !== event.url.origin) {
       error(403, 'Origem inválida');
     }
     const isScanProductionUpload = event.url.pathname === '/api/scan/production/upload';

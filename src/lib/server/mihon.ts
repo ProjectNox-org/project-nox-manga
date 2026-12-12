@@ -10,8 +10,12 @@ export async function hashToken(token: string): Promise<string> {
 export interface MihonUser {
   id: string;
   username: string;
+  display_name?: string | null;
   age_status: 'UNKNOWN' | 'MINOR' | 'ADULT';
+  blur_nsfw?: boolean;
   xp: number;
+  season_xp?: number;
+  lifetime_xp?: number;
   is_test: boolean;
 }
 
@@ -19,6 +23,10 @@ export interface MihonAuthResult {
   authenticated: boolean;
   user: MihonUser | null;
   ageStatus: 'UNKNOWN' | 'MINOR' | 'ADULT';
+  tokenId?: string;
+  scopes?: string[];
+  clientKind?: string;
+  expiresAt?: string | null;
   error?: string;
 }
 
@@ -47,7 +55,7 @@ export async function recordMihonTokenRevocation(tokenHash: string, kv?: any): P
 
 export async function verifyMihonAuth(request: Request, platformEnv?: any): Promise<MihonAuthResult> {
   const authHeader = request.headers.get('Authorization') || '';
-  const match = authHeader.match(/^Bearer\s+([A-Za-z0-9_-]+)$/i);
+  const match = authHeader.match(/^Bearer\s+([A-Za-z0-9_.-]+)$/i);
 
   if (!match) {
     return { authenticated: false, user: null, ageStatus: 'UNKNOWN' };
@@ -57,7 +65,7 @@ export async function verifyMihonAuth(request: Request, platformEnv?: any): Prom
   const hash = await hashToken(rawToken);
   const kv = platformEnv?.COVER_THUMBNAILS;
 
-  // 1. Edge KV tombstone fast check: if already tombstoned in KV, reject immediately (0 Hyperdrive, 0 YSQL)
+  // 1. Edge KV tombstone fast check: if already tombstoned in KV, reject immediately
   if (kv && typeof kv.get === 'function') {
     try {
       const tombstone = await kv.get(`${MIHON_REVOKED_KV_PREFIX}${hash}`);
@@ -70,13 +78,16 @@ export async function verifyMihonAuth(request: Request, platformEnv?: any): Prom
     }
   }
 
-  // 2. Authoritative ACID database verification (guarantees global, multi-isolate, synchronous revocation without stale cache)
+  // 2. Authoritative ACID database verification (also checks suspended status)
   try {
     const res = await executePostgresSql(
-      `SELECT t.id, t.user_id, t.expires_at, t.revoked,
-              m.id AS member_id, m.username, m.age_status, m.xp, m.is_test
+      `SELECT t.id, t.user_id, t.expires_at, t.revoked, t.scopes, t.client_kind,
+              m.id AS member_id, m.username, m.display_name, m.age_status, m.blur_nsfw,
+              m.xp, m.season_xp, m.lifetime_xp, m.is_test,
+              COALESCE(ar.suspended, false) AS suspended
        FROM public.mihon_tokens t
        JOIN public.members m ON m.id = t.user_id
+       LEFT JOIN public.access_roles ar ON ar.user_id = m.id
        WHERE t.token_hash = $1
          AND t.revoked = false
          AND (t.expires_at IS NULL OR t.expires_at > now())
@@ -89,42 +100,71 @@ export async function verifyMihonAuth(request: Request, platformEnv?: any): Prom
     if (!row) {
       return { authenticated: false, user: null, ageStatus: 'UNKNOWN', error: 'Token inválido ou expirado' };
     }
+    if (row.suspended === true) {
+      return { authenticated: false, user: null, ageStatus: 'UNKNOWN', error: 'Conta suspensa' };
+    }
 
+    const ageStatus = row.age_status === 'ADULT' || row.age_status === 'MINOR' ? row.age_status : 'UNKNOWN';
     const member: MihonUser = {
       id: row.member_id || row.user_id,
       username: row.username,
-      age_status: row.age_status || 'UNKNOWN',
-      xp: row.xp || 0,
+      display_name: row.display_name ?? null,
+      age_status: ageStatus,
+      blur_nsfw: typeof row.blur_nsfw === 'boolean' ? row.blur_nsfw : undefined,
+      xp: Number(row.xp || 0),
+      season_xp: row.season_xp !== undefined ? Number(row.season_xp || 0) : undefined,
+      lifetime_xp: row.lifetime_xp !== undefined ? Number(row.lifetime_xp || 0) : undefined,
       is_test: Boolean(row.is_test)
     };
 
-    const authResult: MihonAuthResult = {
+    const scopes = Array.isArray(row.scopes)
+      ? row.scopes.map(String)
+      : ['catalog:read', 'profile:read', 'progress:sync', 'adult:check'];
+
+    return {
       authenticated: true,
       user: member,
-      ageStatus: member.age_status || 'UNKNOWN'
+      ageStatus: member.age_status,
+      tokenId: row.id,
+      scopes,
+      clientKind: row.client_kind || 'mihon_extension',
+      expiresAt: row.expires_at || null
     };
-
-    return authResult;
   } catch {
     return { authenticated: false, user: null, ageStatus: 'UNKNOWN', error: 'Erro ao verificar token' };
   }
 }
 
-export async function generateMihonToken(userId: string, deviceName = 'Mihon App', platformEnv?: any): Promise<{ token: string; expiresAt: string }> {
+export async function generateMihonToken(
+  userId: string,
+  deviceName = 'Mihon App',
+  platformEnv?: any,
+  options: {
+    scopes?: string[];
+    clientKind?: string;
+    accessDays?: number;
+  } = {}
+): Promise<{ token: string; expiresAt: string }> {
   const randomBytes = new Uint8Array(24);
   crypto.getRandomValues(randomBytes);
-  const randomHex = Array.from(randomBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const randomHex = Array.from(randomBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
   const token = `nox_mh_${randomHex}`;
   const hash = await hashToken(token);
 
+  const days = options.accessDays ?? 180;
   const expiresDate = new Date();
-  expiresDate.setDate(expiresDate.getDate() + 180); // 180 days validity
+  expiresDate.setDate(expiresDate.getDate() + days);
   const expiresAt = expiresDate.toISOString();
 
+  const scopes = options.scopes ?? ['catalog:read', 'profile:read', 'progress:sync', 'adult:check'];
+  const clientKind = options.clientKind ?? 'mihon_extension';
+
   await executePostgresSql(
-    `INSERT INTO public.mihon_tokens (user_id, token_hash, token_type, device_name, expires_at)
-     VALUES ($1, $2, 'access', $3, $4::timestamptz);`,
-    [userId, hash, deviceName, expiresAt],
+    `INSERT INTO public.mihon_tokens (user_id, token_hash, token_type, device_name, scopes, client_kind, expires_at)
+     VALUES ($1, $2, 'access', $3, $4::text[], $5, $6::timestamptz);`,
+    [userId, hash, deviceName, scopes, clientKind, expiresAt],
     platformEnv
   );
 

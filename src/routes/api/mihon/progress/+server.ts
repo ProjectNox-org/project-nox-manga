@@ -2,6 +2,8 @@ import { json } from '@sveltejs/kit';
 import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
 import { executePostgresSql } from '$lib/server/postgres';
+import { isAdultWork } from '$lib/adult-classification';
+import { claimValidatedReadingXp } from '$lib/server/mihon-v1';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 
@@ -9,6 +11,7 @@ const singleEventSchema = z.object({
   chapter_id: z.string().uuid(),
   page: z.number().int().min(1).max(5000).default(1),
   completed: z.boolean().default(false),
+  session_token: z.string().trim().min(16).max(200).optional(),
   client_event_id: z.string().trim().min(1).max(160).optional()
 });
 
@@ -88,14 +91,17 @@ export const GET = async ({ request, url, platform }: any) => {
 async function processSingleEvent(
   userId: string,
   ev: z.infer<typeof singleEventSchema>,
+  auth: Awaited<ReturnType<typeof verifyMihonAuth>>,
   platformEnv: any
 ) {
   const chRes = await executePostgresSql<{
     id: string;
     work_id: string;
     total_pages: number;
+    content_rating: string | null;
+    age_rating: number | null;
   }>(
-    `SELECT c.id, c.work_id,
+    `SELECT c.id, c.work_id, w.content_rating, w.age_rating,
             (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
      FROM public.chapters c
      JOIN public.works w ON w.id = c.work_id
@@ -114,6 +120,15 @@ async function processSingleEvent(
       status: 404,
       chapter_id: ev.chapter_id,
       error: 'Capítulo publicado não encontrado'
+    };
+  }
+
+  if (isAdultWork(chapter) && auth.ageStatus !== 'ADULT') {
+    return {
+      ok: false,
+      status: 403,
+      chapter_id: ev.chapter_id,
+      error: 'Conteúdo adulto (+18) restrito.'
     };
   }
 
@@ -170,42 +185,21 @@ async function processSingleEvent(
   const isCompletedNow = Boolean(row.completed_at);
 
   let xpGained = 0;
-  if (isCompletedNow) {
-    const xpRes = await executePostgresSql<{ amount: number }>(
-      `WITH lock_user AS (
-         SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
-       ),
-       gate AS (
-         SELECT (
-           (SELECT count(*) FROM public.xp_awards
-            WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-              AND created_at > now() - interval '90 seconds') = 0
-           AND (SELECT count(*) FROM public.xp_awards
-                WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-                  AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
-                      (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
-         ) AS allowed
-         FROM lock_user
-       ),
-       new_award AS (
-         INSERT INTO public.xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
-         SELECT gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, 150, 'mihon', now()
-         FROM gate
-         WHERE gate.allowed = true
-         ON CONFLICT (user_id, chapter_id) DO NOTHING
-         RETURNING user_id, amount
-       )
-       UPDATE public.members m
-       SET xp = COALESCE(m.xp, 0) + na.amount,
-           season_xp = COALESCE(m.season_xp, 0) + na.amount,
-           lifetime_xp = COALESCE(m.lifetime_xp, 0) + na.amount
-       FROM new_award na
-       WHERE m.id = na.user_id
-       RETURNING na.amount;`,
-      [userId, ev.chapter_id, chapter.work_id],
+  if (isCompletedNow && ev.session_token) {
+    const xpOutcome = await claimValidatedReadingXp(
+      {
+        userId,
+        chapterId: ev.chapter_id,
+        workId: chapter.work_id,
+        sessionToken: ev.session_token,
+        finalPage: clampedPage,
+        totalPages: Math.max(1, totalPages),
+        clientKind: auth.clientKind || 'mihon_extension',
+        scopes: auth.scopes || []
+      },
       platformEnv
     );
-    xpGained = Number(xpRes.rows?.[0]?.amount || 0);
+    xpGained = xpOutcome.xp_gained;
   }
 
   return {
@@ -248,7 +242,7 @@ export const POST = async ({ request, platform }: any) => {
 
   const results = [];
   for (const ev of events) {
-    results.push(await processSingleEvent(userId, ev, platform?.env));
+    results.push(await processSingleEvent(userId, ev, auth, platform?.env));
   }
 
   if (events.length === 1 && results[0].ok === false) {

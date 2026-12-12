@@ -971,6 +971,9 @@ export const POST = async ({ request, locals, platform }: any) => {
                    AND created_at > now() - interval '90 seconds') = 0
                AND (SELECT count(*) FROM public.xp_awards
                  WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+                   AND created_at > now() - interval '1 hour') < 15
+               AND (SELECT count(*) FROM public.xp_awards
+                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
                    AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
                        (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
              ) AS allowed

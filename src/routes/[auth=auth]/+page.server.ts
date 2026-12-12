@@ -59,6 +59,14 @@ function isUnconfirmedEmailError(error: unknown): boolean {
     /^email not confirmed$/i.test(details.message.trim());
 }
 
+function resolveSafeNext(url: URL): string {
+  const raw = url.searchParams.get('next');
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.startsWith('/\\')) {
+    return '/biblioteca';
+  }
+  return raw;
+}
+
 export const load = ({ params, url, cookies }: any) => ({
   mode: params.auth,
   pending2fa: Boolean(cookies.get('nox-2fa-pending')),
@@ -152,7 +160,7 @@ export const actions = {
         return fail(503, { message: 'Não foi possível iniciar sua sessão agora. Tente novamente em instantes.' });
       }
       setAuthCookie(cookies, freshSession, isSecureRequest(url));
-      cookies.delete('nox-2fa-pending', { path:'/' }); redirect(303, '/biblioteca');
+      cookies.delete('nox-2fa-pending', { path:'/' }); redirect(303, resolveSafeNext(url));
     }
 
     const parsedLogin = mode === 'entrar' ? parseLoginIdentifier(email) : null;
@@ -373,7 +381,7 @@ export const actions = {
       } catch {
         // Non-fatal
       }
-      redirect(303, '/biblioteca');
+      redirect(303, resolveSafeNext(url));
     }
     if (mode === 'cadastrar') {
       const displayName = String(f.get('displayName') || f.get('display_name') || '').trim();
