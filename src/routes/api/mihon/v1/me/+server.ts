@@ -20,7 +20,7 @@ export const GET = async ({ request, url, platform }: any) => {
     );
   }
 
-  const etagSig = `${payload.user.id}:${payload.progression.xp}:${payload.progression.season_xp}:${payload.ranking.position ?? 'x'}:${payload.achievements.unlocked_count}:${payload.user.avatar_url || ''}:${payload.user.banner_url || ''}:${payload.user.equipped_title || ''}:${payload.preferences.age_status}`;
+  const etagSig = `${payload.user.id}:${payload.progression.xp}:${payload.progression.season_xp}:${payload.ranking.position ?? 'x'}:${payload.achievements.unlocked_count}:${payload.user.avatar_url || ''}:${payload.user.banner_url || ''}:${payload.user.equipped_title || ''}:${payload.user.avatar_frame?.id || ''}:${payload.preferences.age_status}:${payload.preferences.blur_nsfw ? 1 : 0}:${payload.capabilities.xp_eligible ? 1 : 0}:${payload.xp_limits.hourly_used}:${payload.xp_limits.daily_used}:${payload.xp_limits.cooldown_remaining_seconds > 0 ? 1 : 0}`;
   let hash = 0;
   for (let i = 0; i < etagSig.length; i++) {
     hash = ((hash << 5) - hash + etagSig.charCodeAt(i)) | 0;

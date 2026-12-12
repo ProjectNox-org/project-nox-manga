@@ -1,5 +1,5 @@
 import { executePostgresSql, withPostgresTransaction } from './postgres';
-import { hashToken, recordMihonTokenRevocation } from './mihon';
+import { hashToken, invalidateMihonTokenCache, recordMihonTokenRevocation } from './mihon';
 
 export const ALLOWED_BASE_SCOPES = [
   'catalog:read',
@@ -367,6 +367,7 @@ export async function refreshMihonTokens(
     return rotated;
   }
 
+  invalidateMihonTokenCache();
   if (rotated.oldHash && platformEnv?.COVER_THUMBNAILS) {
     await recordMihonTokenRevocation(rotated.oldHash, platformEnv.COVER_THUMBNAILS).catch(() => {});
   }
@@ -387,14 +388,15 @@ export async function revokeMihonTokenByRaw(rawToken: string, platformEnv?: any)
   const res = await executePostgresSql<{ token_hash: string }>(
     `UPDATE public.mihon_tokens
      SET revoked = true, revoked_at = now()
-     WHERE token_hash = $1 AND revoked = false
+     WHERE (token_hash = $1 OR refresh_token_hash = $1) AND revoked = false
      RETURNING token_hash;`,
     [hash],
     platformEnv
   );
   if (!res.rows?.[0]) return false;
+  invalidateMihonTokenCache();
   if (platformEnv?.COVER_THUMBNAILS) {
-    await recordMihonTokenRevocation(hash, platformEnv.COVER_THUMBNAILS).catch(() => {});
+    await recordMihonTokenRevocation(res.rows[0].token_hash, platformEnv.COVER_THUMBNAILS).catch(() => {});
   }
   return true;
 }

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { verifyMihonAuth } from '$lib/server/mihon';
 import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 import { claimValidatedReadingXp } from '$lib/server/mihon-v1';
 import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
@@ -57,10 +58,12 @@ export const GET = async ({ request, url, platform }: any) => {
   const limitRaw = Number(url.searchParams.get('limit') || 100);
   const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 100;
 
+  const allowAdult = auth.ageStatus === 'ADULT';
   const [res, timeRes] = await Promise.all([
     executePostgresSql(
       `SELECT r.chapter_id, c.work_id, w.slug AS work_slug, c.number AS chapter_number,
-              r.page, r.max_page, r.completed_at, r.updated_at
+              r.page, r.max_page, r.completed_at, r.updated_at,
+              w.content_rating, w.age_rating, ${workIsAdultSql('w')} AS is_adult_work
        FROM public.reading r
        JOIN public.chapters c ON c.id = r.chapter_id
        JOIN public.works w ON w.id = c.work_id
@@ -78,13 +81,17 @@ export const GET = async ({ request, url, platform }: any) => {
     )
   ]);
 
+  const items = (res.rows || [])
+    .filter((row: any) => allowAdult || !(Boolean(row.is_adult_work) || isAdultWork(row)))
+    .map(({ content_rating: _cr, age_rating: _ar, is_adult_work: _iaw, ...rest }: any) => rest);
+
   return json(
     {
       ok: true,
-      items: res.rows || [],
+      items,
       server_time: timeRes.rows?.[0]?.server_time || new Date().toISOString()
     },
-    { headers: { 'cache-control': 'private, no-store' } }
+    { headers: { 'cache-control': 'private, no-store', Vary: 'Authorization' } }
   );
 };
 
@@ -100,8 +107,10 @@ async function processSingleEvent(
     total_pages: number;
     content_rating: string | null;
     age_rating: number | null;
+    is_adult_work: boolean;
   }>(
     `SELECT c.id, c.work_id, w.content_rating, w.age_rating,
+            ${workIsAdultSql('w')} AS is_adult_work,
             (SELECT count(*)::int FROM public.pages p WHERE p.chapter_id = c.id) AS total_pages
      FROM public.chapters c
      JOIN public.works w ON w.id = c.work_id
@@ -123,7 +132,7 @@ async function processSingleEvent(
     };
   }
 
-  if (isAdultWork(chapter) && auth.ageStatus !== 'ADULT') {
+  if ((Boolean(chapter.is_adult_work) || isAdultWork(chapter)) && auth.ageStatus !== 'ADULT') {
     return {
       ok: false,
       status: 403,

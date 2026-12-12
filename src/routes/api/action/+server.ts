@@ -13,7 +13,7 @@ import { invalidateUserSession } from '$lib/server/session-cache';
 import { invalidateRankingCache } from '$lib/server/ranking-cache';
 import { invalidateObraAuxCache } from '$lib/server/obra-cache';
 import { invalidateAdminCatalogCaches, invalidateAdminStaffCache } from '$lib/server/admin-cache';
-import { executePostgresSql } from '$lib/server/postgres';
+import { executePostgresSql, withPostgresTransaction } from '$lib/server/postgres';
 import { checkCommentPostLimit } from '$lib/server/comment-rate-limit';
 import { getLevelFromXp, NOX_SEASON_ACHIEVEMENT_TITLES } from '$lib/levels';
 import { chapterReaderHref, normalizeChapterUuid } from '$lib/chapter-identity';
@@ -960,43 +960,41 @@ export const POST = async ({ request, locals, platform }: any) => {
       let atomicXpRes: any = null;
       let xpDatabaseError = false;
       try {
-        atomicXpRes = await executePostgresSql<{ xp: number }>(
-          `WITH lock_user AS (
-             SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text))
-           ),
-           gate AS (
-             SELECT (
-               (SELECT count(*) FROM public.xp_awards
-                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-                   AND created_at > now() - interval '90 seconds') = 0
-               AND (SELECT count(*) FROM public.xp_awards
-                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-                   AND created_at > now() - interval '1 hour') < 15
-               AND (SELECT count(*) FROM public.xp_awards
-                 WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
-                   AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
-                       (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
-             ) AS allowed
-             FROM lock_user
-           ),
-           new_award AS (
-             INSERT INTO xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
-             SELECT gen_random_uuid(), $1::uuid, $2::uuid, COALESCE(NULLIF($3::text, '')::uuid, (SELECT work_id FROM public.chapters WHERE id = $2::uuid LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid), $4::int, 'web', NOW()
-             FROM gate
-             WHERE gate.allowed = true
-             ON CONFLICT (user_id, chapter_id) DO NOTHING
-             RETURNING user_id, amount
-           )
-           UPDATE members m
-           SET xp = COALESCE(m.xp, 0) + na.amount,
-               season_xp = COALESCE(m.season_xp, 0) + na.amount,
-               lifetime_xp = COALESCE(m.lifetime_xp, 0) + na.amount
-           FROM new_award na
-           WHERE m.id = na.user_id
-           RETURNING m.xp;`,
-          [locals.user.id, cid, wid || null, 150],
-          platform?.env
-        );
+        atomicXpRes = await withPostgresTransaction(platform?.env, async (client) => {
+          await client.query(`SELECT pg_advisory_xact_lock(hashtext('ch_xp:' || $1::uuid::text));`, [locals.user.id]);
+          return client.query<{ xp: number }>(
+            `WITH gate AS (
+               SELECT (
+                 (SELECT count(*) FROM public.xp_awards
+                   WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+                     AND created_at > now() - interval '90 seconds') = 0
+                 AND (SELECT count(*) FROM public.xp_awards
+                   WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+                     AND created_at > now() - interval '1 hour') < 15
+                 AND (SELECT count(*) FROM public.xp_awards
+                   WHERE user_id = $1::uuid AND chapter_id IS NOT NULL
+                     AND (created_at AT TIME ZONE 'America/Sao_Paulo')::date =
+                         (now() AT TIME ZONE 'America/Sao_Paulo')::date) < 40
+               ) AS allowed
+             ),
+             new_award AS (
+               INSERT INTO xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)
+               SELECT gen_random_uuid(), $1::uuid, $2::uuid, COALESCE(NULLIF($3::text, '')::uuid, (SELECT work_id FROM public.chapters WHERE id = $2::uuid LIMIT 1), '00000000-0000-0000-0000-000000000000'::uuid), $4::int, 'web', NOW()
+               FROM gate
+               WHERE gate.allowed = true
+               ON CONFLICT (user_id, chapter_id) DO NOTHING
+               RETURNING user_id, amount
+             )
+             UPDATE members m
+             SET xp = COALESCE(m.xp, 0) + na.amount,
+                 season_xp = COALESCE(m.season_xp, 0) + na.amount,
+                 lifetime_xp = COALESCE(m.lifetime_xp, 0) + na.amount
+             FROM new_award na
+             WHERE m.id = na.user_id
+             RETURNING m.xp;`,
+            [locals.user.id, cid, wid || null, 150]
+          );
+        });
       } catch (err: any) {
         console.error('[ACTION_XP_AWARD_ERROR]', err?.message);
         xpDatabaseError = true;

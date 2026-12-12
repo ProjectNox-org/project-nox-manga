@@ -44,8 +44,18 @@ export const load = async ({ locals, url, platform }: any) => {
   const normalized = normalizeUserCode(rawCode);
   const requestInfo = normalized ? await getPendingDeviceAuthByUserCode(normalized, platform?.env) : null;
 
-  const memRes = await executePostgresSql<{ username: string; display_name: string | null; age_status: string | null }>(
-    `SELECT username, display_name, age_status FROM public.members WHERE id = $1 LIMIT 1;`,
+  const memRes = await executePostgresSql<{
+    username: string;
+    display_name: string | null;
+    age_status: string | null;
+    suspended: boolean;
+  }>(
+    `SELECT m.username, m.display_name, m.age_status,
+            COALESCE(ar.suspended, false) AS suspended
+     FROM public.members m
+     LEFT JOIN public.access_roles ar ON ar.user_id = m.id
+     WHERE m.id = $1
+     LIMIT 1;`,
     [locals.user.id],
     platform?.env
   ).catch(() => ({ rows: [] as any[] }));
@@ -53,8 +63,22 @@ export const load = async ({ locals, url, platform }: any) => {
   const memberRow = memRes.rows?.[0] || {
     username: locals.user.email?.split('@')[0] || 'membro',
     display_name: null,
-    age_status: 'UNKNOWN'
+    age_status: 'UNKNOWN',
+    suspended: false
   };
+
+  if (memberRow.suspended) {
+    return {
+      userCode: normalized || rawCode.trim().toUpperCase(),
+      requestInfo: null,
+      account: {
+        username: memberRow.username,
+        displayName: memberRow.display_name || memberRow.username,
+        ageStatus: memberRow.age_status || 'UNKNOWN',
+        suspended: true
+      }
+    };
+  }
 
   return {
     userCode: normalized || rawCode.trim().toUpperCase(),
@@ -83,6 +107,19 @@ export const actions = {
   default: async ({ request, locals, platform }: any) => {
     if (!locals.user?.id) {
       return fail(401, { message: 'Entre na sua conta para autorizar o dispositivo.' });
+    }
+
+    const statusRes = await executePostgresSql<{ suspended: boolean }>(
+      `SELECT COALESCE(ar.suspended, false) AS suspended
+       FROM public.members m
+       LEFT JOIN public.access_roles ar ON ar.user_id = m.id
+       WHERE m.id = $1::uuid
+       LIMIT 1;`,
+      [locals.user.id],
+      platform?.env
+    ).catch(() => ({ rows: [] as Array<{ suspended: boolean }> }));
+    if (statusRes.rows?.[0]?.suspended) {
+      return fail(403, { message: 'Conta suspensa não pode autorizar dispositivos.' });
     }
 
     const form = await request.formData();

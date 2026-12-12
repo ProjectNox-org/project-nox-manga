@@ -24,6 +24,19 @@ export const GET = async ({ locals, platform }) => {
 export const POST = async ({ request, locals, platform }) => {
   const userId = member(locals);
 
+  const statusRes = await executePostgresSql<{ suspended: boolean }>(
+    `SELECT COALESCE(ar.suspended, false) AS suspended
+     FROM public.members m
+     LEFT JOIN public.access_roles ar ON ar.user_id = m.id
+     WHERE m.id = $1::uuid
+     LIMIT 1;`,
+    [userId],
+    platform?.env
+  ).catch(() => ({ rows: [] as Array<{ suspended: boolean }> }));
+  if (statusRes.rows?.[0]?.suspended) {
+    return json({ error: 'Conta suspensa não pode gerar tokens.' }, { status: 403 });
+  }
+
   let deviceName = 'Mihon App';
   try {
     const body = await request.json();
@@ -53,8 +66,8 @@ export const DELETE = async ({ request, locals, platform }) => {
     return json({ error: 'ID do token é obrigatório' }, { status: 400 });
   }
 
-  if (!tokenId) {
-    return json({ error: 'ID do token é obrigatório' }, { status: 400 });
+  if (!tokenId || typeof tokenId !== 'string' || !/^[0-9a-f-]{36}$/i.test(tokenId)) {
+    return json({ error: 'ID do token inválido.' }, { status: 400 });
   }
 
   try {

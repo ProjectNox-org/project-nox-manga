@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { verifyMihonAuth, matchesETag } from '$lib/server/mihon';
 import { executePostgresSql } from '$lib/server/postgres';
 import { isAdultWork } from '$lib/adult-classification';
+import { workIsAdultSql } from '$lib/server/adult-classification';
 
 type PagesV1Payload = {
   chapter: any;
@@ -19,6 +20,7 @@ async function loadChapterPagesV1(id: string, platformEnv?: any): Promise<PagesV
     `SELECT c.id, c.number, c.display_number, c.canonical_chapter_key, c.chapter_order_key,
             c.chapter_kind, c.edition, c.language, c.title, c.published_at, c.created_at, c.work_id,
             w.title AS work_title, w.slug AS work_slug, w.content_rating, w.age_rating,
+            ${workIsAdultSql('w')} AS is_adult_work,
             w.published AS work_published, w.updated_at AS work_updated_at,
             COALESCE(
               (SELECT json_agg(json_build_object(
@@ -46,7 +48,7 @@ async function loadChapterPagesV1(id: string, platformEnv?: any): Promise<PagesV
   const chapter = chRes.rows?.[0];
   if (!chapter || !chapter.published_at || !chapter.work_published) return null;
 
-  const isAdult = isAdultWork({
+  const isAdult = Boolean(chapter.is_adult_work) || isAdultWork({
     content_rating: chapter.content_rating,
     age_rating: chapter.age_rating
   });

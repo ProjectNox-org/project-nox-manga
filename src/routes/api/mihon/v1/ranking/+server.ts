@@ -12,7 +12,7 @@ export const GET = async ({ request, url, platform }: any) => {
   const mediaBaseUrl = (platform?.env?.MEDIA_CDN_URL || '').replace(/\/+$/, '') || url.origin;
 
   const bundle = await getOrFetchRankingPage(
-    page,
+    `v1:${page}`,
     async () => {
       const [seasonRes, countRes, rowsRes] = await Promise.all([
         executePostgresSql(
@@ -130,7 +130,7 @@ export const GET = async ({ request, url, platform }: any) => {
         'Cache-Control': auth.authenticated
           ? 'private, max-age=30, must-revalidate'
           : 'public, max-age=60, s-maxage=60, stale-while-revalidate=120',
-        ...(auth.authenticated ? { Vary: 'Authorization' } : {})
+        Vary: 'Authorization'
       }
     }
   );

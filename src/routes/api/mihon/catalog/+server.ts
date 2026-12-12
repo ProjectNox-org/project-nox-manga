@@ -2,6 +2,7 @@
 import { json } from '@sveltejs/kit';
 import { verifyMihonAuth } from '$lib/server/mihon';
 import { fetchCatalogFromPostgres } from '$lib/server/postgres';
+import { isAdultWork } from '$lib/adult-classification';
 
 export const GET = async ({ request, url, platform }: any) => {
   const auth = await verifyMihonAuth(request, platform?.env);
@@ -19,7 +20,8 @@ export const GET = async ({ request, url, platform }: any) => {
       q: search || undefined,
       status: status && ['ONGOING', 'COMPLETED', 'HIATUS', 'CANCELLED'].includes(status) ? status : undefined,
       limit,
-      offset
+      offset,
+      ...(allowAdult ? { includeAdult: true } : { audienceMode: 'NORMAL' as const })
     },
     platform?.env
   );
@@ -33,7 +35,7 @@ export const GET = async ({ request, url, platform }: any) => {
 
   let works = catalogRes.works;
   if (!allowAdult) {
-    works = works.filter((w) => w.content_rating !== 'ADULT_18');
+    works = works.filter((w) => !isAdultWork(w));
   }
 
   const mediaBaseUrl = (platform?.env?.MEDIA_CDN_URL || '').replace(/\/+$/, '') || url.origin;
@@ -63,7 +65,8 @@ export const GET = async ({ request, url, platform }: any) => {
       headers: {
         'Cache-Control': allowAdult
           ? 'private, no-cache, no-store, must-revalidate'
-          : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+          : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+        Vary: 'Authorization'
       }
     }
   );
