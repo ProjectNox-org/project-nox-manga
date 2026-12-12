@@ -1,7 +1,7 @@
 import { error } from '@sveltejs/kit';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { matchesETag } from '$lib/server/mihon';
+import { matchesETag, verifyMihonAuth } from '$lib/server/mihon';
 import {
   resolveBotDownloadClient,
   normalizeBotReference,
@@ -123,6 +123,11 @@ async function isAuthorizedForMedia(
     const effectiveAge = sessionAgeStatus === 'ADULT' || sessionAgeStatus === 'MINOR' ? sessionAgeStatus : ageCookie;
     if (isStaff || isOwner || effectiveAge === 'ADULT') {
       isAdultAllowed = true;
+    } else if (!rawCookie && authHeader.startsWith('Bearer ')) {
+      const mihonAuth = await verifyMihonAuth(request, platformEnv).catch(() => null);
+      if (mihonAuth?.authenticated && mihonAuth.ageStatus === 'ADULT') {
+        isAdultAllowed = true;
+      }
     }
   }
   const allowed = isStaff || isOwner || isAuthenticatedAllowed || isAdultAllowed;

@@ -23,17 +23,20 @@ const base = (req) => {
 };
 
 async function usuarioToken(req, pool) {
-  const m = (req.headers.authorization || '').match(/^Bearer\s+([A-Za-z0-9_-]+)$/i);
+  const m = (req.headers.authorization || '').match(/^Bearer\s+([A-Za-z0-9_.-]+)$/i);
   if (!m) return null;
   const hash = crypto.createHash('sha256').update(m[1]).digest('hex');
   const { rows } = await pool.query(
-    `SELECT t.user_id, t.expires_at, t.revoked, m.age_status
-       FROM public.mihon_tokens t JOIN public.members m ON m.id = t.user_id
+    `SELECT t.user_id, t.expires_at, t.revoked, m.age_status,
+            COALESCE(ar.suspended, false) AS suspended
+       FROM public.mihon_tokens t
+       JOIN public.members m ON m.id = t.user_id
+       LEFT JOIN public.access_roles ar ON ar.user_id = m.id
       WHERE t.token_hash = $1 LIMIT 1`,
     [hash]
   );
   const r = rows[0];
-  if (!r || r.revoked || (r.expires_at && new Date(r.expires_at) < new Date())) return null;
+  if (!r || r.revoked || r.suspended || (r.expires_at && new Date(r.expires_at) < new Date())) return null;
   return r;
 }
 
@@ -47,7 +50,7 @@ export default async function mihonRoutes(app, pool) {
 
     const u = await usuarioToken(req, pool);
     const cond = ['w.published IS NOT FALSE'];
-    if (!allowAdult(u)) cond.push("w.content_rating::text <> 'ADULT_18'");
+    if (!allowAdult(u)) cond.push("w.content_rating::text <> 'ADULT_18' AND COALESCE(w.age_rating, 0) < 18");
     const args = [];
     if (q) {
       const s = buildWorkSearchCondition('w.', q, args.length + 1);
