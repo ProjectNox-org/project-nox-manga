@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { GET as getCapabilities } from '../src/routes/api/mihon/v1/capabilities/+server';
 import { POST as postDeviceAuth } from '../src/routes/api/mihon/v1/auth/device/+server';
 import { POST as postTokenExchange } from '../src/routes/api/mihon/v1/auth/token/+server';
@@ -26,6 +27,24 @@ import { decideDeviceAuthByUserCode } from '../src/lib/server/mihon-auth';
 import { hashToken, invalidateMihonTokenCache } from '../src/lib/server/mihon';
 
 const LOCAL_DB_URL = 'postgresql://nox_dev:nox_dev_local@127.0.0.1:54329/project_nox_dev';
+
+async function probeLocalPostgres(): Promise<boolean> {
+  if (process.env.REQUIRE_PG_INTEGRATION === '1') return true;
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port: 54329 });
+    const done = (ok: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(500);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+const HAS_LOCAL_PG = await probeLocalPostgres();
 
 function createMemoryKv() {
   const store = new Map<string, string>();
@@ -93,8 +112,8 @@ function makeEvent(urlStr: string, method = 'GET', body?: unknown, headers: Reco
   };
 }
 
-describe('Project Nox Mihon v1 End-to-End Integration & Antifraud (Real PostgreSQL)', () => {
-  let db: pg.Client;
+describe.runIf(HAS_LOCAL_PG)('Project Nox Mihon v1 End-to-End Integration & Antifraud (Real PostgreSQL)', () => {
+  let db: pg.Client | null = null;
   const kv = createMemoryKv();
   const platformEnv = {
     HYPERDRIVE: { connectionString: LOCAL_DB_URL },
@@ -111,8 +130,9 @@ describe('Project Nox Mihon v1 End-to-End Integration & Antifraud (Real PostgreS
   let noxAppToken = '';
 
   beforeAll(async () => {
-    db = new pg.Client({ connectionString: LOCAL_DB_URL });
-    await db.connect();
+    const client = new pg.Client({ connectionString: LOCAL_DB_URL, connectionTimeoutMillis: 2000 });
+    await client.connect();
+    db = client;
 
     // Cleanup any leftover fixtures from prior interrupted runs
     await cleanupFixtures(db);
@@ -274,8 +294,13 @@ describe('Project Nox Mihon v1 End-to-End Integration & Antifraud (Real PostgreS
 
   afterAll(async () => {
     if (db) {
-      await cleanupFixtures(db);
-      await db.end();
+      const client = db;
+      db = null;
+      try {
+        await cleanupFixtures(client);
+      } finally {
+        await client.end().catch(() => {});
+      }
     }
   });
 
