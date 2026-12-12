@@ -224,7 +224,7 @@ describe('Zero Waste Cloudflare Optimizations', () => {
 
     expect(chapterRoute).toContain('s-maxage=3600');
     expect(chapterRoute).toContain('stale-while-revalidate=3600');
-    expect(chapterRoute).toContain("chapter.content_rating === 'ADULT_18'");
+    expect(chapterRoute).toContain('isAdultWork(chapter)');
     expect(chapterRoute).toContain("'private, no-cache, no-store, must-revalidate'");
 
     // Verify dynamic hash construction
@@ -501,7 +501,7 @@ describe('Zero Waste Cloudflare Optimizations', () => {
 
   it('provides zero-SQL fast path for public non-adult 304 revalidation in Mihon chapter pages', () => {
     const mihonPagesSource = readFileSync('src/routes/api/mihon/chapter/[id]/pages/+server.ts', 'utf8');
-    expect(mihonPagesSource).toContain("chapter.content_rating !== 'ADULT_18' && matchesETag(request.headers.get('if-none-match'), etag)");
+    expect(mihonPagesSource).toContain("!adultChapter && matchesETag(request.headers.get('if-none-match'), etag)");
     expect(mihonPagesSource).toContain('status: 304');
   });
 
@@ -511,8 +511,9 @@ describe('Zero Waste Cloudflare Optimizations', () => {
     expect(actionSource).toContain('INSERT INTO reading (user_id, chapter_id, page, max_page, started_at, updated_at, completed_at)');
     expect(actionSource).toContain('ON CONFLICT (user_id, chapter_id) DO UPDATE SET');
     expect(actionSource).toContain('RETURNING page, max_page, completed_at');
-    // Verifies atomic idempotent XP award eliminating separate statements via CTE
-    expect(actionSource).toContain('WITH lock_user AS (');
+    // Verifies serialized advisory lock transaction + atomic idempotent XP award via CTE
+    expect(actionSource).toContain('withPostgresTransaction');
+    expect(actionSource).toContain('pg_advisory_xact_lock');
     expect(actionSource).toContain('new_award AS (');
     expect(actionSource).toContain('INSERT INTO xp_awards (id, user_id, chapter_id, work_id, amount, source, created_at)');
     expect(actionSource).toContain('ON CONFLICT (user_id, chapter_id) DO NOTHING');
