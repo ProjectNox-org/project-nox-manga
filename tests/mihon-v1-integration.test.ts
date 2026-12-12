@@ -113,7 +113,7 @@ function makeEvent(urlStr: string, method = 'GET', body?: unknown, headers: Reco
 }
 
 describe.runIf(HAS_LOCAL_PG)('Project Nox Mihon v1 End-to-End Integration & Antifraud (Real PostgreSQL)', () => {
-  let db: pg.Client | null = null;
+  let db!: pg.Client;
   const kv = createMemoryKv();
   const platformEnv = {
     HYPERDRIVE: { connectionString: LOCAL_DB_URL },
@@ -293,9 +293,8 @@ describe.runIf(HAS_LOCAL_PG)('Project Nox Mihon v1 End-to-End Integration & Anti
   });
 
   afterAll(async () => {
-    if (db) {
-      const client = db;
-      db = null;
+    const client = db as pg.Client | undefined;
+    if (client) {
       try {
         await cleanupFixtures(client);
       } finally {
